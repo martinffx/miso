@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::composer::{COMPOSER_TEXT_ATTR, Composer};
 use crate::agent::protocol::AgentEvent;
@@ -24,6 +26,17 @@ use ratatui::{
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute};
+
+/// Source of the current time. `Model` hands its own to the panels so tests can move time.
+pub(crate) type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+/// How long Enter and digits stay off after a tab is shown, so a keystroke already on its way
+/// when the selection moved cannot land on a call nobody has had time to read.
+const DWELL: Duration = Duration::from_millis(300);
+
+/// Most body rows a tab can ask to have seen before it arms. A longer requirement could not be
+/// met in the room a prompt gets.
+const MAX_REQUIRED_ROWS: usize = 16;
 
 /// One numbered choice on a tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,12 +61,17 @@ impl TabState {
     }
 }
 
-/// One tab. `label` and `body` are already sanitized by the adapter.
+/// One tab. The panel sanitizes everything it draws, so adapters pass model text as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PromptTab<K> {
     pub key: K,
     pub label: String,
+    /// One line pinned under the tab strip that scrolling cannot hide, such as a warning.
+    pub banner: Option<String>,
     pub body: String,
+    /// How many leading lines of `body` identify the call. The tab does not accept Enter or
+    /// digits until the user has had them on screen, scrolling to them if need be.
+    pub required_lines: usize,
     pub options: Vec<PromptOption>,
     pub state: TabState,
 }
@@ -77,9 +95,21 @@ pub(crate) enum PanelOutcome<K> {
 /// [`ScrollList::follow_selection`], so manual scrolling is not undone on every frame.
 #[derive(Default)]
 pub(crate) struct ScrollList {
-    wrapped: Option<(u16, Vec<Line<'static>>, usize)>,
+    wrapped: Option<Wrapped>,
     scroll: usize,
     follow: bool,
+    /// How many rows from the top have been on screen, counting only windows that touched or
+    /// overlapped what was already seen, so jumping to the end does not count as reading.
+    seen: usize,
+}
+
+/// What a [`ScrollList`] caches for one width.
+struct Wrapped {
+    width: u16,
+    lines: Vec<Line<'static>>,
+    selected_row: usize,
+    /// Rows from the top that must be seen, at most the number of lines.
+    required_rows: usize,
 }
 
 impl ScrollList {
@@ -93,6 +123,14 @@ impl ScrollList {
         self.wrapped = None;
         self.scroll = 0;
         self.follow = true;
+        self.seen = 0;
+    }
+
+    /// Whether the rows the list was built to require have all been on screen.
+    pub(crate) fn has_seen_required(&self) -> bool {
+        self.wrapped
+            .as_ref()
+            .is_none_or(|wrapped| self.seen >= wrapped.required_rows)
     }
 
     pub(crate) fn follow_selection(&mut self) {
@@ -109,32 +147,53 @@ impl ScrollList {
         self.follow = false;
     }
 
+    /// Scrolls by `delta` rows. Reading down never steps past the rows seen so far, so a window
+    /// smaller than the step cannot skip rows; only an explicit jump (Home/End) can.
     pub(crate) fn scroll_by(&mut self, delta: isize) {
-        self.scroll = self.scroll.saturating_add_signed(delta);
+        let next = self.scroll.saturating_add_signed(delta);
+        self.scroll = if delta > 0 && self.scroll <= self.seen {
+            next.min(self.seen)
+        } else {
+            next
+        };
         self.follow = false;
     }
 
     /// Builds the lines for `width` if they are not cached, and returns how many there are.
-    /// `build` returns the lines and the row to keep in view.
+    /// `build` returns the lines, the row to keep in view, and how many rows from the top must
+    /// be seen.
     pub(crate) fn fit(
         &mut self,
         width: u16,
-        build: impl FnOnce(u16) -> (Vec<Line<'static>>, usize),
+        build: impl FnOnce(u16) -> (Vec<Line<'static>>, usize, usize),
     ) -> usize {
         if self
             .wrapped
             .as_ref()
-            .is_none_or(|(cached, _, _)| *cached != width)
+            .is_none_or(|wrapped| wrapped.width != width)
         {
-            let (lines, selected_row) = build(width);
-            self.wrapped = Some((width, lines, selected_row));
+            let (lines, selected_row, required_rows) = build(width);
+            let required_rows = required_rows.min(MAX_REQUIRED_ROWS).min(lines.len());
+            self.wrapped = Some(Wrapped {
+                width,
+                lines,
+                selected_row,
+                required_rows,
+            });
         }
-        self.wrapped.as_ref().map_or(0, |(_, lines, _)| lines.len())
+        self.wrapped
+            .as_ref()
+            .map_or(0, |wrapped| wrapped.lines.len())
     }
 
     /// Draws the cached lines in `area`. Call [`ScrollList::fit`] first.
     pub(crate) fn render(&mut self, frame: &mut Frame, area: Rect) {
-        let Some((_, lines, selected_row)) = &self.wrapped else {
+        let Some(Wrapped {
+            lines,
+            selected_row,
+            ..
+        }) = &self.wrapped
+        else {
             return;
         };
         let height = usize::from(area.height);
@@ -147,6 +206,9 @@ impl ScrollList {
             self.follow = false;
         }
         self.scroll = self.scroll.min(lines.len().saturating_sub(height));
+        if self.scroll <= self.seen {
+            self.seen = self.seen.max((self.scroll + height).min(lines.len()));
+        }
         let visible: Vec<Line<'static>> = lines
             .iter()
             .skip(self.scroll)
@@ -211,7 +273,19 @@ struct Draft {
     note: String,
 }
 
+/// Whether Enter and digits act. The panel is disarmed whenever the selected tab changes or the
+/// prompt gains the keyboard. It is shown once a draw has had the tab's required rows on screen,
+/// and acts only after the dwell, so a key meant for the previous tab cannot land on one the
+/// user has not had time to read.
+#[derive(Debug, Clone, Copy)]
+enum Arming {
+    Disarmed,
+    ShownAt(Instant),
+}
+
 pub(crate) struct PromptPanel<K> {
+    clock: Clock,
+    dwell: Duration,
     theme: UiTheme,
     body_list: ScrollList,
     option_list: ScrollList,
@@ -223,15 +297,14 @@ pub(crate) struct PromptPanel<K> {
     editing: bool,
     /// Whether the prompt has the keyboard. Unfocused, it says how to take it.
     focused: bool,
-    /// Whether Enter and digits act. A panel is disarmed whenever the selected tab changes and
-    /// armed again once that tab has been drawn, so a key meant for the previous tab cannot
-    /// land on one the user has not seen.
-    armed: bool,
+    arming: Arming,
 }
 
 impl<K: Copy + Eq + Hash> PromptPanel<K> {
     pub(crate) fn new(theme: UiTheme) -> Self {
         Self {
+            clock: Arc::new(Instant::now),
+            dwell: DWELL,
             body_list: ScrollList::default(),
             option_list: ScrollList::default(),
             theme: theme.clone(),
@@ -242,12 +315,45 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             editor: Composer::note_editor(theme),
             editing: false,
             focused: true,
-            armed: false,
+            arming: Arming::Disarmed,
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_clock(&mut self, clock: Clock) {
+        self.clock = clock;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
+        self.set_clock(clock);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_dwell(&mut self, dwell: Duration) {
+        self.dwell = dwell;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without_dwell(mut self) -> Self {
+        self.dwell = Duration::ZERO;
+        self
+    }
+
+    /// Gaining the keyboard restarts the dwell: keys typed a moment ago were not meant for this.
     pub(crate) fn set_focused(&mut self, focused: bool) {
+        if focused && !self.focused {
+            self.arming = Arming::Disarmed;
+        }
         self.focused = focused;
+    }
+
+    fn is_armed(&self) -> bool {
+        match self.arming {
+            Arming::Disarmed => false,
+            Arming::ShownAt(at) => (self.clock)() >= at + self.dwell,
+        }
     }
 
     /// Restyles the panel and its note editor. Drafts are kept.
@@ -268,9 +374,23 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.selected
     }
 
-    /// Marks the selected tab as drawn, so Enter and digits act on it.
+    /// Forgets every tab and draft but keeps the theme, clock and whether the prompt has the
+    /// keyboard.
+    pub(crate) fn clear(&mut self) {
+        self.tabs.clear();
+        self.selected = None;
+        self.drafts.clear();
+        self.editing = false;
+        self.arming = Arming::Disarmed;
+        self.load_note();
+        self.body_list.reset();
+        self.option_list.reset();
+    }
+
+    /// Marks the selected tab as shown long enough, so Enter and digits act on it.
+    #[cfg(test)]
     pub(crate) fn arm(&mut self) {
-        self.armed = true;
+        self.arming = Arming::ShownAt((self.clock)());
     }
 
     /// Replaces the tabs. Drafts of keys that remain are kept. If the selected key is gone, the
@@ -289,7 +409,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.tabs = tabs;
         self.selected = selected;
         if moved {
-            self.armed = false;
+            self.arming = Arming::Disarmed;
             self.editing = false;
             self.load_note();
             self.body_list.reset();
@@ -364,7 +484,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             return;
         }
         self.selected = Some(tab.key);
-        self.armed = false;
+        self.arming = Arming::Disarmed;
         self.editing = false;
         self.load_note();
         self.body_list.reset();
@@ -397,7 +517,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
 
     fn digit(&mut self, digit: usize) -> Option<PanelOutcome<K>> {
         let count = self.selected_tab()?.options.len();
-        if self.armed && (1..=count).contains(&digit) {
+        if self.is_armed() && (1..=count).contains(&digit) {
             self.draft_mut()?.highlight = digit - 1;
             self.option_list.invalidate();
             self.option_list.follow_selection();
@@ -407,7 +527,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
 
     fn commit(&mut self) -> Option<PanelOutcome<K>> {
         let tab = self.selected_tab()?;
-        if !self.armed || !tab.state.accepts_commit() || tab.options.is_empty() {
+        if !self.is_armed() || !tab.state.accepts_commit() || tab.options.is_empty() {
             return None;
         }
         let key = tab.key;
@@ -422,7 +542,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 .find(|(_, tab)| tab.state == TabState::Open)
                 .map(|(index, _)| index)
         });
-        self.armed = false;
+        self.arming = Arming::Disarmed;
         if let Some(next) = next {
             self.select_tab(next);
         }
@@ -525,7 +645,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
                     && !ch.is_control() =>
             {
-                self.armed = false;
+                self.arming = Arming::Disarmed;
                 Some(PanelOutcome::TypeThrough(ch))
             }
             _ => None,
@@ -577,9 +697,11 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         Line::from(spans.collect::<Vec<_>>())
     }
 
-    fn body_lines(&self, width: u16) -> (Vec<Line<'static>>, usize) {
+    /// The body's lines, the row to keep in view (always the top), and how many rows from the
+    /// top identify the call and must be seen before the tab arms.
+    fn body_lines(&self, width: u16) -> (Vec<Line<'static>>, usize, usize) {
         let Some(tab) = self.selected_tab() else {
-            return (Vec::new(), 0);
+            return (Vec::new(), 0, 0);
         };
         let mut lines = Vec::new();
         match &tab.state {
@@ -596,8 +718,23 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 lines.extend(wrapped_lines(reason, width, self.theme.secondary));
             }
         }
-        lines.extend(wrapped_lines(&tab.body, width, self.theme.primary_bold));
-        (lines, 0)
+        let mut required = lines.len();
+        for (index, logical) in sanitize_terminal_text(&tab.body).split('\n').enumerate() {
+            let wrapped = wrap_logical_line(logical, usize::from(width));
+            if index < tab.required_lines {
+                required += wrapped.len();
+            }
+            lines.extend(
+                wrapped
+                    .into_iter()
+                    .map(|line| Line::styled(line, self.theme.primary_bold)),
+            );
+        }
+        (lines, 0, required)
+    }
+
+    fn banner_height(&self) -> u16 {
+        u16::from(self.selected_tab().is_some_and(|tab| tab.banner.is_some()))
     }
 
     fn option_lines(&self, width: u16) -> (Vec<Line<'static>>, usize) {
@@ -643,13 +780,13 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     /// note editor if open, and the footer. The caller caps it to the room it has.
     pub(crate) fn desired_height(&self, width: u16) -> u16 {
         let inner = width.saturating_sub(2).max(1);
-        let rows =
-            |lines: (Vec<Line<'static>>, usize)| u16::try_from(lines.0.len()).unwrap_or(u16::MAX);
+        let rows = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
         let strip = u16::from(self.tabs.len() > 1);
         let editor = if self.editing { 3 } else { 0 };
         2u16.saturating_add(strip)
-            .saturating_add(rows(self.body_lines(inner)))
-            .saturating_add(rows(self.option_lines(inner)))
+            .saturating_add(self.banner_height())
+            .saturating_add(rows(self.body_lines(inner).0.len()))
+            .saturating_add(rows(self.option_lines(inner).0.len()))
             .saturating_add(editor)
             .saturating_add(2)
     }
@@ -672,18 +809,25 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
 
         let strip_height = u16::from(self.tabs.len() > 1);
         let footer_height = inner.height.saturating_sub(strip_height).min(2);
+        let banner_height = self
+            .banner_height()
+            .min(inner.height.saturating_sub(strip_height + footer_height));
         let editor_height = if self.editing {
             inner
                 .height
-                .saturating_sub(strip_height + footer_height)
+                .saturating_sub(strip_height + banner_height + footer_height)
                 .min(3)
         } else {
             0
         };
-        let content_height = inner.height - strip_height - footer_height - editor_height;
+        let content_height =
+            inner.height - strip_height - banner_height - footer_height - editor_height;
         // The lists are taken out of `self` while they rebuild, since building reads the rest.
         let mut option_list = std::mem::take(&mut self.option_list);
-        let option_total = option_list.fit(inner.width, |width| self.option_lines(width));
+        let option_total = option_list.fit(inner.width, |width| {
+            let (lines, selected_row) = self.option_lines(width);
+            (lines, selected_row, 0)
+        });
         self.option_list = option_list;
         let option_height = u16::try_from(option_total)
             .unwrap_or(u16::MAX)
@@ -701,6 +845,15 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             );
             y += 1;
         }
+        if banner_height > 0
+            && let Some(banner) = self.selected_tab().and_then(|tab| tab.banner.as_deref())
+        {
+            frame.render_widget(
+                Paragraph::new(sanitize_terminal_text(banner)).style(self.theme.accent_bold),
+                Rect::new(inner.x, y, inner.width, 1),
+            );
+            y += 1;
+        }
         self.body_list
             .render(frame, Rect::new(inner.x, y, inner.width, body_height));
         y += body_height;
@@ -712,18 +865,27 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 .view(frame, Rect::new(inner.x, y, inner.width, editor_height));
             y += editor_height;
         }
+
+        // The tab arms once the options and the rows that identify the call have been on screen.
+        let options_shown =
+            option_height > 0 || self.selected_tab().is_none_or(|tab| tab.options.is_empty());
+        let shown = options_shown && self.body_list.has_seen_required();
         if footer_height > 0 {
-            let footer = if self.focused {
+            let footer = if !shown {
+                "Ctrl-↓: read the rest of the call before answering,\nor enlarge the terminal."
+            } else if self.focused {
                 "Enter: confirm • 1-9: choose • ↑/↓: option • Tab: note • Esc: cancel\n←/→: tab • Home/End, Ctrl-↑/↓: scroll"
             } else {
-                "Ctrl-O: answer this prompt\nThe composer keeps your draft until then."
+                "Ctrl-O: answer this prompt • Ctrl-O then Esc: cancel\nThe composer keeps your draft until then."
             };
             frame.render_widget(
                 Paragraph::new(footer).style(self.theme.secondary),
                 Rect::new(inner.x, y, inner.width, footer_height),
             );
         }
-        self.armed = self.selected.is_some();
+        if self.selected.is_some() && shown && matches!(self.arming, Arming::Disarmed) {
+            self.arming = Arming::ShownAt((self.clock)());
+        }
     }
 }
 
@@ -737,6 +899,8 @@ mod tests {
         PromptTab {
             key,
             label: key.to_owned(),
+            required_lines: 0,
+            banner: None,
             body: format!("body of {key}"),
             options: ["one", "two", "three"]
                 .map(|label| PromptOption {
@@ -754,7 +918,7 @@ mod tests {
 
     /// A panel over `keys`, drawn once so it is armed.
     fn armed(keys: &[&'static str]) -> PromptPanel<&'static str> {
-        let mut panel = PromptPanel::new(default_theme());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
         panel.set_tabs("chip", open(keys));
         panel.arm();
         panel
@@ -796,7 +960,7 @@ mod tests {
 
     #[test]
     fn a_new_panel_is_disarmed_until_it_is_drawn() {
-        let mut panel = PromptPanel::new(default_theme());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
         panel.set_tabs("chip", open(&["a"]));
         assert_eq!(tap(&mut panel, Key::Enter), None);
         panel.arm();
@@ -901,7 +1065,7 @@ mod tests {
 
     #[test]
     fn a_commit_moves_to_the_next_open_tab() {
-        let mut panel = PromptPanel::new(default_theme());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
         panel.set_tabs(
             "chip",
             vec![
@@ -917,14 +1081,14 @@ mod tests {
 
     #[test]
     fn a_sent_tab_cannot_be_committed_but_answered_and_rejected_ones_can() {
-        let mut panel = PromptPanel::new(default_theme());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
         panel.set_tabs("chip", vec![tab("a", TabState::Sent)]);
         panel.arm();
         assert_eq!(tap(&mut panel, Key::Enter), None);
 
         // An answered tab can be answered again, and so can one the agent refused.
         for state in [TabState::Answered, TabState::Rejected("no".into())] {
-            let mut panel = PromptPanel::new(default_theme());
+            let mut panel = PromptPanel::new(default_theme()).without_dwell();
             panel.set_tabs("chip", vec![tab("a", state)]);
             panel.arm();
             assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
@@ -1019,7 +1183,7 @@ mod tests {
 
     #[test]
     fn an_empty_panel_ignores_every_key_but_the_interrupts() {
-        let mut panel = PromptPanel::<&'static str>::new(default_theme());
+        let mut panel = PromptPanel::<&'static str>::new(default_theme()).without_dwell();
         panel.set_tabs("chip", Vec::new());
         panel.arm();
         assert_eq!(tap(&mut panel, Key::Enter), None);
@@ -1060,7 +1224,7 @@ mod tests {
 
     #[test]
     fn the_footer_and_the_options_stay_visible_at_80_by_24() {
-        let mut panel = PromptPanel::new(default_theme());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
         panel.set_tabs(
             "Run shell",
             vec![long_body("a", 60), tab("b", TabState::Open)],
@@ -1089,7 +1253,7 @@ mod tests {
                 description: Some("describes it".into()),
             })
             .collect();
-        let mut panel = PromptPanel::new(default_theme());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
         panel.set_tabs("chip", vec![tab]);
         panel.arm();
 
@@ -1105,7 +1269,7 @@ mod tests {
 
     #[test]
     fn the_tab_strip_marks_answered_and_unanswered_tabs() {
-        let mut panel = PromptPanel::new(default_theme());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
         panel.set_tabs(
             "chip",
             vec![
@@ -1122,14 +1286,14 @@ mod tests {
 
     #[test]
     fn a_single_tab_has_no_tab_strip() {
-        let mut panel = PromptPanel::new(default_theme());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
         panel.set_tabs("chip", open(&["only"]));
         assert!(!shows(&screen(&mut panel, 80, 24), "○ only"));
     }
 
     #[test]
     fn a_rejected_tab_shows_why() {
-        let mut panel = PromptPanel::new(default_theme());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
         panel.set_tabs(
             "chip",
             vec![tab("a", TabState::Rejected("could not save".into()))],
@@ -1141,7 +1305,7 @@ mod tests {
     fn terminal_control_text_is_not_drawn() {
         let mut tab = tab("a", TabState::Open);
         tab.body = "ls \u{1b}[31mred".into();
-        let mut panel = PromptPanel::new(default_theme());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
         panel.set_tabs("chip", vec![tab]);
         let screen = screen(&mut panel, 80, 24);
         assert!(screen.iter().all(|row| !row.contains('\u{1b}')));
@@ -1149,7 +1313,7 @@ mod tests {
 
     #[test]
     fn view_arms_the_panel_so_the_next_enter_commits() {
-        let mut panel = PromptPanel::new(default_theme());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
         panel.set_tabs("chip", open(&["a"]));
         assert_eq!(tap(&mut panel, Key::Enter), None);
 
@@ -1159,7 +1323,7 @@ mod tests {
 
     #[test]
     fn a_panel_with_no_room_does_not_arm() {
-        let mut panel = PromptPanel::new(default_theme());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
         panel.set_tabs("chip", open(&["a"]));
         screen(&mut panel, 80, 2);
         assert_eq!(tap(&mut panel, Key::Enter), None);
@@ -1167,7 +1331,7 @@ mod tests {
 
     #[test]
     fn the_body_scrolls_with_home_end_and_ctrl_arrows() {
-        let mut panel = PromptPanel::new(default_theme());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
         panel.set_tabs("chip", vec![long_body("a", 60)]);
         assert!(shows(&screen(&mut panel, 80, 24), "command line 0"));
 
@@ -1182,5 +1346,199 @@ mod tests {
         let scrolled = screen(&mut panel, 80, 24);
         assert!(!shows(&scrolled, "command line 0"), "{scrolled:#?}");
         assert!(shows(&scrolled, "command line 3"));
+    }
+
+    /// A tab with `lines` body lines of which the first `required` must be seen before it arms.
+    fn tab_with(key: &'static str, lines: usize, required: usize) -> PromptTab<&'static str> {
+        let mut tab = tab(key, TabState::Open);
+        tab.body = (0..lines)
+            .map(|line| format!("row {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        tab.required_lines = required;
+        tab
+    }
+
+    #[test]
+    fn enter_is_inert_while_the_required_rows_are_cut_off() {
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
+        panel.set_tabs("chip", vec![tab_with("a", 40, 10)]);
+
+        let screen = screen(&mut panel, 80, 12);
+        assert!(!shows(&screen, "row 9"), "{screen:#?}");
+        assert!(shows(&screen, "read the rest"), "{screen:#?}");
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+        assert_eq!(tap(&mut panel, Key::Char('2')), None);
+    }
+
+    #[test]
+    fn scrolling_through_the_required_rows_arms_the_panel() {
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
+        panel.set_tabs("chip", vec![tab_with("a", 40, 10)]);
+        screen(&mut panel, 80, 12);
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+
+        let mut committed = None;
+        for _ in 0..8 {
+            press(&mut panel, Key::Down, KeyModifiers::CONTROL);
+            let screen = screen(&mut panel, 80, 12);
+            if shows(&screen, "row 9") {
+                committed = tap(&mut panel, Key::Enter);
+                break;
+            }
+        }
+        assert_eq!(committed, commit("a", 0));
+    }
+
+    #[test]
+    fn jumping_to_the_end_does_not_count_as_reading_the_start() {
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
+        panel.set_tabs("chip", vec![tab_with("a", 40, 10)]);
+        screen(&mut panel, 80, 12);
+
+        tap(&mut panel, Key::End);
+        let screen = screen(&mut panel, 80, 12);
+        assert!(shows(&screen, "row 39"), "{screen:#?}");
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+    }
+
+    #[test]
+    fn required_rows_that_fit_arm_on_the_first_draw() {
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
+        panel.set_tabs("chip", vec![tab_with("a", 40, 5)]);
+        screen(&mut panel, 80, 24);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+    }
+
+    #[test]
+    fn a_panel_too_short_to_show_any_body_never_arms() {
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
+        panel.set_tabs("chip", vec![tab_with("a", 10, 3)]);
+        screen(&mut panel, 80, 5);
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+    }
+
+    #[test]
+    fn the_banner_stays_pinned_while_the_body_scrolls() {
+        let mut tab = tab_with("a", 40, 3);
+        tab.banner = Some("Careful: this runs unsandboxed".into());
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
+        panel.set_tabs("chip", vec![tab]);
+
+        assert!(shows(&screen(&mut panel, 80, 16), "Careful"));
+        tap(&mut panel, Key::End);
+        let scrolled = screen(&mut panel, 80, 16);
+        assert!(shows(&scrolled, "Careful"), "{scrolled:#?}");
+        assert!(shows(&scrolled, "row 39"));
+    }
+
+    /// A clock the test moves by hand.
+    fn test_clock() -> (Clock, std::sync::Arc<std::sync::Mutex<std::time::Instant>>) {
+        let now = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+        let shared = now.clone();
+        (std::sync::Arc::new(move || *shared.lock().unwrap()), now)
+    }
+
+    fn advance(now: &std::sync::Arc<std::sync::Mutex<std::time::Instant>>, by: Duration) {
+        *now.lock().unwrap() += by;
+    }
+
+    const DWELL: Duration = Duration::from_millis(300);
+
+    #[test]
+    fn enter_waits_out_the_dwell_after_the_tab_is_first_drawn() {
+        let (clock, now) = test_clock();
+        let mut panel = PromptPanel::new(default_theme()).with_clock(clock);
+        panel.set_tabs("chip", open(&["a"]));
+        screen(&mut panel, 80, 24);
+
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+        advance(&now, DWELL - Duration::from_millis(1));
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+        advance(&now, Duration::from_millis(1));
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+    }
+
+    #[test]
+    fn a_commit_that_advances_to_the_next_tab_restarts_the_dwell() {
+        let (clock, now) = test_clock();
+        let mut panel = PromptPanel::new(default_theme()).with_clock(clock);
+        panel.set_tabs("chip", open(&["a", "b"]));
+        screen(&mut panel, 80, 24);
+        advance(&now, DWELL);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+
+        // The next tab is drawn at once, but a second Enter a frame later is still too early.
+        screen(&mut panel, 80, 24);
+        advance(&now, Duration::from_millis(16));
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+        advance(&now, DWELL);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("b", 0));
+    }
+
+    #[test]
+    fn a_snapshot_that_moves_the_selection_restarts_the_dwell() {
+        let (clock, now) = test_clock();
+        let mut panel = PromptPanel::new(default_theme()).with_clock(clock);
+        panel.set_tabs("chip", open(&["a", "b"]));
+        screen(&mut panel, 80, 24);
+        advance(&now, DWELL);
+
+        // The agent drops the selected call: the selection moves to "b" without a keystroke.
+        panel.set_tabs("chip", open(&["b"]));
+        screen(&mut panel, 80, 24);
+        advance(&now, Duration::from_millis(16));
+        assert_eq!(panel.selected(), Some("b"));
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+        advance(&now, DWELL);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("b", 0));
+    }
+
+    #[test]
+    fn gaining_focus_restarts_the_dwell() {
+        let (clock, now) = test_clock();
+        let mut panel = PromptPanel::new(default_theme()).with_clock(clock);
+        panel.set_tabs("chip", open(&["a"]));
+        panel.set_focused(false);
+        screen(&mut panel, 80, 24);
+        advance(&now, DWELL);
+
+        panel.set_focused(true);
+        screen(&mut panel, 80, 24);
+        advance(&now, Duration::from_millis(16));
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+        advance(&now, DWELL);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+    }
+
+    #[test]
+    fn setting_focus_it_already_has_does_not_restart_the_dwell() {
+        let (clock, now) = test_clock();
+        let mut panel = PromptPanel::new(default_theme()).with_clock(clock);
+        panel.set_tabs("chip", open(&["a"]));
+        screen(&mut panel, 80, 24);
+        advance(&now, DWELL);
+
+        panel.set_focused(true);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+    }
+
+    #[test]
+    fn a_window_smaller_than_the_scroll_step_can_still_be_read_through() {
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
+        panel.set_tabs("chip", vec![tab_with("a", 40, 10)]);
+        // So small that the body window is one or two rows, less than the 3-row step.
+        screen(&mut panel, 80, 7);
+
+        let mut committed = None;
+        for _ in 0..30 {
+            press(&mut panel, Key::Down, KeyModifiers::CONTROL);
+            let screen = screen(&mut panel, 80, 7);
+            if shows(&screen, "row 9") {
+                committed = tap(&mut panel, Key::Enter);
+                break;
+            }
+        }
+        assert_eq!(committed, commit("a", 0));
     }
 }

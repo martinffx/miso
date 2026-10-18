@@ -56,7 +56,7 @@ Who has the problem: anyone approving tool calls or answering the model's questi
 - **US-2 (must) Permission prompt, one tab per waiting call.**
   - Options: `1 Run once`, `2 Run, and always allow <rules>`, `3 Deny`. Option 2 appears only when the call offers rules (`request.shell.offer`).
   - Enter sends that call's decision at once. The tab shows `Sent; waiting for the agent` until a snapshot drops it.
-  - The selection is a call's `ItemId`, never an index. After a commit, or when the selected call vanishes because a rule approved it, the selection moves to the next undecided tab, and Enter and digits are inert until that tab has been drawn. A snapshot never moves the selection onto a different call.
+  - The selection is a call's `ItemId`, never an index. After a commit, or when the selected call vanishes because a rule approved it, the selection moves to the next undecided tab, and Enter and digits are inert until that tab's required rows (the command, or the question's first line) have been on screen, and for 300 ms after the selection last changed, whether by a key or by a snapshot. A snapshot never moves the selection onto a different call.
   - The chip names the Waiting Session and shows "n of m" when several wait. The unsandboxed warning is shown in the call's text until the first decision or until the prompt has been shown once. The 12-line command clip and `V` stay.
 - **US-3 (must) Question prompt, one tab per question in a `question` call.**
   - Options are the model's options plus "None of the above". Enter records that tab's answer, and the reply is sent once every tab has one. An answered tab can be answered again until then.
@@ -106,7 +106,7 @@ Who has the problem: anyone approving tool calls or answering the model's questi
 | Command shape | `ToolApproval { approved: bool, note }`. `Approver::denial_message` (`tool_item.rs:169-181`). `Clearance::Denied(ToolGate)` | modify: `Decision` enum. `Clearance::Denied` is unchanged | US-5, US-6 |
 | Offered rules | `proposals_for` reads `request.shell.offer`, but a parallel `proposals` vector is sent through its own attribute (`approval_queue.rs:114`, `approval.rs:22`) | delete the parallel vector | US-2 |
 | Esc on a child prompt | Sends denials and hides the calls. The next Esc falls through to cancelling the root turn (`model.rs:2718-2749`) | modify: the Session stays at the head while it has sent items | US-7 |
-| Unsandboxed warning | Shown once per panel lifetime (`approval.rs:126,327`) | modify: once per session, on the chip line | US-2 |
+| Unsandboxed warning | Shown once per panel lifetime (`approval.rs:126,327`) | modify: a banner pinned under the tab strip, shown until the first shell prompt that showed it goes away | US-2 |
 | Approve note persistence | `Approver::Manual { note }` through `Approved → Running → Settled` | reuse | US-6 |
 
 **Regression net.**
@@ -129,7 +129,7 @@ Who has the problem: anyone approving tool calls or answering the model's questi
 - Input: `set_tabs(chip, Vec<PromptTab<K>>)`, where `PromptTab { key, label, body, options, state }` and `TabState` is `Open`, `Sent`, `Answered` or `Rejected(reason)`. A tab accepts a commit unless it is `Sent`.
 - It owns the selected key, a draft per key (highlight and note), the note editor (`Composer::note_editor`), the focus hint, and two `ScrollList`s (the body, and the pinned options) that cache wrapped lines by width and follow the selection once.
 - **Reconcile by key.** Drafts for keys that are still present survive. If the selected key disappears, the selection moves to the next tab in the old order, else the nearest earlier one.
-- **Arming.** Any change of the selected key disarms the panel. `view()` re-arms it once the selected tab has been drawn. While disarmed, Enter and digits are ignored. Enter counts only with no modifiers held. A commit disarms the panel and moves to the next open tab. The panel never marks a tab sent: `PromptQueue` owns that.
+- **Arming.** Any change of the selected key, and the prompt gaining the keyboard, disarms the panel. `view()` marks the tab shown once the options and the tab's required rows have been on screen (scrolling down through them counts; jumping to the end does not), and Enter and digits act 300 ms after that, by the panel's injected clock. While disarmed they are ignored, and the footer says to read the rest. Enter counts only with no modifiers held. A commit disarms the panel and moves to the next open tab. The panel never marks a tab sent: `PromptQueue` owns that.
 - Keys: ↑/↓ and Ctrl-P/N highlight, digits select, ←/→ and PageUp/PageDown change tab, `Tab` opens the note, Home/End and Ctrl-↑/↓ scroll the body, Esc leaves an open note and otherwise interrupts, Ctrl-C interrupts.
 - Output: `PanelOutcome::Commit { key, option, note }`, `PanelOutcome::Interrupt`, or `PanelOutcome::TypeThrough(char)` for a printable key it does not bind. Nothing else leaves the panel.
 
@@ -157,7 +157,7 @@ Who has the problem: anyone approving tool calls or answering the model's questi
 
 **`Model`**
 - It re-applies the prompt only when `head()` differs from the last applied one.
-- The prompt is drawn in its own band above the composer, sized to content up to 20 rows; the full-screen approval page is removed. Over the permissions page it sits at the bottom, and over the agent inspector it covers the foot of the screen.
+- The prompt is drawn in its own band above the composer, sized to content up to 28 rows and placed before the subagent blocks. A permission prompt that cannot get 12 rows takes the whole frame instead, so the command can be read. While a prompt is on screen the poll takes up to eight queued events per tick, so a burst of keys is handled before the next frame; a key that reaches the prompt after the keyboard moved on is forwarded to whoever has it. Over the permissions page it sits at the bottom, and over the agent inspector it covers the foot of the screen.
 - Focus moves to a new prompt only if the draft is empty. Ctrl-O toggles focus from the composer, the prompt and the inspector. `TypeThrough` moves focus to the composer and types the character there. An interrupt that reaches `Model` while the composer has the keyboard is the composer's own: it clears the draft and never denies calls or cancels the turn.
 - `SessionCommand` scoping is unchanged.
 
@@ -259,17 +259,17 @@ UI state is in memory only: `PromptQueue` (Session order and overlay) and the pa
 - A concrete panel matching on a kind enum: both commit rules would live in the widget, so its tests would need both domains.
 - A Review tab with submit-at-end: it does not fit decisions that are final one at a time.
 - "Remember" as two commands, with the root waiting for the child to apply: the coordinator's ack only means "enqueued", so this needs a new ack path at about the same cost as `RememberRules`, and its ordering is less explicit.
-- A dwell time on top of arming on render: a theoretical edge case.
+- Arming on render alone. It does not stop a double-tap: the run loop draws a frame between any two key events, so the next call is re-armed after one frame. A 300 ms dwell after any selection change, and batching queued keys while a prompt is on screen, close that.
 
 **Why this wins.** The widget owns how prompts look, the adapters own what a commit means, and the agent owns whether it applies. Every decision and reply is correlated by `ItemId` in both directions. "Always allow" is one decision, applied by the owning Session before any rule can race it.
 
 **Known limits**
-- Holding Enter down could commit one tab per frame. Arming on render stops a fast double-tap but not key repeat.
+- Holding Enter down is rejected by the dwell, but a user who presses Enter once per 300 ms while a series of calls scroll past can still approve them one by one.
 - `permissions.rs` keeps its own list and wrap code (see Adapters).
 - A prompt that appears while the user has a draft needs Ctrl-O to answer.
 - `j`/`k` no longer move the selection in the question prompt.
 - Calls already allowed by rules are not shown.
-- The full-screen approval page is gone. Very long commands rely on the 12-line clip, `V` and scrolling inside the panel.
+- The full-screen approval page is gone, except as a fallback on small terminals. Long commands rely on the 12-line clip, `V`, and scrolling: the tab does not arm until the command has been on screen.
 - About 50 prompt tests are rewritten. `Questionnaire` and its tests are deleted. About 46 `approved:` sites change.
 - `RememberRules` is an `AgentEvent` that travels only from a child to the root.
 

@@ -47,7 +47,7 @@ impl QuestionPrompt {
     /// call starts fresh.
     pub(crate) fn set_question(&mut self, question: &WaitingQuestion, state: ItemState) {
         if self.current.as_ref().map(|(id, _)| id) != Some(&question.id) {
-            self.panel = PromptPanel::new(self.theme.clone());
+            self.panel.clear();
             self.answers.clear();
             self.rejected = None;
             self.last_answered = None;
@@ -103,7 +103,10 @@ impl QuestionPrompt {
                 PromptTab {
                     key: index,
                     label: format!("{}. {header}", index + 1),
+                    banner: None,
                     body: question.question.clone(),
+                    // The question's first line says what is being asked.
+                    required_lines: 1,
                     options,
                     state,
                 }
@@ -181,6 +184,22 @@ impl QuestionPrompt {
         self.panel.set_focused(focused);
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_clock(&mut self, clock: super::prompt::Clock) {
+        self.panel.set_clock(clock);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_dwell(&mut self, dwell: std::time::Duration) {
+        self.panel.set_dwell(dwell);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without_dwell(mut self) -> Self {
+        self.set_dwell(std::time::Duration::ZERO);
+        self
+    }
+
     pub(crate) fn set_theme(&mut self, theme: UiTheme) {
         self.theme = theme.clone();
         self.panel.set_theme(theme);
@@ -232,7 +251,7 @@ mod tests {
     }
 
     fn prompt_for(question: &WaitingQuestion) -> QuestionPrompt {
-        let mut prompt = QuestionPrompt::new(default_theme());
+        let mut prompt = QuestionPrompt::new(default_theme()).without_dwell();
         prompt.set_question(question, ItemState::Open);
         draw(&mut prompt, 80, 24);
         prompt

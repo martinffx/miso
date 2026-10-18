@@ -20,7 +20,8 @@ use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 /// on viewing the rest.
 const COMMAND_CLIP_LINES: usize = 12;
 
-const UNSANDBOXED_WARNING: &str = "Warning: approved commands run unsandboxed with Miso's full OS authority and inherited environment.";
+/// Pinned under the tab strip, so no amount of scrolling can hide it.
+const UNSANDBOXED_WARNING: &str = "Approved commands run unsandboxed with full OS authority.";
 
 /// What a numbered option does. The options a call shows depend on whether it offers rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,10 +130,14 @@ impl PermissionPrompt {
                 },
             })
             .collect();
+        let (body, required_lines) = self.body(call);
         PromptTab {
             key: call.tool_item_id,
             label: format!("{}. {kind}", index + 1),
-            body: self.body(call),
+            banner: (!self.warned && command(call).is_some())
+                .then(|| UNSANDBOXED_WARNING.to_owned()),
+            body,
+            required_lines,
             options,
             state: match state {
                 ItemState::Open => TabState::Open,
@@ -153,17 +158,15 @@ impl PermissionPrompt {
         format!("Also allows without asking, for this session and its Subagent Runs: {rules}")
     }
 
-    fn body(&self, call: &ApprovalCall) -> String {
+    /// The body text and how many of its leading lines identify the call: the command as far as
+    /// it is shown, or all of a non-shell call's text.
+    fn body(&self, call: &ApprovalCall) -> (String, usize) {
         let mut lines: Vec<String> = Vec::new();
         let Some(command) = command(call) else {
             lines.push(sanitize_terminal_text(&call.request.title));
             lines.push(sanitize_terminal_text(&call.request.details.to_string()));
-            return lines.join("\n");
+            return (lines.join("\n"), 2);
         };
-        if !self.warned {
-            lines.push(UNSANDBOXED_WARNING.to_owned());
-            lines.push(String::new());
-        }
         lines.push("Command (tabs display as spaces):".to_owned());
         let command_lines: Vec<String> = sanitize_terminal_text(command)
             .split('\n')
@@ -187,6 +190,7 @@ impl PermissionPrompt {
                 "  [showing all lines] press V to collapse".to_owned()
             });
         }
+        let required_lines = lines.len();
         let details = &call.request.details;
         lines.push(format!("Timeout: {} ms", details["timeout_ms"]));
         lines.push(format!(
@@ -197,7 +201,7 @@ impl PermissionPrompt {
             "Shell: {} -c",
             sanitize_terminal_text(details["shell"].as_str().unwrap_or_default())
         ));
-        lines.join("\n")
+        (lines.join("\n"), required_lines)
     }
 
     /// The call whose command `V` would fold or unfold, if it is long enough to be clipped.
@@ -278,6 +282,22 @@ impl PermissionPrompt {
         self.panel.set_focused(focused);
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_clock(&mut self, clock: super::prompt::Clock) {
+        self.panel.set_clock(clock);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_dwell(&mut self, dwell: std::time::Duration) {
+        self.panel.set_dwell(dwell);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without_dwell(mut self) -> Self {
+        self.panel.set_dwell(std::time::Duration::ZERO);
+        self
+    }
+
     pub(crate) fn set_theme(&mut self, theme: UiTheme) {
         self.panel.set_theme(theme);
     }
@@ -326,7 +346,7 @@ mod tests {
     }
 
     fn prompt_for(calls: &[ApprovalCall]) -> PermissionPrompt {
-        let mut prompt = PermissionPrompt::new(default_theme());
+        let mut prompt = PermissionPrompt::new(default_theme()).without_dwell();
         prompt.set_calls("root", (1, 1), &open(calls));
         draw(&mut prompt, 80, 30);
         prompt
@@ -443,7 +463,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let call = shell_call(&command, &[]);
-        let mut prompt = PermissionPrompt::new(default_theme());
+        let mut prompt = PermissionPrompt::new(default_theme()).without_dwell();
         prompt.set_calls("root", (1, 1), &open(&[call]));
 
         let clipped = draw(&mut prompt, 80, 60);
@@ -518,7 +538,7 @@ mod tests {
 
     #[test]
     fn the_chip_names_the_session_and_its_place_in_the_queue() {
-        let mut prompt = PermissionPrompt::new(default_theme());
+        let mut prompt = PermissionPrompt::new(default_theme()).without_dwell();
         prompt.set_calls("root", (2, 3), &open(&[shell_call("pwd", &[])]));
         let screen = draw(&mut prompt, 80, 30);
         assert!(shows(&screen, "root"), "{screen:#?}");
@@ -531,7 +551,7 @@ mod tests {
     #[test]
     fn a_sent_call_cannot_be_decided_again() {
         let call = shell_call("pwd", &[]);
-        let mut prompt = PermissionPrompt::new(default_theme());
+        let mut prompt = PermissionPrompt::new(default_theme()).without_dwell();
         prompt.set_calls("root", (1, 1), &[(call, ItemState::Sent)]);
         draw(&mut prompt, 80, 30);
         assert_eq!(tap(&mut prompt, Key::Enter), None);

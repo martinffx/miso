@@ -2101,7 +2101,7 @@ fn root_approval_queues_behind_a_displayed_child_without_misrouting() {
 /// A frame is drawn so the selected call is on screen, which is when the surface accepts a
 /// decision key.
 #[test]
-fn a_repeated_decision_key_before_a_redraw_decides_only_one_call() {
+fn two_keys_handled_in_one_batch_decide_only_one_call() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.waiting(
@@ -2115,13 +2115,95 @@ fn a_repeated_decision_key_before_a_redraw_decides_only_one_call() {
     let shown = harness.frame();
     assert!(shown.contains("Approve ·"), "{shown}");
 
-    // Two keystrokes arrive before the next frame: the second must not reach a call that was
-    // never drawn, whoever owns it.
+    // Two keystrokes queued in the same tick are handled before the next frame: the second
+    // must not reach a call that was never drawn, whoever owns it.
     harness.key(tuirealm::event::Key::Enter);
     harness.key(tuirealm::event::Key::Enter);
 
     let sent = harness.commands();
     assert_eq!(sent.len(), 1, "{sent:?}");
+}
+
+/// A clock the test moves by hand, for the prompt's dwell.
+fn hand_clock() -> (
+    std::sync::Arc<dyn Fn() -> std::time::Instant + Send + Sync>,
+    std::sync::Arc<std::sync::Mutex<std::time::Instant>>,
+) {
+    let now = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let shared = now.clone();
+    (std::sync::Arc::new(move || *shared.lock().unwrap()), now)
+}
+
+#[test]
+fn a_second_enter_a_frame_after_the_first_decides_nothing_until_the_dwell_passes() {
+    use std::time::Duration;
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    harness.waiting(
+        root,
+        vec![
+            simple_call(first, "first root call"),
+            simple_call(second, "second root call"),
+        ],
+    );
+    let (clock, now) = hand_clock();
+    harness.model.permission_prompt.set_clock(clock);
+    harness
+        .model
+        .permission_prompt
+        .set_dwell(Duration::from_millis(300));
+    harness.frame();
+    *now.lock().unwrap() += Duration::from_millis(300);
+
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(harness.commands().len(), 1);
+
+    // The real loop draws between events, so the second call is on screen for one frame...
+    harness.frame();
+    *now.lock().unwrap() += Duration::from_millis(16);
+    // ...which is not long enough to have read it.
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(harness.commands(), vec![]);
+
+    *now.lock().unwrap() += Duration::from_millis(300);
+    harness.key(tuirealm::event::Key::Enter);
+    let sent = harness.commands();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+}
+
+#[test]
+fn the_poll_takes_queued_events_in_a_batch_only_while_a_prompt_is_on_screen() {
+    assert!(matches!(
+        Model::<RealmTerminal>::poll_strategy(false),
+        PollStrategy::Once(_)
+    ));
+    assert_eq!(
+        Model::<RealmTerminal>::poll_strategy(true),
+        PollStrategy::UpTo(8, std::time::Duration::from_millis(16))
+    );
+}
+
+#[test]
+fn keys_batched_behind_a_type_through_follow_it_into_the_composer() {
+    use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    harness.frame();
+
+    // One tick delivers all three, each routed to the prompt because it had the keyboard when
+    // the tick started. The first hands the keyboard to the composer; the rest must follow it.
+    let key = |code| UiMsg::PromptKey(KeyEvent::new(code, KeyModifiers::NONE));
+    harness.model.process_realm_messages(vec![
+        key(Key::Char('h')),
+        key(Key::Char('i')),
+        key(Key::Backspace),
+    ]);
+
+    assert_eq!(harness.model.composer_text(), "h");
+    assert_eq!(harness.commands(), vec![]);
 }
 
 #[test]
@@ -2384,9 +2466,9 @@ fn validation_app_mounts_initial_components() {
 }
 
 #[test]
-fn runtime_polling_processes_one_event_at_a_time() {
+fn runtime_polling_processes_one_event_at_a_time_without_a_prompt() {
     assert!(matches!(
-        Model::<RealmTerminal>::poll_strategy(),
+        Model::<RealmTerminal>::poll_strategy(false),
         PollStrategy::Once(_)
     ));
 }
@@ -9072,6 +9154,76 @@ fn a_refused_reply_reopens_the_question_and_shows_the_error() {
     let frame = harness.frame();
     assert!(frame.contains("could not save"), "{frame}");
     assert!(!frame.contains("Sent; waiting"), "{frame}");
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(harness.commands().len(), 1);
+}
+
+#[test]
+fn the_prompt_keeps_its_rows_when_subagent_blocks_compete_for_them() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    let item = uuid::Uuid::new_v4();
+    // The head session's call offers a rule, so the options take several rows too.
+    harness.waiting_child(proposing_batch(item, &["cargo publish *"]));
+    for _ in 0..3 {
+        harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "another call")]);
+    }
+
+    let metrics = harness.model.todo_layout_metrics(80, 24, 0);
+    let wanted = harness.model.prompt_desired_height(80);
+    assert!(metrics.agents_height > 0, "{metrics:?}");
+    assert!(
+        metrics.prompt_height >= wanted.min(14),
+        "prompt got {} of {} rows beside {} agent rows",
+        metrics.prompt_height,
+        wanted,
+        metrics.agents_height
+    );
+}
+
+#[test]
+fn a_command_that_does_not_fit_cannot_be_approved_without_scrolling_to_it() {
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(12),
+        ..Default::default()
+    });
+    let root = harness.root(Session::default());
+    let item = uuid::Uuid::new_v4();
+    let command = (0..12)
+        .map(|line| format!("echo step-{line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    harness.waiting(
+        root,
+        vec![awaiting_item(
+            item,
+            "Run shell command",
+            serde_json::json!({"command": command, "timeout_ms": 1000, "workspace_root": "/w", "shell": "/bin/sh"}),
+            Some(crate::tool::ShellApproval {
+                command: command.clone(),
+                offer: vec![permission_rule("echo *")],
+            }),
+        )],
+    );
+    // A 12-row terminal cannot show twelve command lines beside the options and footer.
+    let frame = harness.frame();
+    assert!(!frame.contains("step-11"), "{frame}");
+
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(
+        harness.commands(),
+        vec![],
+        "approved a command it never showed"
+    );
+
+    // Reading down to the last command line arms it.
+    for _ in 0..8 {
+        harness.key_with_modifiers(
+            tuirealm::event::Key::Down,
+            tuirealm::event::KeyModifiers::CONTROL,
+        );
+        harness.frame();
+    }
     harness.key(tuirealm::event::Key::Enter);
     assert_eq!(harness.commands().len(), 1);
 }

@@ -24,7 +24,7 @@ use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::{
     PERMISSIONS_DATA_ATTR, PERMISSIONS_THEME_ATTR, PermissionsData, PermissionsPanel,
 };
-use crate::ui::realm::components::prompt::{PromptEvent, PromptKeys};
+use crate::ui::realm::components::prompt::{Clock, PromptEvent, PromptKeys};
 use crate::ui::realm::components::question_prompt::QuestionPrompt;
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
@@ -67,7 +67,10 @@ use tuirealm::subscription::{EventClause, Sub, SubClause};
 
 const MIN_STREAM_HEIGHT: u16 = 1;
 /// Most rows the permission prompt may take above the composer.
-const PROMPT_MAX_HEIGHT: u16 = 20;
+const PROMPT_MAX_HEIGHT: u16 = 28;
+/// Fewest rows a prompt needs to be usable above the composer: borders, a banner, the footer, a
+/// few options and a few rows of the call. Below this it takes the whole frame.
+const PROMPT_MIN_ROWS: u16 = 12;
 const STREAM_COMPOSER_GAP_HEIGHT: u16 = 1;
 const ACTIVITY_HEIGHT: u16 = 1;
 const STATUS_HEIGHT: u16 = 1;
@@ -115,9 +118,6 @@ struct LayoutAreas {
     status: ratatui::layout::Rect,
     mode_line: ratatui::layout::Rect,
 }
-
-/// Source of the current time. Injected so tests can move the Exit Confirmation window.
-type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 #[derive(Default)]
 struct FileReferenceSearchState {
@@ -661,7 +661,7 @@ impl<T: MisoTerminal> Model<T> {
             agent_events: opts.agent_events,
             latest_session: None,
             agents: Default::default(),
-            permission_prompt: PermissionPrompt::new(opts.theme.clone()),
+            permission_prompt: PermissionPrompt::new(opts.theme.clone()).without_dwell(),
             prompt_return_focus: None,
             prompt_calls: None,
             prompt_focused: false,
@@ -703,7 +703,7 @@ impl<T: MisoTerminal> Model<T> {
             background_rx,
             spawn_file_reference_search: false,
             startup_banner_inserted: false,
-            question_prompt: QuestionPrompt::new(opts.theme.clone()),
+            question_prompt: QuestionPrompt::new(opts.theme.clone()).without_dwell(),
             question_shown: None,
             permissions_open: false,
             shell_output: std::collections::HashMap::new(),
@@ -763,8 +763,16 @@ impl<T: MisoTerminal> Model<T> {
             .tick_interval(Duration::from_millis(250))
     }
 
-    fn poll_strategy() -> PollStrategy {
-        PollStrategy::Once(Duration::from_millis(16))
+    /// One event per tick, so each key is routed after the effects of the one before it. While a
+    /// prompt is on screen it takes every event already queued (up to a handful) instead, so a
+    /// burst of keys is handled before the next frame and the prompt cannot be re-armed between
+    /// two of them. Keys that reach the prompt after the keyboard moved on are forwarded.
+    fn poll_strategy(prompt_active: bool) -> PollStrategy {
+        if prompt_active {
+            PollStrategy::UpTo(8, Duration::from_millis(16))
+        } else {
+            PollStrategy::Once(Duration::from_millis(16))
+        }
     }
 
     /// Commit a turn change: refresh the Activity Row, which carries turn state (including
@@ -784,6 +792,8 @@ impl<T: MisoTerminal> Model<T> {
 
     #[cfg(test)]
     fn with_clock(mut self, clock: Clock) -> Self {
+        self.permission_prompt.set_clock(clock.clone());
+        self.question_prompt.set_clock(clock.clone());
         self.clock = clock;
         self
     }
@@ -1953,6 +1963,12 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn prompt_key(&mut self, key: tuirealm::event::KeyEvent) {
+        // The key was routed here when its tick began. If an earlier key of the same tick moved
+        // the keyboard, it belongs to whoever has it now.
+        if self.app.focus() != Some(&self.prompt_focus_id()) {
+            self.forward_key_to_focus(key);
+            return;
+        }
         if Self::is_focus_prompt_key(&key) {
             self.toggle_prompt_focus();
             return;
@@ -1968,17 +1984,25 @@ impl<T: MisoTerminal> Model<T> {
             // and type it there, so nothing typed afterwards can answer the prompt.
             Some(PromptEvent::TypeThrough(_)) => {
                 self.set_prompt_focus(false);
-                let msg = self
-                    .app
-                    .get_component_mut(&Id::Composer)
-                    .and_then(|composer| composer.on(&tuirealm::event::Event::Keyboard(key)));
-                if let Some(msg) = msg {
-                    self.update(msg);
-                }
+                self.forward_key_to_focus(key);
             }
             None => {}
         }
         self.redraw = true;
+    }
+
+    /// Delivers `key` to the component that has the keyboard now, as input routing would have.
+    fn forward_key_to_focus(&mut self, key: tuirealm::event::KeyEvent) {
+        let Some(id) = self.app.focus().copied() else {
+            return;
+        };
+        let msg = self
+            .app
+            .get_component_mut(&id)
+            .and_then(|component| component.on(&tuirealm::event::Event::Keyboard(key)));
+        if let Some(msg) = msg {
+            self.update(msg);
+        }
     }
 
     fn is_focus_prompt_key(key: &tuirealm::event::KeyEvent) -> bool {
@@ -2942,7 +2966,7 @@ impl<T: MisoTerminal> Model<T> {
             self.drain_background_messages();
             let messages = self
                 .app
-                .tick(Self::poll_strategy())
+                .tick(Self::poll_strategy(self.prompt_active()))
                 .map_err(|err| io::Error::other(err.to_string()))?;
             self.process_realm_messages(messages);
 
@@ -3075,16 +3099,15 @@ impl<T: MisoTerminal> Model<T> {
         self.replan_latest_session();
         let question_active = self.question_active();
         let prompt_active = self.prompt_active();
-        let prompt_rows = if prompt_active {
+        let prompt_rows_wanted = if prompt_active {
             self.terminal
                 .as_ref()
                 .and_then(|terminal| terminal.size().ok())
-                .map_or(0, |(width, _)| {
-                    self.prompt_desired_height(width).min(PROMPT_MAX_HEIGHT)
-                })
+                .map_or(0, |(width, _)| self.prompt_desired_height(width))
         } else {
             0
         };
+        let prompt_rows = prompt_rows_wanted.min(PROMPT_MAX_HEIGHT);
         let picker = self.picker().cloned();
         let modal = self.modal_open();
         let theme = self.theme.clone();
@@ -3105,7 +3128,13 @@ impl<T: MisoTerminal> Model<T> {
             .todo_view
             .lines(todos, terminal_size.0, metrics.todo_height, &theme);
         let permissions_open = self.permissions_open;
-        let viewport_height = if permissions_open {
+        // A permission prompt squeezed below a usable height cannot show the command it asks
+        // about, so it takes the whole frame, as the old approval page did. A question only
+        // needs its first line, so it stays in its band.
+        let prompt_fills_frame = self.approval_active()
+            && !permissions_open
+            && metrics.prompt_height < PROMPT_MIN_ROWS.min(prompt_rows_wanted);
+        let viewport_height = if permissions_open || prompt_fills_frame {
             terminal_height
         } else {
             metrics.viewport_height
@@ -3119,6 +3148,14 @@ impl<T: MisoTerminal> Model<T> {
             return Ok(());
         };
         terminal.draw_with_height(viewport_height, |frame| {
+            if prompt_fills_frame {
+                if question_active {
+                    question.view(frame, frame.area());
+                } else {
+                    permission.view(frame, frame.area());
+                }
+                return;
+            }
             if permissions_open {
                 let area = frame.area();
                 let rows = prompt_rows.min(area.height / 2);
@@ -3194,21 +3231,21 @@ impl<T: MisoTerminal> Model<T> {
                 + base.activity_height
                 + base.todo_height,
         );
-        let agents_height =
-            u16::try_from(self.agent_viewport_lines(width, available / 2).len()).unwrap_or(0);
-        // The permission prompt takes what it needs above the composer, up to a cap, and always
-        // leaves the stream its minimum.
+        // The prompt takes what it needs above the composer, up to a cap, and always leaves the
+        // stream its minimum. It is placed before the subagent blocks, which share what is left:
+        // a prompt squeezed to a few rows cannot show the call it asks about.
         let prompt_height = if self.prompt_active() {
             self.prompt_desired_height(width)
                 .min(PROMPT_MAX_HEIGHT)
-                .min(
-                    available
-                        .saturating_sub(agents_height)
-                        .saturating_sub(MIN_STREAM_HEIGHT),
-                )
+                .min(available.saturating_sub(MIN_STREAM_HEIGHT))
         } else {
             0
         };
+        let agents_height = u16::try_from(
+            self.agent_viewport_lines(width, available.saturating_sub(prompt_height) / 2)
+                .len(),
+        )
+        .unwrap_or(0);
         let mut metrics = Self::layout_metrics(
             self.composer_line_count(),
             stream_line_count,
