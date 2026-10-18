@@ -1340,8 +1340,8 @@ fn provider_tool<'a>(
     })
 }
 
-fn shell_approval() -> crate::tool::ToolApproval {
-    crate::tool::ToolApproval {
+fn shell_approval() -> crate::tool::ApprovalRequest {
+    crate::tool::ApprovalRequest {
         shell: None,
         title: "Run shell command".into(),
         details: serde_json::json!({}),
@@ -1698,16 +1698,18 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
     })
     .unwrap();
     harness
-        .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionSnapshot(session)
+                if !session.awaiting_approvals().is_empty())
+        })
         .await;
 
-    // Approve and start the shell call, then submit input whose file read is
+    // Approving starts the shell call; then submit input whose file read is
     // still running (held) when the shell call settles.
     harness.send(Command::ToolApproval {
         tool_item_id: shell_id,
-        approved: true,
+        decision: Decision::Approve { note: None },
     });
-    harness.send(Command::ExecuteApprovedTools);
     tokio::time::timeout(std::time::Duration::from_secs(2), shell.entered.notified())
         .await
         .unwrap();
@@ -1737,7 +1739,7 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
 }
 
 #[tokio::test]
-async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approval() {
+async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_shell_approval() {
     for action in ["cancel", "new"] {
         let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));
         let read = Arc::new(HoldTool::new("read"));
@@ -1756,22 +1758,14 @@ async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approv
         })
         .unwrap();
         harness
-            .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
-            .await;
-
-        // Approve the shell call but never send `ExecuteApprovedTools`, so it
-        // stays approved-but-not-started, then submit input whose file read is
-        // still running (held).
-        harness.send(Command::ToolApproval {
-            tool_item_id: shell_id,
-            approved: true,
-        });
-        harness
             .events_until(|event| {
                 matches!(event, AgentEvent::SessionSnapshot(session)
-                    if session.tool_item_status(shell_id) == Some(ToolItemStatus::Approved))
+                    if !session.awaiting_approvals().is_empty())
             })
             .await;
+
+        // Leave the shell call waiting for a decision, then submit input whose
+        // file read is still running (held).
         harness.send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "@context.txt".into(),
@@ -1835,7 +1829,7 @@ async fn configured_shell_rules_reach_runtime_tools() {
         ShellRules::default(),
         crate::agent::workspace_scope::WorkspaceScope::for_tests(),
     );
-    let (registry, _questions) = runtime_tools(
+    let registry = runtime_tools(
         root.path().to_path_buf(),
         "/bin/sh".into(),
         &ToolLimits::default(),
@@ -1901,7 +1895,7 @@ async fn configured_read_roots_reach_the_read_tool() {
     let other = tempfile::tempdir().unwrap();
     std::fs::write(other.path().join("notes.txt"), "from another repo").unwrap();
     let root = ReadRoot::try_from(other.path().display().to_string()).unwrap();
-    let (registry, _questions) = runtime_tools(
+    let registry = runtime_tools(
         workspace.path().to_path_buf(),
         "/bin/sh".into(),
         &ToolLimits::default(),
@@ -1929,4 +1923,45 @@ async fn configured_read_roots_reach_the_read_tool() {
         .send(Ok(()))
         .unwrap();
     assert_eq!(task.await.unwrap().unwrap().text, "1: from another repo");
+}
+
+#[test]
+fn a_denial_tells_the_model_the_users_note_when_there_is_one() {
+    let note = ApprovalNote::parse("too risky").unwrap();
+    assert_eq!(
+        Ruling::denial_message(Some(&note)),
+        "denied by user: too risky"
+    );
+    assert_eq!(Ruling::denial_message(None), "denied by user");
+}
+
+#[tokio::test]
+async fn a_decision_while_the_response_streams_is_rejected_as_not_waiting() {
+    let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(calls_tx),
+        Arc::new(inert_provider()),
+        vec![shell.clone() as Arc<dyn crate::tool::Tool>],
+    );
+    let (_call, shell_id) = open_stream_awaiting_shell_approval(&mut harness, &mut calls).await;
+
+    // The response has not finished, so the gate cannot be decided yet.
+    harness.send(Command::ToolApproval {
+        tool_item_id: shell_id,
+        decision: Decision::Approve { note: None },
+    });
+    let rejected = harness
+        .events_until(|event| {
+            assert!(!matches!(event, AgentEvent::Error(_)), "{event:?}");
+            matches!(event, AgentEvent::DecisionRejected { .. })
+        })
+        .await;
+    assert!(matches!(
+        rejected,
+        AgentEvent::DecisionRejected {
+            tool_item_id,
+            reason: DecisionRejection::NotWaiting,
+        } if tool_item_id == shell_id
+    ));
 }

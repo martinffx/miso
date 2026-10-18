@@ -1,6 +1,6 @@
 use crate::common::*;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{AgentEvent, Command};
+use miso::agent::protocol::{AgentEvent, Command, Decision, DecisionRejection};
 use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{CallSettings, ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
@@ -185,10 +185,10 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
 }
 
 #[tokio::test]
-async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work() {
+async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own() {
     use miso::tool::{
-        GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
-        ToolOutput, ToolRegistry, ToolScope,
+        ApprovalRequest, GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility,
+        ToolError, ToolOutput, ToolRegistry, ToolScope,
     };
     use serde_json::json;
     struct RuntimeAction {
@@ -218,7 +218,7 @@ async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work(
             let mut gate = GateRequest::new(arguments);
             gate.exclusive_resource = Some(PathBuf::from("shared-runtime-resource"));
             if index < 3 {
-                gate.approval = Some(ToolApproval {
+                gate.approval = Some(ApprovalRequest {
                     shell: None,
                     title: format!("Review action {index}"),
                     details: json!({"index":index}),
@@ -317,10 +317,12 @@ async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work(
                 .await
                 .unwrap()
                 .unwrap();
-            assert!(
-                !matches!(event, AgentEvent::ApprovalBatch(Some(_))),
-                "batch formed before the last gate"
-            );
+            if let AgentEvent::SessionSnapshot(session) = &event {
+                assert!(
+                    WaitingApprovals::from_session(session).is_none(),
+                    "approvals offered before the last gate"
+                );
+            }
             if matches!(event, AgentEvent::ToolProgress { progress, .. } if progress.text == "ready work started")
             {
                 break;
@@ -328,51 +330,36 @@ async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work(
         }
         assert_eq!(*executions.lock().unwrap(), [3]);
         last_gate.notify_one();
-        let batch = wait_for_approval_batch(&mut events).await;
-        assert_eq!(batch.calls.len(), 3);
-        for (index, call) in batch.calls.iter().enumerate() {
+        let waiting = wait_for_awaiting_approvals(&mut events).await;
+        assert_eq!(waiting.calls.len(), 3);
+        for (index, call) in waiting.calls.iter().enumerate() {
             assert_eq!(call.request.details["index"], index);
             commands
                 .send(Command::ToolApproval {
                     tool_item_id: call.tool_item_id,
-                    approved: !deny_all && index != 1,
+                    decision: if !deny_all && index != 1 {
+                        Decision::Approve { note: None }
+                    } else {
+                        Decision::Deny { note: None }
+                    },
                 })
                 .unwrap();
         }
+        // Each decision took effect on its own: denied calls are settled, approved ones are
+        // queued behind the running call (one slot), so nothing else has executed yet.
         wait_for_snapshot(&mut events, 5000, |session| {
-            batch.calls.iter().all(|call| {
-                matches!(
-                    session.tool_item_status(call.tool_item_id),
-                    Some(ToolItemStatus::Approved | ToolItemStatus::Denied)
-                )
+            waiting.calls.iter().enumerate().all(|(index, call)| {
+                let status = session.tool_item_status(call.tool_item_id);
+                if !deny_all && index != 1 {
+                    status == Some(ToolItemStatus::Approved)
+                } else {
+                    status == Some(ToolItemStatus::Denied)
+                }
             })
         })
         .await;
         assert_eq!(*executions.lock().unwrap(), [3]);
         finish_ready.notify_one();
-        wait_for_snapshot(&mut events, 5000, |session| {
-            provider_tool_items(&session.turns()[1]).iter().any(|tool| {
-                tool.call_id() == "call_3" && tool.status() == ToolItemStatus::Completed
-            })
-        })
-        .await;
-        let early_continuation =
-            tokio::time::timeout(std::time::Duration::from_millis(100), async {
-                while let Some(event) = events.recv().await {
-                    if let AgentEvent::SessionSnapshot(session) = event
-                        && session.turns().get(1).and_then(assistant_turn_status)
-                            == Some(TurnStatus::Finalized)
-                    {
-                        return;
-                    }
-                }
-            })
-            .await;
-        assert!(
-            early_continuation.is_err(),
-            "continuation bypassed explicit batch confirmation"
-        );
-        commands.send(Command::ExecuteApprovedTools).unwrap();
         let finished = wait_for_snapshot(&mut events, 5000, |session| {
             session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
         })
@@ -433,15 +420,14 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
             text: "change @context.txt".into(),
         })
         .unwrap();
-    let batch = wait_for_approval_batch(&mut agent.events).await;
+    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
     agent
         .commands
         .send(Command::ToolApproval {
-            tool_item_id: batch.calls[0].tool_item_id,
-            approved: true,
+            tool_item_id: waiting.calls[0].tool_item_id,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
-    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
     let first = wait_for_snapshot(&mut agent.events, 5000, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
     })
@@ -476,5 +462,227 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
         after
     );
     assert_eq!(store.read(second.id()).unwrap().session, second);
+    agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_is_cancelled() {
+    use miso::tool::{
+        ApprovalRequest, GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility,
+        ToolError, ToolOutput, ToolRegistry, ToolScope,
+    };
+    use serde_json::json;
+    struct SlotHolder {
+        definition: ToolDefinition,
+        executions: Arc<Mutex<Vec<u64>>>,
+    }
+    #[async_trait::async_trait]
+    impl Tool for SlotHolder {
+        fn definition(&self) -> &ToolDefinition {
+            &self.definition
+        }
+        async fn execute(
+            &self,
+            arguments: serde_json::Value,
+            mut context: ToolContext,
+        ) -> Result<ToolOutput, ToolError> {
+            let index = arguments["index"].as_u64().unwrap();
+            let mut gate = GateRequest::new(arguments);
+            if index == 1 {
+                gate.approval = Some(ApprovalRequest {
+                    shell: None,
+                    title: "Review action 1".into(),
+                    details: json!({"index": 1}),
+                });
+            }
+            context.permission(gate).await?;
+            self.executions.lock().unwrap().push(index);
+            if index == 0 {
+                // Holds the only slot until the turn is cancelled.
+                context.report_progress("holding the slot".into());
+                context.cancelled().await;
+                return Err(ToolError::cancelled());
+            }
+            Ok("ran".into())
+        }
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let (runtime, session) = start_runtime(store.clone(), StartupSessionMode::New);
+    let executions = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = ToolRegistry::default();
+    registry
+        .register(Arc::new(SlotHolder {
+            definition: ToolDefinition {
+                name: "slot_holder".into(),
+                description: "holds a slot".into(),
+                parameters: json!({"type":"object","required":["index"]}),
+                eligibility: ToolEligibility::AllModes,
+                scope: ToolScope::AllSessions,
+            },
+            executions: executions.clone(),
+        }))
+        .unwrap();
+    let mut provider_events = Vec::new();
+    for index in 0..2 {
+        provider_events.push(ProviderEvent::ToolCallStarted {
+            item_id: format!("item_{index}"),
+            call_id: format!("call_{index}"),
+            name: "slot_holder".into(),
+        });
+        provider_events.push(ProviderEvent::ToolCallArgumentsDone {
+            item_id: format!("item_{index}"),
+            arguments: json!({"index": index}).to_string(),
+        });
+    }
+    provider_events.push(ProviderEvent::Done {
+        stop_reason: StopReason::EndTurn,
+    });
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(provider_events)],
+        ProviderObservations::default(),
+    );
+    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut events) = tokio::sync::mpsc::channel(64);
+    let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
+        command_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".into(),
+        InstructionSet::default(),
+        Arc::new(registry),
+        ToolLimits {
+            concurrent_tools: NonZeroUsize::new(1).unwrap(),
+            ..ToolLimits::default()
+        },
+    ));
+    commands
+        .send(Command::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "run both".into(),
+        })
+        .unwrap();
+
+    // Call 0 holds the slot while call 1 waits for a decision; the two events can arrive in
+    // either order.
+    let mut holding = false;
+    let mut gated = None;
+    while !(holding && gated.is_some()) {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match event {
+            AgentEvent::ToolProgress { progress, .. } if progress.text == "holding the slot" => {
+                holding = true;
+            }
+            AgentEvent::SessionSnapshot(session) => {
+                if let Some(waiting) = WaitingApprovals::from_session(&session) {
+                    gated = Some(waiting.calls[0].tool_item_id);
+                }
+            }
+            _ => {}
+        }
+    }
+    let gated = gated.unwrap();
+
+    // Approving starts the call, but the slot is taken, so it queues as Approved.
+    commands
+        .send(Command::ToolApproval {
+            tool_item_id: gated,
+            decision: Decision::Approve { note: None },
+        })
+        .unwrap();
+    wait_for_snapshot(&mut events, 5000, |session| {
+        session.tool_item_status(gated) == Some(ToolItemStatus::Approved)
+    })
+    .await;
+    assert_eq!(*executions.lock().unwrap(), [0]);
+
+    // Cancelling frees the slot. The queued call must not start into it.
+    commands.send(Command::Cancel).unwrap();
+    let settled = wait_for_snapshot(&mut events, 5000, |session| {
+        session.tool_item_status(gated) == Some(ToolItemStatus::Cancelled)
+            && !session.has_open_tool_item()
+    })
+    .await;
+    commands.send(Command::Shutdown).unwrap();
+    while events.recv().await.is_some() {}
+    task.await.unwrap().unwrap();
+
+    assert_eq!(
+        *executions.lock().unwrap(),
+        [0],
+        "the cancelled call ran after the slot freed"
+    );
+    assert_eq!(
+        store
+            .read(settled.id())
+            .unwrap()
+            .session
+            .tool_item_status(gated),
+        Some(ToolItemStatus::Cancelled)
+    );
+}
+
+#[tokio::test]
+async fn a_refused_decision_is_correlated_to_its_call_not_reported_as_a_plain_error() {
+    let state = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let mut agent = ShellTestAgent::start(
+        &store,
+        workspace.path(),
+        StartupSessionMode::New,
+        vec![shell_calls(&[("only", "printf ran > ran.txt")])],
+    );
+    agent
+        .commands
+        .send(Command::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "run it".into(),
+        })
+        .unwrap();
+    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let call = waiting.calls[0].tool_item_id;
+
+    // A call nobody asked about is not waiting.
+    let unknown = Uuid::new_v4();
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id: unknown,
+            decision: Decision::Deny { note: None },
+        })
+        .unwrap();
+    assert_eq!(
+        wait_for_rejection(&mut agent.events).await,
+        (unknown, DecisionRejection::NotWaiting)
+    );
+
+    // Approve it, then try to deny it after it started: the denial is refused.
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id: call,
+            decision: Decision::Approve { note: None },
+        })
+        .unwrap();
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id: call,
+            decision: Decision::Deny { note: None },
+        })
+        .unwrap();
+    assert_eq!(
+        wait_for_rejection(&mut agent.events).await,
+        (call, DecisionRejection::AlreadyDecided)
+    );
     agent.shutdown().await;
 }

@@ -155,10 +155,7 @@ impl SubagentCoordinator {
         self.handle.clone()
     }
     pub async fn command(&self, id: Uuid, command: Command) -> Result<(), AgentError> {
-        if !matches!(
-            command,
-            Command::ToolApproval { .. } | Command::ExecuteApprovedTools
-        ) {
+        if !matches!(command, Command::ToolApproval { .. }) {
             return Err(AgentError::Other(
                 "children accept only approval commands".into(),
             ));

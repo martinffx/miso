@@ -4,7 +4,6 @@ use super::harness::{ChannelProvider, LoopHarness};
 use super::root_subagent_tests::{ChildProvider, RootProvider};
 use super::root_subagents::root_scoped_command;
 use super::*;
-use crate::agent::protocol::ApprovalDecision;
 use crate::agent::session_runtime::StartupSessionMode;
 use crate::agent::shell_permissions::{
     LoopRules, MAX_SESSION_PERMISSION_RULES, PermissionRule, ShellPermissions, ShellRules,
@@ -12,10 +11,42 @@ use crate::agent::shell_permissions::{
 use crate::project::Project;
 use crate::session_store::SessionStore;
 use crate::tool::{
-    GateRequest, ShellApproval, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility,
-    ToolError, ToolOutput, ToolScope,
+    ApprovalRequest, GateRequest, ShellApproval, Tool, ToolContext, ToolDefinition,
+    ToolEligibility, ToolError, ToolOutput, ToolScope,
 };
 use std::sync::Mutex;
+
+/// What a snapshot shows of one gated call's decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApprovalDecision {
+    Awaiting,
+    Approved,
+    Denied,
+}
+
+/// A call a snapshot offers for the user's decision.
+struct Offered {
+    tool_item_id: ItemId,
+    request: ApprovalRequest,
+}
+
+/// The calls a snapshot offers for approval, once the response is complete.
+fn offered(event: &AgentEvent) -> Option<Vec<Offered>> {
+    let AgentEvent::SessionSnapshot(session) = event else {
+        return None;
+    };
+    let calls: Vec<Offered> = session
+        .awaiting_approvals()
+        .into_iter()
+        .filter_map(|tool| {
+            Some(Offered {
+                tool_item_id: tool.id(),
+                request: tool.approval()?.clone(),
+            })
+        })
+        .collect();
+    (!calls.is_empty()).then_some(calls)
+}
 
 fn rule(text: &str) -> PermissionRule {
     PermissionRule::try_from(text.to_owned()).unwrap()
@@ -453,13 +484,41 @@ async fn child_approval_still_routes_after_rules_added() {
         session_id: child,
         command: Box::new(Command::ToolApproval {
             tool_item_id: uuid::Uuid::new_v4(),
-            approved: true,
+            decision: Decision::Approve { note: None },
         }),
     });
     harness
         .events_until(|event| {
             matches!(event, AgentEvent::SessionEvent { session_id, event, .. }
-                if *session_id == child && matches!(**event, AgentEvent::Error(_)))
+                if *session_id == child
+                    && matches!(**event, AgentEvent::DecisionRejected { .. }))
+        })
+        .await;
+
+    harness.send(Command::Shutdown);
+    harness.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_decision_for_an_unknown_child_is_rejected_with_a_wrapped_event() {
+    let (mut harness, _permissions, _child) = root_with_running_child().await;
+    let unknown_child = uuid::Uuid::new_v4();
+    let call = uuid::Uuid::new_v4();
+    harness.send(Command::SessionCommand {
+        session_id: unknown_child,
+        command: Box::new(Command::ToolApproval {
+            tool_item_id: call,
+            decision: Decision::Deny { note: None },
+        }),
+    });
+    harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionEvent { session_id, event, .. }
+                if *session_id == unknown_child
+                    && matches!(**event, AgentEvent::DecisionRejected {
+                        tool_item_id,
+                        reason: DecisionRejection::NotWaiting,
+                    } if tool_item_id == call))
         })
         .await;
 
@@ -474,10 +533,16 @@ async fn child_approval_still_routes_after_rules_added() {
 struct GatedTool {
     definition: ToolDefinition,
     executed: Arc<Mutex<Vec<String>>>,
+    offer: Vec<PermissionRule>,
 }
 
 impl GatedTool {
     fn new(name: &str) -> (Arc<Self>, Arc<Mutex<Vec<String>>>) {
+        Self::offering(name, &[])
+    }
+
+    /// A tool whose approval offers `offer` for "don't ask again".
+    fn offering(name: &str, offer: &[&str]) -> (Arc<Self>, Arc<Mutex<Vec<String>>>) {
         let executed = Arc::new(Mutex::new(Vec::new()));
         let tool = Arc::new(Self {
             definition: ToolDefinition {
@@ -488,6 +553,7 @@ impl GatedTool {
                 scope: ToolScope::AllSessions,
             },
             executed: Arc::clone(&executed),
+            offer: offer.iter().map(|text| rule(text)).collect(),
         });
         (tool, executed)
     }
@@ -507,10 +573,10 @@ impl Tool for GatedTool {
         let command = arguments["command"].as_str().unwrap_or_default().to_owned();
         context
             .permission(GateRequest {
-                approval: Some(ToolApproval {
+                approval: Some(ApprovalRequest {
                     shell: (self.definition.name == "shell").then(|| ShellApproval {
                         command: command.clone(),
-                        offer: Vec::new(),
+                        offer: self.offer.clone(),
                     }),
                     title: "Run".into(),
                     details: serde_json::json!({"command": command}),
@@ -560,7 +626,7 @@ struct Waiting {
 }
 
 /// A root loop whose model has issued `calls` and finished its response, so every call is
-/// waiting in one approval batch. `calls` are `(tool name, command)`.
+/// waiting for a decision. `calls` are `(tool name, command)`.
 async fn waiting_on(calls: &[(&str, &str)], stream_done: bool) -> Waiting {
     let (permissions, writer) = ShellPermissions::new(
         ShellRules::default(),
@@ -591,7 +657,9 @@ async fn waiting_on(calls: &[(&str, &str)], stream_done: bool) -> Waiting {
     if stream_done {
         done(&stream);
         harness
-            .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(batch)) if batch.calls.len() == calls.len()))
+            .events_until(|event| {
+                offered(event).is_some_and(|waiting| waiting.len() == calls.len())
+            })
             .await;
     }
     Waiting {
@@ -603,25 +671,39 @@ async fn waiting_on(calls: &[(&str, &str)], stream_done: bool) -> Waiting {
     }
 }
 
+/// Every gated call of the latest response a snapshot shows, with the command and where its
+/// decision stands. A call approved by a rule counts as `Approved` even once it started.
 fn decisions(event: &AgentEvent) -> Option<Vec<(String, ApprovalDecision)>> {
-    let AgentEvent::ApprovalBatch(Some(batch)) = event else {
+    let AgentEvent::SessionSnapshot(session) = event else {
         return None;
     };
-    Some(
-        batch
-            .calls
-            .iter()
-            .map(|call| {
-                (
-                    call.request.details["command"]
+    let turn = session.turns().iter().rev().find_map(Turn::as_assistant)?;
+    if turn.status() == crate::agent::types::TurnStatus::Streaming {
+        return None;
+    }
+    let calls: Vec<_> = turn
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            crate::agent::types::Item::Tool(tool) => {
+                let approval = tool.approval()?;
+                let decision = match tool.status() {
+                    ToolItemStatus::AwaitingApproval => ApprovalDecision::Awaiting,
+                    ToolItemStatus::Denied => ApprovalDecision::Denied,
+                    _ => ApprovalDecision::Approved,
+                };
+                Some((
+                    approval.details["command"]
                         .as_str()
                         .unwrap_or_default()
                         .to_owned(),
-                    call.decision,
-                )
-            })
-            .collect(),
-    )
+                    decision,
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    (!calls.is_empty()).then_some(calls)
 }
 
 #[tokio::test]
@@ -643,8 +725,8 @@ async fn rule_change_auto_approves_own_awaiting_siblings() {
     let event = waiting
         .harness
         .events_until(|event| {
-            decisions(event).is_some_and(|batch| {
-                batch
+            decisions(event).is_some_and(|calls| {
+                calls
                     .iter()
                     .filter(|(_, d)| *d == ApprovalDecision::Approved)
                     .count()
@@ -680,7 +762,7 @@ async fn rule_change_does_not_approve_a_call_that_leaves_the_workspace() {
     let event = waiting
         .harness
         .events_until(|event| {
-            decisions(event).is_some_and(|batch| batch[0].1 == ApprovalDecision::Approved)
+            decisions(event).is_some_and(|calls| calls[0].1 == ApprovalDecision::Approved)
         })
         .await;
     assert_eq!(
@@ -696,39 +778,79 @@ async fn rule_change_does_not_approve_a_call_that_leaves_the_workspace() {
 }
 
 #[tokio::test]
-async fn auto_approval_still_requires_execute() {
+async fn auto_approval_starts_the_call_while_siblings_keep_waiting() {
     let mut waiting = waiting_on(&[("shell", "make build"), ("shell", "rm -rf x")], true).await;
     waiting
         .harness
         .send(Command::AddSessionShellRules(vec![rule("make *")]));
-    let event = waiting
-        .harness
-        .events_until(|event| {
-            decisions(event).is_some_and(|batch| batch[0].1 == ApprovalDecision::Approved)
-        })
-        .await;
-    let AgentEvent::ApprovalBatch(Some(batch)) = event else {
-        unreachable!()
-    };
-    let rm_id = batch.calls[1].tool_item_id;
 
-    // Approved is not started: nothing runs without an explicit execute.
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-    assert!(waiting.shell_ran.lock().unwrap().is_empty());
-
-    // The remaining call is decided by hand, and only then does anything run.
-    waiting.harness.send(Command::ToolApproval {
-        tool_item_id: rm_id,
-        approved: false,
-    });
-    waiting.harness.send(Command::ExecuteApprovedTools);
+    // The rule approves the first call, which starts at once.
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while waiting.shell_ran.lock().unwrap().is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("execute starts the approved call");
+    .expect("a rule-approved call starts without any further command");
+    assert_eq!(*waiting.shell_ran.lock().unwrap(), ["make build"]);
+
+    // The remaining call still waits for a decision of its own.
+    let event = waiting
+        .harness
+        .events_until(|event| {
+            offered(event).is_some_and(|calls| {
+                calls.len() == 1 && calls[0].request.details["command"] == "rm -rf x"
+            })
+        })
+        .await;
+    let rm_id = offered(&event).unwrap()[0].tool_item_id;
+    waiting.harness.send(Command::ToolApproval {
+        tool_item_id: rm_id,
+        decision: Decision::Deny { note: None },
+    });
+    waiting
+        .harness
+        .events_until(|event| {
+            decisions(event).is_some_and(|calls| calls[1].1 == ApprovalDecision::Denied)
+        })
+        .await;
+    assert_eq!(*waiting.shell_ran.lock().unwrap(), ["make build"]);
+}
+
+#[tokio::test]
+async fn a_stale_denial_after_a_rule_approved_the_call_changes_nothing() {
+    let mut waiting = waiting_on(&[("shell", "make build")], true).await;
+    let saved = waiting.harness.record(waiting.harness.id);
+    let id = saved.awaiting_approvals()[0].id();
+    waiting
+        .harness
+        .send(Command::AddSessionShellRules(vec![rule("make *")]));
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while waiting.shell_ran.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the rule-approved call starts");
+
+    // The user's denial arrives after the rule already approved and started the call.
+    waiting.harness.send(Command::ToolApproval {
+        tool_item_id: id,
+        decision: Decision::Deny { note: None },
+    });
+    // Commands are handled in order: the snapshot for this one comes after the denial's.
+    waiting.harness.send(Command::SetModel("probe".into()));
+    let event = waiting
+        .harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionSnapshot(session)
+                if session.settings().model == "probe")
+        })
+        .await;
+    let AgentEvent::SessionSnapshot(session) = event else {
+        unreachable!()
+    };
+    assert_ne!(session.tool_item_status(id), Some(ToolItemStatus::Denied));
     assert_eq!(*waiting.shell_ran.lock().unwrap(), ["make build"]);
 }
 
@@ -741,7 +863,7 @@ async fn non_shell_approvals_are_never_auto_approved() {
     let event = waiting
         .harness
         .events_until(|event| {
-            decisions(event).is_some_and(|batch| batch[1].1 == ApprovalDecision::Approved)
+            decisions(event).is_some_and(|calls| calls[1].1 == ApprovalDecision::Approved)
         })
         .await;
     // The `fetch` call carries the same command text but is not a shell call.
@@ -759,19 +881,27 @@ async fn change_during_stream_applies_after_stream() {
         .send(Command::AddSessionShellRules(vec![rule("make *")]));
     waiting.harness.events_until(snapshot_with_rules(1)).await;
     assert!(permits(&waiting.permissions, &["make", "build"]));
+    assert!(waiting.shell_ran.lock().unwrap().is_empty());
 
     done(&waiting.stream);
     let event = waiting
         .harness
         .events_until(|event| {
-            decisions(event).is_some_and(|batch| batch[0].1 == ApprovalDecision::Approved)
+            decisions(event).is_some_and(|calls| calls[0].1 == ApprovalDecision::Approved)
         })
         .await;
     assert_eq!(
         decisions(&event).unwrap(),
         [("make build".to_owned(), ApprovalDecision::Approved)]
     );
-    assert!(waiting.shell_ran.lock().unwrap().is_empty());
+    // A rule added while streaming started nothing then; it applies once the response is done.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while waiting.shell_ran.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the rule-approved call starts once the response is complete");
 }
 
 #[tokio::test]
@@ -820,7 +950,7 @@ async fn dropped_writer_does_not_busy_loop() {
     child.finish().await.unwrap();
 }
 
-// --- T23: a batch mixing permitted and prompted shell calls, through the real shell tool -----------
+// --- T23: a response mixing permitted and prompted shell calls, through the real shell tool -----------
 
 /// The status of the shell call whose command is `command`, from a snapshot.
 fn shell_status(session: &Session, command: &str) -> Option<ToolItemStatus> {
@@ -849,7 +979,7 @@ fn shell_item<'a>(
 
 /// A root loop running the production shell tool against a scratch workspace, with the default
 /// rules, and a model that has just issued `commands` as one response.
-async fn real_shell_batch(commands: &[&str]) -> (LoopHarness, tempfile::TempDir, StreamHandle) {
+async fn real_shell_calls(commands: &[&str]) -> (LoopHarness, tempfile::TempDir, StreamHandle) {
     let workspace = tempfile::tempdir().unwrap();
     let (permissions, writer) = ShellPermissions::new(
         ShellRules::default(),
@@ -887,43 +1017,17 @@ async fn real_shell_batch(commands: &[&str]) -> (LoopHarness, tempfile::TempDir,
 }
 
 #[tokio::test]
-async fn permitted_and_prompted_calls_share_a_batch_without_blocking() {
+async fn permitted_and_prompted_calls_are_offered_separately_without_blocking() {
     let (mut harness, workspace, _stream) =
-        real_shell_batch(&["echo permitted", "cargo publish"]).await;
+        real_shell_calls(&["echo permitted", "cargo publish"]).await;
 
-    // Every approval batch the user is shown, until the prompted call is waiting.
-    let mut shown = Vec::new();
-    let batch = loop {
-        let event = harness
-            .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
-            .await;
-        let AgentEvent::ApprovalBatch(Some(batch)) = event else {
-            unreachable!()
-        };
-        shown.push(batch.clone());
-        if batch
-            .calls
-            .iter()
-            .any(|call| call.decision == ApprovalDecision::Awaiting)
-        {
-            break batch;
-        }
-    };
-    assert!(
-        shown
-            .iter()
-            .flat_map(|batch| &batch.calls)
-            .all(|call| call.request.details["command"] != "echo permitted"),
-        "the permitted call must never be offered for approval"
-    );
+    // The user is only ever offered the prompted call.
+    let event = harness.events_until(|event| offered(event).is_some()).await;
+    let waiting = offered(&event).unwrap();
+    assert_eq!(waiting.len(), 1, "only the prompted call is offered");
+    assert_eq!(waiting[0].request.details["command"], "cargo publish");
     assert_eq!(
-        batch.calls.len(),
-        1,
-        "only the prompted call is in the batch"
-    );
-    assert_eq!(batch.calls[0].request.details["command"], "cargo publish");
-    assert_eq!(
-        batch.calls[0]
+        waiting[0]
             .request
             .shell
             .as_ref()
@@ -955,10 +1059,9 @@ async fn permitted_and_prompted_calls_share_a_batch_without_blocking() {
 
     // Denying the prompted call leaves the permitted result intact, and nothing was published.
     harness.send(Command::ToolApproval {
-        tool_item_id: batch.calls[0].tool_item_id,
-        approved: false,
+        tool_item_id: waiting[0].tool_item_id,
+        decision: Decision::Deny { note: None },
     });
-    harness.send(Command::ExecuteApprovedTools);
     let event = harness
         .events_until(|event| {
             matches!(event, AgentEvent::SessionSnapshot(session)
@@ -995,24 +1098,19 @@ async fn permitted_and_prompted_calls_share_a_batch_without_blocking() {
 
 #[tokio::test]
 async fn one_unmatched_segment_prompts_whole_call() {
-    let (mut harness, workspace, _stream) = real_shell_batch(&["git status; rm -rf x"]).await;
+    let (mut harness, workspace, _stream) = real_shell_calls(&["git status; rm -rf x"]).await;
 
-    let event = harness
-        .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
-        .await;
-    let AgentEvent::ApprovalBatch(Some(batch)) = event else {
-        unreachable!()
-    };
+    let event = harness.events_until(|event| offered(event).is_some()).await;
+    let waiting = offered(&event).unwrap();
     // `git status` alone is a Default rule, but the call as a whole is not covered.
-    assert_eq!(batch.calls.len(), 1);
-    assert_eq!(batch.calls[0].decision, ApprovalDecision::Awaiting);
+    assert_eq!(waiting.len(), 1);
     assert_eq!(
-        batch.calls[0].request.details["command"],
+        waiting[0].request.details["command"],
         "git status; rm -rf x"
     );
     // Only the unmatched segment is offered, never the matched one.
     assert_eq!(
-        batch.calls[0]
+        waiting[0]
             .request
             .shell
             .as_ref()
@@ -1021,10 +1119,9 @@ async fn one_unmatched_segment_prompts_whole_call() {
     );
 
     harness.send(Command::ToolApproval {
-        tool_item_id: batch.calls[0].tool_item_id,
-        approved: false,
+        tool_item_id: waiting[0].tool_item_id,
+        decision: Decision::Deny { note: None },
     });
-    harness.send(Command::ExecuteApprovedTools);
     harness
         .events_until(|event| {
             matches!(event, AgentEvent::SessionSnapshot(session)
@@ -1095,7 +1192,7 @@ async fn child_inherits_root_rules_live() {
     let mut prompted = false;
     child
         .events_until(|event| {
-            prompted |= matches!(event, AgentEvent::ApprovalBatch(Some(_)));
+            prompted |= offered(event).is_some();
             matches!(event, AgentEvent::SessionSnapshot(session) if is_completed(session, "touch made_by_child"))
         })
         .await;
@@ -1185,36 +1282,33 @@ async fn rule_change_auto_approves_across_sessions() {
     for harness in [&mut root, &mut child] {
         harness
             .events_until(|event| {
-                decisions(event).is_some_and(|batch| batch[0].1 == ApprovalDecision::Awaiting)
+                decisions(event).is_some_and(|calls| calls[0].1 == ApprovalDecision::Awaiting)
             })
             .await;
     }
 
-    // Remembering in the root flips the child's waiting call too, and nothing starts by itself.
+    // Remembering in the root flips the child's waiting call too, and each session's
+    // rule-approved call starts on its own.
     root.send(Command::AddSessionShellRules(vec![rule("cargo test *")]));
     for harness in [&mut root, &mut child] {
         harness
             .events_until(|event| {
-                decisions(event).is_some_and(|batch| batch[0].1 == ApprovalDecision::Approved)
+                // A rule's approval is not a user's decision, so nothing is ever rejected.
+                assert!(
+                    !matches!(event, AgentEvent::DecisionRejected { .. }),
+                    "{event:?}"
+                );
+                decisions(event).is_some_and(|calls| calls[0].1 == ApprovalDecision::Approved)
             })
             .await;
     }
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-    assert!(root_ran.lock().unwrap().is_empty() && child_ran.lock().unwrap().is_empty());
-
-    // Starting them stays an explicit decision, per session.
-    child.send(Command::ExecuteApprovedTools);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while child_ran.lock().unwrap().is_empty() {
+        while child_ran.lock().unwrap().is_empty() || root_ran.lock().unwrap().is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("the child's approved call starts on its own execute");
-    assert!(
-        root_ran.lock().unwrap().is_empty(),
-        "the root has not been told to execute"
-    );
+    .expect("both sessions' approved calls start");
     assert!(child.record(child.id).shell_rules().is_empty());
 }
 
@@ -1247,20 +1341,14 @@ async fn session_rule_removal_reaches_running_child() {
     // The child's very next call is no longer covered, so it asks.
     call_events(&stream, &[("shell", "touch made_after_removal")]);
     done(&stream);
-    let event = child
-        .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
-        .await;
-    let AgentEvent::ApprovalBatch(Some(batch)) = event else {
-        unreachable!()
-    };
-    assert_eq!(batch.calls[0].decision, ApprovalDecision::Awaiting);
+    let event = child.events_until(|event| offered(event).is_some()).await;
+    let waiting = offered(&event).unwrap();
     assert!(!workspace.path().join("made_after_removal").exists());
 
     child.send(Command::ToolApproval {
-        tool_item_id: batch.calls[0].tool_item_id,
-        approved: false,
+        tool_item_id: waiting[0].tool_item_id,
+        decision: Decision::Deny { note: None },
     });
-    child.send(Command::ExecuteApprovedTools);
     child.send(Command::Shutdown);
     child.finish().await.unwrap();
 }
@@ -1307,21 +1395,410 @@ async fn new_session_isolates_rules() {
         .expect("stream handle");
     call_events(&stream, &[("shell", "touch made_in_new_session")]);
     done(&stream);
-    let event = root
-        .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
-        .await;
-    let AgentEvent::ApprovalBatch(Some(batch)) = event else {
-        unreachable!()
-    };
-    assert_eq!(batch.calls[0].decision, ApprovalDecision::Awaiting);
+    let event = root.events_until(|event| offered(event).is_some()).await;
+    let waiting = offered(&event).unwrap();
     assert!(!workspace.path().join("made_in_new_session").exists());
     assert!(!permits(&permissions, &["touch", "anything"]));
 
     root.send(Command::ToolApproval {
-        tool_item_id: batch.calls[0].tool_item_id,
-        approved: false,
+        tool_item_id: waiting[0].tool_item_id,
+        decision: Decision::Deny { note: None },
     });
-    root.send(Command::ExecuteApprovedTools);
     root.send(Command::Shutdown);
     root.finish().await.unwrap();
+}
+
+// --- Decision::Remember on the root session -------------------------------------------------
+
+/// A root loop whose `shell` calls wait for approval and offer `offer`, with two calls waiting.
+async fn root_with_two_waiting_calls(
+    offer: &[&str],
+) -> (
+    LoopHarness,
+    Vec<ItemId>,
+    Arc<Mutex<Vec<String>>>,
+    ShellPermissions,
+) {
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
+    let (tool, ran) = GatedTool::offering("shell", offer);
+    let (provider, mut streams) = inert();
+    let mut harness = LoopHarness::root_with_rules(
+        provider,
+        Arc::new(inert().0),
+        vec![tool as Arc<dyn Tool>],
+        LoopRules::Root {
+            reader: permissions.clone(),
+            writer,
+        },
+    );
+    harness.send(Command::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: ("go").into(),
+    });
+    let stream = streams.recv().await.expect("root stream");
+    call_events(
+        &stream,
+        &[("shell", "cargo publish a"), ("shell", "cargo publish b")],
+    );
+    done(&stream);
+    let event = harness
+        .events_until(|event| offered(event).is_some_and(|calls| calls.len() == 2))
+        .await;
+    let ids = offered(&event)
+        .unwrap()
+        .into_iter()
+        .map(|call| call.tool_item_id)
+        .collect();
+    (harness, ids, ran, permissions)
+}
+
+/// Whether the call was cleared by a rule (`Auto`) or by the user, read from the session record.
+fn cleared_by_rule(session: &Session, id: ItemId) -> bool {
+    let tool = session.provider_tool_item(id).unwrap();
+    serde_json::to_string(tool).unwrap().contains("\"Auto\"")
+}
+
+#[tokio::test]
+async fn remember_approves_manually_with_the_note_stores_the_rules_and_covers_the_next_call() {
+    let (mut harness, ids, ran, permissions) =
+        root_with_two_waiting_calls(&["cargo publish *"]).await;
+    let note = ApprovalNote::parse("fine").unwrap();
+
+    harness.send(Command::ToolApproval {
+        tool_item_id: ids[0],
+        decision: Decision::Remember {
+            note: Some(note.clone()),
+        },
+    });
+    let event = harness
+        .events_until(|event| {
+            assert!(
+                !matches!(event, AgentEvent::DecisionRejected { .. }),
+                "{event:?}"
+            );
+            decisions(event).is_some_and(|calls| {
+                calls
+                    .iter()
+                    .all(|(_, decision)| *decision == ApprovalDecision::Approved)
+            })
+        })
+        .await;
+    let AgentEvent::SessionSnapshot(session) = event else {
+        unreachable!()
+    };
+
+    // The user's own call is Manual with the note; the covered call was cleared by the rule.
+    assert!(!cleared_by_rule(&session, ids[0]));
+    let record = serde_json::to_string(session.provider_tool_item(ids[0]).unwrap()).unwrap();
+    assert!(
+        record.contains("Manual") && record.contains(note.as_str()),
+        "{record}"
+    );
+    assert!(cleared_by_rule(&session, ids[1]));
+    assert_eq!(
+        session
+            .shell_rules()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["cargo publish *"]
+    );
+    assert!(permits(&permissions, &["cargo", "publish", "elsewhere"]));
+    assert_eq!(
+        harness
+            .record(harness.id)
+            .shell_rules()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["cargo publish *"]
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while ran.lock().unwrap().len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("both calls start");
+
+    harness.send(Command::Shutdown);
+    harness.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn remember_on_a_call_that_offers_no_rules_is_rejected_and_the_call_keeps_waiting() {
+    let (mut harness, ids, _ran, permissions) = root_with_two_waiting_calls(&[]).await;
+
+    harness.send(Command::ToolApproval {
+        tool_item_id: ids[0],
+        decision: Decision::Remember { note: None },
+    });
+    harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::DecisionRejected {
+                tool_item_id,
+                reason: DecisionRejection::RulesRefused,
+            } if *tool_item_id == ids[0])
+        })
+        .await;
+    assert!(!permits(&permissions, &["cargo", "publish", "a"]));
+
+    // Still waiting: a plain approval is accepted afterwards.
+    harness.send(Command::ToolApproval {
+        tool_item_id: ids[0],
+        decision: Decision::Approve { note: None },
+    });
+    harness
+        .events_until(|event| {
+            decisions(event).is_some_and(|calls| calls[0].1 == ApprovalDecision::Approved)
+        })
+        .await;
+    harness.send(Command::Shutdown);
+    harness.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn remember_past_the_rule_limit_is_rejected_and_the_call_keeps_waiting() {
+    let (mut harness, ids, _ran, _permissions) =
+        root_with_two_waiting_calls(&["cargo publish *"]).await;
+    let full: Vec<_> = (0..MAX_SESSION_PERMISSION_RULES)
+        .map(|n| rule(&format!("cmd{n}")))
+        .collect();
+    harness.send(Command::AddSessionShellRules(full));
+    harness
+        .events_until(snapshot_with_rules(MAX_SESSION_PERMISSION_RULES))
+        .await;
+
+    harness.send(Command::ToolApproval {
+        tool_item_id: ids[0],
+        decision: Decision::Remember { note: None },
+    });
+    harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::DecisionRejected {
+                tool_item_id,
+                reason: DecisionRejection::RulesRefused,
+            } if *tool_item_id == ids[0])
+        })
+        .await;
+    assert_eq!(
+        harness.record(harness.id).shell_rules().iter().count(),
+        MAX_SESSION_PERMISSION_RULES
+    );
+
+    harness.send(Command::Shutdown);
+    harness.finish().await.unwrap();
+}
+
+// --- Decision::Remember on a child session --------------------------------------------------
+
+/// A child provider whose single response is one gated `shell` call.
+struct GatedCallProvider;
+
+impl Provider for GatedCallProvider {
+    async fn stream(
+        &self,
+        _: uuid::Uuid,
+        _: &crate::agent::projection::PromptProjection,
+        _: &CallSettings,
+    ) -> std::pin::Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        Box::pin(futures::stream::iter(vec![
+            ProviderEvent::ToolCallStarted {
+                item_id: "child-item".into(),
+                call_id: "child-call".into(),
+                name: "shell".into(),
+            },
+            ProviderEvent::ToolCallArgumentsDone {
+                item_id: "child-item".into(),
+                arguments: serde_json::json!({"command": "cargo publish child"}).to_string(),
+            },
+            ProviderEvent::Done {
+                stop_reason: crate::provider::types::StopReason::EndTurn,
+            },
+        ]))
+    }
+}
+
+/// A root that delegates to a child whose `cargo publish child` call waits for approval.
+async fn root_with_child_awaiting_approval() -> (LoopHarness, uuid::Uuid, ItemId) {
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
+    let (tool, _ran) = GatedTool::offering("shell", &["cargo publish *"]);
+    let mut harness = LoopHarness::root_with_rules(
+        RootProvider(std::sync::atomic::AtomicUsize::new(0), false),
+        Arc::new(GatedCallProvider),
+        vec![tool as Arc<dyn Tool>],
+        LoopRules::Root {
+            reader: permissions,
+            writer,
+        },
+    );
+    harness.send(Command::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: ("delegate").into(),
+    });
+    let event = harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionEvent { event, .. }
+                if offered(event).is_some_and(|calls| !calls.is_empty()))
+        })
+        .await;
+    let AgentEvent::SessionEvent {
+        session_id, event, ..
+    } = event
+    else {
+        unreachable!()
+    };
+    let item = offered(&event).unwrap()[0].tool_item_id;
+    (harness, session_id, item)
+}
+
+/// Fails if the event, or the event it wraps, is the root-only rules request.
+fn assert_not_remember_rules(event: &AgentEvent) {
+    let inner = match event {
+        AgentEvent::SessionEvent { event, .. } => event,
+        other => other,
+    };
+    assert!(
+        !matches!(inner, AgentEvent::RememberRules(_)),
+        "RememberRules must not reach the UI: {event:?}"
+    );
+}
+
+#[tokio::test]
+async fn child_remember_approves_manually_and_the_root_stores_the_rules() {
+    let (mut harness, child, item) = root_with_child_awaiting_approval().await;
+    let note = ApprovalNote::parse("fine").unwrap();
+
+    harness.send(Command::SessionCommand {
+        session_id: child,
+        command: Box::new(Command::ToolApproval {
+            tool_item_id: item,
+            decision: Decision::Remember {
+                note: Some(note.clone()),
+            },
+        }),
+    });
+
+    // The child's snapshot and the root's rules can arrive in either order.
+    let mut child_approved_manually = false;
+    let mut root_rules = false;
+    harness
+        .events_until(|event| {
+            assert_not_remember_rules(event);
+            assert!(
+                !matches!(
+                    event,
+                    AgentEvent::DecisionRejected { .. } | AgentEvent::Error(_)
+                ),
+                "{event:?}"
+            );
+            match event {
+                AgentEvent::SessionEvent {
+                    event: inner,
+                    session_id,
+                    ..
+                } if *session_id == child => {
+                    if let AgentEvent::SessionSnapshot(session) = &**inner
+                        && let Some(tool) = session.provider_tool_item(item)
+                        && tool.status() != ToolItemStatus::AwaitingApproval
+                    {
+                        let record = serde_json::to_string(tool).unwrap();
+                        assert!(!record.contains("\"Auto\""), "{record}");
+                        assert!(
+                            record.contains("Manual") && record.contains(note.as_str()),
+                            "{record}"
+                        );
+                        child_approved_manually = true;
+                    }
+                }
+                AgentEvent::SessionSnapshot(session)
+                    if session.shell_rules().iter().count() == 1 =>
+                {
+                    root_rules = true;
+                }
+                _ => {}
+            }
+            child_approved_manually && root_rules
+        })
+        .await;
+
+    assert_eq!(
+        harness
+            .record(harness.id)
+            .shell_rules()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["cargo publish *"]
+    );
+    let child_record = harness
+        .store
+        .read_child(harness.root, child)
+        .unwrap()
+        .session;
+    assert!(child_record.shell_rules().is_empty());
+
+    harness.send(Command::Shutdown);
+    harness.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn child_remember_with_a_full_root_reports_an_error_and_the_call_stays_approved() {
+    let (mut harness, child, item) = root_with_child_awaiting_approval().await;
+    let full: Vec<_> = (0..MAX_SESSION_PERMISSION_RULES)
+        .map(|n| rule(&format!("cmd{n}")))
+        .collect();
+    harness.send(Command::AddSessionShellRules(full));
+    harness
+        .events_until(snapshot_with_rules(MAX_SESSION_PERMISSION_RULES))
+        .await;
+
+    harness.send(Command::SessionCommand {
+        session_id: child,
+        command: Box::new(Command::ToolApproval {
+            tool_item_id: item,
+            decision: Decision::Remember { note: None },
+        }),
+    });
+
+    let mut error = false;
+    let mut approved = false;
+    harness
+        .events_until(|event| {
+            assert_not_remember_rules(event);
+            match event {
+                AgentEvent::Error(_) => error = true,
+                AgentEvent::SessionEvent {
+                    event: inner,
+                    session_id,
+                    ..
+                } if *session_id == child => {
+                    if let AgentEvent::SessionSnapshot(session) = &**inner
+                        && session
+                            .provider_tool_item(item)
+                            .is_some_and(|tool| tool.status() != ToolItemStatus::AwaitingApproval)
+                    {
+                        approved = true;
+                    }
+                }
+                _ => {}
+            }
+            error && approved
+        })
+        .await;
+    assert_eq!(
+        harness.record(harness.id).shell_rules().iter().count(),
+        MAX_SESSION_PERMISSION_RULES
+    );
+
+    harness.send(Command::Shutdown);
+    harness.finish().await.unwrap();
 }

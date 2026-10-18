@@ -4,7 +4,7 @@
 use super::WorkState;
 use super::{
     has_user_turn_provider_start, map_tool_item_update_error, map_user_turn_update_error,
-    persist_completed_outcome, persist_required, restoration_event, send_snapshot,
+    persist_completed_outcome, persist_required, restoration_event, send_snapshot, settle_turn,
 };
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::protocol::{AgentError, AgentEvent};
@@ -108,17 +108,21 @@ pub(super) async fn handle_scheduler_event(
             Ok(true)
         }
         Some(SchedulerEvent::Started { item_id, .. }) => {
-            if matches!(
+            if !matches!(
                 session.tool_item_status(item_id),
                 Some(ToolItemStatus::Pending | ToolItemStatus::Approved)
             ) {
-                session
-                    .start_provider_tool_item(item_id)
-                    .map_err(map_tool_item_update_error)?;
-                persist_required(session_runtime, session, event_tx).await?;
-                if emit_snapshot && !send_snapshot(event_tx, session).await {
-                    return Ok(false);
-                }
+                // The Session no longer wants this call run (it was cancelled or interrupted
+                // while it waited to start): refuse the start instead of running the tool.
+                work.scheduler.reject_started(item_id);
+                return Ok(true);
+            }
+            session
+                .start_provider_tool_item(item_id)
+                .map_err(map_tool_item_update_error)?;
+            persist_required(session_runtime, session, event_tx).await?;
+            if emit_snapshot && !send_snapshot(event_tx, session).await {
+                return Ok(false);
             }
             if !work.scheduler.acknowledge_started(item_id) {
                 return Err(AgentError::Other(
@@ -159,13 +163,7 @@ pub(super) async fn handle_scheduler_event(
                 settling
                     .settle_provider_tool(item_id, result)
                     .map_err(map_tool_item_update_error)?;
-                let allow_continuation =
-                    if settling.has_ready_user_turn() && !settling.has_open_tool_item() {
-                        settling.interrupt_assistant_turn();
-                        true
-                    } else {
-                        settling.has_assistant_continuation_ready()
-                    };
+                let allow_continuation = settle_turn(settling).allows_startup_call();
                 persist_completed_outcome(session_runtime, settling, event_tx).await?;
                 if let Some(candidate) = candidate {
                     *session = candidate;

@@ -1,6 +1,6 @@
-use super::tool_item::ToolPreparation;
+use super::tool_item::ToolItemLifecycle;
 use super::*;
-use crate::tool::{GateRequest, ToolApproval, ToolError, ToolResult};
+use crate::tool::{ApprovalRequest, GateRequest, ToolError, ToolResult};
 use serde_json::json;
 
 #[test]
@@ -11,13 +11,13 @@ fn generic_approval_and_terminal_result_preserve_domain_errors() {
         .append_provider_tool_call("provider", "call", "runtime_action", "{}")
         .unwrap();
     let mut request = GateRequest::new(json!({"resolved":true}));
-    request.approval = Some(ToolApproval {
+    request.approval = Some(ApprovalRequest {
         shell: None,
         title: "Review runtime action".into(),
         details: json!({"resource":"record"}),
     });
     session.prepare_provider_tool(id, request).unwrap();
-    session.approve_provider_tool(id).unwrap();
+    session.approve_provider_tool(id, Approver::Auto).unwrap();
     session.start_provider_tool_item(id).unwrap();
     let result =
         ToolResult::from_execution(Err(ToolError::failure("service_busy", "try later")), true);
@@ -71,26 +71,26 @@ fn session_json_with_lifecycle(lifecycle: serde_json::Value) -> serde_json::Valu
         .append_provider_tool_call("p", "c", "runtime", "{}")
         .unwrap();
     let mut value = serde_json::to_value(&session).unwrap();
-    value["turns"][0]["Assistant"]["items"][0]["Tool"]["lifecycle"] = lifecycle;
+    value["turns"][0]["Assistant"]["items"][0]["Tool"]["lifecycle"] = json!({"Exec": lifecycle});
     value
 }
 
 fn completed_settlement(preparation: serde_json::Value) -> serde_json::Value {
     json!({"Settled": {
         "result": {"status": "completed", "output": {"text": "ok"}},
-        "preparation": preparation,
+        "clearance": {"Ungated": preparation},
     }})
 }
 
-fn denied_settlement(preparation: serde_json::Value) -> serde_json::Value {
+fn denied_settlement(clearance: serde_json::Value) -> serde_json::Value {
     json!({"Settled": {
         "result": {"status": "denied", "message": "no"},
-        "preparation": preparation,
+        "clearance": clearance,
     }})
 }
 
 fn gated() -> serde_json::Value {
-    json!({"Gated": {"arguments": {}, "approval": {"title": "approve", "details": {}}}})
+    json!({"arguments": {}, "approval": {"title": "approve", "details": {}}})
 }
 
 /// The two rules derived deserialization cannot express are enforced when a
@@ -98,11 +98,10 @@ fn gated() -> serde_json::Value {
 #[test]
 fn a_provider_call_that_ran_without_canonical_arguments_is_rejected_at_parse() {
     for lifecycle in [
-        json!({"Running": "Unprepared"}),
         completed_settlement(json!("Unprepared")),
         json!({"Settled": {
             "result": {"status": "interrupted"},
-            "preparation": "Unprepared",
+            "clearance": {"Ungated": "Unprepared"},
         }}),
     ] {
         let error = Session::from_value_for_test(session_json_with_lifecycle(lifecycle.clone()))
@@ -110,7 +109,7 @@ fn a_provider_call_that_ran_without_canonical_arguments_is_rejected_at_parse() {
         assert!(error.contains("canonical arguments"), "{error}");
     }
     for lifecycle in [
-        json!({"Running": {"Prepared": {}}}),
+        json!({"Running": {"Ungated": {}}}),
         completed_settlement(json!({"Prepared": {}})),
         // Not every status needs the facts: a pending call has none yet.
         json!({"Pending": "Unprepared"}),
@@ -121,9 +120,13 @@ fn a_provider_call_that_ran_without_canonical_arguments_is_rejected_at_parse() {
 }
 
 #[test]
-fn a_denied_result_without_an_approval_gate_is_rejected_at_parse() {
-    for preparation in [json!("Unprepared"), json!({"Prepared": {}})] {
-        let lifecycle = denied_settlement(preparation);
+fn a_denied_result_without_a_denial_clearance_is_rejected_at_parse() {
+    for clearance in [
+        json!({"Ungated": "Unprepared"}),
+        json!({"Ungated": {"Prepared": {}}}),
+        json!({"Unanswered": gated()}),
+    ] {
+        let lifecycle = denied_settlement(clearance);
         let error = Session::from_value_for_test(session_json_with_lifecycle(lifecycle.clone()))
             .expect_err(&format!("{lifecycle} was accepted"));
         assert!(
@@ -131,7 +134,32 @@ fn a_denied_result_without_an_approval_gate_is_rejected_at_parse() {
             "{error}"
         );
     }
-    Session::from_value_for_test(session_json_with_lifecycle(denied_settlement(gated()))).unwrap();
+    Session::from_value_for_test(session_json_with_lifecycle(denied_settlement(
+        json!({"Denied": gated()}),
+    )))
+    .unwrap();
+}
+
+#[test]
+fn a_call_that_never_left_its_prompt_can_only_be_cancelled_or_failed() {
+    let settled = |result: serde_json::Value| json!({"Settled": {"result": result, "clearance": {"Unanswered": gated()}}});
+    for result in [
+        json!({"status": "completed", "output": {"text": "ok"}}),
+        json!({"status": "interrupted"}),
+    ] {
+        let lifecycle = settled(result);
+        let error = Session::from_value_for_test(session_json_with_lifecycle(lifecycle.clone()))
+            .expect_err(&format!("{lifecycle} was accepted"));
+        assert!(error.contains("never left its approval prompt"), "{error}");
+    }
+    for result in [
+        json!({"status": "cancelled"}),
+        json!({"status": "failed", "code": "x", "message": "y"}),
+    ] {
+        let lifecycle = settled(result);
+        Session::from_value_for_test(session_json_with_lifecycle(lifecycle.clone()))
+            .unwrap_or_else(|error| panic!("{lifecycle} was rejected: {error}"));
+    }
 }
 
 fn session_violating_provider_arguments_rule() -> Session {
@@ -147,7 +175,13 @@ fn session_violating_provider_arguments_rule() -> Session {
         unreachable!()
     };
     assert_eq!(tool.id, id);
-    tool.lifecycle = ToolItemLifecycle::Running(ToolPreparation::Unprepared);
+    // Completed without ever being prepared: no canonical arguments.
+    tool.lifecycle = ToolItemLifecycle::pending()
+        .settled(ToolResult::Completed {
+            output: "ok".into(),
+        })
+        .unwrap()
+        .into();
     session
 }
 
@@ -163,7 +197,7 @@ fn session_violating_denied_gate_rule() -> Session {
     let Item::Tool(tool) = &mut assistant.items[0] else {
         unreachable!()
     };
-    tool.lifecycle = ToolItemLifecycle::ungated_denial_for_test();
+    tool.lifecycle = ToolItemLifecycle::ungated_denial_for_test().into();
     session
 }
 
@@ -197,7 +231,7 @@ fn provider_transitions_cannot_reach_a_state_missing_approval_facts() {
         .append_provider_tool_call("p", "c", "runtime", "{}")
         .unwrap();
     // Unprepared: cannot be approved, started, or denied.
-    assert!(session.approve_provider_tool(id).is_err());
+    assert!(session.approve_provider_tool(id, Approver::Auto).is_err());
     assert!(session.start_provider_tool_item(id).is_err());
     assert!(
         session
@@ -283,29 +317,67 @@ fn complete_tool_item_refuses_a_provider_call_that_was_never_prepared() {
 }
 
 #[test]
-fn approving_an_already_approved_call_is_a_noop() {
+fn only_a_call_waiting_for_a_decision_can_be_approved() {
     let mut session = Session::default();
     session.start_assistant_turn().unwrap();
     let id = session
         .append_provider_tool_call("provider", "call", "runtime_action", "{}")
         .unwrap();
     let mut request = GateRequest::new(json!({"resolved": true}));
-    request.approval = Some(ToolApproval {
+    request.approval = Some(ApprovalRequest {
         shell: None,
         title: "Review runtime action".into(),
         details: json!({"resource": "record"}),
     });
     session.prepare_provider_tool(id, request).unwrap();
-    session.approve_provider_tool(id).unwrap();
+    session.approve_provider_tool(id, Approver::Auto).unwrap();
     let approved = session.clone();
 
-    // A second approval (for example an automatic one that beat the explicit one) succeeds
-    // without changing anything.
-    session.approve_provider_tool(id).unwrap();
+    // The loop filters decisions to waiting calls, so a second approval is refused and changes
+    // nothing.
+    assert!(session.approve_provider_tool(id, Approver::Auto).is_err());
     assert_eq!(session, approved);
     session.assert_round_trips_for_test();
 
-    // It does not make a running or settled call approvable again.
+    // Nor does a running call become approvable.
     session.start_provider_tool_item(id).unwrap();
-    assert!(session.approve_provider_tool(id).is_err());
+    assert!(session.approve_provider_tool(id, Approver::Auto).is_err());
+}
+
+/// A session with one provider `question` call, as JSON whose `lifecycle` the caller replaces.
+fn question_session_json_with_lifecycle(lifecycle: serde_json::Value) -> serde_json::Value {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session
+        .append_provider_tool_call("p", "c", "question", "{}")
+        .unwrap();
+    let mut value = serde_json::to_value(&session).unwrap();
+    value["turns"][0]["Assistant"]["items"][0]["Tool"]["lifecycle"] = lifecycle;
+    value
+}
+
+#[test]
+fn a_question_result_that_contradicts_its_lifecycle_is_rejected_at_parse() {
+    let completed = json!({"status": "completed", "output": {"text": "ok"}});
+    let failed = json!({"status": "failed", "code": "x", "message": "y"});
+    let interrupted = json!({"status": "interrupted"});
+    for lifecycle in [
+        json!({"Question": {"Answered": failed}}),
+        json!({"Question": {"Answered": interrupted}}),
+        json!({"Question": {"Withdrawn": completed}}),
+    ] {
+        let value = question_session_json_with_lifecycle(lifecycle.clone());
+        assert!(
+            Session::from_value_for_test(value).is_err(),
+            "{lifecycle} was accepted"
+        );
+    }
+    for lifecycle in [
+        json!({"Question": "Asked"}),
+        json!({"Question": {"Answered": completed}}),
+        json!({"Question": {"Withdrawn": interrupted}}),
+    ] {
+        Session::from_value_for_test(question_session_json_with_lifecycle(lifecycle.clone()))
+            .unwrap_or_else(|error| panic!("{lifecycle} was rejected: {error}"));
+    }
 }

@@ -165,24 +165,23 @@ mod tests {
         assert!(drain.disconnected);
     }
     #[test]
-    fn questionnaire_completion_and_next_presentation_keep_snapshot_order() {
-        use crate::agent::protocol::{QuestionEvent, QuestionId};
+    fn question_failures_keep_snapshot_order() {
+        use crate::agent::protocol::{AgentError, QuestionEvent, QuestionId};
         let (tx, rx) = mpsc::channel(8);
         let session = Session::default();
         let id = QuestionId {
             session_id: session.id(),
             tool_item_id: uuid::Uuid::new_v4(),
         };
-        let next = QuestionId {
-            tool_item_id: uuid::Uuid::new_v4(),
-            ..id
+        let failed = |id| {
+            AgentEvent::Question(QuestionEvent::Failed {
+                id,
+                error: AgentError::Other("not waiting".into()),
+            })
         };
-        let request: crate::agent::question::QuestionRequest = serde_json::from_value(serde_json::json!({"questions":[{"id":"a", "question":"Which?", "options":[{"label":"One"}]}]})).unwrap();
-        let request = request.validated().unwrap();
         let expected = vec![
             AgentEvent::SessionSnapshot(session.clone()),
-            AgentEvent::Question(QuestionEvent::Completed { id }),
-            AgentEvent::Question(QuestionEvent::Presented { id: next, request }),
+            failed(id),
             AgentEvent::SessionSnapshot(session),
         ];
         for event in &expected {

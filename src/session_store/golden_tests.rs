@@ -1,6 +1,6 @@
 //! Golden-fixture round-trip tests for on-disk `SessionRecord` JSON.
 //!
-//! These fixtures capture the `miso-session-v3` on-disk shape: every state the
+//! These fixtures capture the `miso-session-v4` on-disk shape: every state the
 //! derived `Serialize`/`Deserialize` on the domain types can produce. They
 //! are generated from real serialized values and reviewed by eye; a change to
 //! the shape must regenerate them and bump the format marker.
@@ -95,7 +95,7 @@ fn root_session_with_turns_round_trips() {
     };
     assert_eq!(streaming.status(), TurnStatus::Streaming);
     assert_eq!(streaming.ended_at(), None);
-    assert_eq!(streaming.items().len(), 6);
+    assert_eq!(streaming.items().len(), 11);
     assert!(matches!(streaming.items()[0], Item::Response(_)));
     assert!(matches!(streaming.items()[1], Item::Reasoning(_)));
     let Item::Tool(running_shell) = &streaming.items()[2] else {
@@ -145,6 +145,46 @@ fn root_session_with_turns_round_trips() {
     assert!(approved_shell.approval().is_some());
     assert!(approved_shell.result().is_none());
 
+    // The remaining open shapes: a prepared ungated call, a call approved by the user with a
+    // note (waiting for a slot, then running), and a running call that needed no approval.
+    // The note's wire shape is pinned by the lossless round trip above.
+    let open = &streaming.items()[6..10];
+    let statuses: Vec<ToolItemStatus> = open
+        .iter()
+        .map(|item| match item {
+            Item::Tool(tool) => tool.status(),
+            Item::Response(_) | Item::Reasoning(_) => panic!("expected only tool items"),
+        })
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            ToolItemStatus::Pending,
+            ToolItemStatus::Approved,
+            ToolItemStatus::Running,
+            ToolItemStatus::Running,
+        ]
+    );
+    let tools: Vec<_> = open
+        .iter()
+        .map(|item| match item {
+            Item::Tool(tool) => tool,
+            Item::Response(_) | Item::Reasoning(_) => unreachable!(),
+        })
+        .collect();
+    assert_eq!(
+        tools[0].canonical_arguments(),
+        Some(&serde_json::json!({"command": "git status"}))
+    );
+    assert!(tools[0].approval().is_none());
+    assert!(tools[1].approval().is_some());
+    assert_eq!(
+        tools[2].canonical_arguments(),
+        Some(&serde_json::json!({"command": "git diff"}))
+    );
+    assert!(tools[2].approval().is_none());
+    assert!(tools[3].approval().is_some());
+
     // Turn 2: a Finalized assistant turn (ended_at set) with five completed
     // provider-correlated tool items covering shell/read/write/edit/skill —
     // exactly the ToolKind set the plan calls out, each Completed via
@@ -162,7 +202,10 @@ fn root_session_with_turns_round_trips() {
             Item::Response(_) | Item::Reasoning(_) => None,
         })
         .collect();
-    assert_eq!(tool_names, vec!["shell", "read", "write", "edit", "skill"]);
+    assert_eq!(
+        tool_names,
+        vec!["shell", "read", "write", "edit", "skill", "question"]
+    );
     for item in finalized.items() {
         if let Item::Tool(tool) = item {
             assert_eq!(tool.status(), ToolItemStatus::Completed);
@@ -193,6 +236,8 @@ fn root_session_with_turns_round_trips() {
             ToolItemStatus::Denied,
             ToolItemStatus::Interrupted,
             ToolItemStatus::Cancelled,
+            ToolItemStatus::Cancelled,
+            ToolItemStatus::Interrupted,
         ]
     );
     let Item::Tool(cancelled) = &interrupted.items()[3] else {
@@ -200,6 +245,43 @@ fn root_session_with_turns_round_trips() {
     };
     assert_eq!(cancelled.provider_item_id(), Some("fc_shell_cancelled"));
     assert_eq!(cancelled.call_id(), "call_shell_cancelled");
+
+    // A call cancelled while it still waited for a decision keeps the prompt it was gated on
+    // (`Clearance::Unanswered`), unlike one cancelled before it was prepared.
+    let Item::Tool(unanswered) = &interrupted.items()[4] else {
+        panic!("expected the call cancelled while waiting");
+    };
+    assert_eq!(unanswered.provider_item_id(), Some("fc_shell_unanswered"));
+    assert_eq!(unanswered.status(), ToolItemStatus::Cancelled);
+    assert!(unanswered.approval().is_some());
+    assert!(cancelled.approval().is_none());
+
+    // The question lifecycles: a call waiting for the user (open turn), one the user answered
+    // and one an interrupt withdrew. A question is never prepared, run or approved.
+    let Item::Tool(withdrawn) = &interrupted.items()[5] else {
+        panic!("expected the withdrawn question last");
+    };
+    assert_eq!(withdrawn.name(), "question");
+    assert_eq!(withdrawn.status(), ToolItemStatus::Interrupted);
+    // A question never ran, so a withdrawal has no partial output.
+    assert_eq!(withdrawn.output(), None);
+    let Item::Tool(asked) = &streaming.items()[10] else {
+        panic!("expected the waiting question last in the streaming turn");
+    };
+    assert_eq!(asked.status(), ToolItemStatus::Running);
+    assert!(asked.result().is_none());
+    assert!(asked.question_request().is_some());
+    let Turn::Assistant(finalized_turn) = &turns[2] else {
+        panic!("turn 2 must be an assistant turn");
+    };
+    let Item::Tool(answered) = finalized_turn.items().last().unwrap() else {
+        panic!("expected the answered question last");
+    };
+    assert_eq!(answered.status(), ToolItemStatus::Completed);
+    assert_eq!(
+        answered.result().unwrap().output().unwrap().data.as_deref(),
+        Some(&serde_json::json!({"outcome":"declined"}))
+    );
 
     // Turn 4: a DelegatedResult turn, never root assistant speech.
     let Turn::DelegatedResult(delegated) = &turns[4] else {
@@ -269,7 +351,7 @@ fn existing_golden_fixtures_still_round_trip() {
         assert!(record.session.shell_rules().is_empty());
         let json = serde_json::to_value(&record).expect("serializes");
         assert!(json["session"].get("permissions").is_none());
-        assert_eq!(json["format"], "miso-session-v3");
+        assert_eq!(json["format"], "miso-session-v4");
     }
 }
 

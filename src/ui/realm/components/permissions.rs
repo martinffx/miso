@@ -4,6 +4,7 @@
 
 use crate::agent::protocol::AgentEvent;
 use crate::agent::shell_permissions::PermissionRule;
+use crate::ui::realm::components::prompt::is_focus_prompt_key;
 use crate::ui::realm::text::{sanitize_terminal_text, wrapped_rows};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::theme::{UiTheme, default_theme, resolve};
@@ -216,6 +217,11 @@ impl Component for PermissionsPanel {
 impl AppComponent<UiMsg, AgentEvent> for PermissionsPanel {
     fn on(&mut self, event: &Event<AgentEvent>) -> Option<UiMsg> {
         let key = event.as_keyboard()?;
+
+        // Ctrl-O hands the keyboard to a prompt that is waiting; it never becomes rule text.
+        if is_focus_prompt_key(key) {
+            return Some(UiMsg::FocusPrompt);
+        }
 
         if let Some(text) = self.adding.as_mut() {
             return match key.code {

@@ -1,6 +1,5 @@
 mod agent_events;
 mod agents;
-mod approval_queue;
 mod components;
 mod composer_history;
 mod file_reference;
@@ -9,8 +8,7 @@ mod git_command;
 mod git_probe;
 mod model;
 mod projection;
-mod question;
-mod question_state;
+mod prompts;
 mod slash;
 mod terminal;
 mod text;

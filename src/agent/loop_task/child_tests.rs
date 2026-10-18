@@ -255,18 +255,19 @@ async fn child_tools_require_approval_then_continue_assignment() {
         .await
         .unwrap()
     {
-        if let AgentEvent::ApprovalBatch(Some(batch)) = event
+        if let AgentEvent::SessionSnapshot(snapshot) = &event
             && !approved
+            && let waiting = snapshot.awaiting_approvals()
+            && !waiting.is_empty()
         {
             assert!(!dir.path().join("result").exists());
-            assert_eq!(batch.calls.len(), 1);
+            assert_eq!(waiting.len(), 1);
             commands
                 .send(Command::ToolApproval {
-                    tool_item_id: batch.calls[0].tool_item_id,
-                    approved: true,
+                    tool_item_id: waiting[0].id(),
+                    decision: Decision::Approve { note: None },
                 })
                 .unwrap();
-            commands.send(Command::ExecuteApprovedTools).unwrap();
             approved = true;
         }
     }
@@ -293,6 +294,77 @@ async fn child_tools_require_approval_then_continue_assignment() {
         crate::agent::projection::PromptTurn::ToolOutput { .. }
     )));
     assert!(!format!("{:?}", prompts[1]).contains("injected"));
+}
+
+#[tokio::test]
+async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(
+        dir.path().to_path_buf(),
+        Project::from_cwd(dir.path()).unwrap(),
+    );
+    let (runtime, mut session) = SessionRuntime::start(store, StartupSessionMode::New).unwrap();
+    child_session(&mut session);
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let provider = Scripted {
+        events: Mutex::new(vec![
+            tool_events("shell", r#"{"command":"printf forbidden > result"}"#),
+            vec![
+                ProviderEvent::TextDelta("done".into()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ],
+        ]),
+        prompts: prompts.clone(),
+    };
+    let mut registry = ToolRegistry::default();
+    registry
+        .register_all(crate::agent::tools::shell_tools(
+            dir.path().to_path_buf(),
+            PathBuf::from("/bin/sh"),
+        ))
+        .unwrap();
+    let (commands, rx) = mpsc::unbounded_channel();
+    let (tx, mut events) = mpsc::channel(64);
+    let task = tokio::spawn(child_task(
+        rx,
+        tx,
+        provider,
+        session,
+        runtime,
+        child_settings(registry),
+        ToolLimits::default(),
+        crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
+        crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+    ));
+    let mut denied = false;
+    while let Some(event) = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+        .await
+        .unwrap()
+    {
+        if let AgentEvent::SessionSnapshot(snapshot) = &event
+            && !denied
+            && let waiting = snapshot.awaiting_approvals()
+            && !waiting.is_empty()
+        {
+            commands
+                .send(Command::ToolApproval {
+                    tool_item_id: waiting[0].id(),
+                    decision: Decision::Deny { note: None },
+                })
+                .unwrap();
+            denied = true;
+        }
+    }
+    let session = task.await.unwrap().unwrap();
+    assert!(denied);
+    assert!(matches!(
+        session.delegation().unwrap().outcome().cloned(),
+        Some(RunOutcome::Completed { .. })
+    ));
+    assert!(!dir.path().join("result").exists());
+    assert_eq!(prompts.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

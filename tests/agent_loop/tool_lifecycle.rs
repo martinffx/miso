@@ -1,7 +1,7 @@
 use crate::common::*;
 use miso::agent::loop_task::{agent_task_with_modes, agent_task_with_modes_and_shell};
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::Command;
+use miso::agent::protocol::{Command, Decision, DecisionRejection};
 use miso::agent::session_runtime::{SessionRuntime, StartupSessionMode};
 use miso::agent::shell::ShellOutputChunk;
 use miso::agent::types::{CallSettings, ToolItemStatus, TurnStatus, UserMessage};
@@ -299,7 +299,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     })
     .await;
     let tool_item_id = provider_tool_items(&awaiting.turns()[1])[0].id();
-    let approval = wait_for_approval_batch(&mut event_rx).await;
+    let approval = WaitingApprovals::from_session(&awaiting).expect("the call is waiting");
     assert_eq!(
         approval.calls[0].request.details["workspace_root"],
         workspace.path().display().to_string()
@@ -316,10 +316,9 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     cmd_tx
         .send(Command::ToolApproval {
             tool_item_id,
-            approved: true,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
-    cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
 
     let live_output = wait_for_shell_output(&mut event_rx, tool_item_id).await;
     assert!(
@@ -443,29 +442,28 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
             text: "run commands".into(),
         })
         .unwrap();
-    let batch = wait_for_approval_batch(&mut event_rx).await;
-    assert_eq!(batch.calls.len(), 2);
+    let waiting = wait_for_awaiting_approvals(&mut event_rx).await;
+    assert_eq!(waiting.calls.len(), 2);
     assert_eq!(
-        batch.calls[0].request.details["command"],
+        waiting.calls[0].request.details["command"],
         "printf first >> executions.txt"
     );
     cmd_tx
         .send(Command::ToolApproval {
-            tool_item_id: batch.calls[0].tool_item_id,
-            approved: true,
+            tool_item_id: waiting.calls[0].tool_item_id,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
     assert_eq!(
-        batch.calls[1].request.details["command"],
+        waiting.calls[1].request.details["command"],
         "printf shell-ok; printf shell-error >&2; exit 7"
     );
     cmd_tx
         .send(Command::ToolApproval {
-            tool_item_id: batch.calls[1].tool_item_id,
-            approved: true,
+            tool_item_id: waiting.calls[1].tool_item_id,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
-    cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
             && assistant_turn_text(&session.turns()[1]).as_deref() == Some("continued")
@@ -538,8 +536,8 @@ async fn approval_persistence_failure_blocks_execution_and_retry_executes_once()
             text: "run command".into(),
         })
         .unwrap();
-    let batch = wait_for_approval_batch(&mut agent.events).await;
-    let tool_item_id = batch.calls[0].tool_item_id;
+    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let tool_item_id = waiting.calls[0].tool_item_id;
     let session_id = agent.observations.session_ids.lock().unwrap()[0];
 
     // Preserve the durable record while a regular file blocks writes to its directory.
@@ -555,18 +553,14 @@ async fn approval_persistence_failure_blocks_execution_and_retry_executes_once()
         .commands
         .send(Command::ToolApproval {
             tool_item_id,
-            approved: true,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
-    wait_for_error(&mut agent.events, 500, |error| {
-        error.contains("session persistence failed")
-    })
-    .await;
-    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
-    wait_for_error(&mut agent.events, 500, |error| {
-        error.contains("every tool call must be approved or denied")
-    })
-    .await;
+    assert_eq!(
+        wait_for_rejection(&mut agent.events).await,
+        (tool_item_id, DecisionRejection::SaveFailed)
+    );
+    // A failed save releases nothing: the call is still waiting and never ran.
     agent.assert_no_execution(&marker).await;
 
     fs::remove_file(&project_dir).unwrap();
@@ -583,22 +577,9 @@ async fn approval_persistence_failure_blocks_execution_and_retry_executes_once()
         .commands
         .send(Command::ToolApproval {
             tool_item_id,
-            approved: true,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
-    wait_for_snapshot(&mut agent.events, 500, |session| {
-        session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Approved)
-    })
-    .await;
-    assert_eq!(
-        store
-            .read(session_id)
-            .unwrap()
-            .session
-            .tool_item_status(tool_item_id),
-        Some(ToolItemStatus::Approved)
-    );
-    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
     wait_for_snapshot(&mut agent.events, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
     })
@@ -617,7 +598,7 @@ async fn approval_persistence_failure_blocks_execution_and_retry_executes_once()
 }
 
 #[tokio::test]
-async fn shell_approval_requires_all_decisions_and_explicit_confirmation() {
+async fn each_shell_decision_takes_effect_without_a_confirm_step() {
     let state = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let marker = workspace.path().join("executions");
@@ -638,46 +619,44 @@ async fn shell_approval_requires_all_decisions_and_explicit_confirmation() {
             text: "run commands".into(),
         })
         .unwrap();
-    let batch = wait_for_approval_batch(&mut agent.events).await;
-
-    for call in &batch.calls {
-        // First with no approvals, then with only the first call approved.
-        agent.commands.send(Command::ExecuteApprovedTools).unwrap();
-        wait_for_error(&mut agent.events, 500, |error| {
-            error.contains("every tool call must be approved or denied")
-        })
-        .await;
-        agent.assert_no_execution(&marker).await;
-        agent
-            .commands
-            .send(Command::ToolApproval {
-                tool_item_id: call.tool_item_id,
-                approved: true,
-            })
-            .unwrap();
-        wait_for_snapshot(&mut agent.events, 500, |session| {
-            session.tool_item_status(call.tool_item_id) == Some(ToolItemStatus::Approved)
-        })
-        .await;
-    }
-    // All decisions are durable; they still grant no permission to start without confirmation.
+    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
     agent.assert_no_execution(&marker).await;
+
+    // Approving the first call runs it at once while its sibling still waits.
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id: waiting.calls[0].tool_item_id,
+            decision: Decision::Approve { note: None },
+        })
+        .unwrap();
+    let midway = wait_for_snapshot(&mut agent.events, 500, |session| {
+        session.tool_item_status(waiting.calls[0].tool_item_id) == Some(ToolItemStatus::Completed)
+    })
+    .await;
+    assert_eq!(
+        midway.tool_item_status(waiting.calls[1].tool_item_id),
+        Some(ToolItemStatus::AwaitingApproval)
+    );
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "first");
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
-    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
+
+    // The last decision settles the response, which continues without any further command.
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id: waiting.calls[1].tool_item_id,
+            decision: Decision::Approve { note: None },
+        })
+        .unwrap();
     let session = wait_for_snapshot(&mut agent.events, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
     })
     .await;
-    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
-    wait_for_error(&mut agent.events, 500, |_| true).await;
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 2);
     agent.shutdown().await;
-    let executed = fs::read_to_string(marker).unwrap();
-    assert!(
-        executed == "firstsecond" || executed == "secondfirst",
-        "{executed}"
-    );
-    for call in batch.calls {
+    assert_eq!(fs::read_to_string(marker).unwrap(), "firstsecond");
+    for call in waiting.calls {
         assert_eq!(
             store
                 .read(session.id())
@@ -690,7 +669,89 @@ async fn shell_approval_requires_all_decisions_and_explicit_confirmation() {
 }
 
 #[tokio::test]
-async fn shell_cancellation_revokes_pending_and_approved_authority() {
+async fn approval_and_denial_notes_reach_the_model_and_the_turn_continues() {
+    use miso::agent::projection::PromptTurn;
+    use miso::agent::types::ApprovalNote;
+    let state = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let mut agent = ShellTestAgent::start(
+        &store,
+        workspace.path(),
+        StartupSessionMode::New,
+        vec![shell_calls(&[
+            ("approved", "printf ran"),
+            ("denied", "printf forbidden > denied-marker"),
+        ])],
+    );
+    agent
+        .commands
+        .send(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "run commands".into(),
+        })
+        .unwrap();
+    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id: waiting.calls[0].tool_item_id,
+            decision: Decision::Approve {
+                note: Some(ApprovalNote::parse("looks fine").unwrap()),
+            },
+        })
+        .unwrap();
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id: waiting.calls[1].tool_item_id,
+            decision: Decision::Deny {
+                note: Some(ApprovalNote::parse("too risky").unwrap()),
+            },
+        })
+        .unwrap();
+    let session = wait_for_snapshot(&mut agent.events, 5000, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+    let prompts = agent.observations.prompts.lock().unwrap().clone();
+    agent.shutdown().await;
+
+    let tools = provider_tool_items(&session.turns()[1]);
+    assert_eq!(tools[0].status(), ToolItemStatus::Completed);
+    assert!(
+        tools[0]
+            .model_output()
+            .unwrap()
+            .ends_with("User note: looks fine")
+    );
+    assert_eq!(tools[1].status(), ToolItemStatus::Denied);
+    assert!(
+        tools[1]
+            .model_output()
+            .unwrap()
+            .ends_with("denied by user: too risky")
+    );
+    assert!(!workspace.path().join("denied-marker").exists());
+    // The last decision settled the response, which continued once with both results.
+    assert_eq!(prompts.len(), 2);
+    let outputs: Vec<&str> = prompts[1]
+        .iter()
+        .filter_map(|turn| match turn {
+            PromptTurn::ToolOutput { output, .. } => Some(output.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outputs.len(), 2, "{outputs:?}");
+    assert!(outputs[0].ends_with("User note: looks fine"), "{outputs:?}");
+    assert!(
+        outputs[1].ends_with("denied by user: too risky"),
+        "{outputs:?}"
+    );
+}
+
+#[tokio::test]
+async fn shell_cancellation_revokes_the_authority_of_waiting_calls() {
     let state = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let marker = workspace.path().join("executions");
@@ -700,8 +761,8 @@ async fn shell_cancellation_revokes_pending_and_approved_authority() {
         workspace.path(),
         StartupSessionMode::New,
         vec![shell_calls(&[
-            ("approved", "printf approved >> executions"),
-            ("awaiting", "printf awaiting >> executions"),
+            ("first", "printf first >> executions"),
+            ("second", "printf second >> executions"),
         ])],
     );
     agent
@@ -711,46 +772,27 @@ async fn shell_cancellation_revokes_pending_and_approved_authority() {
             text: "cancel commands".into(),
         })
         .unwrap();
-    let batch = wait_for_approval_batch(&mut agent.events).await;
-    agent
-        .commands
-        .send(Command::ToolApproval {
-            tool_item_id: batch.calls[0].tool_item_id,
-            approved: true,
-        })
-        .unwrap();
-    wait_for_snapshot(&mut agent.events, 500, |session| {
-        session.tool_item_status(batch.calls[0].tool_item_id) == Some(ToolItemStatus::Approved)
-    })
-    .await;
+    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
     agent.commands.send(Command::Cancel).unwrap();
     let session = wait_for_snapshot(&mut agent.events, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
     })
     .await;
-    for call in &batch.calls {
+    for call in &waiting.calls {
         agent
             .commands
             .send(Command::ToolApproval {
                 tool_item_id: call.tool_item_id,
-                approved: true,
+                decision: Decision::Approve { note: None },
             })
             .unwrap();
-        wait_for_error(&mut agent.events, 500, |error| {
-            error.contains("paused assistant turn")
-        })
-        .await;
     }
-    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
-    wait_for_error(&mut agent.events, 500, |error| {
-        error.contains("no approval batch")
-    })
-    .await;
+    // A decision for a call that is no longer waiting is a no-op.
     agent.assert_no_execution(&marker).await;
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
     agent.shutdown().await;
     assert!(!marker.exists());
-    for call in batch.calls {
+    for call in waiting.calls {
         assert_eq!(
             store
                 .read(session.id())
@@ -792,14 +834,16 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         let mut gate = miso::tool::GateRequest::new(
             serde_json::json!({"command":"printf stale >> executions", "timeout_ms":5000}),
         );
-        gate.approval = Some(miso::tool::ToolApproval {
+        gate.approval = Some(miso::tool::ApprovalRequest {
             shell: None,
             title: "Run shell command".into(),
             details: serde_json::json!({}),
         });
         session.prepare_provider_tool(tool_item_id, gate).unwrap();
         if status != ToolItemStatus::AwaitingApproval {
-            session.approve_provider_tool(tool_item_id).unwrap();
+            session
+                .approve_provider_tool(tool_item_id, miso::agent::types::Approver::Auto)
+                .unwrap();
         }
         if status == ToolItemStatus::Running {
             session.start_provider_tool_item(tool_item_id).unwrap();
@@ -845,18 +889,9 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
             .commands
             .send(Command::ToolApproval {
                 tool_item_id,
-                approved: true,
+                decision: Decision::Approve { note: None },
             })
             .unwrap();
-        wait_for_error(&mut agent.events, 500, |error| {
-            error.contains("paused assistant turn")
-        })
-        .await;
-        agent.commands.send(Command::ExecuteApprovedTools).unwrap();
-        wait_for_error(&mut agent.events, 500, |error| {
-            error.contains("no approval batch")
-        })
-        .await;
         agent.assert_no_execution(&marker).await;
         assert!(agent.observations.prompts.lock().unwrap().is_empty());
         agent.shutdown().await;
@@ -877,7 +912,7 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
 }
 
 #[tokio::test]
-async fn shell_batch_continues_once_after_denial_failure_and_gated_success_settle() {
+async fn shell_calls_continue_once_after_denial_failure_and_gated_success_settle() {
     let state = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
@@ -901,20 +936,23 @@ async fn shell_batch_continues_once_after_denial_failure_and_gated_success_settl
             text: "run batch".into(),
         })
         .unwrap();
-    let batch = wait_for_approval_batch(&mut agent.events).await;
-    for (index, call) in batch.calls.iter().enumerate() {
+    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    for (index, call) in waiting.calls.iter().enumerate() {
         agent
             .commands
             .send(Command::ToolApproval {
                 tool_item_id: call.tool_item_id,
-                approved: index != 0,
+                decision: if index != 0 {
+                    Decision::Approve { note: None }
+                } else {
+                    Decision::Deny { note: None }
+                },
             })
             .unwrap();
     }
-    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
     wait_for_snapshot(&mut agent.events, 500, |session| {
-        session.tool_item_status(batch.calls[1].tool_item_id) == Some(ToolItemStatus::Completed)
-            && session.tool_item_status(batch.calls[2].tool_item_id)
+        session.tool_item_status(waiting.calls[1].tool_item_id) == Some(ToolItemStatus::Completed)
+            && session.tool_item_status(waiting.calls[2].tool_item_id)
                 == Some(ToolItemStatus::Running)
     })
     .await;
@@ -1053,14 +1091,13 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
     cmd_tx
         .send(Command::ToolApproval {
             tool_item_id,
-            approved: false,
+            decision: Decision::Deny { note: None },
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Denied)
     })
     .await;
-    cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -1156,10 +1193,9 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     cmd_tx
         .send(Command::ToolApproval {
             tool_item_id,
-            approved: true,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
-    cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
 
     let live_output = wait_for_shell_output(&mut event_rx, tool_item_id).await;
     assert!(
@@ -1178,15 +1214,10 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     cmd_tx
         .send(Command::ToolApproval {
             tool_item_id,
-            approved: true,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
-    wait_for_error(&mut event_rx, 500, |error| {
-        error.contains("paused assistant turn")
-    })
-    .await;
-    cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
-    wait_for_error(&mut event_rx, 500, |_| true).await;
+    // A decision for a call that is no longer waiting is a no-op.
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
     assert_eq!(

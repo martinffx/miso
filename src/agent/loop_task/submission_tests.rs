@@ -376,7 +376,6 @@ fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded
             None,
             None,
             None,
-            None,
             Arc::default(),
             crate::agent::shell_permissions::LoopRules::None,
         );

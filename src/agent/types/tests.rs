@@ -1,4 +1,4 @@
-use super::tool_item::ToolPreparation;
+use super::tool_item::{ToolItemLifecycle, ToolPreparation};
 use super::*;
 use chrono::Duration;
 
@@ -151,7 +151,7 @@ fn user_skill_results_reject_invalid_ownership_status_and_correlation() {
             // a user-owned snapshot, for the same reason `output = None`
             // used to be: `is_user_context_result` requires a settled
             // `Completed` result.
-            _ => tool.lifecycle = ToolItemLifecycle::pending(),
+            _ => tool.lifecycle = ToolLifecycle::pending(),
         }
         assert_eq!(
             session.attach_user_turn_snapshots(turn, vec![tool]),
@@ -541,7 +541,7 @@ fn snapshot_attachment_leaves_turn_unchanged_when_any_snapshot_is_invalid() {
     // A still-open lifecycle (no result yet) is invalid for a user-owned
     // snapshot, the same as the pre-lifecycle `output = None` it replaces:
     // `is_user_context_result` requires a settled `Completed` result.
-    invalid.lifecycle = ToolItemLifecycle::pending();
+    invalid.lifecycle = ToolLifecycle::pending();
 
     let result =
         session.attach_user_turn_snapshots(turn_id, vec![user_read_tool_item("read_1"), invalid]);
@@ -857,7 +857,7 @@ fn validate_rejects_invalid_user_owned_tool_items() {
     };
     let still_open = {
         let mut tool = user_read_tool_item("user_read_1");
-        tool.lifecycle = ToolItemLifecycle::pending();
+        tool.lifecycle = ToolLifecycle::pending();
         tool
     };
     let failed = {
@@ -868,7 +868,8 @@ fn validate_rejects_invalid_user_owned_tool_items() {
                 ToolItemStatus::Failed,
                 "boom".into(),
             )),
-        );
+        )
+        .into();
         tool
     };
     // Provider-origin items are legal values, but the placement rule rejects
@@ -1099,7 +1100,7 @@ fn complete_tool_item_updates_matching_output_and_status() {
         unreachable!()
     };
     prepared.lifecycle =
-        ToolItemLifecycle::Pending(ToolPreparation::Prepared(serde_json::json!({})));
+        ToolItemLifecycle::Pending(ToolPreparation::Prepared(serde_json::json!({}))).into();
     let mut session = Session {
         turns: vec![assistant_turn(TurnStatus::AwaitingToolResponse, vec![tool])],
         ..Session::default()
@@ -1162,7 +1163,7 @@ fn successful_result_cannot_bypass_approval() {
                     session.provider_tool_item(tool_id).unwrap().input(),
                 )
                 .unwrap(),
-                approval: Some(crate::tool::ToolApproval {
+                approval: Some(crate::tool::ApprovalRequest {
                     shell: None,
                     title: "Run shell command".into(),
                     details: serde_json::json!({}),
@@ -1185,7 +1186,7 @@ fn successful_result_cannot_bypass_approval() {
 }
 
 #[test]
-fn an_explicit_denial_beats_an_approval_until_the_call_starts() {
+fn a_denial_is_refused_once_the_call_is_approved() {
     let mut session = Session::default();
     session.start_assistant_turn().unwrap();
     let gated = |session: &mut Session, call: &str| {
@@ -1197,7 +1198,7 @@ fn an_explicit_denial_beats_an_approval_until_the_call_starts() {
                 id,
                 crate::tool::GateRequest {
                     arguments: serde_json::json!({"command":"pwd"}),
-                    approval: Some(crate::tool::ToolApproval {
+                    approval: Some(crate::tool::ApprovalRequest {
                         shell: None,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
@@ -1206,19 +1207,22 @@ fn an_explicit_denial_beats_an_approval_until_the_call_starts() {
                 },
             )
             .unwrap();
-        session.approve_provider_tool(id).unwrap();
+        session.approve_provider_tool(id, Approver::Auto).unwrap();
         id
     };
     let denied = || crate::tool::ToolResult::Denied {
         message: "no".into(),
     };
 
-    // A permission rule approved it, then the user denied before it ran.
+    // A permission rule approved it first: a later denial is stale and changes nothing.
     let approved = gated(&mut session, "fc_a");
-    session.settle_provider_tool(approved, denied()).unwrap();
+    assert_eq!(
+        session.settle_provider_tool(approved, denied()),
+        Err(ToolItemUpdateError::InvalidToolStatus)
+    );
     assert_eq!(
         session.tool_item_status(approved),
-        Some(ToolItemStatus::Denied)
+        Some(ToolItemStatus::Approved)
     );
 
     // Once running, a denial is too late.
@@ -1701,7 +1705,7 @@ fn approving_a_shell_call_creates_a_durable_approved_state() {
                     session.provider_tool_item(tool_id).unwrap().input(),
                 )
                 .unwrap(),
-                approval: Some(crate::tool::ToolApproval {
+                approval: Some(crate::tool::ApprovalRequest {
                     shell: None,
                     title: "Run shell command".into(),
                     details: serde_json::json!({}),
@@ -1711,7 +1715,9 @@ fn approving_a_shell_call_creates_a_durable_approved_state() {
         )
         .unwrap();
 
-    session.approve_provider_tool(tool_id).unwrap();
+    session
+        .approve_provider_tool(tool_id, Approver::Auto)
+        .unwrap();
 
     assert_eq!(
         session.tool_item_status(tool_id),
@@ -1739,7 +1745,7 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
                         session.provider_tool_item(tool_id).unwrap().input(),
                     )
                     .unwrap(),
-                    approval: Some(crate::tool::ToolApproval {
+                    approval: Some(crate::tool::ApprovalRequest {
                         shell: None,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
@@ -1749,7 +1755,9 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
             )
             .unwrap();
         if source_status != ToolItemStatus::AwaitingApproval {
-            session.approve_provider_tool(tool_id).unwrap();
+            session
+                .approve_provider_tool(tool_id, Approver::Auto)
+                .unwrap();
         }
         if source_status == ToolItemStatus::Running {
             session.start_provider_tool_item(tool_id).unwrap();
@@ -1826,7 +1834,7 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
                         session.provider_tool_item(tool_id).unwrap().input(),
                     )
                     .unwrap(),
-                    approval: Some(crate::tool::ToolApproval {
+                    approval: Some(crate::tool::ApprovalRequest {
                         shell: None,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
@@ -1836,8 +1844,12 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
             )
             .unwrap();
     }
-    session.approve_provider_tool(approved_id).unwrap();
-    session.approve_provider_tool(running_id).unwrap();
+    session
+        .approve_provider_tool(approved_id, Approver::Auto)
+        .unwrap();
+    session
+        .approve_provider_tool(running_id, Approver::Auto)
+        .unwrap();
     session.start_provider_tool_item(running_id).unwrap();
 
     assert!(session.interrupt_open_tool_items());
@@ -1991,4 +2003,200 @@ fn stored_shell_rules_that_do_not_load_are_dropped_not_fatal() {
     value["kind"] = serde_json::json!({ "Root": { "shell": ["cargo * test", "make *"] } });
     let session = Session::from_value_for_test(value).expect("loads");
     assert_eq!(session.shell_rules().iter().count(), 1);
+}
+
+fn gate_request() -> crate::tool::GateRequest {
+    crate::tool::GateRequest {
+        arguments: serde_json::json!({"command":"pwd"}),
+        approval: Some(crate::tool::ApprovalRequest {
+            shell: None,
+            title: "Run shell command".into(),
+            details: serde_json::json!({}),
+        }),
+        exclusive_resource: None,
+    }
+}
+
+#[test]
+fn awaiting_approvals_waits_for_the_whole_response_to_be_prepared() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let first = session
+        .append_provider_tool_call("fc_1", "call_1", "shell", r#"{"command":"pwd"}"#)
+        .unwrap();
+    let second = session
+        .append_provider_tool_call("fc_2", "call_2", "shell", r#"{"command":"pwd"}"#)
+        .unwrap();
+    session
+        .prepare_provider_tool(first, gate_request())
+        .unwrap();
+
+    // Still streaming: nothing is offered for decision.
+    assert!(session.awaiting_approvals().is_empty());
+
+    // The response is complete but the second call is not prepared yet.
+    assert!(session.await_tool_response());
+    assert!(session.awaiting_approvals().is_empty());
+
+    // A call that finishes preparing late appears, in call order.
+    session
+        .prepare_provider_tool(second, gate_request())
+        .unwrap();
+    let ids: Vec<_> = session
+        .awaiting_approvals()
+        .iter()
+        .map(|t| t.id())
+        .collect();
+    assert_eq!(ids, vec![first, second]);
+
+    // A decided call leaves the list.
+    session
+        .approve_provider_tool(first, Approver::Auto)
+        .unwrap();
+    let ids: Vec<_> = session
+        .awaiting_approvals()
+        .iter()
+        .map(|t| t.id())
+        .collect();
+    assert_eq!(ids, vec![second]);
+}
+
+const QUESTION_INPUT: &str =
+    r#"{"questions":[{"id":"q","question":"Choose?","options":[{"label":"Yes"}]}]}"#;
+
+fn session_asking(input: &str) -> (Session, ItemId) {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let id = session
+        .append_provider_tool_call("fc_q", "call_q", "question", input)
+        .unwrap();
+    session.ask_provider_question(id).unwrap();
+    (session, id)
+}
+
+#[test]
+fn an_asked_question_is_offered_once_the_response_is_complete() {
+    let (mut session, id) = session_asking(QUESTION_INPUT);
+
+    // It is open and in progress, but nothing is offered while the response streams.
+    assert_eq!(session.tool_item_status(id), Some(ToolItemStatus::Running));
+    assert!(session.has_open_tool_item());
+    assert!(session.asked_questions().is_empty());
+
+    assert!(session.await_tool_response());
+    let asked = session.asked_questions();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].0, id);
+    assert_eq!(asked[0].1.questions[0].id, "q");
+}
+
+#[test]
+fn an_asked_question_is_listed_while_an_approval_waits() {
+    let (mut session, question) = session_asking(QUESTION_INPUT);
+    let shell = session
+        .append_provider_tool_call("fc_s", "call_s", "shell", r#"{"command":"pwd"}"#)
+        .unwrap();
+    session
+        .prepare_provider_tool(shell, gate_request())
+        .unwrap();
+    assert!(session.await_tool_response());
+
+    // Which to show first is the UI's rule; the Session lists both.
+    assert_eq!(session.awaiting_approvals().len(), 1);
+    let listed = |session: &Session| -> Vec<ItemId> {
+        session
+            .asked_questions()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    assert_eq!(listed(&session), vec![question]);
+
+    session
+        .approve_provider_tool(shell, Approver::Auto)
+        .unwrap();
+    assert!(session.awaiting_approvals().is_empty());
+    assert_eq!(listed(&session), vec![question]);
+}
+
+#[test]
+fn answering_settles_the_question_and_interrupting_withdraws_it() {
+    let (mut answered, id) = session_asking(QUESTION_INPUT);
+    assert!(answered.await_tool_response());
+    answered
+        .settle_provider_tool(
+            id,
+            crate::tool::ToolResult::Completed {
+                output: crate::tool::ToolOutput::from("answer"),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        answered.tool_item_status(id),
+        Some(ToolItemStatus::Completed)
+    );
+    assert!(answered.asked_questions().is_empty());
+    assert!(!answered.has_open_tool_item());
+
+    let (mut withdrawn, id) = session_asking(QUESTION_INPUT);
+    assert!(withdrawn.await_tool_response());
+    withdrawn.interrupt_assistant_turn();
+    assert_eq!(
+        withdrawn.tool_item_status(id),
+        Some(ToolItemStatus::Interrupted)
+    );
+    assert!(withdrawn.asked_questions().is_empty());
+}
+
+#[test]
+fn only_a_question_call_can_be_asked_and_a_stored_one_must_be_a_question() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let shell = session
+        .append_provider_tool_call("fc_s", "call_s", "shell", "{}")
+        .unwrap();
+    assert!(session.ask_provider_question(shell).is_err());
+
+    // A Question lifecycle on another tool is rejected when a stored session is parsed.
+    let (mut stored, id) = session_asking(QUESTION_INPUT);
+    let Some(Turn::Assistant(turn)) = stored.turns.last_mut() else {
+        unreachable!()
+    };
+    let Item::Tool(tool) = &mut turn.items[0] else {
+        unreachable!()
+    };
+    assert_eq!(tool.id, id);
+    tool.name = "shell".into();
+    assert!(stored.validate().is_err());
+}
+
+#[test]
+fn every_asked_question_is_listed_whatever_else_waits_and_a_withdrawn_one_is_not() {
+    let (mut session, question) = session_asking(QUESTION_INPUT);
+    let second = session
+        .append_provider_tool_call("fc_q2", "call_q2", "question", QUESTION_INPUT)
+        .unwrap();
+    session.ask_provider_question(second).unwrap();
+    let shell = session
+        .append_provider_tool_call("fc_s", "call_s", "shell", r#"{"command":"pwd"}"#)
+        .unwrap();
+    session
+        .prepare_provider_tool(shell, gate_request())
+        .unwrap();
+
+    // Nothing is offered while the response streams.
+    assert!(session.asked_questions().is_empty());
+    assert!(session.await_tool_response());
+
+    // An approval is waiting, yet both questions can be answered, in call order.
+    assert_eq!(session.awaiting_approvals().len(), 1);
+    let listed: Vec<_> = session
+        .asked_questions()
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(listed, vec![question, second]);
+
+    session.interrupt_assistant_turn();
+    assert!(session.asked_questions().is_empty());
 }

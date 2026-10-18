@@ -1,6 +1,9 @@
-use super::{persist_required, send_error, send_snapshot};
-use crate::agent::protocol::{AgentError, AgentEvent, Command};
+use super::{
+    SessionRuleChange, apply_session_rule_change, persist_required, send_error, send_snapshot,
+};
+use crate::agent::protocol::{AgentError, AgentEvent, Command, DecisionRejection};
 use crate::agent::session_runtime::SessionRuntime;
+use crate::agent::shell_permissions::LoopRules;
 use crate::agent::subagents::{ChildEvent, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
 use crate::agent::types::{ItemId, Session};
@@ -153,12 +156,8 @@ pub(super) fn root_scoped_command(
     owner: uuid::Uuid,
     command: Command,
 ) -> Option<Command> {
-    (root == owner
-        && matches!(
-            command,
-            Command::Cancel | Command::ToolApproval { .. } | Command::ExecuteApprovedTools
-        ))
-    .then_some(command)
+    (root == owner && matches!(command, Command::Cancel | Command::ToolApproval { .. }))
+        .then_some(command)
 }
 
 pub(super) fn signal_child_cancellation(
@@ -176,6 +175,7 @@ pub(super) async fn drain_children(
     session: &mut Session,
     runtime: &mut SessionRuntime,
     events: &mpsc::Sender<AgentEvent>,
+    rules: &LoopRules,
 ) -> Result<(), AgentError> {
     if let Some(children) = subagents {
         children.drain().await?;
@@ -188,7 +188,7 @@ pub(super) async fn drain_children(
             // after the caller asked to tear things down. Not a type migration
             // concern — this mirrors the original bool code, which also never
             // re-set `wake_pending` from events drained here.
-            forward_child_event(event, events, session, runtime).await?;
+            forward_child_event(event, events, session, runtime, rules).await?;
         }
     }
     Ok(())
@@ -209,6 +209,10 @@ pub(super) async fn route_command(
             session_id,
             command,
         } => {
+            let rejected = match &*command {
+                Command::ToolApproval { tool_item_id, .. } => Some(*tool_item_id),
+                _ => None,
+            };
             let result = if let Some(children) = subagents.as_deref() {
                 let owner = &children.owner;
                 if matches!(*command, Command::Cancel) {
@@ -220,11 +224,19 @@ pub(super) async fn route_command(
                 Err(AgentError::Other("unknown child Session".into()))
             };
             if let Err(error) = result {
+                // A refused decision is reported against its call so the UI can offer it again.
+                let event = match rejected {
+                    Some(tool_item_id) => AgentEvent::DecisionRejected {
+                        tool_item_id,
+                        reason: DecisionRejection::NotWaiting,
+                    },
+                    None => AgentEvent::Error(error),
+                };
                 let _ = events
                     .send(AgentEvent::SessionEvent {
                         root_session_id: root,
                         session_id,
-                        event: Box::new(AgentEvent::Error(error)),
+                        event: Box::new(event),
                     })
                     .await;
             }
@@ -256,7 +268,27 @@ pub(super) async fn forward_child_event(
     events: &mpsc::Sender<AgentEvent>,
     parent: &mut Session,
     runtime: &mut SessionRuntime,
+    rules: &LoopRules,
 ) -> Result<bool, AgentError> {
+    // A child asking the root to store the rules its user-approved call offered. The root is
+    // the only session that stores rules, and the UI never sees the request. A refused add is
+    // reported as an error; the child's call stays approved. A closed event channel surfaces
+    // on the loop's next send, as it does for the forwards below.
+    if let ChildEvent::Event {
+        event: AgentEvent::RememberRules(added),
+        ..
+    } = event
+    {
+        let _ = apply_session_rule_change(
+            rules,
+            parent,
+            runtime,
+            events,
+            SessionRuleChange::Add(added),
+        )
+        .await;
+        return Ok(false);
+    }
     let mut wake = false;
     if let ChildEvent::Finished {
         delegating_session_id,

@@ -61,12 +61,12 @@ The model identifier selected for a Provider call, such as `openai/gpt-5.5`.
 _Avoid_: Provider, agent.
 
 **Mode**:
-The runtime selection that chooses which Prompt Miso uses as System Context for future provider calls, such as `code`, `plan`, or `review`.
+The runtime selection that chooses which Mode Prompt Miso uses as System Context for future provider calls, such as `code`, `plan`, or `review`.
 _Avoid_: Session mode, Provider Profile, Model.
 
-**Prompt**:
+**Mode Prompt**:
 The System Context text body associated with a Mode, loaded from a built-in definition or configured prompt file.
-_Avoid_: User Turn, Session history, Provider request.
+_Avoid_: User Turn, Session history, Provider request, the bare word Prompt (it means what is waiting on the user).
 
 **Skill**:
 A named instruction package discovered from a `SKILL.md` file and its containing directory. Loaded instructions become ordinary Session history and do not change the active Mode or tool permissions.

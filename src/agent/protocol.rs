@@ -1,4 +1,4 @@
-use crate::agent::types::{ItemId, RestoredUserTurn, Session, TurnId, UserMessage};
+use crate::agent::types::{ApprovalNote, ItemId, RestoredUserTurn, Session, TurnId, UserMessage};
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
 
@@ -6,7 +6,7 @@ use uuid::Uuid;
 pub type SubmissionId = Uuid;
 
 /// Identifies a questionnaire independently of the currently displayed Session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct QuestionId {
     pub session_id: Uuid,
     pub tool_item_id: ItemId,
@@ -18,22 +18,11 @@ pub struct QuestionResponse {
     pub reply: crate::agent::question::QuestionReply,
 }
 
+/// One-off question notifications. What is waiting is read from the session snapshot; this only
+/// reports a reply that could not be applied, which leaves the question waiting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuestionEvent {
-    Presented {
-        id: QuestionId,
-        request: crate::agent::question::ValidatedQuestionRequest,
-    },
-    Completed {
-        id: QuestionId,
-    },
-    Withdrawn {
-        id: QuestionId,
-    },
-    Failed {
-        id: QuestionId,
-        error: AgentError,
-    },
+    Failed { id: QuestionId, error: AgentError },
 }
 
 /// A concise user-context preparation failure safe to send to the UI.
@@ -65,27 +54,6 @@ pub enum PreparationFailureReason {
 pub type FileReferenceFailure = PreparationFailure;
 pub type FileReferenceFailureReason = PreparationFailureReason;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalDecision {
-    Awaiting,
-    Approved,
-    Denied,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ApprovalCall {
-    pub tool_item_id: ItemId,
-    pub name: String,
-    pub request: crate::tool::ToolApproval,
-    pub decision: ApprovalDecision,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ApprovalBatch {
-    pub calls: Vec<ApprovalCall>,
-}
-
 /// Commands sent from the UI to the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -110,13 +78,11 @@ pub enum Command {
         tool_item_id: ItemId,
         response: UserMessage,
     },
-    /// Decide one shell call in the current approval batch.
+    /// Decide one waiting call: approving starts it, denying settles it.
     ToolApproval {
         tool_item_id: ItemId,
-        approved: bool,
+        decision: Decision,
     },
-    /// Start the approved calls after every call in the batch has a decision.
-    ExecuteApprovedTools,
     /// Abort the in-flight model call.
     Cancel,
     /// Persist state and shut the agent down gracefully.
@@ -131,6 +97,36 @@ pub enum Command {
     /// Remove exactly one shell Permission Rule from the root Session.
     RemoveSessionShellRule(crate::agent::shell_permissions::PermissionRule),
     // Approve(ApprovalId, Decision) is stubbed for v2
+}
+
+/// What the user decides for one waiting call. The optional note is delivered to the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    Approve {
+        note: Option<ApprovalNote>,
+    },
+    Deny {
+        note: Option<ApprovalNote>,
+    },
+    /// Approve, and also allow the rules the call offers (`request.shell.offer`) for this
+    /// session and its Subagent Runs. The rules travel with the call, not with the command.
+    Remember {
+        note: Option<ApprovalNote>,
+    },
+}
+
+/// Why the agent did not apply a user's decision on a waiting call. The call keeps whatever state
+/// it had, so the UI can offer it again or drop it as the next snapshot says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionRejection {
+    /// The call was already approved, denied or settled.
+    AlreadyDecided,
+    /// No call with that id is waiting for a decision, here or in any child.
+    NotWaiting,
+    /// The decision could not be saved, so it was not applied.
+    SaveFailed,
+    /// The call offers no rules to remember, or the session refused them (rule limit).
+    RulesRefused,
 }
 
 /// The UI picker a built-in asks for.
@@ -196,8 +192,6 @@ pub enum AgentEvent {
         tool_item_id: ItemId,
         progress: crate::tool::context::ToolProgress,
     },
-    /// Immutable Agent-owned facts for the current tool approval batch.
-    ApprovalBatch(Option<ApprovalBatch>),
     /// The active runtime prompt Mode changed for future provider calls.
     ModeChanged(String),
     /// The submission was accepted: input was durably stored, or a built-in ran.
@@ -216,7 +210,15 @@ pub enum AgentEvent {
         turns: Vec<RestoredUserTurn>,
         failures: Vec<PreparationFailure>,
     },
-    // ApprovalRequest is stubbed for v2
+    /// A manual decision on this call was not applied. Never sent for a decision a permission
+    /// rule made.
+    DecisionRejected {
+        tool_item_id: ItemId,
+        reason: DecisionRejection,
+    },
+    /// A child loop asks the root to store the rules its user-approved call offered. The root
+    /// consumes it in `forward_child_event`; it never reaches the UI.
+    RememberRules(Vec<crate::agent::shell_permissions::PermissionRule>),
     /// Something went wrong.
     Error(AgentError),
 }
@@ -255,9 +257,8 @@ mod tests {
         };
         let _ = Command::ToolApproval {
             tool_item_id: Uuid::nil(),
-            approved: true,
+            decision: Decision::Approve { note: None },
         };
-        let _ = Command::ExecuteApprovedTools;
         let _ = Command::Cancel;
         let _ = Command::Shutdown;
         let _ = Command::SetModel("gpt-test".to_string());
@@ -335,18 +336,6 @@ mod tests {
             }],
             failures: vec![],
         };
-        let _ = AgentEvent::ApprovalBatch(Some(ApprovalBatch {
-            calls: vec![ApprovalCall {
-                tool_item_id: Uuid::nil(),
-                name: "shell".into(),
-                request: crate::tool::ToolApproval {
-                    shell: None,
-                    title: "Run shell".into(),
-                    details: serde_json::json!({"command":"pwd","timeout_ms":120000,"workspace_root":"/workspace","shell":"/bin/sh"}),
-                },
-                decision: ApprovalDecision::Awaiting,
-            }],
-        }));
         let _ = AgentEvent::Error(AgentError::Other("test".to_string()));
     }
 

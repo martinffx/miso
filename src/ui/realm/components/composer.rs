@@ -1,5 +1,6 @@
 use crate::agent::protocol::AgentEvent;
 use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
+use crate::ui::realm::components::prompt::is_focus_prompt_key;
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::{InterruptSource, UiMsg};
@@ -687,6 +688,9 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             && !self.allow_insertion(added)
         {
             return Some(UiMsg::Redraw);
+        }
+        if !self.plain_text && is_focus_prompt_key(key) {
+            return Some(UiMsg::FocusPrompt);
         }
         if self.picker.is_open() {
             let is_modified_enter = matches!(key.code, Key::Enter)

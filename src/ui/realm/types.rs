@@ -33,10 +33,15 @@ pub enum UiMsg {
     PageTodos(bool),
     SubmitComposer(String),
     QuestionReply(crate::agent::protocol::QuestionResponse),
-    ApprovalDecide(usize, bool),
-    ApprovalConfirm,
-    /// Approve call `index` and remember the rules it proposes ("don't ask again").
-    ApprovalRemember(usize),
+    /// Ctrl-O: move the keyboard between the composer and the prompt on screen.
+    FocusPrompt,
+    /// A key for the prompt that has the keyboard.
+    PromptKey(tuirealm::event::KeyEvent),
+    /// One decision for a waiting call, from the shared prompt panel; it takes effect at once.
+    Decide(
+        crate::agent::types::ItemId,
+        crate::agent::protocol::Decision,
+    ),
     /// Add a rule to the root Session from the permissions panel.
     PermissionsAdd(crate::agent::shell_permissions::PermissionRule),
     /// Remove exactly this rule from the root Session.

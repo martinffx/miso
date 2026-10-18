@@ -107,13 +107,25 @@ owned by the Turn that requested it. User-requested File Reference reads and Ski
 to their User Turn; provider-requested tools belong to their Assistant Turn.
 _Avoid_: Tool call event, tool result event as separate durable units, Assistant-only item.
 
+**Approval Note**:
+Optional text the user attaches to an approval decision: trimmed, non-empty and within the input limit, parsed once at the UI boundary. The model reads it as `denied by user: <note>` when the call is denied, or as `User note: <note>` after the output of an approved call.
+_Avoid_: Comment, reason, feedback.
+
+**Approver**:
+Who approved a gated call: a Permission Rule (`Auto`, which cleared a call that was already waiting) or the user (`Manual`, with an optional Approval Note). It travels with the call from `Approved` through `Running` into its Clearance.
+_Avoid_: Decision maker, actor.
+
+**Clearance**:
+How a settled Tool Item related to approval: `Ungated` (it needed none, or was settled before it was prepared), `Approved`, `Denied` (the user refused it at its prompt) or `Unanswered` (it was cancelled or failed while it still waited). A `Denied` result needs a `Denied` clearance, and a call that never left its prompt can only be `Cancelled` or `Failed`.
+_Avoid_: Approval status, gate result.
+
 **Shell Call**:
 One Provider-requested Shell Tool invocation, represented by a Tool Item and correlated by its Provider call identity. Its canonical command and resolved interpreter are fixed before approval.
 _Avoid_: Shell session, background job.
 
-**Approval Batch**:
-The immutable Agent-owned review data for approval-required calls emitted by one Provider response. Tools supply canonical arguments and approval facts; Shell Calls include the command, timeout, Workspace Root, and resolved interpreter. The batch forms after response assembly and after every invocation reaches its gate or settles. All decisions and an explicit execution command are required before approved calls become runnable.
-_Avoid_: Provider stream, permission policy.
+**Prompt**:
+What is waiting on the user, read from Session snapshots and nothing else: the Tool Items awaiting approval, or asked Questionnaires. A Session is prompted once its Assistant Turn is `AwaitingToolResponse` and every call in the response is prepared. What waits changes through Commands (`ToolApproval`, `QuestionResponse`), each taking effect on its own (approving a call starts it, denying settles it), through a Permission Rule that clears a waiting call, and through an interrupt that withdraws it. Tools supply canonical arguments and approval facts; Shell Calls include the command, timeout, Workspace Root, and resolved interpreter.
+_Avoid_: Approval Batch, Provider stream, permission policy.
 
 **Permission Rule**:
 A shell glob (literal words with an optional trailing `*`) that lets a Shell Call skip approval when it matches every pipeline/`;`/`&&`/`||` segment of its canonical command. Rules come from three sources combined by union with no precedence: Default Permissions, user-authored Config, and Session Rules. A call with an unparseable command, or with even one unmatched segment, still prompts. Permission Rules only reduce prompts; they are not a security boundary.
@@ -138,8 +150,8 @@ A user-authored or tool-produced response recorded on the matching Tool Item ins
 _Avoid_: Pending User Turn, steering input, standalone item.
 
 **Questionnaire**:
-A batch of single-choice questions requested by one Tool Item. Submitted answers and optional notes become its Tool Answer in the same Assistant Turn.
-_Avoid_: Approval Batch, User Turn.
+A batch of single-choice questions requested by one Tool Item. The Tool Item never runs: it waits in the Session as `Asked` until the user's answer settles it (`Answered`) or an interrupt, new Session or recovery withdraws it (`Withdrawn`, shown to the model as interrupted). Submitted answers and optional notes become its Tool Answer in the same Assistant Turn. An invalid reply leaves it `Asked`.
+_Avoid_: Prompt queue, User Turn.
 
 **Questionnaire Dismissal**:
 Declining an entire Questionnaire without submitting any of its drafts. It completes that Tool Item normally and does not interrupt other work.
@@ -198,13 +210,14 @@ _Avoid_: Turn, Item.
 - Rejection, cancellation, and activation recovery of Materializing turns atomically remove the affected User Turn and enqueue a Pending Restoration. Emit the cleaned snapshot before the ordered session-scoped restoration batch. Remove records only after UI insertion acknowledgment; delayed acknowledgments update their originating Session. Materializing recovery never rereads files automatically.
 - Each new User Turn reads its files and stores full bounded snapshots with whole-source hashes. Prompt Projection omits a user-owned native pair only if the latest included snapshot for its normalized path matches hash, read options, and output. A → B → A emits all versions; distinct paths and Sessions remain separate. Provider write/edit activity invalidates affected paths, or all paths for an unknown target. Legacy unhashed snapshots emit normally. Replay requires no filesystem access.
 - Stored open Assistant Turns recover as `Interrupted` on startup. Unstarted Tool Items become `Cancelled`; running items become `Interrupted`. Terminal items retain their common result. Recovery never executes tools.
-- Approval-required calls move from `AwaitingApproval` through durable `Approved` authority before they run. Recovery never restores execution authority.
-- An approval decision commits in memory only after its Session Record is durably written. A persistence failure retains the previous decision and permits retry.
+- Approval-required calls move from `AwaitingApproval` through durable `Approved` authority before they run. Recovery never restores execution authority. `Approved` and `Running` carry who approved the call (`Approver`: `Auto` when a permission rule cleared a call that was already waiting, `Manual` with the user's optional note; a call a rule permits before it is prepared never waits and runs `Ungated`); the approval travels into `Settled` as a `Clearance` (`Ungated`, `Approved`, `Denied`, `Unanswered`). A denial is accepted only from `AwaitingApproval`; a denial that arrives after the call was approved is refused. The model sees a denial as `denied by user: <note>` and an approved call's note as `User note: <note>` after its output.
+- An approval decision or a question's answer commits in memory only after its Session Record is durably written, and only then is an approved call released to the scheduler. A persistence failure retains the previous state and permits retry. A manual decision for a call that is not waiting, or that cannot be saved, is refused with `DecisionRejected`; a decision made by a Permission Rule is never refused.
+- A `question` call is a different kind of Tool Item (`ToolLifecycle::Question`): a valid completed call is recorded `Asked` and never admitted to the scheduler, so a waiting question holds no tool capacity. An invalid call settles `Failed` like any executable call.
 - `Session` transitions refuse invalid states rather than relying on callers: a second `Pending User Turn`, a second active Assistant Turn, a Provider `call_id` already used anywhere in the Session, and an invalid Checklist are all rejected, and finalizing or interrupting an Assistant Turn settles its open Tool Items. Persistence has no write-time validation; a Session is validated once, when a Session Record is parsed into a `Session`.
 - Open Provider Tool Items are valid only inside an active Assistant Turn. Approval states require stored approval facts, regardless of tool name.
-- Tool execution uses one registry, gate, and terminal result. Calls without approval requirements, including Shell Calls permitted by a Permission Rule, can run during Provider streaming and batch review. The scheduler admits ready calls under the shared `concurrent_tools` limit; approval waits reserve neither capacity nor mutation targets. Same-target mutations never overlap, but Provider order is not an execution dependency.
-- Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and do not join Provider approval batches.
-- A Session Record carries top-level `format: "miso-session-v3"`; the per-Tool-Item `miso-tool-v1` marker and `Legacy` tool origin are gone. Older files are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d; v3 moved shell rules from a sibling `permissions` field into `kind: {"Root":{"shell":[..]}}`). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format are skipped; corrupt files still fail strictly. Valid tool results remain usable without a registered implementation.
+- Tool execution uses one registry, gate, and terminal result. Calls without approval requirements, including Shell Calls permitted by a Permission Rule, can run during Provider streaming and while other calls await approval. The scheduler admits ready calls under the shared `concurrent_tools` limit; approval waits reserve neither capacity nor mutation targets. Same-target mutations never overlap, but Provider order is not an execution dependency.
+- Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and are never prompted.
+- A Session Record carries top-level `format: "miso-session-v4"`; the per-Tool-Item `miso-tool-v1` marker and `Legacy` tool origin are gone. Older files are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d; v3 moved shell rules from a sibling `permissions` field into `kind: {"Root":{"shell":[..]}}`; v4 replaced a tool item's `preparation` with an approver-carrying `Approved`/`Running` and a settled `clearance`, and wrapped a tool item's lifecycle as `Exec` or `Question`). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format are skipped; corrupt files still fail strictly. Valid tool results remain usable without a registered implementation.
 - A Session Record's `kind` (Root | Delegated) is required, replacing the optional `delegation` field, so a child record cannot load as a root. The redundant top-level `id` key was dropped.
 - `AgentEvent::SessionSnapshot` intentionally carries a full cloned `Session` for now. This keeps the Agent-to-UI boundary simple and deterministic; revisit delta or latest-value delivery only if measured streaming performance requires it.
 

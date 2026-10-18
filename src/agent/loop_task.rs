@@ -4,10 +4,9 @@ use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{
-    AcceptedSubmission, AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision,
-    Builtin, Command, SubmissionId,
+    AcceptedSubmission, AgentError, AgentEvent, Builtin, Command, Decision, DecisionRejection,
+    QuestionEvent, QuestionResponse, SubmissionId,
 };
-use crate::agent::question::{QuestionClient, QuestionMessage, QuestionService};
 mod root_subagents;
 mod scheduler_reducer;
 use crate::agent::session_runtime::SessionRuntime;
@@ -18,7 +17,8 @@ use crate::agent::shell_permissions::{
 use crate::agent::subagents::{ChildEvent, CoordinatorConfig, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::{
-    CallSettings, ItemId, Session, SessionKind, ToolItemStatus, Turn, UserMessage, UserTurnStatus,
+    ApprovalNote, Approver, CallSettings, ItemId, Session, SessionKind, ToolItemStatus, Turn,
+    UserMessage, UserTurnStatus,
 };
 use crate::agent::workspace_scope::ReadRoot;
 use crate::config::ToolLimits;
@@ -134,7 +134,7 @@ pub async fn agent_task_with_skills<P: Provider>(
     tool_limits: ToolLimits,
     skills: Arc<crate::skills::SkillCatalog>,
 ) -> Result<(), AgentError> {
-    let (registry, question_requests) = runtime_tools(
+    let registry = runtime_tools(
         workspace_root,
         shell,
         &tool_limits,
@@ -157,7 +157,6 @@ pub async fn agent_task_with_skills<P: Provider>(
         None,
         None,
         None,
-        Some(question_requests),
         skills,
         LoopRules::None,
     )
@@ -172,7 +171,7 @@ pub(crate) fn runtime_tools(
     skills: Arc<crate::skills::SkillCatalog>,
     config_read_roots: &[ReadRoot],
     shell_permissions: ShellPermissions,
-) -> Result<(ToolRegistry, mpsc::Receiver<QuestionMessage>), AgentError> {
+) -> Result<ToolRegistry, AgentError> {
     let mut registry = ToolRegistry::default();
     registry
         .register_all(
@@ -208,13 +207,10 @@ pub(crate) fn runtime_tools(
     registry
         .register(Arc::new(crate::agent::tools::todo::TodoTool::default()))
         .map_err(|e| AgentError::Config(e.to_string()))?;
-    let (question_client, question_requests) = QuestionClient::channel();
     registry
-        .register(Arc::new(crate::agent::tools::question::QuestionTool::new(
-            question_client,
-        )))
+        .register(Arc::new(crate::agent::tools::question::QuestionTool::new()))
         .map_err(|error| AgentError::Config(error.to_string()))?;
-    Ok((registry, question_requests))
+    Ok(registry)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -246,45 +242,6 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
         None,
         None,
         None,
-        None,
-        Arc::default(),
-        crate::agent::shell_permissions::LoopRules::None,
-    )
-    .await
-    .map(|_| ())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
-    command_rx: mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::Sender<AgentEvent>,
-    provider: P,
-    initial_settings: CallSettings,
-    initial_session: Session,
-    session_runtime: SessionRuntime,
-    prompt_modes: PromptModeRegistry,
-    initial_mode_id: String,
-    instruction_set: InstructionSet,
-    registry: Arc<ToolRegistry>,
-    tool_limits: ToolLimits,
-    question_requests: Option<mpsc::Receiver<QuestionMessage>>,
-) -> Result<(), AgentError> {
-    run_agent_loop(
-        command_rx,
-        event_tx,
-        provider,
-        initial_settings,
-        initial_session,
-        session_runtime,
-        prompt_modes,
-        initial_mode_id,
-        instruction_set,
-        registry,
-        tool_limits,
-        None,
-        None,
-        None,
-        question_requests,
         Arc::default(),
         crate::agent::shell_permissions::LoopRules::None,
     )
@@ -294,7 +251,7 @@ pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
 
 /// Production root runtime; legacy entry points retain their unscoped event contract.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn agent_task_with_subagents_and_questions<P: Provider>(
+pub(crate) async fn agent_task_with_subagents<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
@@ -312,7 +269,6 @@ pub(crate) async fn agent_task_with_subagents_and_questions<P: Provider>(
     max_children: usize,
     shell_permissions: ShellPermissions,
     rule_writer: SessionRuleWriter,
-    question_requests: Option<mpsc::Receiver<QuestionMessage>>,
     skills: Arc<crate::skills::SkillCatalog>,
 ) -> Result<(), AgentError> {
     let admission = crate::tool::SharedAdmission::new(tool_limits.concurrent_tools);
@@ -360,7 +316,6 @@ pub(crate) async fn agent_task_with_subagents_and_questions<P: Provider>(
         Some(admission),
         Some(catalog),
         Some(subagents),
-        question_requests,
         skills,
         LoopRules::Root {
             reader: shell_permissions,
@@ -439,7 +394,6 @@ pub(crate) async fn child_task<P: Provider>(
         Arc::new(settings.tools),
         limits,
         Some(admission),
-        None,
         None,
         None,
         Arc::default(),
@@ -599,15 +553,6 @@ impl CallState {
         }
     }
 
-    fn tools_mut(&mut self) -> Option<&mut ToolCallAssembly> {
-        match &mut self.phase {
-            CallPhase::Idle => None,
-            CallPhase::Streaming { tools, .. } | CallPhase::DrainingTools { tools, .. } => {
-                Some(tools)
-            }
-        }
-    }
-
     fn start_stream(
         &mut self,
         stream: Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
@@ -707,8 +652,9 @@ async fn forward_and_wake(
     events: &mpsc::Sender<AgentEvent>,
     session: &mut Session,
     runtime: &mut SessionRuntime,
+    rules: &LoopRules,
 ) -> Result<(), AgentError> {
-    let wake = forward_child_event(event, events, session, runtime).await?;
+    let wake = forward_child_event(event, events, session, runtime, rules).await?;
     if wake && let Some(children) = role.root_subagents_mut() {
         children.raise_wake();
     }
@@ -731,7 +677,6 @@ async fn run_agent_loop<P: Provider>(
     shared_admission: Option<crate::tool::SharedAdmission>,
     agent_catalog: Option<Arc<AgentCatalog>>,
     subagents: Option<RootSubagents>,
-    question_requests: Option<mpsc::Receiver<QuestionMessage>>,
     skills: Arc<crate::skills::SkillCatalog>,
     // Read access for every loop, write access for the root only.
     rules: LoopRules,
@@ -753,8 +698,6 @@ async fn run_agent_loop<P: Provider>(
             provider_failure: None,
         }),
     };
-    let mut owned_questions = QuestionService::new(question_requests);
-    let questions = &mut owned_questions;
     let finished = async {
     if prompt_modes.get(&initial_mode_id).is_none() {
         return Err(AgentError::Config(format!(
@@ -820,7 +763,7 @@ async fn run_agent_loop<P: Provider>(
         return Ok(());
     }
 
-    let mut displayed_batch = None;
+    let mut had_awaiting = false;
     let mut rule_watch = RuleWatch::new(env.rules.reader());
     let mut last_launch_generation: Option<LaunchGeneration> = None;
     loop {
@@ -831,6 +774,7 @@ async fn run_agent_loop<P: Provider>(
                     session,
                     &mut session_runtime,
                     &event_tx,
+                    env.rules,
                 )
                 .await?;
             }
@@ -873,22 +817,16 @@ async fn run_agent_loop<P: Provider>(
             && !session.has_active_assistant_turn() && !state.work.allow_startup_call {
             break;
         }
-        questions.reconcile(session);
-        while questions.has_events() {
-            let Ok(permit) = event_tx.try_reserve() else {
-                break;
-            };
-            questions.deliver(permit);
-        }
-        let mut batch = state.call.tools().and_then(|calls| calls.approval_batch(session));
-        if displayed_batch.is_none() && batch.is_some() {
+        let awaiting = !session.awaiting_approvals().is_empty();
+        if awaiting && !had_awaiting {
             // Approvals cannot be decided while the response streams, so a rule added meanwhile
-            // has not reached these calls yet. Apply the current rules as the batch first appears.
+            // has not reached these calls yet. Apply the current rules as the calls first appear.
             if !recheck_waiting_approvals(
                 session,
                 &mut session_runtime,
                 &event_tx,
                 &mut state.call,
+                &mut state.work,
                 env.rules,
             )
             .await
@@ -902,24 +840,9 @@ async fn run_agent_loop<P: Provider>(
                 .await?;
                 return Ok(());
             }
-            batch = state.call.tools().and_then(|calls| calls.approval_batch(session));
         }
-        if batch != displayed_batch {
-            if !send_approval_batch(&event_tx, batch.clone()).await {
-                shutdown_active_work(
-                    session,
-                    &mut session_runtime,
-                    &event_tx,
-                    &mut state.work,
-                )
-                .await?;
-                return Ok(());
-            }
-            displayed_batch = batch;
-        }
+        had_awaiting = awaiting;
         if state.work.allow_startup_call
-            && !questions.has_events()
-            && displayed_batch.is_none()
             && !state.call.is_streaming()
             && !session.is_in_flight()
             && can_start_provider_call(session)
@@ -932,7 +855,6 @@ async fn run_agent_loop<P: Provider>(
                 &mut session_runtime,
                 &mut command_rx,
                 &mut state,
-                questions,
             )
             .await?
             {
@@ -990,10 +912,6 @@ async fn run_agent_loop<P: Provider>(
                             ).await?;
                             return Ok(());
                         };
-                        if let Command::QuestionResponse(response) = cmd {
-                            questions.respond(response);
-                            continue;
-                        }
                         match process_idle_command(
                 &mut role,
                 env,
@@ -1019,7 +937,7 @@ async fn run_agent_loop<P: Provider>(
                     }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime).await?;
+                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime, env.rules).await?;
                 }
                 continue;
             }
@@ -1031,6 +949,7 @@ async fn run_agent_loop<P: Provider>(
                                 &mut session_runtime,
                                 &event_tx,
                                 &mut state.call,
+                                &mut state.work,
                                 env.rules,
                             ).await
                         {
@@ -1042,13 +961,6 @@ async fn run_agent_loop<P: Provider>(
                             ).await?;
                             return Ok(());
                         }
-                    }
-                    message = questions.receive() => {
-                        if let Some(message) = message { questions.register(session, message); }
-                        else { questions.requests = None; }
-                    }
-                    permit = event_tx.reserve(), if questions.has_events() => {
-                        if let Ok(permit) = permit { questions.deliver(permit); }
                     }
                     scheduler_event = state.work.scheduler.next_event() => {
                         if !handle_scheduler_event(
@@ -1072,10 +984,11 @@ async fn run_agent_loop<P: Provider>(
                             ).await?;
                             return Ok(());
                         }
+                        // Keyed to the scheduler being idle, not to `has_open_tool_item`: the
+                        // scheduler reducer settles calls without access to the call state, so
+                        // this is where the deferred interrupt runs after a scheduler result.
                         if state.call.interrupt_pending() && state.work.scheduler.is_idle() {
-                            session.interrupt_assistant_turn();
-                            state.work.allow_startup_call = session.has_ready_user_turn();
-                            state.call.clear_interrupt();
+                            interrupt_deferred(session, &mut state.work, &mut state.call);
                             persist_required(&mut session_runtime, session, &event_tx).await?;
                             if !send_snapshot(&event_tx, session).await {
                                 return Ok(());
@@ -1098,19 +1011,10 @@ async fn run_agent_loop<P: Provider>(
                 }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime).await?;
+                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime, env.rules).await?;
                 }
                 continue;
             }
-                message = questions.receive() => {
-                    if let Some(message) = message { questions.register(session, message); }
-                    else { questions.requests = None; }
-                    continue;
-                }
-                permit = event_tx.reserve(), if questions.has_events() => {
-                    if let Ok(permit) = permit { questions.deliver(permit); }
-                    continue;
-                }
                 cmd = command_rx.recv() => cmd,
             };
             let cmd = match cmd {
@@ -1126,10 +1030,6 @@ async fn run_agent_loop<P: Provider>(
                     return Ok(());
                 }
             };
-            if let Command::QuestionResponse(response) = cmd {
-                questions.respond(response);
-                continue;
-            }
             match process_idle_command(
                 &mut role,
                 env,
@@ -1170,10 +1070,6 @@ async fn run_agent_loop<P: Provider>(
                 return Ok(());
             }
             cmd = command_rx.recv() => {
-                if let Some(Command::QuestionResponse(response)) = cmd {
-                    questions.respond(response);
-                    continue;
-                }
                 if cmd.as_ref().is_some_and(|command| matches!(command, Command::Cancel)
                     || matches!(command, Command::SessionCommand { session_id, command } if *session_id == session.id() && matches!(**command, Command::Cancel))) {
                     state.call.cancel_stream();
@@ -1239,18 +1135,11 @@ async fn run_agent_loop<P: Provider>(
             }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime).await?;
+                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime, env.rules).await?;
                 }
                 continue;
             }
 
-            message = questions.receive() => {
-                if let Some(message) = message { questions.register(session, message); }
-                else { questions.requests = None; }
-            }
-            permit = event_tx.reserve(), if questions.has_events() => {
-                if let Ok(permit) = permit { questions.deliver(permit); }
-            }
             scheduler_event = state.work.scheduler.next_event(), if !state.work.scheduler.is_idle() => {
                 if !handle_scheduler_event(
                     session,
@@ -1282,6 +1171,7 @@ async fn run_agent_loop<P: Provider>(
         session,
         &mut session_runtime,
         &event_tx,
+        &rules,
     )
     .await;
     let shutdown_result = match &mut role {
@@ -1331,7 +1221,6 @@ async fn run_agent_loop<P: Provider>(
     }
     result.and(cleanup)
     }.await;
-    questions.finish(session, &finished, &event_tx).await;
     finished.map(|_| owned_session)
 }
 
@@ -1471,51 +1360,300 @@ async fn send_builtin_accepted(
         .is_ok()
 }
 
-/// Approves or denies tool calls in one prepared clone: persist, swap, snapshot, then
-/// republish the approval batch. An invalid decision or a failed persist reports an error and
-/// leaves the Session untouched; no decision in the set is applied alone. Returns false once the
+/// How `decide_tool_calls` settles the calls it is given.
+enum Ruling {
+    Approve(Approver),
+    Deny(Option<ApprovalNote>),
+    /// Approve manually and add the call's own offered rules.
+    Remember(Option<ApprovalNote>),
+}
+
+impl Ruling {
+    /// What the model reads when a call is denied, with the user's note if they gave one.
+    fn denial_message(note: Option<&ApprovalNote>) -> String {
+        match note {
+            Some(note) => format!("denied by user: {}", note.as_str()),
+            None => "denied by user".to_owned(),
+        }
+    }
+}
+
+impl Ruling {
+    /// A user's decision, as opposed to a permission rule's: only these can be rejected.
+    fn is_manual(&self) -> bool {
+        !matches!(self, Self::Approve(Approver::Auto))
+    }
+}
+
+/// Tells the UI that its decision for `tool_item_id` was not applied. Returns false once the
 /// event channel is closed.
+async fn reject_decision(
+    event_tx: &mpsc::Sender<AgentEvent>,
+    tool_item_id: ItemId,
+    reason: DecisionRejection,
+) -> bool {
+    event_tx
+        .send(AgentEvent::DecisionRejected {
+            tool_item_id,
+            reason,
+        })
+        .await
+        .is_ok()
+}
+
+impl From<Decision> for Ruling {
+    fn from(decision: Decision) -> Self {
+        match decision {
+            Decision::Approve { note } => Self::Approve(Approver::Manual { note }),
+            Decision::Deny { note } => Self::Deny(note),
+            Decision::Remember { note } => Self::Remember(note),
+        }
+    }
+}
+
+/// Approves or denies waiting tool calls in one prepared clone: persist, commit, release each
+/// decision to the scheduler (an approved call starts at once, a denied one never runs), then
+/// snapshot. A manual decision for a call that is not waiting, or one that cannot be saved, is
+/// reported as `DecisionRejected` and leaves the Session untouched and nothing released; a
+/// permission rule's decision is silently skipped. Returns false once the event channel is
+/// closed.
+#[allow(clippy::too_many_arguments)]
 async fn decide_tool_calls(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
     call: &mut CallState,
-    decisions: &[(ItemId, bool)],
+    work: &mut WorkState,
+    ids: &[ItemId],
+    ruling: &Ruling,
+    rules: &LoopRules,
 ) -> bool {
+    let mut waiting = Vec::new();
+    for &id in ids {
+        match session.tool_item_status(id) {
+            Some(ToolItemStatus::AwaitingApproval) => waiting.push(id),
+            _ if !ruling.is_manual() => {}
+            None => {
+                if !reject_decision(event_tx, id, DecisionRejection::NotWaiting).await {
+                    return false;
+                }
+            }
+            Some(_) => {
+                if !reject_decision(event_tx, id, DecisionRejection::AlreadyDecided).await {
+                    return false;
+                }
+            }
+        }
+    }
+    if waiting.is_empty() {
+        return true;
+    }
     let mut prepared_session = session.clone();
     let mut prepared_runtime = session_runtime.clone();
-    for &(tool_item_id, approved) in decisions {
-        let result = if approved {
-            prepared_session.approve_provider_tool(tool_item_id)
-        } else {
-            prepared_session.settle_provider_tool(
+    let mut remembered = Vec::new();
+    for &tool_item_id in &waiting {
+        let result = match ruling {
+            Ruling::Approve(by) => prepared_session.approve_provider_tool(tool_item_id, by.clone()),
+            Ruling::Deny(note) => prepared_session.settle_provider_tool(
                 tool_item_id,
                 crate::tool::ToolResult::from_execution(
-                    Err(crate::tool::ToolError::denied("denied by user")),
+                    Err(crate::tool::ToolError::denied(Ruling::denial_message(
+                        note.as_ref(),
+                    ))),
                     false,
                 ),
-            )
+            ),
+            Ruling::Remember(note) => {
+                // The rules are the call's own offer, so they cannot name a different command
+                // than the one the user is looking at. Only the root stores rules: a child asks
+                // it to, once its own approval is saved.
+                let offer = prepared_session
+                    .provider_tool_item(tool_item_id)
+                    .and_then(|tool| tool.approval())
+                    .and_then(|approval| approval.shell.as_ref())
+                    .map(|shell| shell.offer.clone())
+                    .unwrap_or_default();
+                let stored = if matches!(prepared_session.kind(), SessionKind::Root { .. }) {
+                    rules.writer().is_some() && prepared_session.add_shell_rules(&offer).is_ok()
+                } else {
+                    true
+                };
+                if offer.is_empty() || !stored {
+                    return reject_decision(
+                        event_tx,
+                        tool_item_id,
+                        DecisionRejection::RulesRefused,
+                    )
+                    .await;
+                }
+                remembered.extend(offer);
+                prepared_session
+                    .approve_provider_tool(tool_item_id, Approver::Manual { note: note.clone() })
+            }
         };
         if let Err(err) = result {
-            return send_error(event_tx, map_tool_item_update_error(err)).await;
+            return if ruling.is_manual() {
+                reject_decision(event_tx, tool_item_id, DecisionRejection::NotWaiting).await
+            } else {
+                send_error(event_tx, map_tool_item_update_error(err)).await
+            };
         }
+    }
+    if let Err(err) = prepared_runtime.persist(&prepared_session) {
+        let reason = AgentError::Other(format!("session persistence failed: {err}"));
+        return if ruling.is_manual() {
+            let mut open = true;
+            for &id in &waiting {
+                open &= reject_decision(event_tx, id, DecisionRejection::SaveFailed).await;
+            }
+            open
+        } else {
+            send_error(event_tx, reason).await
+        };
+    }
+    *session = prepared_session;
+    *session_runtime = prepared_runtime;
+    if matches!(ruling, Ruling::Remember(_))
+        && let Some(writer) = rules.writer()
+    {
+        writer.replace(session.shell_rules().clone());
+    }
+    let approved = !matches!(ruling, Ruling::Deny(_));
+    for &tool_item_id in &waiting {
+        work.scheduler.release_approval(tool_item_id, approved);
+    }
+    if after_settle(session, work, call) {
+        persist_boundary(session_runtime, session, event_tx).await;
+    }
+    if !remembered.is_empty()
+        && !matches!(session.kind(), SessionKind::Root { .. })
+        && event_tx
+            .send(AgentEvent::RememberRules(remembered))
+            .await
+            .is_err()
+    {
+        return false;
+    }
+    send_snapshot(event_tx, session).await
+}
+
+async fn send_question_failed(
+    event_tx: &mpsc::Sender<AgentEvent>,
+    id: crate::agent::protocol::QuestionId,
+    message: impl Into<String>,
+) -> bool {
+    event_tx
+        .send(AgentEvent::Question(QuestionEvent::Failed {
+            id,
+            error: AgentError::Other(message.into()),
+        }))
+        .await
+        .is_ok()
+}
+
+/// Settles the waiting question from the user's reply: validate, persist, commit, continue, then
+/// snapshot. A reply for a question that is not waiting, or one that fails validation or cannot
+/// be saved, reports `QuestionEvent::Failed` and leaves the question waiting. Returns false once
+/// the event channel is closed.
+async fn answer_question(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    call: &mut CallState,
+    work: &mut WorkState,
+    response: QuestionResponse,
+) -> bool {
+    let QuestionResponse { id, reply } = response;
+    let waiting = (id.session_id == session.id())
+        .then(|| session.asked_questions())
+        .and_then(|asked| asked.into_iter().find(|(item, _)| *item == id.tool_item_id));
+    let Some((_, request)) = waiting else {
+        return send_question_failed(event_tx, id, "that question is not waiting").await;
+    };
+    let result = match request.normalize(reply) {
+        Ok(result) => result,
+        Err(error) => return send_question_failed(event_tx, id, error.to_string()).await,
+    };
+    let mut prepared_session = session.clone();
+    let mut prepared_runtime = session_runtime.clone();
+    if prepared_session
+        .settle_provider_tool(id.tool_item_id, result.into_tool_result())
+        .is_err()
+    {
+        return send_question_failed(event_tx, id, "that question is not waiting").await;
     }
     if persist_required(&mut prepared_runtime, &prepared_session, event_tx)
         .await
         .is_err()
     {
-        return true;
+        return send_question_failed(event_tx, id, "the answer could not be saved").await;
     }
     *session = prepared_session;
     *session_runtime = prepared_runtime;
-    if !send_snapshot(event_tx, session).await {
+    if after_settle(session, work, call) {
+        persist_boundary(session_runtime, session, event_tx).await;
+    }
+    send_snapshot(event_tx, session).await
+}
+
+/// What the loop does once the calls of a response have all settled.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Settled {
+    /// A call is still open, or nothing is ready to continue.
+    Waiting,
+    /// A queued User Turn ended the turn, so the loop may start its call.
+    Interrupted,
+    /// Every call has a result and the turn can continue.
+    Continue,
+}
+
+impl Settled {
+    /// True when the loop may start its next provider call.
+    pub(super) fn allows_startup_call(&self) -> bool {
+        *self != Self::Waiting
+    }
+}
+
+/// The one rule for what follows a settled call, read from Session state alone: a queued User
+/// Turn interrupts the turn once no call is open, otherwise the turn continues when its
+/// continuation is ready. Every settle path (a scheduler result, a decision, an answer, the end
+/// of a response) goes through here.
+pub(super) fn settle_turn(session: &mut Session) -> Settled {
+    if session.has_open_tool_item() {
+        return Settled::Waiting;
+    }
+    if session.has_ready_user_turn() {
+        session.interrupt_assistant_turn();
+        Settled::Interrupted
+    } else if session.has_assistant_continuation_ready() {
+        Settled::Continue
+    } else {
+        Settled::Waiting
+    }
+}
+
+/// Runs the interrupt that was deferred until the response's calls settled (a response that
+/// overflowed its limits ends its turn once the calls it did admit have results).
+fn interrupt_deferred(session: &mut Session, work: &mut WorkState, call: &mut CallState) {
+    call.clear_interrupt();
+    session.interrupt_assistant_turn();
+    work.allow_startup_call = session.has_ready_user_turn();
+}
+
+/// Reopens the loop after a call settled by a decision or an answer: runs a deferred interrupt,
+/// or continues the turn (see `settle_turn`). Returns whether the Session changed and needs
+/// saving.
+fn after_settle(session: &mut Session, work: &mut WorkState, call: &mut CallState) -> bool {
+    if session.has_open_tool_item() {
         return false;
     }
-    send_approval_batch(
-        event_tx,
-        call.tools().and_then(|calls| calls.approval_batch(session)),
-    )
-    .await
+    if call.interrupt_pending() {
+        interrupt_deferred(session, work, call);
+        return true;
+    }
+    let settled = settle_turn(session);
+    work.allow_startup_call |= settled.allows_startup_call();
+    settled == Settled::Interrupted
 }
 
 /// Wakes when the shell rules this loop reads change. A closed `watch` channel (the writer is
@@ -1556,39 +1694,44 @@ impl RuleWatch {
     }
 }
 
-/// Approves this loop's own waiting shell calls that the current rules now permit. It never
-/// starts them: starting stays an explicit `ExecuteApprovedTools`. Returns false once the event
-/// channel is closed.
+/// Approves this loop's own waiting shell calls that the current rules now permit, which also
+/// starts them. Does nothing while the response still streams (no call is waiting then).
+/// Returns false once the event channel is closed.
 async fn recheck_waiting_approvals(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
     call: &mut CallState,
+    work: &mut WorkState,
     rules: &LoopRules,
 ) -> bool {
     let Some(reader) = rules.reader() else {
         return true;
     };
-    let Some(batch) = call.tools().and_then(|calls| calls.approval_batch(session)) else {
-        return true;
-    };
-    let now_permitted: Vec<(ItemId, bool)> = batch
-        .calls
-        .iter()
-        .filter(|waiting| waiting.decision == ApprovalDecision::Awaiting)
-        .filter(|waiting| {
-            waiting
-                .request
-                .shell
-                .as_ref()
+    let now_permitted: Vec<ItemId> = session
+        .awaiting_approvals()
+        .into_iter()
+        .filter(|tool| {
+            tool.approval()
+                .and_then(|approval| approval.shell.as_ref())
                 .is_some_and(|shell| reader.evaluate(&shell.command) == Verdict::Permitted)
         })
-        .map(|waiting| (waiting.tool_item_id, true))
+        .map(|tool| tool.id())
         .collect();
     if now_permitted.is_empty() {
         return true;
     }
-    decide_tool_calls(session, session_runtime, event_tx, call, &now_permitted).await
+    decide_tool_calls(
+        session,
+        session_runtime,
+        event_tx,
+        call,
+        work,
+        &now_permitted,
+        &Ruling::Approve(Approver::Auto),
+        rules,
+    )
+    .await
 }
 
 /// Makes the live rule handle reflect `session`'s stored shell rules. Only the root loop holds a
@@ -1683,7 +1826,6 @@ fn child_command_allowed(session: &Session, command: &Command) -> bool {
             Command::Cancel
                 | Command::Shutdown
                 | Command::ToolApproval { .. }
-                | Command::ExecuteApprovedTools
                 | Command::ToolResponse { .. }
         )
 }
@@ -1983,7 +2125,6 @@ async fn wait_for_stream_start<P: Provider>(
     session_runtime: &mut SessionRuntime,
     command_rx: &mut mpsc::UnboundedReceiver<Command>,
     state: &mut LoopState,
-    questions: &mut QuestionService,
 ) -> Result<StartupAction, AgentError> {
     let LoopEnv {
         event_tx,
@@ -2035,9 +2176,6 @@ async fn wait_for_stream_start<P: Provider>(
         tokio::select! {
             biased;
             _ = event_tx.closed() => return Ok(StartupAction::Shutdown),
-            permit = event_tx.reserve(), if questions.has_events() => {
-                if let Ok(permit) = permit { questions.deliver(permit); }
-            }
             cmd = command_rx.recv() => {
                 let cmd = match cmd {
                     Some(command) => match route_command(role.root_subagents_mut(), session.id(), command, event_tx).await {
@@ -2050,7 +2188,11 @@ async fn wait_for_stream_start<P: Provider>(
                 }
                 match cmd {
                     Some(Command::SessionCommand { .. }) => continue,
-                    Some(Command::QuestionResponse(response)) => { questions.respond(response); }
+                    Some(Command::QuestionResponse(response)) => {
+                        if !send_question_failed(event_tx, response.id, "that question is not waiting").await {
+                            return Ok(StartupAction::Shutdown);
+                        }
+                    }
                     Some(Command::SubmitComposer { submission_id, text }) => {
                         match handle_submission(env, session, session_runtime, work, submission_id, &text).await? {
                             SubmissionOutcome::Handled => {}
@@ -2071,11 +2213,12 @@ async fn wait_for_stream_start<P: Provider>(
                     Some(Command::AcknowledgeRestoration { session_id, turn_ids }) => {
                         acknowledge_restorations(session, session_runtime, event_tx, session_id, &turn_ids).await;
                     }
-                    Some(
-                        Command::ToolResponse { .. }
-                        | Command::ToolApproval { .. }
-                        | Command::ExecuteApprovedTools,
-                    ) => {
+                    Some(Command::ToolApproval { tool_item_id, .. }) => {
+                        if !reject_decision(event_tx, tool_item_id, DecisionRejection::NotWaiting).await {
+                            return Ok(StartupAction::Shutdown);
+                        }
+                    }
+                    Some(Command::ToolResponse { .. }) => {
                         if !send_error(
                             event_tx,
                             AgentError::Other(
@@ -2139,7 +2282,7 @@ async fn wait_for_stream_start<P: Provider>(
             }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(role, event, event_tx, session, session_runtime).await?;
+                    forward_and_wake(role, event, event_tx, session, session_runtime, env.rules).await?;
                 }
             }
             stream = &mut startup => {
@@ -2201,7 +2344,6 @@ async fn begin_fresh_session(
     signal_child_cancellation(role.root_subagents_mut())?;
     cancel_and_drain_scheduler(session, session_runtime, event_tx, work).await?;
     let persist_always = matches!(recovery, FreshSessionRecovery::Stream);
-    let clears_approval_batch = matches!(recovery, FreshSessionRecovery::Idle);
     match recovery {
         FreshSessionRecovery::StartupGap {
             continuation_start: false,
@@ -2223,16 +2365,14 @@ async fn begin_fresh_session(
         session,
         session_runtime,
         event_tx,
+        rules,
     )
     .await?;
     *session = session_runtime.begin_new_session(mode.settings.clone());
     activate_session_rules(rules, session);
     work.allow_startup_call = false;
-    Ok(
-        (!clears_approval_batch || send_approval_batch(event_tx, None).await)
-            && send_snapshot(event_tx, session).await
-            && send_builtin_accepted(event_tx, requester, Builtin::NewSession).await,
-    )
+    Ok(send_snapshot(event_tx, session).await
+        && send_builtin_accepted(event_tx, requester, Builtin::NewSession).await)
 }
 
 enum IdleAction {
@@ -2272,8 +2412,11 @@ async fn process_idle_command(
     }
     match cmd {
         Command::SessionCommand { .. } => Ok(IdleAction::Continue),
-        // The main loop routes these to the question service before dispatch.
-        Command::QuestionResponse(_) => Ok(IdleAction::Continue),
+        Command::QuestionResponse(response) => {
+            let kept_open =
+                answer_question(session, session_runtime, event_tx, call, work, response).await;
+            Ok(idle_action(kept_open))
+        }
         Command::AcknowledgeRestoration {
             session_id,
             turn_ids,
@@ -2327,12 +2470,7 @@ async fn process_idle_command(
                 return Ok(IdleAction::Continue);
             }
 
-            if session.has_ready_user_turn() && !session.has_open_tool_item() {
-                session.interrupt_assistant_turn();
-                work.allow_startup_call = true;
-            } else if session.has_assistant_continuation_ready() {
-                work.allow_startup_call = true;
-            }
+            work.allow_startup_call |= settle_turn(session).allows_startup_call();
 
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
@@ -2342,14 +2480,17 @@ async fn process_idle_command(
         }
         Command::ToolApproval {
             tool_item_id,
-            approved,
+            decision,
         } => {
             let kept_open = decide_tool_calls(
                 session,
                 session_runtime,
                 event_tx,
                 call,
-                &[(tool_item_id, approved)],
+                work,
+                &[tool_item_id],
+                &decision.into(),
+                env.rules,
             )
             .await;
             Ok(if kept_open {
@@ -2357,40 +2498,6 @@ async fn process_idle_command(
             } else {
                 IdleAction::Shutdown
             })
-        }
-        Command::ExecuteApprovedTools => {
-            let Some(tool_calls) = call.tools_mut() else {
-                if !send_error(event_tx, AgentError::Other("no approval batch".to_string())).await {
-                    return Ok(IdleAction::Shutdown);
-                }
-                return Ok(IdleAction::Continue);
-            };
-            match tool_calls.execute_approved(session, &mut work.scheduler) {
-                Ok(()) => {
-                    if !send_approval_batch(event_tx, None).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                    for invocation in tool_calls.take_admissible() {
-                        work.scheduler.admit(invocation);
-                    }
-                    persist_boundary(session_runtime, session, event_tx).await;
-                    if session.has_ready_user_turn() && !session.has_open_tool_item() {
-                        session.interrupt_assistant_turn();
-                        work.allow_startup_call = true;
-                    } else if session.has_assistant_continuation_ready() {
-                        work.allow_startup_call = true;
-                    }
-                    if !send_snapshot(event_tx, session).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                }
-                Err(error) => {
-                    if !send_error(event_tx, AgentError::Other(error)).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                }
-            }
-            Ok(IdleAction::Continue)
         }
         Command::Cancel => {
             session.revert_child_results();
@@ -2407,9 +2514,6 @@ async fn process_idle_command(
                 work.allow_startup_call = session.has_ready_user_turn();
                 persist_boundary(session_runtime, session, event_tx).await;
                 if !send_snapshot(event_tx, session).await {
-                    return Ok(IdleAction::Shutdown);
-                }
-                if !send_approval_batch(event_tx, None).await {
                     return Ok(IdleAction::Shutdown);
                 }
             }
@@ -2493,8 +2597,6 @@ async fn process_stream_command(
     }
     match cmd {
         Some(Command::SessionCommand { .. }) => Ok(StreamCommandAction::Continue),
-        // The main loop routes these to the question service before dispatch.
-        Some(Command::QuestionResponse(_)) => Ok(StreamCommandAction::Continue),
         Some(Command::AcknowledgeRestoration {
             session_id,
             turn_ids,
@@ -2542,11 +2644,24 @@ async fn process_stream_command(
             }
             Ok(StreamCommandAction::Continue)
         }
-        Some(
-            Command::ToolResponse { .. }
-            | Command::ToolApproval { .. }
-            | Command::ExecuteApprovedTools,
-        ) => {
+        Some(Command::QuestionResponse(response)) => {
+            // A question is only offered once the response is complete.
+            if !send_question_failed(event_tx, response.id, "that question is not waiting").await {
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
+            }
+            Ok(StreamCommandAction::Continue)
+        }
+        Some(Command::ToolApproval { tool_item_id, .. }) => {
+            if !reject_decision(event_tx, tool_item_id, DecisionRejection::NotWaiting).await {
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
+            }
+            Ok(StreamCommandAction::Continue)
+        }
+        Some(Command::ToolResponse { .. }) => {
             if !send_error(
                 event_tx,
                 AgentError::Other("tool responses require a paused assistant turn".to_string()),
@@ -2829,6 +2944,9 @@ async fn handle_stream_event(
             }
             if overflowed {
                 let _ = session.await_tool_response();
+                // The turn ends once its executable calls settle; a question that is still
+                // waiting is withdrawn rather than offered.
+                session.withdraw_asked_questions();
                 if session.has_open_tool_item() {
                     interrupt_after_tools_settle = true;
                     work.allow_startup_call = false;
@@ -2838,12 +2956,7 @@ async fn handle_stream_event(
                 }
             } else if session.has_open_tool_item() || had_tool_calls {
                 let _ = session.await_tool_response();
-                if session.has_ready_user_turn() && !session.has_open_tool_item() {
-                    session.interrupt_assistant_turn();
-                    work.allow_startup_call = true;
-                } else if session.has_assistant_continuation_ready() {
-                    work.allow_startup_call = true;
-                }
+                work.allow_startup_call |= settle_turn(session).allows_startup_call();
             } else {
                 session
                     .finalize_assistant_turn()
@@ -2853,9 +2966,6 @@ async fn handle_stream_event(
             persist_boundary(session_runtime, session, event_tx).await;
             let _ = stop_reason;
             if !send_snapshot(event_tx, session).await {
-                return Ok(StreamEventAction::Shutdown);
-            }
-            if !send_approval_batch(event_tx, tool_calls.approval_batch(session)).await {
                 return Ok(StreamEventAction::Shutdown);
             }
             Ok(StreamEventAction::DropStream {
@@ -2938,8 +3048,6 @@ struct ToolCallAssembly {
     ready: Vec<ToolInvocation>,
     terminal_update: bool,
     overflowed: bool,
-    response_done: bool,
-    executed: bool,
 }
 
 impl ToolCallAssembly {
@@ -2962,8 +3070,6 @@ impl ToolCallAssembly {
             ready: Vec::new(),
             terminal_update: false,
             overflowed: false,
-            response_done: false,
-            executed: false,
         }
     }
     fn has_calls(&self) -> bool {
@@ -3093,6 +3199,27 @@ impl ToolCallAssembly {
             self.fail(session, id, "unknown_tool", "tool is unknown or ineligible");
             return Ok(());
         }
+        if session
+            .provider_tool_item(id)
+            .is_some_and(|tool| tool.kind() == crate::agent::types::ToolKind::Question)
+        {
+            // A question never runs: a valid request waits in the session for the user's
+            // answer, an invalid one fails the call.
+            // A call that cannot be recorded would never be offered or scheduled and would hang
+            // the turn, so the failure is a protocol error rather than silence.
+            let recorded = match crate::agent::question::parse_request(&arguments) {
+                Ok(_) => session.ask_provider_question(id),
+                Err(error) => session.settle_provider_tool(
+                    id,
+                    crate::tool::ToolResult::from_execution(Err(error), false),
+                ),
+            };
+            recorded.map_err(|_| {
+                format!("provider protocol error: invalid question call '{item_id}'")
+            })?;
+            self.terminal_update = true;
+            return Ok(());
+        }
         let result = serde_json::from_str(&arguments)
             .map_err(|_| {
                 crate::tool::ToolError::failure("invalid_arguments", "invalid tool arguments")
@@ -3122,74 +3249,10 @@ impl ToolCallAssembly {
     fn take_admissible(&mut self) -> Vec<ToolInvocation> {
         std::mem::take(&mut self.ready)
     }
-    fn execute_approved(
-        &mut self,
-        session: &Session,
-        scheduler: &mut Scheduler,
-    ) -> Result<(), String> {
-        let batch = self
-            .approval_batch(session)
-            .ok_or_else(|| "no approval batch awaits execution".to_string())?;
-        if batch
-            .calls
-            .iter()
-            .any(|call| call.decision == ApprovalDecision::Awaiting)
-        {
-            return Err("every tool call must be approved or denied before execution".into());
-        }
-        for call in batch.calls {
-            scheduler.release_approval(
-                call.tool_item_id,
-                call.decision == ApprovalDecision::Approved,
-            );
-        }
-        self.executed = true;
-        Ok(())
-    }
-    fn approval_batch(&self, session: &Session) -> Option<ApprovalBatch> {
-        if !self.response_done
-            || self.executed
-            || self.item_ids.values().any(|id| {
-                session.provider_tool_item(*id).is_some_and(|tool| {
-                    tool.status() == ToolItemStatus::Pending && tool.canonical_arguments().is_none()
-                })
-            })
-        {
-            return None;
-        }
-        let mut calls = self
-            .item_ids
-            .iter()
-            .filter_map(|(provider_id, id)| {
-                let tool = session.provider_tool_item(*id)?;
-                let request = tool.approval()?.clone();
-                let decision = match tool.status() {
-                    ToolItemStatus::AwaitingApproval => ApprovalDecision::Awaiting,
-                    ToolItemStatus::Approved => ApprovalDecision::Approved,
-                    ToolItemStatus::Denied => ApprovalDecision::Denied,
-                    _ => return None,
-                };
-                Some((
-                    self.sequences[provider_id],
-                    ApprovalCall {
-                        tool_item_id: *id,
-                        name: tool.name().to_string(),
-                        request,
-                        decision,
-                    },
-                ))
-            })
-            .collect::<Vec<_>>();
-        calls.sort_unstable_by_key(|(sequence, _)| *sequence);
-        (!calls.is_empty()).then(|| ApprovalBatch {
-            calls: calls.into_iter().map(|(_, call)| call).collect(),
-        })
-    }
     fn take_terminal_update(&mut self) -> bool {
         std::mem::take(&mut self.terminal_update)
     }
     fn fail_incomplete(&mut self, session: &mut Session) {
-        self.response_done = true;
         for (provider_id, id) in self.item_ids.clone() {
             if self.completed.insert(provider_id) {
                 self.fail(
@@ -3327,16 +3390,6 @@ async fn acknowledge_restorations(
         )
         .await;
     }
-}
-
-async fn send_approval_batch(
-    event_tx: &mpsc::Sender<AgentEvent>,
-    batch: Option<ApprovalBatch>,
-) -> bool {
-    event_tx
-        .send(AgentEvent::ApprovalBatch(batch))
-        .await
-        .is_ok()
 }
 
 async fn send_mode_changed(event_tx: &mpsc::Sender<AgentEvent>, mode_id: String) -> bool {

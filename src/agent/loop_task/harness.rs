@@ -8,8 +8,8 @@ use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationM
 use crate::project::Project;
 use crate::session_store::SessionStore;
 use crate::tool::{
-    GateRequest, SharedAdmission, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility,
-    ToolError, ToolOutput, ToolScope,
+    ApprovalRequest, GateRequest, SharedAdmission, Tool, ToolContext, ToolDefinition,
+    ToolEligibility, ToolError, ToolOutput, ToolScope,
 };
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -231,7 +231,6 @@ impl LoopHarness {
             None,
             Some(catalog),
             Some(children),
-            None,
             skills,
             rules,
         ));
@@ -411,7 +410,7 @@ pub(super) struct HoldTool {
     pub(super) signalled: Arc<Notify>,
     pub(super) release: Arc<Notify>,
     executions: Arc<AtomicUsize>,
-    approval: Option<ToolApproval>,
+    approval: Option<ApprovalRequest>,
     output: ToolOutput,
 }
 impl HoldTool {
@@ -434,11 +433,9 @@ impl HoldTool {
     }
 
     /// Makes the tool approval-gated: `permission()` then blocks (before
-    /// `entered` fires) until the loop has both marked the call approved
-    /// (`Command::ToolApproval`) and released it (`Command::ExecuteApprovedTools`),
-    /// so a test can hold a call in "approved but not started" by withholding
-    /// the latter.
-    pub(super) fn approval(mut self, approval: ToolApproval) -> Self {
+    /// `entered` fires) until the loop has approved the call
+    /// (`Command::ToolApproval`) or a permission rule has.
+    pub(super) fn approval(mut self, approval: ApprovalRequest) -> Self {
         self.approval = Some(approval);
         self
     }

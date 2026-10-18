@@ -1,6 +1,6 @@
 use crate::agent::file_reference::{ParsedFileReference, parse_file_references_with_catalog};
 use crate::agent::protocol::{PreparationFailure as ProtocolFailure, PreparationFailureReason};
-use crate::agent::types::{ItemId, ToolItem, ToolItemLifecycle, ToolItemOrigin, TurnId, UserTurn};
+use crate::agent::types::{ItemId, ToolItem, ToolItemOrigin, ToolLifecycle, TurnId, UserTurn};
 use crate::config::ToolLimits;
 use crate::tool::{ReadArguments, ToolInvocation, ToolOutput, ToolRegistry, ToolResult};
 use std::collections::{HashMap, HashSet};
@@ -285,7 +285,7 @@ impl MaterializationCoordinator {
                         read.pending.item_id.simple()
                     )),
                     name: label.to_string(),
-                    lifecycle: ToolItemLifecycle::completed_snapshot(read.output),
+                    lifecycle: ToolLifecycle::completed_snapshot(read.output),
                     input: read.pending.input,
                 }
             })

@@ -40,12 +40,12 @@ fn skill_results_round_trip_without_an_installed_package() {
         "id":Uuid::new_v4(), "name":"skill",
         "origin":{"kind":"user_context", "call_id":"skill_1"},
         "input":"{\"name\":\"review\"}",
-        "lifecycle":{"Settled":{
+        "lifecycle":{"Exec":{"Settled":{
             "result":{"status":"completed", "output":{
                 "text":"Stored instructions", "data":{"name":"review", "base_directory":"/deleted/skills/review", "arguments":"@src"}
             }},
-            "preparation":"Unprepared"
-        }}
+            "clearance":{"Ungated":"Unprepared"}
+        }}}
     }]);
     let record: SessionRecord = serde_json::from_value(value).unwrap();
     store.write(&record).unwrap();
@@ -125,7 +125,7 @@ fn todo_storage_rejects_malformed_present_lists() {
 #[test]
 fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
     use crate::agent::session_runtime::{SessionRuntime, StartupSessionMode};
-    use crate::tool::{GateRequest, ToolApproval};
+    use crate::tool::{ApprovalRequest, GateRequest};
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), project());
@@ -135,7 +135,7 @@ fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
         .append_provider_tool_call("p", "c", "runtime", "{}")
         .unwrap();
     let mut request = GateRequest::new(json!({}));
-    request.approval = Some(ToolApproval {
+    request.approval = Some(ApprovalRequest {
         shell: None,
         title: "approve".into(),
         details: json!({}),
@@ -233,7 +233,7 @@ fn record_carries_the_format_marker_and_no_redundant_id() {
     let record = session_record(Utc::now());
     let value = serde_json::to_value(&record).unwrap();
 
-    assert_eq!(value["format"], "miso-session-v3");
+    assert_eq!(value["format"], "miso-session-v4");
     assert!(value.get("id").is_none());
     assert_eq!(value["session"]["id"], record.id().to_string());
 }
@@ -243,7 +243,7 @@ fn session_record_deserializes_legacy_user_turns_without_tool_items() {
     let now = Utc::now();
     let session_id = Uuid::new_v4();
     let record: SessionRecord = serde_json::from_value(serde_json::json!({
-        "format": "miso-session-v3",
+        "format": "miso-session-v4",
         "branch": null,
         "created_at": now,
         "updated_at": now,
@@ -825,6 +825,25 @@ fn write_old_format_root(store: &SessionStore) -> Uuid {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
     id
+}
+
+#[test]
+fn read_rejects_the_previous_v3_format_without_migrating_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    let record = session_record(Utc::now());
+    let mut value = serde_json::to_value(&record).unwrap();
+    value["format"] = serde_json::json!("miso-session-v3");
+    let path = store.session_path(record.id());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+
+    let err = store.read(record.id()).unwrap_err();
+
+    assert!(
+        matches!(&err, SessionStoreError::UnsupportedFormat { found: Some(found) } if found == "miso-session-v3"),
+        "{err:?}"
+    );
 }
 
 #[test]
