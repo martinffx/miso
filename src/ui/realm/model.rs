@@ -1294,6 +1294,7 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::Decide(id, decision) => self.decide(id, decision),
             UiMsg::PromptKey(key) => self.prompt_key(key),
+            UiMsg::FocusPrompt => self.toggle_prompt_focus(),
             UiMsg::PermissionsAdd(rule) => {
                 self.send_agent_command_or_error(Command::AddSessionShellRules(vec![rule]));
             }
@@ -1948,11 +1949,45 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn prompt_key(&mut self, key: tuirealm::event::KeyEvent) {
+        if Self::is_focus_prompt_key(&key) {
+            self.toggle_prompt_focus();
+            return;
+        }
         match self.permission_prompt.on_key(&key) {
             Some(PromptEvent::Msg(msg)) => self.update(msg),
-            // Handed to the composer once the keyboard can move between the two (T10c).
-            Some(PromptEvent::TypeThrough(_)) | None => {}
+            // A key the prompt does not bind is meant for the composer: hand over the keyboard
+            // and type it there, so nothing typed afterwards can answer the prompt.
+            Some(PromptEvent::TypeThrough(_)) => {
+                self.set_prompt_focus(false);
+                let msg = self
+                    .app
+                    .get_component_mut(&Id::Composer)
+                    .and_then(|composer| composer.on(&tuirealm::event::Event::Keyboard(key)));
+                if let Some(msg) = msg {
+                    self.update(msg);
+                }
+            }
+            None => {}
         }
+        self.redraw = true;
+    }
+
+    fn is_focus_prompt_key(key: &tuirealm::event::KeyEvent) -> bool {
+        use tuirealm::event::{Key, KeyModifiers};
+        matches!(key.code, Key::Char('o' | 'O')) && key.modifiers == KeyModifiers::CONTROL
+    }
+
+    /// Ctrl-O: the prompt takes the keyboard if it does not have it, and gives it back if it does.
+    fn toggle_prompt_focus(&mut self) {
+        if !self.approval_active() {
+            return;
+        }
+        self.set_prompt_focus(self.app.focus() != Some(&Id::Approval));
+    }
+
+    fn set_prompt_focus(&mut self, focused: bool) {
+        self.prompt_focused = focused;
+        self.restore_input_focus();
         self.redraw = true;
     }
 
@@ -2027,6 +2062,10 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn inspect_key(&mut self, key: tuirealm::event::KeyEvent) {
+        if Self::is_focus_prompt_key(&key) {
+            self.toggle_prompt_focus();
+            return;
+        }
         match self.agents.inspect_key(key) {
             InspectAction::None => {}
             InspectAction::Close => {
@@ -2774,6 +2813,16 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn interrupt(&mut self, source: InterruptSource) {
+        // An interrupt that comes from the composer is the composer's own: it never denies or
+        // cancels through a prompt the user has not taken the keyboard for.
+        if self.approval_active() && self.app.focus() != Some(&Id::Approval) {
+            if !self.composer_text().is_empty() {
+                self.clear_composer();
+                self.disarm_exit();
+            }
+            self.redraw = true;
+            return;
+        }
         // A child's decisions are on their way: a repeated Esc must neither send them again nor
         // fall through and cancel the root's turn.
         if let Some(head) = self.prompt_queue.head()

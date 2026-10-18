@@ -761,6 +761,12 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         {
             return Some(UiMsg::ToggleTodos);
         }
+        if !self.plain_text
+            && matches!(key.code, Key::Char('o' | 'O'))
+            && key.modifiers == KeyModifiers::CONTROL
+        {
+            return Some(UiMsg::FocusPrompt);
+        }
         if !self.plain_text && key.modifiers.is_empty() {
             match key.code {
                 Key::PageUp => return Some(UiMsg::PageTodos(false)),

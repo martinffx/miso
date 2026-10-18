@@ -33,6 +33,8 @@ pub enum UiMsg {
     PageTodos(bool),
     SubmitComposer(String),
     QuestionReply(crate::agent::protocol::QuestionResponse),
+    /// Ctrl-O: move the keyboard between the composer and the prompt on screen.
+    FocusPrompt,
     /// A key for the prompt that has the keyboard.
     PromptKey(tuirealm::event::KeyEvent),
     /// One decision for a waiting call, from the shared prompt panel; it takes effect at once.

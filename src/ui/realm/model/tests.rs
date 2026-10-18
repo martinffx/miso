@@ -8865,3 +8865,101 @@ fn a_prompt_does_not_hide_the_composer_draft() {
     assert!(frame.contains("> hi"), "{frame}");
     assert!(frame.contains("Ctrl-O"), "{frame}");
 }
+
+#[test]
+fn typing_over_a_freshly_focused_prompt_goes_to_the_composer_and_sends_nothing() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    harness.frame();
+
+    for ch in "just run it".chars() {
+        harness.key(tuirealm::event::Key::Char(ch));
+    }
+    harness.key(tuirealm::event::Key::Enter);
+
+    assert_eq!(harness.model.composer_text(), "just run it");
+    assert_eq!(harness.commands(), vec![]);
+    assert_eq!(harness.focus(), Some(Id::Composer));
+}
+
+#[test]
+fn esc_in_the_composer_with_an_unfocused_child_prompt_sends_nothing() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    harness.key(tuirealm::event::Key::Char('x'));
+    harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "child call")]);
+    assert_eq!(harness.focus(), Some(Id::Composer));
+
+    harness.key(tuirealm::event::Key::Esc);
+
+    assert_eq!(harness.commands(), vec![]);
+    assert!(harness.frame().contains("child call"));
+}
+
+#[test]
+fn esc_in_the_composer_with_an_unfocused_root_prompt_does_not_cancel_the_turn() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.model.turn = TurnSummary::AwaitingToolResponse;
+    harness.key(tuirealm::event::Key::Char('x'));
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
+    assert_eq!(harness.focus(), Some(Id::Composer));
+
+    harness.key(tuirealm::event::Key::Esc);
+    harness.key_with_modifiers(
+        tuirealm::event::Key::Char('c'),
+        tuirealm::event::KeyModifiers::CONTROL,
+    );
+
+    assert_eq!(harness.commands(), vec![]);
+    assert_eq!(harness.model.turn, TurnSummary::AwaitingToolResponse);
+}
+
+#[test]
+fn ctrl_o_moves_focus_to_the_prompt_and_back() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.key(tuirealm::event::Key::Char('x'));
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    let ctrl_o = tuirealm::event::KeyModifiers::CONTROL;
+
+    harness.key_with_modifiers(tuirealm::event::Key::Char('o'), ctrl_o);
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    assert!(!harness.frame().contains("Ctrl-O: answer this prompt"));
+
+    harness.key_with_modifiers(tuirealm::event::Key::Char('o'), ctrl_o);
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert!(harness.frame().contains("Ctrl-O: answer this prompt"));
+    assert_eq!(harness.model.composer_text(), "x");
+}
+
+#[test]
+fn ctrl_o_reaches_the_prompt_from_the_inspector() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.key(tuirealm::event::Key::Char('x'));
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
+    harness.model.app.active(&Id::AgentInspector).unwrap();
+
+    harness.key_with_modifiers(
+        tuirealm::event::Key::Char('o'),
+        tuirealm::event::KeyModifiers::CONTROL,
+    );
+
+    assert_eq!(harness.focus(), Some(Id::Approval));
+}
+
+#[test]
+fn ctrl_o_with_no_prompt_does_nothing() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    harness.key_with_modifiers(
+        tuirealm::event::Key::Char('o'),
+        tuirealm::event::KeyModifiers::CONTROL,
+    );
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert_eq!(harness.model.composer_text(), "");
+}
