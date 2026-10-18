@@ -3376,10 +3376,11 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
     );
     assert_eq!(model.projection.committed_line_count, committed);
 
-    let Turn::User(user) = session.turns_mut_for_test().last_mut().unwrap() else {
+    let mut turns = session.turns_mut_for_test();
+    let Turn::User(user) = turns.last_mut().unwrap() else {
         unreachable!()
     };
-    user.items_mut_for_test()[0].set_text_for_test(
+    std::sync::Arc::make_mut(&mut user.items_mut_for_test()[0]).set_text_for_test(
         (0..20)
             .map(|n| format!("line {n}"))
             .collect::<Vec<_>>()

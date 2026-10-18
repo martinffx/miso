@@ -1,8 +1,8 @@
 use crate::common::*;
+use miso::agent::live_session::{LiveSession, StartupSessionMode};
 use miso::agent::loop_task::{agent_task_with_modes, agent_task_with_modes_and_shell};
 use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{Command, Decision, DecisionRejection};
-use miso::agent::session_runtime::{SessionRuntime, StartupSessionMode};
 use miso::agent::shell::ShellOutputChunk;
 use miso::agent::types::{CallSettings, ToolItemStatus, TurnStatus, UserMessage};
 use miso::config::ToolLimits;
@@ -46,7 +46,12 @@ async fn plain_text_turn_completes_as_user_and_assistant_turns() {
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
-            && session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            && session
+                .turns()
+                .get(1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
     })
     .await;
 
@@ -107,7 +112,11 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
             == Some(TurnStatus::AwaitingToolResponse)
             && provider_tool_items(&session.turns()[1])
                 .first()
@@ -199,7 +208,12 @@ async fn settled_provider_tool_calls_start_one_native_continuation() {
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
             && assistant_turn_text(&session.turns()[1]).as_deref() == Some("continued")
     })
     .await;
@@ -291,7 +305,11 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
         })
         .unwrap();
     let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
             == Some(TurnStatus::AwaitingToolResponse)
             && provider_tool_items(&session.turns()[1])
                 .first()
@@ -328,7 +346,12 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     );
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
             && assistant_turn_text(&session.turns()[1]).as_deref() == Some("continued")
     })
     .await;
@@ -365,8 +388,9 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     ));
 
     let persisted = store.read(session.id()).unwrap();
-    let (_runtime, restored) =
-        SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+    let (_runtime, restored_view) =
+        LiveSession::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+    let restored = restored_view.observe();
     let persisted_tool = &provider_tool_items(&persisted.session.turns()[1])[0];
     let restored_tool = &provider_tool_items(&restored.turns()[1])[0];
     assert_eq!(persisted_tool, restored_tool);
@@ -465,7 +489,12 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
             && assistant_turn_text(&session.turns()[1]).as_deref() == Some("continued")
     })
     .await;
@@ -581,7 +610,12 @@ async fn approval_persistence_failure_blocks_execution_and_retry_executes_once()
         })
         .unwrap();
     wait_for_snapshot(&mut agent.events, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 2);
@@ -650,7 +684,12 @@ async fn each_shell_decision_takes_effect_without_a_confirm_step() {
         })
         .unwrap();
     let session = wait_for_snapshot(&mut agent.events, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 2);
@@ -711,7 +750,12 @@ async fn approval_and_denial_notes_reach_the_model_and_the_turn_continues() {
         })
         .unwrap();
     let session = wait_for_snapshot(&mut agent.events, 5000, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
     let prompts = agent.observations.prompts.lock().unwrap().clone();
@@ -775,7 +819,12 @@ async fn shell_cancellation_revokes_the_authority_of_waiting_calls() {
     let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
     agent.commands.send(Command::Cancel).unwrap();
     let session = wait_for_snapshot(&mut agent.events, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
     })
     .await;
     for call in &waiting.calls {
@@ -969,7 +1018,12 @@ async fn shell_calls_continue_once_after_denial_failure_and_gated_success_settle
     assert!(!workspace.path().join("denied-marker").exists());
     fs::write(workspace.path().join("release"), "go").unwrap();
     let session = wait_for_snapshot(&mut agent.events, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
     let observations = agent.observations.clone();
@@ -1079,7 +1133,11 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
         })
         .unwrap();
     let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
             == Some(TurnStatus::AwaitingToolResponse)
             && provider_tool_items(&session.turns()[1])
                 .first()
@@ -1100,7 +1158,12 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
     .await;
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
             && assistant_turn_text(&session.turns()[1]).as_deref() == Some("continued after denial")
     })
     .await;
@@ -1182,7 +1245,11 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
         })
         .unwrap();
     let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
             == Some(TurnStatus::AwaitingToolResponse)
             && provider_tool_items(&session.turns()[1])
                 .first()
@@ -1206,7 +1273,12 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     cmd_tx.send(Command::Cancel).unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 5_000, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
             && session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Interrupted)
     })
     .await;
@@ -1241,8 +1313,9 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
         persisted.session.tool_item_status(tool_item_id),
         Some(ToolItemStatus::Interrupted)
     );
-    let (_runtime, restored) =
-        SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+    let (_runtime, restored_view) =
+        LiveSession::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+    let restored = restored_view.observe();
     assert_eq!(
         restored.tool_item_output(tool_item_id),
         session.tool_item_output(tool_item_id)
@@ -1336,7 +1409,12 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
             && assistant_turn_text(&session.turns()[1]).as_deref() == Some("complete")
     })
     .await;

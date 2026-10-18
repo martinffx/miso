@@ -1,7 +1,7 @@
 use crate::common::*;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{AgentEvent, Command};
-use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
 use miso::provider::types::{ProviderEvent, StopReason};
@@ -50,12 +50,13 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
             session
                 .turns()
                 .get(index * 2 + 1)
+                .map(|turn| &**turn)
                 .and_then(assistant_turn_status)
                 == Some(TurnStatus::Finalized)
         })
         .await;
         session_id = snapshot.id();
-        let Turn::User(user) = &snapshot.turns()[index * 2] else {
+        let Turn::User(user) = &*snapshot.turns()[index * 2] else {
             panic!("expected user")
         };
         assert_eq!(user.text(), text);
@@ -279,13 +280,16 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
             })
             .unwrap();
         let snapshot = wait_for_snapshot(&mut agent.events, 5000, |s| {
-            s.turns().get(index * 2 + 1).and_then(assistant_turn_status)
+            s.turns()
+                .get(index * 2 + 1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
                 == Some(TurnStatus::Finalized)
         })
         .await;
         session_id = snapshot.id();
         let stored = store.read(session_id).unwrap().session;
-        let Turn::User(user) = &stored.turns()[index * 2] else {
+        let Turn::User(user) = &*stored.turns()[index * 2] else {
             panic!("expected user turn")
         };
         assert_eq!(user.text(), format!("/review {arguments}"));
@@ -381,7 +385,11 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
         })
         .unwrap();
     wait_for_snapshot(&mut resumed.events, 5000, |s| {
-        s.turns().last().and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        s.turns()
+            .back()
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
     let replay = resumed.observations.prompts.lock().unwrap()[0].clone();
@@ -425,7 +433,11 @@ async fn skill_model_disabled_returns_a_durable_tool_error_and_continues() {
         })
         .unwrap();
     let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
-        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        s.turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
     let stored = store.read(finished.id()).unwrap().session;
@@ -546,7 +558,11 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
             })
             .unwrap();
         wait_for_snapshot(&mut agent.events, 5000, |s| {
-            s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            s.turns()
+                .get(1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
         })
         .await;
         assert_eq!(
@@ -595,7 +611,11 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
         })
         .unwrap();
     wait_for_snapshot(&mut agent.events, 5000, |s| {
-        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
+        s.turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Streaming)
     })
     .await;
     agent
@@ -609,7 +629,7 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
     let stored = store.read(ready.id()).unwrap().session;
     // Streaming text is transient, so its Assistant Turn is absent from storage.
-    let Some(Turn::User(user)) = stored.turns().last() else {
+    let Some(Turn::User(user)) = stored.turns().back().map(|turn| &**turn) else {
         panic!("expected steering user turn")
     };
     assert_eq!(
@@ -623,7 +643,11 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
     );
     release.notify_one();
     wait_for_snapshot(&mut agent.events, 5000, |s| {
-        s.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        s.turns()
+            .get(3)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
     assert!(agent.observations.prompts.lock().unwrap()[1].iter().any(|t| matches!(t, PromptTurn::ToolOutput { output, .. } if output.contains("STEERING INSTRUCTIONS"))));

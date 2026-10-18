@@ -1,10 +1,10 @@
 use crate::common::*;
 use futures::StreamExt;
 use futures::stream;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::projection::{PromptProjection, PromptTurn};
 use miso::agent::protocol::{AgentEvent, Command};
-use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{CallSettings, Turn, TurnStatus, UserMessage, UserTurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
@@ -108,7 +108,12 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, submission_id).await;
     let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().first().and_then(user_turn_status) == Some(UserTurnStatus::Ready)
+        session
+            .turns()
+            .front()
+            .map(|turn| &**turn)
+            .and_then(user_turn_status)
+            == Some(UserTurnStatus::Ready)
     })
     .await;
     let persisted = store.read(ready.id()).unwrap().session;
@@ -116,7 +121,7 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
     drop(cmd_tx);
     let _ = handle.await;
 
-    let Turn::User(user) = &ready.turns()[0] else {
+    let Turn::User(user) = &*ready.turns()[0] else {
         panic!("expected user turn")
     };
     assert_eq!(
@@ -126,7 +131,7 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
             .collect::<Vec<_>>(),
         vec![Some("1: first"), Some("1: second")]
     );
-    let Turn::User(persisted_user) = &persisted.turns()[0] else {
+    let Turn::User(persisted_user) = &*persisted.turns()[0] else {
         panic!("expected persisted user turn")
     };
     assert_eq!(persisted_user.tool_items(), user.tool_items());
@@ -168,7 +173,11 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
 
     let materializing = next_snapshot(&mut event_rx).await;
     assert_eq!(
-        materializing.turns().first().and_then(user_turn_status),
+        materializing
+            .turns()
+            .front()
+            .map(|turn| &**turn)
+            .and_then(user_turn_status),
         Some(UserTurnStatus::Materializing)
     );
     let turn_id = materializing.open_accumulation_turn_id().unwrap();
@@ -235,7 +244,8 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
     let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
             .turns()
-            .first()
+            .front()
+            .map(|turn| &**turn)
             .and_then(user_turn_status)
             .is_some_and(|status| status != UserTurnStatus::Pending)
     })
@@ -336,6 +346,7 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
         session
             .turns()
             .get(1)
+            .map(|turn| &**turn)
             .and_then(assistant_turn_text)
             .as_deref()
             == Some("partial")
@@ -351,7 +362,12 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, first_steering).await;
     let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Ready)
+        session
+            .turns()
+            .get(2)
+            .map(|turn| &**turn)
+            .and_then(user_turn_status)
+            == Some(UserTurnStatus::Ready)
     })
     .await;
     let open_turn_id = ready.open_accumulation_turn_id().unwrap();
@@ -365,11 +381,21 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, second_steering).await;
     let materializing = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Materializing)
+        session
+            .turns()
+            .get(2)
+            .map(|turn| &**turn)
+            .and_then(user_turn_status)
+            == Some(UserTurnStatus::Materializing)
     })
     .await;
     let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Ready)
+        session
+            .turns()
+            .get(2)
+            .map(|turn| &**turn)
+            .and_then(user_turn_status)
+            == Some(UserTurnStatus::Ready)
     })
     .await;
 
@@ -386,7 +412,11 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
         Some("first steering\n\nadd @context.txt")
     );
     assert_eq!(
-        ready.turns().get(1).and_then(assistant_turn_status),
+        ready
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status),
         Some(TurnStatus::Streaming)
     );
     assert_eq!(observations.prompts.lock().unwrap().len(), 1);
@@ -412,7 +442,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
             self.seen_settings
                 .lock()
                 .unwrap()
-                .push(settings.model.clone());
+                .push(settings.model.to_string());
             let stream_index = {
                 let mut count = self.stream_count.lock().unwrap();
                 *count += 1;
@@ -465,10 +495,16 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
         .unwrap();
 
     let streaming = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Streaming)
             && session
                 .turns()
                 .get(1)
+                .map(|turn| &**turn)
                 .and_then(assistant_turn_text)
                 .as_deref()
                 == Some("partial")
@@ -483,7 +519,12 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     let after_set_model = store.read(streaming.id()).unwrap();
     cmd_tx.send(Command::Cancel).unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
     })
     .await;
 
@@ -612,7 +653,11 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     .unwrap();
     let stored = store.read(session_id).unwrap().session;
     assert_eq!(
-        stored.turns().first().and_then(user_turn_status),
+        stored
+            .turns()
+            .front()
+            .map(|turn| &**turn)
+            .and_then(user_turn_status),
         Some(UserTurnStatus::Materializing)
     );
     while let Ok(event) = event_rx.try_recv() {
@@ -734,7 +779,11 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
         })
         .unwrap();
     let ready = wait_for_snapshot(&mut event_rx, 500, |s| {
-        s.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Ready)
+        s.turns()
+            .get(2)
+            .map(|turn| &**turn)
+            .and_then(user_turn_status)
+            == Some(UserTurnStatus::Ready)
     })
     .await;
     assert_eq!(ready.submitting_user_turn_ids(), selected);
@@ -742,6 +791,7 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
     let accepted = wait_for_snapshot(&mut event_rx, 500, |s| {
         s.turns()
             .iter()
+            .map(|turn| &**turn)
             .filter(|t| matches!(t, Turn::Assistant(_)))
             .count()
             == 1
@@ -750,14 +800,21 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
     assert_eq!(
-        accepted.turns()[0..2]
+        accepted
+            .turns()
             .iter()
+            .take(2)
+            .map(|turn| &**turn)
             .map(user_turn_status)
             .collect::<Vec<_>>(),
         vec![Some(UserTurnStatus::Done); 2]
     );
     assert_eq!(
-        accepted.turns().get(2).and_then(user_turn_status),
+        accepted
+            .turns()
+            .get(2)
+            .map(|turn| &**turn)
+            .and_then(user_turn_status),
         Some(UserTurnStatus::Ready)
     );
     assert_eq!(
@@ -821,34 +878,50 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
         .unwrap();
     release.notify_one();
     let rolled_back = wait_for_error_and_snapshot(&mut event_rx, 500, |s| {
-        s.turns().first().and_then(user_turn_status) == Some(UserTurnStatus::Ready)
-            && s.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Materializing)
+        s.turns()
+            .front()
+            .map(|turn| &**turn)
+            .and_then(user_turn_status)
+            == Some(UserTurnStatus::Ready)
+            && s.turns()
+                .get(2)
+                .map(|turn| &**turn)
+                .and_then(user_turn_status)
+                == Some(UserTurnStatus::Materializing)
     })
     .await;
     let retry = wait_for_snapshot(&mut event_rx, 500, |s| {
-        s.turns().get(3).and_then(assistant_turn_text).as_deref() == Some("retry accepted")
+        s.turns()
+            .get(3)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_text)
+            .as_deref()
+            == Some("retry accepted")
     })
     .await;
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
-    let Turn::User(first_user) = &retry.turns()[0] else {
+    let Turn::User(first_user) = &*retry.turns()[0] else {
         panic!("expected user")
     };
-    let Turn::User(later_user) = &retry.turns()[2] else {
+    let Turn::User(later_user) = &*retry.turns()[2] else {
         panic!("expected user")
     };
-    let Turn::User(rolled_back_user) = &rolled_back.turns()[2] else {
+    let Turn::User(rolled_back_user) = &*rolled_back.turns()[2] else {
         panic!("expected user")
     };
     assert_eq!(first_user.id(), first);
-    assert!(matches!(&retry.turns()[1], Turn::User(user) if user.id() == second));
+    assert!(matches!(&*retry.turns()[1], Turn::User(user) if user.id() == second));
     assert!(
-        matches!(&rolled_back.turns()[1], Turn::User(user) if user.id() == second && user.status() == UserTurnStatus::Ready)
+        matches!(&*rolled_back.turns()[1], Turn::User(user) if user.id() == second && user.status() == UserTurnStatus::Ready)
     );
     assert_eq!(later_user.id(), rolled_back_user.id());
     assert_eq!(
-        retry.turns()[0..3]
+        retry
+            .turns()
             .iter()
+            .take(3)
+            .map(|turn| &**turn)
             .map(user_turn_status)
             .collect::<Vec<_>>(),
         vec![Some(UserTurnStatus::Done); 3]

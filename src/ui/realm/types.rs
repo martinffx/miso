@@ -27,6 +27,7 @@ pub enum InterruptSource {
     Esc,
 }
 
+#[allow(clippy::large_enum_variant)] // carries an `AgentEvent`, see there
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiMsg {
     ToggleTodos,

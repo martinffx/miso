@@ -2,10 +2,10 @@ use async_stream::stream as async_stream;
 use chrono::{Duration, Utc};
 use futures::StreamExt;
 use futures::stream;
+use miso::agent::live_session::{LiveSession, StartupSessionMode};
 use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::projection::{PromptProjection, PromptTurn};
 use miso::agent::protocol::{AgentError, AgentEvent, Command, DecisionRejection};
-use miso::agent::session_runtime::{SessionRuntime, StartupSessionMode};
 use miso::agent::shell::ShellOutputChunk;
 use miso::agent::types::{
     CallSettings, ItemId, Session, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
@@ -305,7 +305,7 @@ pub(crate) async fn agent_task<P: Provider + Send + 'static>(
     provider: P,
     initial_settings: CallSettings,
     initial_session: Session,
-    session_runtime: SessionRuntime,
+    session_runtime: LiveSession,
 ) -> Result<(), AgentError> {
     agent_task_with_modes(
         command_rx,
@@ -423,15 +423,16 @@ pub(crate) fn paused_tool_session(
 pub(crate) fn start_runtime(
     store: SessionStore,
     mode: StartupSessionMode,
-) -> (SessionRuntime, Session) {
-    SessionRuntime::start(store, mode).unwrap()
+) -> (LiveSession, Session) {
+    let (runtime, view) = LiveSession::start(store, mode).unwrap();
+    (runtime, view.observe())
 }
 
 pub(crate) fn start_runtime_with_settings(
     store: SessionStore,
     mode: StartupSessionMode,
     settings: CallSettings,
-) -> (SessionRuntime, Session) {
+) -> (LiveSession, Session) {
     let (runtime, mut session) = start_runtime(store, mode);
     session.replace_settings(settings);
     (runtime, session)
@@ -943,7 +944,7 @@ pub(crate) fn assistant_reasoning_text(turn: &Turn) -> Option<String> {
         assistant
             .items()
             .iter()
-            .filter_map(|item| match item {
+            .filter_map(|item| match &**item {
                 miso::agent::types::Item::Reasoning(reasoning) => Some(reasoning.text()),
                 miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
             })
@@ -955,7 +956,7 @@ pub(crate) fn assistant_reasoning_encrypted_content(turn: &Turn) -> Option<&str>
     turn.as_assistant()?
         .items()
         .iter()
-        .find_map(|item| match item {
+        .find_map(|item| match &**item {
             miso::agent::types::Item::Reasoning(reasoning) => reasoning.encrypted_content(),
             miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
         })
@@ -975,7 +976,7 @@ pub(crate) fn provider_tool_items(turn: &Turn) -> Vec<&miso::agent::types::ToolI
             assistant
                 .items()
                 .iter()
-                .filter_map(|item| match item {
+                .filter_map(|item| match &**item {
                     miso::agent::types::Item::Tool(tool) => Some(tool),
                     miso::agent::types::Item::Response(_)
                     | miso::agent::types::Item::Reasoning(_) => None,

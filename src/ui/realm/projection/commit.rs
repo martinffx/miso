@@ -147,7 +147,7 @@ fn render_session_until(
             block: 0,
             answer_lines: None,
         };
-        match turn {
+        match &**turn {
             Turn::User(user) => {
                 if user.status() != crate::agent::types::UserTurnStatus::Done {
                     stable_prefix_open = false;
@@ -360,7 +360,7 @@ fn render_session_until(
                     assistant.status(),
                     TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
                 ) && assistant.items().iter().any(
-                    |item| matches!(item, Item::Response(response) if response.text().is_empty()),
+                    |item| matches!(&**item, Item::Response(response) if response.text().is_empty()),
                 ) {
                     stable_prefix_open = false;
                 }

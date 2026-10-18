@@ -61,7 +61,10 @@ impl AgentDefinition {
         ChildSettings {
             provider: self.provider.as_deref().unwrap_or(provider).to_owned(),
             call_settings: CallSettings {
-                model: self.model.as_ref().unwrap_or(&settings.model).clone(),
+                model: self
+                    .model
+                    .as_deref()
+                    .map_or_else(|| settings.model.clone(), std::sync::Arc::from),
                 reasoning_effort: self.reasoning_effort.or(settings.reasoning_effort),
             },
             mode: mode.for_child(self.prompt.as_deref()),
@@ -389,7 +392,7 @@ mod tests {
             &ToolRegistry::default(),
         );
         assert_eq!(child.provider, "openai");
-        assert_eq!(child.call_settings.model, "child-model");
+        assert_eq!(child.call_settings.model, "child-model".into());
         assert_eq!(child.call_settings.reasoning_effort, Some(Effort::High));
         assert_eq!(child.mode.id(), "plan");
         let context = SystemContext::from_prompt_body_and_instructions(
@@ -409,7 +412,7 @@ mod tests {
             &ToolRegistry::default(),
         );
         assert_eq!(child.provider, "openrouter");
-        assert_eq!(child.call_settings.model, "some/model");
+        assert_eq!(child.call_settings.model, "some/model".into());
         assert_eq!(child.call_settings.reasoning_effort, Some(Effort::Low));
     }
 

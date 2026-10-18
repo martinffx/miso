@@ -495,10 +495,10 @@ fn parse_record(contents: &str) -> Result<SessionRecord, SessionStoreError> {
 fn check_persistable(record: &SessionRecord) -> Result<(), SessionStoreError> {
     if record.session.turns().iter().any(|turn| {
         matches!(
-            turn,
+            &**turn,
             crate::agent::types::Turn::Assistant(assistant)
                 if assistant.status() == crate::agent::types::TurnStatus::Streaming
-                    && !assistant.items().iter().any(|item| matches!(item, crate::agent::types::Item::Tool(_)))
+                    && !assistant.items().iter().any(|item| matches!(&**item, crate::agent::types::Item::Tool(_)))
         )
     }) {
         return Err(SessionStoreError::Validation(

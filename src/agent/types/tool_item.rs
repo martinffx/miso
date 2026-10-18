@@ -574,7 +574,24 @@ pub struct ToolItem {
     pub(crate) input: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) source_sha256: Option<String>,
+    /// The `question` request parsed from `input`, filled on first use. Never stored; reset
+    /// whenever `input` changes.
+    #[serde(skip)]
+    question: QuestionCache,
 }
+
+/// A parse result cached beside the input it came from. Equality ignores it: it is derived
+/// from `input`, which is compared.
+#[derive(Debug, Clone, Default)]
+struct QuestionCache(std::sync::OnceLock<Option<crate::agent::question::ValidatedQuestionRequest>>);
+
+impl PartialEq for QuestionCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for QuestionCache {}
 
 /// The tool names that receive bespoke projection or prompt handling.
 /// Everything else falls back to `Other`, which also covers MCP/plugin
@@ -635,7 +652,35 @@ impl ToolItem {
     pub(crate) fn question_request(
         &self,
     ) -> Option<crate::agent::question::ValidatedQuestionRequest> {
-        crate::agent::question::parse_request(&self.input).ok()
+        self.question
+            .0
+            .get_or_init(|| crate::agent::question::parse_request(&self.input).ok())
+            .clone()
+    }
+
+    pub(crate) fn new(
+        id: ItemId,
+        origin: ToolItemOrigin,
+        name: String,
+        lifecycle: ToolLifecycle,
+        input: String,
+        source_sha256: Option<String>,
+    ) -> Self {
+        Self {
+            id,
+            origin,
+            name,
+            lifecycle,
+            input,
+            source_sha256,
+            question: QuestionCache::default(),
+        }
+    }
+
+    /// Replaces the call's input, dropping anything parsed from the old one.
+    pub(super) fn set_input(&mut self, input: String) {
+        self.input = input;
+        self.question = QuestionCache::default();
     }
 
     pub(super) fn cancel(&mut self) {
@@ -773,6 +818,7 @@ impl ToolItem {
             lifecycle: ToolItemLifecycle::fixture_lifecycle(status, output).into(),
             input: input.into(),
             source_sha256: None,
+            question: QuestionCache::default(),
         }
     }
 

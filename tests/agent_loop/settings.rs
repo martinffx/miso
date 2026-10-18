@@ -1,8 +1,8 @@
 use crate::common::*;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{AgentEvent, Command};
-use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::{InstructionFile, InstructionScope, InstructionSet};
@@ -42,7 +42,7 @@ async fn initial_settings_are_passed_to_provider() {
 
     let settings = observations.settings.lock().unwrap().clone();
     assert_eq!(settings.len(), 1);
-    assert_eq!(settings[0].model, "gpt-test-model");
+    assert_eq!(settings[0].model, "gpt-test-model".into());
 }
 
 #[tokio::test]
@@ -174,14 +174,14 @@ async fn set_model_updates_session_settings_model() {
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.settings().model == "gpt-after"
+        session.settings().model == "gpt-after".into()
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(session.settings().model, "gpt-after");
+    assert_eq!(session.settings().model, "gpt-after".into());
 }
 
 #[tokio::test]
@@ -460,7 +460,12 @@ async fn plan_mode_rejects_unadvertised_write_without_filesystem_effects() {
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
 
@@ -531,7 +536,12 @@ async fn aborted_tool_stream_does_not_affect_a_later_tool_free_response() {
         })
         .unwrap();
     let _ = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
     })
     .await;
     cmd_tx
@@ -541,7 +551,12 @@ async fn aborted_tool_stream_does_not_affect_a_later_tool_free_response() {
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(3)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
             && assistant_turn_text(&session.turns()[3]).as_deref() == Some("recovered")
     })
     .await;
@@ -623,7 +638,12 @@ async fn out_of_order_tool_completions_execute_in_readiness_order() {
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
 
@@ -848,7 +868,12 @@ async fn configured_call_limit_rejects_excess_calls_without_stalling_ordered_adm
         })
         .unwrap();
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
             && provider_tool_items(&session.turns()[1]).len() == 1
             && provider_tool_items(&session.turns()[1])[0].status() == ToolItemStatus::Completed
     })
@@ -968,6 +993,7 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
         session
             .turns()
             .get(1)
+            .map(|turn| &**turn)
             .and_then(assistant_turn_text)
             .as_deref()
             == Some("partial")

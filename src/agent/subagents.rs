@@ -1,6 +1,6 @@
 use crate::agent::definitions::AgentCatalog;
+use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
-use crate::agent::session_runtime::{SessionRuntime, StartupSessionMode};
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{
     AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, RunOutcome,
@@ -433,12 +433,9 @@ where
     // Session creation and the first persist are blocking std::fs calls; this task
     // already runs off the coordinator's own loop, but still shouldn't tie up a
     // tokio worker thread for disk I/O.
-    let persisted_session = session.clone();
+    let first_session = session.clone();
     let prepared = tokio::task::spawn_blocking(move || {
-        SessionRuntime::start(store, StartupSessionMode::New).and_then(|(mut runtime, _)| {
-            runtime.persist(&persisted_session)?;
-            Ok(runtime)
-        })
+        LiveSession::start_child(store, first_session).map(|(runtime, _view)| runtime)
     })
     .await;
     let mut runtime = match prepared {

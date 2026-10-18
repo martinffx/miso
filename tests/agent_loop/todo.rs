@@ -1,7 +1,7 @@
 use crate::common::*;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::loop_task::agent_task_with_modes_and_shell;
 use miso::agent::protocol::Command;
-use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{CallSettings, ToolItemStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
@@ -70,6 +70,7 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
             session
                 .turns()
                 .iter()
+                .map(|turn| &**turn)
                 .flat_map(provider_tool_items)
                 .any(|tool| {
                     tool.name() == "todo"
@@ -83,6 +84,7 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
         let tool = settled
             .turns()
             .iter()
+            .map(|turn| &**turn)
             .flat_map(provider_tool_items)
             .find(|tool| tool.name() == "todo")
             .unwrap();
@@ -107,7 +109,10 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
         {
             let contexts = observations.runtime_contexts.lock().unwrap();
             assert!(contexts[0].todos.is_empty());
-            assert_eq!(contexts[1].todos, settled.todos());
+            assert_eq!(
+                contexts[1].todos,
+                settled.todos().iter().cloned().collect::<Vec<_>>()
+            );
         }
         commands.send(Command::Shutdown).unwrap();
         while events.recv().await.is_some() {}
@@ -159,7 +164,13 @@ async fn todo_provider_context_tracks_replacement_invalid_input_and_clearing() {
         .unwrap();
     let final_session = wait_for_snapshot(&mut agent.events, 2000, |session| {
         !session.has_active_assistant_turn()
-            && session.turns().iter().flat_map(provider_tool_items).count() == 3
+            && session
+                .turns()
+                .iter()
+                .map(|turn| &**turn)
+                .flat_map(provider_tool_items)
+                .count()
+                == 3
     })
     .await;
     {
@@ -187,6 +198,7 @@ async fn todo_provider_context_tracks_replacement_invalid_input_and_clearing() {
     let tools: Vec<_> = final_session
         .turns()
         .iter()
+        .map(|turn| &**turn)
         .flat_map(provider_tool_items)
         .collect();
     assert_eq!(tools[1].result().unwrap().code(), Some("invalid_arguments"));

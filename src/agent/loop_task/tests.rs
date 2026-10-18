@@ -1,7 +1,7 @@
 use super::harness::{ChannelProvider, HoldTool, LoopHarness};
 use super::root_subagents::root_scoped_command;
 use super::*;
-use crate::agent::session_runtime::StartupSessionMode;
+use crate::agent::live_session::StartupSessionMode;
 use crate::project::Project;
 use crate::session_store::SessionStore;
 use std::num::NonZeroUsize;
@@ -18,8 +18,9 @@ fn seeded_root(workspace: &std::path::Path) -> (tempfile::TempDir, SessionStore,
         state.path().to_path_buf(),
         Project::from_cwd(workspace).unwrap(),
     );
-    let (mut runtime, session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let session = session_view.observe();
     let id = session.id();
     runtime.persist(&session).unwrap();
     (state, store, id)
@@ -243,8 +244,9 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             state.path().to_path_buf(),
             Project::from_cwd(workspace.path()).unwrap(),
         );
-        let (mut runtime, mut session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (mut runtime, session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        let mut session = session_view.observe();
         let text = "/review plain arguments";
         let message = UserMessage::with_skill(
             text,
@@ -299,7 +301,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             let AgentEvent::SessionSnapshot(session) = ready else {
                 unreachable!()
             };
-            let Turn::User(user) = &session.turns()[0] else {
+            let Turn::User(user) = &*session.turns()[0] else {
                 panic!("user")
             };
             assert_eq!(user.tool_items()[0].name(), "skill");
@@ -309,7 +311,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             // turn status may have moved on to a provider attempt by now, so
             // only the persisted result is asserted.)
             let record = harness.record(harness.id);
-            let Turn::User(stored) = &record.turns()[0] else {
+            let Turn::User(stored) = &*record.turns()[0] else {
                 panic!("stored user turn")
             };
             assert_eq!(stored.tool_items()[0].output(), Some("Full instructions"));
@@ -406,7 +408,7 @@ fn pending_todo(session: &mut Session, call: &str) -> ItemId {
 
 async fn finish_todo(
     session: &mut Session,
-    runtime: &mut SessionRuntime,
+    runtime: &mut LiveSession,
     tx: &mpsc::Sender<AgentEvent>,
     allow: &mut bool,
     id: ItemId,
@@ -438,8 +440,9 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     let (tx, mut rx) = mpsc::channel(16);
     let id = running_todo(&mut session, "first");
     let expected = todo_snapshot("Keep the complete text", "in_progress");
@@ -491,8 +494,9 @@ async fn todo_settlement_retries_save_before_updating_live_state_and_continuatio
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     session
         .replace_todos(
             serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),
@@ -568,13 +572,14 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, mut session) = SessionRuntime::start(store, StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     session
         .replace_todos(
             serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),
         )
         .unwrap();
-    let before = session.todos().to_vec();
+    let before = session.todos().clone();
     let (tx, _rx) = mpsc::channel(32);
     let cases = [
         todo_success(serde_json::json!({"todos": [{"content": " ", "status": "todo"}]})),
@@ -600,7 +605,7 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         finish_todo(&mut session, &mut runtime, &tx, &mut false, id, result)
             .await
             .unwrap();
-        assert_eq!(session.todos(), before);
+        assert_eq!(*session.todos(), before);
         if index < 3 {
             assert_eq!(
                 session
@@ -622,8 +627,9 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     let first = running_todo(&mut session, "first");
     let second = running_todo(&mut session, "second");
     let (tx, _rx) = mpsc::channel(32);
@@ -709,8 +715,9 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
             state.path().into(),
             Project::from_cwd(state.path()).unwrap(),
         );
-        let (mut runtime, mut session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (mut runtime, session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        let mut session = session_view.observe();
         let original_id = session.id();
         // The scheduler must perform the pending -> running transition itself.
         let id = pending_todo(&mut session, "drained");
@@ -796,8 +803,9 @@ fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
         state.path().to_path_buf(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     let turn_id = session
         .create_pending_user_turn(UserMessage::new("first"))
         .unwrap();
@@ -805,8 +813,9 @@ fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
     append_pending_user_turn(None, &mut session, UserMessage::new("also @missing.txt")).unwrap();
     runtime.persist(&session).unwrap();
 
-    let (_, recovered) =
-        SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+    let (_, recovered_view) =
+        LiveSession::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+    let recovered = recovered_view.observe();
     assert!(
         !recovered.has_ready_user_turn(),
         "unread references must not be provider eligible"
@@ -866,10 +875,14 @@ async fn completed_user_owned_outcomes_retry_checkpoint_without_losing_results()
         .await
         .unwrap();
     let user_read_status = |session: &Session| {
-        session.turns().iter().find_map(|turn| match turn {
-            Turn::User(user) => user.tool_items().first().map(|item| item.status()),
-            _ => None,
-        })
+        session
+            .turns()
+            .iter()
+            .map(|turn| &**turn)
+            .find_map(|turn| match turn {
+                Turn::User(user) => user.tool_items().front().map(|item| item.status()),
+                _ => None,
+            })
     };
     // A user-owned read is recorded on the turn only once it finishes, so the
     // last durable state before the hold is the `Materializing` turn. Poll the
@@ -877,7 +890,7 @@ async fn completed_user_owned_outcomes_retry_checkpoint_without_losing_results()
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
         let materializing = harness.store.read(harness.id).is_ok_and(|record| {
-            matches!(record.session.turns().last(), Some(Turn::User(user))
+            matches!(record.session.turns().back().map(|turn| &**turn), Some(Turn::User(user))
                 if user.status() == UserTurnStatus::Materializing)
         });
         if materializing {
@@ -965,7 +978,7 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
         let running = harness.store.read(harness.id).is_ok_and(|record| {
-            matches!(record.session.turns().last(), Some(Turn::Assistant(turn))
+            matches!(record.session.turns().back().map(|turn| &**turn), Some(Turn::Assistant(turn))
                 if turn.status() == crate::agent::types::TurnStatus::AwaitingToolResponse)
         });
         if running {
@@ -1021,9 +1034,10 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
             .record(harness.id)
             .turns()
             .iter()
+            .map(|turn| &**turn)
             .find_map(|turn| match turn {
                 Turn::Assistant(assistant) => {
-                    assistant.items().iter().find_map(|item| match item {
+                    assistant.items().iter().find_map(|item| match &**item {
                         crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => {
                             Some(tool.status())
                         }
@@ -1049,13 +1063,17 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
     // The retried checkpoint persisted the result captured before the failure,
     // not a blank or re-derived one.
     let stored = harness.record(harness.id);
-    let persisted_output = stored.turns().iter().find_map(|turn| match turn {
-        Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match item {
-            crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => tool.output(),
+    let persisted_output = stored
+        .turns()
+        .iter()
+        .map(|turn| &**turn)
+        .find_map(|turn| match turn {
+            Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match &**item {
+                crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => tool.output(),
+                _ => None,
+            }),
             _ => None,
-        }),
-        _ => None,
-    });
+        });
     assert_eq!(persisted_output, Some("held"));
 }
 
@@ -1071,8 +1089,9 @@ async fn failed_running_checkpoint_never_releases_the_registered_execution_gate(
         state.path().into(),
         Project::from_cwd(workspace.path()).unwrap(),
     );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     session.start_assistant_turn().unwrap();
     let arguments = serde_json::json!({"path":"marker", "content":"executed"});
     let id = session
@@ -1154,7 +1173,7 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
     let AgentEvent::SessionSnapshot(session) = ready else {
         unreachable!()
     };
-    let Turn::User(user) = &session.turns()[0] else {
+    let Turn::User(user) = &*session.turns()[0] else {
         unreachable!()
     };
     assert_eq!(user.items()[0].text(), "Ask @general to inspect this");
@@ -1174,7 +1193,7 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
     let materializing = harness
         .events_until(|event| {
             matches!(event, AgentEvent::SessionSnapshot(session)
-                if matches!(session.turns().last(), Some(Turn::User(user)) if user.status() == UserTurnStatus::Materializing))
+                if matches!(session.turns().back().map(|turn| &**turn), Some(Turn::User(user)) if user.status() == UserTurnStatus::Materializing))
         })
         .await;
     assert!(
@@ -1202,8 +1221,9 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
         state.path().to_path_buf(),
         Project::from_cwd(workspace.path()).unwrap(),
     );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     let turn_id = session
         .create_pending_user_turn(UserMessage::new("@first.txt"))
         .unwrap();
@@ -1228,14 +1248,14 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
     let ready = harness
         .events_until(|event| {
             matches!(event, AgentEvent::SessionSnapshot(session)
-                if matches!(session.turns(), [Turn::User(user)]
+                if matches!(session.turns().iter().map(|turn| &**turn).collect::<Vec<_>>().as_slice(), [Turn::User(user)]
                     if user.status() == UserTurnStatus::Ready && user.items().len() == 2))
         })
         .await;
     let AgentEvent::SessionSnapshot(session) = ready else {
         unreachable!()
     };
-    let Turn::User(user) = &session.turns()[0] else {
+    let Turn::User(user) = &*session.turns()[0] else {
         unreachable!()
     };
     assert_eq!(user.id(), turn_id);
@@ -1331,13 +1351,17 @@ fn provider_tool<'a>(
     session: &'a Session,
     name: &str,
 ) -> Option<&'a crate::agent::types::ToolItem> {
-    session.turns().iter().find_map(|turn| match turn {
-        Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match item {
-            crate::agent::types::Item::Tool(tool) if tool.name() == name => Some(tool),
+    session
+        .turns()
+        .iter()
+        .map(|turn| &**turn)
+        .find_map(|turn| match turn {
+            Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match &**item {
+                crate::agent::types::Item::Tool(tool) if tool.name() == name => Some(tool),
+                _ => None,
+            }),
             _ => None,
-        }),
-        _ => None,
-    })
+        })
 }
 
 fn shell_approval() -> crate::tool::ApprovalRequest {
@@ -1435,7 +1459,7 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
         let ready = harness
             .events_until(|event| {
                 matches!(event, AgentEvent::SessionSnapshot(session)
-                    if matches!(session.turns().last(), Some(Turn::User(user)) if user.status() == UserTurnStatus::Ready))
+                    if matches!(session.turns().back().map(|turn| &**turn), Some(Turn::User(user)) if user.status() == UserTurnStatus::Ready))
             })
             .await;
         let AgentEvent::SessionSnapshot(mut session) = ready else {
@@ -1450,13 +1474,13 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
             crate::tool::ToolStatus::Cancelled
         ));
         assert!(
-            matches!(&session.turns()[1], Turn::Assistant(turn) if turn.status() == crate::agent::types::TurnStatus::Interrupted)
+            matches!(&*session.turns()[1], Turn::Assistant(turn) if turn.status() == crate::agent::types::TurnStatus::Interrupted)
         );
         // The preserved read is durable, not just in the emitted snapshot. (The
         // turn's status may already be a provider attempt by now, so only the
         // stored read output is asserted.)
         let stored = harness.record(harness.id);
-        let Some(Turn::User(stored_user)) = stored.turns().last() else {
+        let Some(Turn::User(stored_user)) = stored.turns().back().map(|turn| &**turn) else {
             panic!("stored next user turn")
         };
         assert_eq!(stored_user.tool_items()[0].output(), Some("next context"));
@@ -1481,8 +1505,9 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
         state.path().to_path_buf(),
         Project::from_cwd(workspace.path()).unwrap(),
     );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     let (event_tx, _event_rx) = mpsc::channel(64);
     let mut work = WorkState::new(Scheduler::new(), false);
     let registry = crate::agent::projection::test_registry_at(workspace.path());
@@ -1540,7 +1565,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     )
     .await
     .unwrap();
-    let Turn::User(user) = &session.turns()[0] else {
+    let Turn::User(user) = &*session.turns()[0] else {
         panic!("expected user")
     };
     assert_eq!(user.status(), UserTurnStatus::Materializing);
@@ -1734,7 +1759,7 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
     assert!(session.has_active_assistant_turn());
     assert!(!session.has_ready_user_turn());
     assert!(
-        matches!(session.turns().last(), Some(Turn::User(user)) if user.status() == UserTurnStatus::Materializing)
+        matches!(session.turns().back().map(|turn| &**turn), Some(Turn::User(user)) if user.status() == UserTurnStatus::Materializing)
     );
 }
 
@@ -1804,11 +1829,12 @@ async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_sh
         assert!(!saved.has_ready_user_turn());
         assert_eq!(shell.executions(), 1);
         assert_eq!(read.executions(), 1);
-        let (_, recovered) = SessionRuntime::start(
+        let (_, recovered) = LiveSession::start(
             harness.store.clone(),
             StartupSessionMode::Resume(harness.id),
         )
         .unwrap();
+        let recovered = recovered.observe();
         assert_eq!(recovered.pending_restorations()[0].items, ["@context.txt"]);
         assert!(!recovered.has_ready_user_turn());
     }
@@ -1964,4 +1990,112 @@ async fn a_decision_while_the_response_streams_is_rejected_as_not_waiting() {
             reason: DecisionRejection::NotWaiting,
         } if tool_item_id == shell_id
     ));
+}
+
+#[tokio::test]
+async fn the_initial_root_snapshot_is_published() {
+    use crate::agent::shell_permissions::{ShellPermissions, ShellRules};
+    use crate::agent::workspace_scope::WorkspaceScope;
+    use crate::auth::{ResolvedAuth, SecretValue};
+    use crate::provider::factory::{ProviderPool, build_provider};
+
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(
+        state.path().to_path_buf(),
+        Project::from_cwd(workspace.path()).unwrap(),
+    );
+    let (runtime, mut view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let session = view.observe();
+    assert_eq!(session.live().revision(), 0);
+    let id = session.id();
+    let root = Arc::new(
+        build_provider(
+            &crate::config::Config {
+                provider: crate::config::ProviderKind::OpenAiApiKey,
+                ..crate::config::Config::default()
+            },
+            &ResolvedAuth::OpenAiApiKey {
+                key: SecretValue::from("root"),
+            },
+            std::path::Path::new("unused"),
+        )
+        .unwrap(),
+    );
+    let providers = ProviderPool::new(
+        crate::config::OPENAI_API_KEY_PROVIDER,
+        root,
+        std::path::PathBuf::from("unused"),
+    );
+    let (shell_permissions, rule_writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        WorkspaceScope::new(workspace.path().to_path_buf()),
+    );
+    let (_commands, command_rx) = mpsc::unbounded_channel();
+    let (event_tx, _events) = mpsc::channel(64);
+    let task = tokio::spawn(agent_task_with_subagents(
+        command_rx,
+        event_tx,
+        inert_provider(),
+        crate::config::OPENAI_API_KEY_PROVIDER.to_string(),
+        providers,
+        CallSettings::default(),
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".into(),
+        InstructionSet::default(),
+        Arc::new(ToolRegistry::default()),
+        ToolLimits::default(),
+        Arc::new(AgentCatalog::default()),
+        1,
+        shell_permissions,
+        rule_writer,
+        Arc::default(),
+    ));
+
+    // No command is sent and the session has no turns, so only the startup publish can bump it.
+    let held = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        view.wait_for(|session| session.live().revision() >= 1),
+    )
+    .await
+    .expect("the startup snapshot is published");
+    assert!(held);
+    assert_eq!(view.observe().id(), id);
+    task.abort();
+}
+
+#[tokio::test]
+async fn the_session_is_published_when_the_ui_goes_away_mid_tool() {
+    let hold = Arc::new(HoldTool::new("hold"));
+    let mut harness = LoopHarness::root(
+        HoldToolCallProvider(std::sync::atomic::AtomicUsize::new(0)),
+        Arc::new(inert_provider()),
+        vec![hold.clone() as Arc<dyn crate::tool::Tool>],
+    );
+    harness.send(Command::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "call the hold tool".into(),
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
+        .await
+        .unwrap();
+    harness.drop_events();
+    hold.release.notify_one();
+    let _ = harness.run_ended().await;
+
+    let observed = harness.view.observe();
+    let tool_status = observed.turns().iter().find_map(|turn| match &**turn {
+        Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match &**item {
+            crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => Some(tool.status()),
+            _ => None,
+        }),
+        _ => None,
+    });
+    assert!(
+        matches!(tool_status, Some(status) if status != ToolItemStatus::Running),
+        "the last published Session shows the settled tool, got {tool_status:?}"
+    );
 }

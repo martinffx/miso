@@ -116,7 +116,9 @@ mod tests {
         let AgentEvent::SessionSnapshot(session) = &drain.events[0] else {
             panic!("expected latest session snapshot");
         };
-        let Some(crate::agent::types::Turn::User(user)) = session.turns().first() else {
+        let Some(crate::agent::types::Turn::User(user)) =
+            session.turns().front().map(|turn| &**turn)
+        else {
             panic!("expected user turn");
         };
         assert_eq!(user.text(), "second");

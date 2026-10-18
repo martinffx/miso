@@ -262,7 +262,7 @@ impl AgentViews {
     /// turn.
     pub(super) fn record_delivered_results(&mut self, root: &Session) {
         for turn in root.turns() {
-            if let Turn::DelegatedResult(delegated) = turn {
+            if let Turn::DelegatedResult(delegated) = &**turn {
                 let result = delegated.attribution();
                 if let Some(view) = self.children.get_mut(&result.child_session_id) {
                     view.phase = ChildPhase::Delivered;
@@ -611,8 +611,8 @@ impl AgentViews {
 
 fn tool_is_running(session: &Session, item_id: uuid::Uuid) -> bool {
     session.turns().iter().any(|turn| {
-        matches!(turn,
-            Turn::Assistant(assistant) if assistant.items().iter().any(|item| matches!(item,
+        matches!(&**turn,
+            Turn::Assistant(assistant) if assistant.items().iter().any(|item| matches!(&**item,
                 Item::Tool(tool) if tool.id() == item_id && tool.status() == ToolItemStatus::Running
             ))
         )

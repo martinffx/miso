@@ -327,6 +327,7 @@ impl AppComponent<crate::ui::realm::types::UiMsg, AgentEvent> for PromptKeys {
 }
 
 /// What an adapter hands the model after a key press.
+#[allow(clippy::large_enum_variant)] // carries a `UiMsg`, see `AgentEvent`
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PromptEvent {
     Msg(crate::ui::realm::types::UiMsg),

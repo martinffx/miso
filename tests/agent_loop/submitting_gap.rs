@@ -1,9 +1,9 @@
 use crate::common::*;
 use chrono::Utc;
 use futures::stream;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptProjection;
 use miso::agent::protocol::Command;
-use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{CallSettings, TurnStatus, UserTurnStatus};
 use miso::provider::trait_def::Provider;
 use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
@@ -532,7 +532,7 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
     ));
 
     let snapshot = next_snapshot(&mut event_rx).await;
-    assert_eq!(snapshot.settings().model, "current/model");
+    assert_eq!(snapshot.settings().model, "current/model".into());
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -547,6 +547,6 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
 
     assert_eq!(
         observations.settings.lock().unwrap()[0].model,
-        "current/model"
+        "current/model".into()
     );
 }

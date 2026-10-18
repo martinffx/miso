@@ -27,7 +27,7 @@ pub(crate) struct TodoUpdate {
 impl TodoUpdate {
     pub(crate) fn decode(value: serde_json::Value) -> Result<Self, String> {
         let update: Self = serde_json::from_value(value).map_err(|error| error.to_string())?;
-        validate_todos(&update.todos).map_err(str::to_owned)?;
+        validate_todos(update.todos.iter()).map_err(str::to_owned)?;
         Ok(update)
     }
 
@@ -40,11 +40,13 @@ impl TodoUpdate {
     }
 }
 
-pub(crate) fn validate_todos(todos: &[TodoItem]) -> Result<(), &'static str> {
+pub(crate) fn validate_todos<'a>(
+    todos: impl ExactSizeIterator<Item = &'a TodoItem> + Clone,
+) -> Result<(), &'static str> {
     if todos.len() > MAX_TODOS {
         return Err("a checklist may contain at most 20 items, including done items");
     }
-    for item in todos {
+    for item in todos.clone() {
         if item.content.trim().is_empty() {
             return Err("todo content must not be blank");
         }
@@ -53,7 +55,6 @@ pub(crate) fn validate_todos(todos: &[TodoItem]) -> Result<(), &'static str> {
         }
     }
     if todos
-        .iter()
         .filter(|item| item.status == TodoStatus::InProgress)
         .count()
         > 1

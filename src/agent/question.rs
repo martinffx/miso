@@ -142,8 +142,21 @@ impl QuestionRequest {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many question calls this thread has parsed, for the parse-once test.
+#[cfg(test)]
+pub(crate) fn parse_count_for_test() -> usize {
+    PARSES.with(std::cell::Cell::get)
+}
+
 /// Parses and validates the arguments of a `question` call.
 pub(crate) fn parse_request(arguments: &str) -> Result<ValidatedQuestionRequest, ToolError> {
+    #[cfg(test)]
+    PARSES.with(|count| count.set(count.get() + 1));
     let request: QuestionRequest =
         serde_json::from_str(arguments).map_err(|error| invalid(&error.to_string()))?;
     request.validated()

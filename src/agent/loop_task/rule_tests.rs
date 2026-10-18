@@ -4,7 +4,7 @@ use super::harness::{ChannelProvider, LoopHarness};
 use super::root_subagent_tests::{ChildProvider, RootProvider};
 use super::root_subagents::root_scoped_command;
 use super::*;
-use crate::agent::session_runtime::StartupSessionMode;
+use crate::agent::live_session::StartupSessionMode;
 use crate::agent::shell_permissions::{
     LoopRules, MAX_SESSION_PERMISSION_RULES, PermissionRule, ShellPermissions, ShellRules,
 };
@@ -92,8 +92,9 @@ fn root_with_rules(config: ShellRules, session: ShellRules) -> (LoopHarness, She
 fn seeded_store(stored: &[&str]) -> (tempfile::TempDir, SessionStore, uuid::Uuid) {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     let stored: Vec<_> = stored.iter().map(|text| rule(text)).collect();
     session.add_shell_rules(&stored).unwrap();
     runtime.persist(&session).unwrap();
@@ -677,14 +678,19 @@ fn decisions(event: &AgentEvent) -> Option<Vec<(String, ApprovalDecision)>> {
     let AgentEvent::SessionSnapshot(session) = event else {
         return None;
     };
-    let turn = session.turns().iter().rev().find_map(Turn::as_assistant)?;
+    let turn = session
+        .turns()
+        .iter()
+        .map(|turn| &**turn)
+        .rev()
+        .find_map(Turn::as_assistant)?;
     if turn.status() == crate::agent::types::TurnStatus::Streaming {
         return None;
     }
     let calls: Vec<_> = turn
         .items()
         .iter()
-        .filter_map(|item| match item {
+        .filter_map(|item| match &**item {
             crate::agent::types::Item::Tool(tool) => {
                 let approval = tool.approval()?;
                 let decision = match tool.status() {
@@ -844,7 +850,7 @@ async fn a_stale_denial_after_a_rule_approved_the_call_changes_nothing() {
         .harness
         .events_until(|event| {
             matches!(event, AgentEvent::SessionSnapshot(session)
-                if session.settings().model == "probe")
+                if session.settings().model == "probe".into())
         })
         .await;
     let AgentEvent::SessionSnapshot(session) = event else {
@@ -961,20 +967,24 @@ fn shell_item<'a>(
     session: &'a Session,
     command: &str,
 ) -> Option<&'a crate::agent::types::ToolItem> {
-    session.turns().iter().find_map(|turn| match turn {
-        Turn::Assistant(turn) => turn.items().iter().find_map(|item| match item {
-            crate::agent::types::Item::Tool(tool)
-                if tool.name() == "shell"
-                    && tool
-                        .canonical_arguments()
-                        .is_some_and(|args| args["command"] == command) =>
-            {
-                Some(tool)
-            }
+    session
+        .turns()
+        .iter()
+        .map(|turn| &**turn)
+        .find_map(|turn| match turn {
+            Turn::Assistant(turn) => turn.items().iter().find_map(|item| match &**item {
+                crate::agent::types::Item::Tool(tool)
+                    if tool.name() == "shell"
+                        && tool
+                            .canonical_arguments()
+                            .is_some_and(|args| args["command"] == command) =>
+                {
+                    Some(tool)
+                }
+                _ => None,
+            }),
             _ => None,
-        }),
-        _ => None,
-    })
+        })
 }
 
 /// A root loop running the production shell tool against a scratch workspace, with the default

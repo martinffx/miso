@@ -276,18 +276,19 @@ impl MaterializationCoordinator {
                 if let PendingLoadKind::Read { normalized_path } = read.pending.kind {
                     self.stored_paths.insert(normalized_path);
                 }
-                ToolItem {
-                    id: read.pending.item_id,
-                    source_sha256: read.output.source_sha256.clone(),
-                    origin: ToolItemOrigin::user_context(format!(
+                let source_sha256 = read.output.source_sha256.clone();
+                ToolItem::new(
+                    read.pending.item_id,
+                    ToolItemOrigin::user_context(format!(
                         "call_miso_{}_{}",
                         label,
                         read.pending.item_id.simple()
                     )),
-                    name: label.to_string(),
-                    lifecycle: ToolLifecycle::completed_snapshot(read.output),
-                    input: read.pending.input,
-                }
+                    label.to_string(),
+                    ToolLifecycle::completed_snapshot(read.output),
+                    read.pending.input,
+                    source_sha256,
+                )
             })
             .collect();
         MaterializationOutcome::Ready(snapshots)

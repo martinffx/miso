@@ -5,9 +5,9 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use crate::agent::definitions::AgentCatalog;
+use crate::agent::live_session::{LiveSession, LiveSessionError, StartupSessionMode};
 use crate::agent::loop_task::agent_task_with_subagents;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
-use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::types::{CallSettings, Session};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
@@ -183,7 +183,7 @@ pub struct MisoAgent {
     provider: ActiveProvider,
     initial_settings: CallSettings,
     initial_session: Session,
-    session_runtime: SessionRuntime,
+    session_runtime: LiveSession,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
@@ -226,9 +226,10 @@ impl MisoAgent {
         auth_path: PathBuf,
         max_children: usize,
     ) -> io::Result<Self> {
-        let (session_runtime, mut initial_session) =
-            SessionRuntime::start(session_store, startup_mode)
-                .map_err(map_session_runtime_error)?;
+        // The UI reads the published Session from `_view` once it is wired in.
+        let (session_runtime, _view) =
+            LiveSession::start(session_store, startup_mode).map_err(map_live_session_error)?;
+        let mut initial_session = session_runtime.session().clone();
         initial_session.replace_settings(initial_settings.clone());
         let (shell_permissions, rule_writer) = ShellPermissions::new(
             config_shell_rules,
@@ -304,10 +305,10 @@ impl MisoAgent {
     }
 }
 
-fn map_session_runtime_error(err: SessionRuntimeError) -> io::Error {
+fn map_live_session_error(err: LiveSessionError) -> io::Error {
     match err {
-        SessionRuntimeError::Store(store_err) => map_session_store_error(store_err),
-        SessionRuntimeError::NoStoredSessionForProject { .. } => {
+        LiveSessionError::Store(store_err) => map_session_store_error(store_err),
+        LiveSessionError::NoStoredSessionForProject { .. } => {
             io::Error::new(io::ErrorKind::NotFound, err.to_string())
         }
     }
@@ -473,13 +474,13 @@ mod tests {
                                 reply: crate::agent::question::QuestionReply::Declined {},
                             })).unwrap();
                         }
-                        question_completed |= session.turns().iter().any(|turn| matches!(turn,
-                            Turn::Assistant(turn) if turn.items().iter().any(|item| matches!(item,
+                        question_completed |= session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn,
+                            Turn::Assistant(turn) if turn.items().iter().any(|item| matches!(&**item,
                                 crate::agent::types::Item::Tool(tool)
                                     if tool.name() == "question" && tool.status() == crate::agent::types::ToolItemStatus::Completed))));
-                        let results = session.turns().iter().filter(|turn| matches!(turn,
+                        let results = session.turns().iter().map(|turn| &**turn).filter(|turn| matches!(turn,
                             Turn::DelegatedResult(turn) if turn.attribution().delivery == ResultDeliveryState::Accepted)).count();
-                        let continued = session.turns().iter().any(|turn| matches!(turn,
+                        let continued = session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn,
                             Turn::Assistant(turn) if turn.response_text().contains("root continues")));
                         delivered |= results == 2 && continued;
                     }
@@ -694,7 +695,7 @@ mod tests {
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
         );
         let settings = CallSettings {
-            model: "o3-mini".to_string(),
+            model: "o3-mini".to_string().into(),
             reasoning_effort: Some(crate::agent::types::Effort::High),
         };
 
@@ -718,8 +719,8 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(agent.initial_settings.model, "o3-mini");
-        assert_eq!(agent.initial_session.settings().model, "o3-mini");
+        assert_eq!(agent.initial_settings.model, "o3-mini".into());
+        assert_eq!(agent.initial_session.settings().model, "o3-mini".into());
         assert_eq!(
             agent.initial_settings.reasoning_effort,
             Some(crate::agent::types::Effort::High)

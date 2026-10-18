@@ -533,7 +533,9 @@ async fn rapid_child_deltas_coalesce_into_fewer_snapshots_but_deliver_the_final_
                 ..
             } => {
                 snapshot_count += 1;
-                if let Some(crate::agent::types::Turn::Assistant(turn)) = session.turns().last() {
+                if let Some(crate::agent::types::Turn::Assistant(turn)) =
+                    session.turns().back().map(|turn| &**turn)
+                {
                     last_response = turn.response_text();
                 }
             }

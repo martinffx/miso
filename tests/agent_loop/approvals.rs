@@ -1,7 +1,7 @@
 use crate::common::*;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{AgentEvent, Command, Decision, DecisionRejection};
-use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{CallSettings, ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
@@ -109,6 +109,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
         session
             .turns()
             .iter()
+            .map(|turn| &**turn)
             .flat_map(provider_tool_items)
             .any(|tool| {
                 tool.name() == "runtime_lookup" && tool.status() == ToolItemStatus::Completed
@@ -133,7 +134,12 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
     task.await.unwrap().unwrap();
     let stored = store.read(session_id).unwrap().session;
     assert_eq!(
-        stored.turns().iter().flat_map(provider_tool_items).count(),
+        stored
+            .turns()
+            .iter()
+            .map(|turn| &**turn)
+            .flat_map(provider_tool_items)
+            .count(),
         1
     );
     let (runtime, recovered) = start_runtime(store, StartupSessionMode::Resume(session_id));
@@ -361,7 +367,12 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
         assert_eq!(*executions.lock().unwrap(), [3]);
         finish_ready.notify_one();
         let finished = wait_for_snapshot(&mut events, 5000, |session| {
-            session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            session
+                .turns()
+                .get(1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
         })
         .await;
         assert_eq!(store.read(finished.id()).unwrap().session, finished);
@@ -429,10 +440,15 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
         })
         .unwrap();
     let first = wait_for_snapshot(&mut agent.events, 5000, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
-    let Turn::User(user) = &first.turns()[0] else {
+    let Turn::User(user) = &*first.turns()[0] else {
         panic!("expected user");
     };
     let before = user.tool_items()[0].result().unwrap().output().unwrap();
@@ -451,10 +467,15 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
         })
         .unwrap();
     let second = wait_for_snapshot(&mut agent.events, 5000, |session| {
-        session.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(3)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
-    let Turn::User(user) = &second.turns()[2] else {
+    let Turn::User(user) = &*second.turns()[2] else {
         panic!("expected user");
     };
     assert_eq!(

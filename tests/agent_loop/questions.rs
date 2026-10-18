@@ -2,12 +2,12 @@
 //! user's reply settles it, and every assertion here reads commands in and snapshots out.
 use crate::common::*;
 use chrono::Utc;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{
     AgentEvent, Command, Decision, QuestionEvent, QuestionId, QuestionResponse,
 };
 use miso::agent::question::QuestionReply;
-use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
@@ -216,7 +216,11 @@ async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
         }))
         .unwrap();
     wait_for_snapshot(&mut agent.events, 5000, |s| {
-        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        s.turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
     let prompts = agent.observations.prompts.lock().unwrap().clone();
@@ -249,6 +253,7 @@ async fn a_reply_while_the_response_is_still_streaming_is_refused() {
     let session = wait_for_snapshot(&mut agent.events, 5000, |s| {
         s.turns()
             .iter()
+            .map(|turn| &**turn)
             .flat_map(provider_tool_items)
             .any(|tool| tool.name() == "question" && tool.status() == ToolItemStatus::Running)
     })
@@ -343,7 +348,11 @@ async fn a_failed_save_leaves_the_question_waiting_and_a_retry_settles_it() {
     assert_eq!(saved_status(&store, id), ToolItemStatus::Running);
     agent.commands.send(decline(id)).unwrap();
     wait_for_snapshot(&mut agent.events, 5000, |s| {
-        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        s.turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
     assert_eq!(saved_status(&store, id), ToolItemStatus::Completed);
@@ -467,6 +476,7 @@ async fn a_provider_failure_withdraws_the_waiting_questions() {
     let waiting = wait_for_snapshot(&mut agent.events, 5000, |s| {
         s.turns()
             .iter()
+            .map(|turn| &**turn)
             .flat_map(provider_tool_items)
             .filter(|tool| tool.name() == "question" && tool.status() == ToolItemStatus::Running)
             .count()
@@ -520,6 +530,7 @@ async fn question_respects_common_argument_limits() {
         session
             .turns()
             .iter()
+            .map(|turn| &**turn)
             .flat_map(provider_tool_items)
             .any(|tool| tool.name() == "question" && tool.status() == ToolItemStatus::Failed)
     })
@@ -527,6 +538,7 @@ async fn question_respects_common_argument_limits() {
     let tool = snapshot
         .turns()
         .iter()
+        .map(|turn| &**turn)
         .flat_map(provider_tool_items)
         .find(|tool| tool.name() == "question")
         .unwrap();
@@ -568,7 +580,11 @@ async fn a_malformed_question_call_fails_and_is_never_asked() {
         );
         submit(&agent, "ask");
         let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
-            s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            s.turns()
+                .get(1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
         })
         .await;
         let tool = &provider_tool_items(&finished.turns()[1])[0];
@@ -694,7 +710,11 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
             }))
             .unwrap();
         let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
-            s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            s.turns()
+                .get(1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
         })
         .await;
         assert_eq!(finished.turns().len(), 2);
@@ -739,7 +759,11 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
             })
             .unwrap();
         wait_for_snapshot(&mut events, 5000, |s| {
-            s.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            s.turns()
+                .get(3)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
         })
         .await;
         assert!(observations.tool_names.lock().unwrap()[0].is_empty());
@@ -852,7 +876,11 @@ async fn questions_wait_behind_approvals_and_do_not_block_running_shell() {
         }
     }
     let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
-        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        s.turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
     assert_eq!(finished.turns().len(), 2);
@@ -921,7 +949,11 @@ async fn an_overflowed_response_with_only_a_question_is_interrupted() {
         loop {
             match agent.events.recv().await.unwrap() {
                 AgentEvent::SessionSnapshot(session)
-                    if session.turns().get(1).and_then(assistant_turn_status)
+                    if session
+                        .turns()
+                        .get(1)
+                        .map(|turn| &**turn)
+                        .and_then(assistant_turn_status)
                         == Some(TurnStatus::Interrupted) =>
                 {
                     break session;

@@ -37,6 +37,7 @@ fn user_texts(session: &Session) -> Vec<String> {
     session
         .turns()
         .iter()
+        .map(|turn| &**turn)
         .filter_map(|turn| match turn {
             Turn::User(user) => Some(user.text()),
             _ => None,
@@ -170,7 +171,7 @@ async fn skill_submission_persists_the_request_and_loads_the_skill() {
     let AgentEvent::SessionSnapshot(session) = ready else {
         unreachable!()
     };
-    let Turn::User(user) = &session.turns()[0] else {
+    let Turn::User(user) = &*session.turns()[0] else {
         panic!("user turn")
     };
     let item = &user.items()[0];
@@ -328,7 +329,7 @@ async fn picker_builtin_while_streaming_does_not_interrupt_the_stream() {
     harness
         .events_until(|event| {
             matches!(event, AgentEvent::SessionSnapshot(s)
-                if matches!(s.turns().get(1), Some(Turn::Assistant(t)) if t.response_text() == "one two"))
+                if matches!(s.turns().get(1).map(|turn| &**turn), Some(Turn::Assistant(t)) if t.response_text() == "one two"))
         })
         .await;
     assert_eq!(user_texts(&harness.record(harness.id)), ["hello"]);
@@ -345,13 +346,15 @@ struct Forwarded {
 }
 
 fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded {
-    use crate::agent::session_runtime::StartupSessionMode;
+    use crate::agent::live_session::StartupSessionMode;
     let dir = tempfile::tempdir().unwrap();
     let store = crate::session_store::SessionStore::new(
         dir.path().into(),
         crate::project::Project::from_cwd(dir.path()).unwrap(),
     );
-    let (runtime, session) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let session = session_view.observe();
     let root = session.id();
     let (commands, input) = mpsc::unbounded_channel();
     let (root_tx, root_rx) = mpsc::channel(64);
@@ -472,7 +475,7 @@ async fn clear_while_idle_starts_a_session_and_is_acknowledged_by_the_new_root()
     forwarded
         .until(|event| {
             root_snapshot(event).is_some_and(|s| {
-                matches!(s.turns().get(1), Some(Turn::Assistant(t)) if t.status() == crate::agent::types::TurnStatus::Finalized)
+                matches!(s.turns().get(1).map(|turn| &**turn), Some(Turn::Assistant(t)) if t.status() == crate::agent::types::TurnStatus::Finalized)
             })
         })
         .await;
@@ -505,7 +508,7 @@ async fn clear_while_streaming_interrupts_persists_and_is_acknowledged_by_the_ne
     assert_clear_acknowledged_under_new_root(&mut forwarded, old).await;
     let persisted = forwarded.store.read(old).unwrap();
     assert!(matches!(
-        persisted.session.turns().get(1),
+        persisted.session.turns().get(1).map(|turn| &**turn),
         Some(Turn::Assistant(t)) if t.status() == crate::agent::types::TurnStatus::Interrupted
     ));
 }
@@ -528,10 +531,15 @@ async fn clear_during_the_startup_gap_replaces_the_session_without_an_orphaned_s
 
     let persisted = forwarded.store.read(old).unwrap();
     assert!(
-        !persisted.session.turns().iter().any(|turn| matches!(
-            turn,
-            Turn::User(user) if user.status() == crate::agent::types::UserTurnStatus::Submitting
-        )),
+        !persisted
+            .session
+            .turns()
+            .iter()
+            .map(|turn| &**turn)
+            .any(|turn| matches!(
+                turn,
+                Turn::User(user) if user.status() == crate::agent::types::UserTurnStatus::Submitting
+            )),
         "{:?}",
         persisted.session.turns()
     );
@@ -554,7 +562,7 @@ async fn quit_during_the_startup_gap_persists_the_recovered_user_turn_as_ready()
     let session = harness.record(harness.id);
     assert!(
         matches!(
-            session.turns().first(),
+            session.turns().front().map(|turn| &**turn),
             Some(Turn::User(user))
                 if user.text() == "hello"
                     && user.status() == crate::agent::types::UserTurnStatus::Ready
@@ -627,7 +635,7 @@ async fn quit_while_streaming_interrupts_persists_and_ends_the_loop() {
     harness.send(Command::Shutdown);
     harness.finish().await.expect("loop exits cleanly");
     assert!(matches!(
-        harness.record(harness.id).turns().get(1),
+        harness.record(harness.id).turns().get(1).map(|turn| &**turn),
         Some(Turn::Assistant(t)) if t.status() == crate::agent::types::TurnStatus::Interrupted
     ));
 }

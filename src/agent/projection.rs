@@ -119,7 +119,7 @@ pub fn prompt_projection_with_limits(
         SystemContext::from_prompt_body_and_instructions(mode.prompt(), instructions);
     PromptProjection::new(system_context, prompt_turns_with_limits(session, limits))
         .with_runtime_context(RuntimeContext {
-            todos: session.todos().to_vec(),
+            todos: session.todos().iter().cloned().collect(),
         })
         .with_tool_definitions(registry.eligible_definitions(mode.id()).cloned().collect())
 }
@@ -143,7 +143,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
     let mut skill_bodies = HashMap::new();
 
     for turn in session.turns() {
-        match turn {
+        match &**turn {
             Turn::User(user) => {
                 if matches!(
                     user.status(),
@@ -219,7 +219,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
             Turn::Assistant(assistant) => {
                 prompt.extend(prompt_assistant_turns(assistant, &mut skill_bodies));
                 for item in assistant.items() {
-                    let Item::Tool(tool) = item else { continue };
+                    let Item::Tool(tool) = &**item else { continue };
                     if !matches!(tool.kind(), ToolKind::Write | ToolKind::Edit)
                         || matches!(
                             tool.status(),
@@ -286,8 +286,8 @@ fn prompt_assistant_turns(
         };
 
     for item in assistant.items() {
-        match item {
-            Item::Response(chunk) => response.push_str(chunk.text()),
+        match &**item {
+            Item::Response(chunk) => response.push_str(&chunk.text()),
             Item::Reasoning(reasoning) => {
                 flush_text(&mut turns, &mut blocks, &mut response);
                 if reasoning.status() == crate::agent::types::ReasoningItemStatus::Completed {

@@ -1,7 +1,7 @@
 use crate::common::*;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::protocol::Command;
-use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{CallSettings, ToolItemStatus, TurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
@@ -39,10 +39,16 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
         .unwrap();
 
     let streaming = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Streaming)
             && session
                 .turns()
                 .get(1)
+                .map(|turn| &**turn)
                 .and_then(assistant_turn_text)
                 .as_deref()
                 == Some("partial")
@@ -167,7 +173,12 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
         .unwrap();
     let completed = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.id() == fresh.id()
-            && session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            && session
+                .turns()
+                .get(1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
             && provider_tool_items(&session.turns()[1])
                 .first()
                 .is_some_and(|tool| tool.status() == ToolItemStatus::Completed)

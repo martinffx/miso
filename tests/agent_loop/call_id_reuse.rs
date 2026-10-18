@@ -1,6 +1,6 @@
 use crate::common::*;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::protocol::Command;
-use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{CallSettings, Session};
 use miso::provider::types::{ProviderEvent, StopReason};
 use uuid::Uuid;
@@ -30,6 +30,7 @@ fn assistant_turns(session: &Session) -> usize {
     session
         .turns()
         .iter()
+        .map(|turn| &**turn)
         .filter(|turn| turn.as_assistant().is_some())
         .count()
 }
@@ -80,6 +81,7 @@ async fn provider_call_id_reused_from_an_earlier_turn_is_a_protocol_error_and_se
     let call_ids: Vec<_> = after_reuse
         .turns()
         .iter()
+        .map(|turn| &**turn)
         .flat_map(provider_tool_items)
         .map(|tool| tool.call_id().to_owned())
         .collect();

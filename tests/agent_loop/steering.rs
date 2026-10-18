@@ -1,9 +1,9 @@
 use crate::common::*;
 use async_stream::stream as async_stream;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::projection::{PromptProjection, PromptTurn};
 use miso::agent::protocol::Command;
-use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{
     CallSettings, Session, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
 };
@@ -48,7 +48,12 @@ async fn pending_steering_preempts_continuation_after_tools_settle_before_done()
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, first_submission).await;
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Streaming)
             && provider_tool_items(&session.turns()[1])
                 .first()
                 .is_some_and(|tool| tool.status() == ToolItemStatus::Completed)
@@ -134,7 +139,11 @@ async fn invalid_and_duplicate_tool_calls_are_persisted_without_synthetic_orphan
         .unwrap();
 
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
             == Some(TurnStatus::AwaitingToolResponse)
             && provider_tool_items(&session.turns()[1]).len() == 8
     })
@@ -220,7 +229,12 @@ async fn duplicate_correlation_after_admission_does_not_obscure_tool_execution()
         })
         .unwrap();
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
 
@@ -266,10 +280,16 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
         .unwrap();
 
     wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Streaming)
             && session
                 .turns()
                 .get(1)
+                .map(|turn| &**turn)
                 .and_then(assistant_turn_text)
                 .as_deref()
                 == Some("partial")
@@ -279,7 +299,12 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
     cmd_tx.send(Command::Cancel).unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
     })
     .await;
 
@@ -335,6 +360,7 @@ async fn submitting_while_streaming_prepares_user_turns_immediately() {
             && session
                 .turns()
                 .get(1)
+                .map(|turn| &**turn)
                 .and_then(assistant_turn_text)
                 .as_deref()
                 == Some("partial")
@@ -366,7 +392,7 @@ async fn submitting_while_streaming_prepares_user_turns_immediately() {
         user_turn_text(&session.turns()[2]).as_deref(),
         Some("second")
     );
-    let Turn::User(user) = &session.turns()[2] else {
+    let Turn::User(user) = &*session.turns()[2] else {
         panic!("expected second turn to be a user turn");
     };
     assert_eq!(session.open_accumulation_turn_id(), Some(user.id()));
@@ -435,7 +461,11 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 3
             && session.has_ready_user_turn()
-            && session.turns().get(1).and_then(assistant_turn_status)
+            && session
+                .turns()
+                .get(1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
                 == Some(TurnStatus::Interrupted)
     })
     .await;
@@ -554,6 +584,7 @@ async fn assistant_terminal_state_promotes_pending_steering() {
             && session
                 .turns()
                 .get(1)
+                .map(|turn| &**turn)
                 .and_then(assistant_turn_text)
                 .as_deref()
                 == Some("partial")
@@ -574,7 +605,12 @@ async fn assistant_terminal_state_promotes_pending_steering() {
     release_first.notify_waiters();
 
     let finalized = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
             && session.has_ready_user_turn()
     })
     .await;
@@ -695,6 +731,7 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
             && session
                 .turns()
                 .get(1)
+                .map(|turn| &**turn)
                 .and_then(assistant_turn_text)
                 .as_deref()
                 == Some("partial")
@@ -715,7 +752,12 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
     release_first.notify_waiters();
 
     let interrupted = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
             && session.has_ready_user_turn()
     })
     .await;
@@ -783,7 +825,12 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
         .unwrap();
 
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
     })
     .await;
 
@@ -844,7 +891,12 @@ async fn raw_reasoning_first_event_marks_submitting_user_turn_done() {
         .unwrap();
 
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
     })
     .await;
 
@@ -894,7 +946,12 @@ async fn tool_response_completes_the_matching_tool_item_output() {
         session.turns().len() == 2
             && session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Completed)
             && session.tool_item_output(tool_item_id) == Some("approved")
-            && session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            && session
+                .turns()
+                .get(1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
     })
     .await;
 
@@ -1130,7 +1187,12 @@ async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promo
     cmd_tx.send(Command::Cancel).unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
             && session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Interrupted)
     })
     .await;
@@ -1175,7 +1237,12 @@ async fn cancel_during_pending_tool_marks_the_tool_item_cancelled() {
     cmd_tx.send(Command::Cancel).unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
             && session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Cancelled)
     })
     .await;
@@ -1253,7 +1320,12 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
     .await;
     cmd_tx.send(Command::Cancel).unwrap();
     let cancelled = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
             && provider_tools_are_terminal(session, 1, 8)
     })
     .await;
@@ -1265,7 +1337,12 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
         })
         .unwrap();
     let recovered = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(3)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
             && assistant_turn_text(&session.turns()[3]).as_deref() == Some("still usable")
     })
     .await;
@@ -1367,7 +1444,12 @@ async fn thinking_deltas_create_thinking_item_without_changing_response_text() {
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
 
@@ -1420,7 +1502,12 @@ async fn reasoning_done_first_creates_reasoning_item_for_replay() {
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
 

@@ -1,8 +1,8 @@
 use crate::common::*;
 use chrono::Utc;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::protocol::{AgentEvent, Command};
-use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus, UserMessage};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
@@ -236,6 +236,7 @@ async fn streaming_deltas_do_not_write_on_every_token() {
         session
             .turns()
             .get(1)
+            .map(|turn| &**turn)
             .and_then(assistant_turn_text)
             .as_deref()
             == Some("partial")
@@ -280,7 +281,12 @@ async fn finalized_assistant_turn_persists() {
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
 
@@ -326,6 +332,7 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
         session
             .turns()
             .get(1)
+            .map(|turn| &**turn)
             .and_then(assistant_turn_text)
             .as_deref()
             == Some("partial")
@@ -334,7 +341,12 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
     cmd_tx.send(Command::Shutdown).unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
     })
     .await;
 
@@ -408,6 +420,7 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
         session
             .turns()
             .get(1)
+            .map(|turn| &**turn)
             .and_then(assistant_turn_text)
             .as_deref()
             == Some("partial")

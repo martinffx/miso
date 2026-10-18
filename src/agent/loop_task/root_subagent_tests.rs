@@ -1,8 +1,8 @@
 use super::harness::{HoldTool, LoopHarness};
 use super::root_subagents::CoordinatorFactory;
 use super::*;
+use crate::agent::live_session::StartupSessionMode;
 use crate::agent::projection::{PromptProjection, PromptTurn};
-use crate::agent::session_runtime::StartupSessionMode;
 use crate::agent::subagents::ChildEvent;
 use crate::agent::types::RunOutcome;
 use crate::project::Project;
@@ -171,8 +171,9 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
     ] {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut runtime, session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (mut runtime, session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        let session = session_view.observe();
         let root = session.id();
         runtime.persist(&session).unwrap();
         let catalog = Arc::new(AgentCatalog::default());
@@ -248,7 +249,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         let child = terminal_child(root, outcome.clone());
         let child_id = child.id();
         let (mut child_runtime, _) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         child_runtime.persist(&child).unwrap();
         if scenario == "cancel" {
             commands.send(Command::Cancel).unwrap();
@@ -382,7 +383,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         commands
             .send(Command::SetModel("delivery-barrier".into()))
             .unwrap();
-        next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.settings().model == "delivery-barrier" && session.has_submitting_child_results())).await;
+        next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.settings().model == "delivery-barrier".into() && session.has_submitting_child_results())).await;
         drop(stream); // No first provider event: retain delivery without retrying.
         next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.has_pending_child_results() && !session.has_submitting_child_results())).await;
         assert!(prompts.try_recv().is_err());
@@ -420,7 +421,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                 stop_reason: StopReason::EndTurn,
             })
             .unwrap();
-        next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if !session.has_pending_child_results() && !session.has_submitting_child_results() && session.turns().iter().any(|turn| matches!(turn, Turn::DelegatedResult(_))))).await;
+        next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if !session.has_pending_child_results() && !session.has_submitting_child_results() && session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn, Turn::DelegatedResult(_))))).await;
         let durable = store.read(root).unwrap().session;
         assert!(!durable.has_pending_child_results() && !durable.has_submitting_child_results());
         commands.send(Command::Shutdown).unwrap();
@@ -437,7 +438,9 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
 async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, session) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let session = session_view.observe();
     let root = session.id();
     let factory_store = store.clone();
     let mut children = RootSubagents::new(
@@ -545,7 +548,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
     );
     let child_id = child.id();
     let (mut child_runtime, _) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     child_runtime.persist(&child).unwrap();
     child_tx
         .send(ChildEvent::Finished {
@@ -630,8 +633,9 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
     for action in ["cancel", "new", "shutdown", "targeted"] {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (runtime, session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        let session = session_view.observe();
         let root = session.id();
         let catalog = Arc::new(AgentCatalog::default());
         let limits = ToolLimits {
@@ -747,7 +751,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 .await
                 .unwrap()
                 .unwrap();
-        assert_eq!(settings.model, "launch-model");
+        assert_eq!(settings.model, "launch-model".into());
         assert!(
             !prompt
                 .tool_names()
@@ -960,7 +964,9 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
 async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, session) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let session = session_view.observe();
     let root = session.id();
     let children = RootSubagents::new(
         root,
@@ -1046,7 +1052,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
                 .recv()
                 .await
                 .expect("event stream must not close early")
-                && let Some(Turn::Assistant(turn)) = session.turns().last()
+                && let Some(Turn::Assistant(turn)) = session.turns().back().map(|turn| &**turn)
                 && turn.status() == crate::agent::types::TurnStatus::Finalized
                 && turn.response_text() == expected
             {
@@ -1125,7 +1131,9 @@ impl Provider for ObservedChild {
 async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, session) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let session = session_view.observe();
     let root = session.id();
     let catalog = Arc::new(AgentCatalog::default());
     let admission = crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap());
@@ -1439,7 +1447,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
                     .events_until(|event| {
                         matches!(event, AgentEvent::SessionSnapshot(session)
                             if session.id() == root
-                            && matches!(session.turns().last(), Some(Turn::Assistant(turn))
+                            && matches!(session.turns().back().map(|turn| &**turn), Some(Turn::Assistant(turn))
                                 if turn.status() == crate::agent::types::TurnStatus::Streaming))
                     })
                     .await;
@@ -1471,7 +1479,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             let interrupted = matches!(
-                harness.record(root).turns().last(),
+                harness.record(root).turns().back().map(|turn| &**turn),
                 Some(Turn::Assistant(turn))
                     if turn.status() == crate::agent::types::TurnStatus::Interrupted
             );
@@ -1496,24 +1504,22 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         );
 
         if case == "idle" {
-            let root_hold_status =
-                harness
-                    .record(root)
-                    .turns()
-                    .iter()
-                    .find_map(|turn| match turn {
-                        Turn::Assistant(assistant) => {
-                            assistant.items().iter().find_map(|item| match item {
-                                crate::agent::types::Item::Tool(tool)
-                                    if tool.name() == "root_hold" =>
-                                {
-                                    Some(tool.status())
-                                }
-                                _ => None,
-                            })
-                        }
-                        _ => None,
-                    });
+            let root_hold_status = harness
+                .record(root)
+                .turns()
+                .iter()
+                .map(|turn| &**turn)
+                .find_map(|turn| match turn {
+                    Turn::Assistant(assistant) => {
+                        assistant.items().iter().find_map(|item| match &**item {
+                            crate::agent::types::Item::Tool(tool) if tool.name() == "root_hold" => {
+                                Some(tool.status())
+                            }
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                });
             assert_eq!(
                 root_hold_status,
                 Some(crate::agent::types::ToolItemStatus::Completed),
@@ -1554,7 +1560,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
 async fn delegated_session_refuses_a_subagent_coordinator() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, _) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (runtime, _) = LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     let child = terminal_child(
         uuid::Uuid::new_v4(),
         RunOutcome::Completed {

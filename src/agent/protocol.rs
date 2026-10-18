@@ -176,6 +176,9 @@ pub enum AcceptedSubmission {
 }
 
 /// Events sent from the agent to the UI.
+// A Session is a handful of persistent vectors, so its inline size is larger than the old Vecs.
+// This enum goes away with AgentEvent; boxing every snapshot site is not worth it meanwhile.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentEvent {
     /// Attribute an event to a runtime and its root ownership scope.

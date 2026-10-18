@@ -1,8 +1,8 @@
 use super::{
     SessionRuleChange, apply_session_rule_change, persist_required, send_error, send_snapshot,
 };
+use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{AgentError, AgentEvent, Command, DecisionRejection};
-use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::shell_permissions::LoopRules;
 use crate::agent::subagents::{ChildEvent, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
@@ -173,7 +173,7 @@ pub(super) fn signal_child_cancellation(
 pub(super) async fn drain_children(
     subagents: Option<&mut RootSubagents>,
     session: &mut Session,
-    runtime: &mut SessionRuntime,
+    runtime: &mut LiveSession,
     events: &mpsc::Sender<AgentEvent>,
     rules: &LoopRules,
 ) -> Result<(), AgentError> {
@@ -267,7 +267,7 @@ pub(super) async fn forward_child_event(
     event: ChildEvent,
     events: &mpsc::Sender<AgentEvent>,
     parent: &mut Session,
-    runtime: &mut SessionRuntime,
+    runtime: &mut LiveSession,
     rules: &LoopRules,
 ) -> Result<bool, AgentError> {
     // A child asking the root to store the rules its user-approved call offered. The root is
@@ -299,7 +299,7 @@ pub(super) async fn forward_child_event(
         && parent.import_child_result(child)
     {
         persist_required(runtime, parent, events).await?;
-        let _ = send_snapshot(events, parent).await;
+        let _ = send_snapshot(runtime, events, parent).await;
         wake = child.delegation().is_some_and(|metadata| {
             matches!(
                 metadata.outcome().cloned(),

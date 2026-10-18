@@ -257,10 +257,10 @@ fn theme_name_for(theme: &UiTheme, configured_name: &str) -> String {
 /// needs a fresh tick each frame; false otherwise, so a cache keyed on this
 /// (rather than the raw tick counter) stays valid across idle ticks.
 pub(super) fn session_needs_tick_reprojection(session: &Session) -> bool {
-    session.turns().iter().any(|turn| match turn {
+    session.turns().iter().any(|turn| match &**turn {
         crate::agent::types::Turn::Assistant(assistant) => assistant.items().iter().any(|item| {
             matches!(
-                item,
+                &**item,
                 Item::Reasoning(thinking) if thinking.status() == ReasoningItemStatus::Running
             )
         }),
@@ -899,7 +899,7 @@ impl<T: MisoTerminal> Model<T> {
         if session.is_in_flight()
             || session.has_pending_user_turn()
             || session.has_submitting_user_turn()
-            || session.turns().iter().any(|turn| matches!(turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing))
+            || session.turns().iter().any(|turn| matches!(&**turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing))
         {
             TurnSummary::Streaming
         } else if session.has_active_assistant_turn() {
@@ -1038,10 +1038,10 @@ impl<T: MisoTerminal> Model<T> {
             .is_some_and(|latest| latest.id() != session.id());
 
         let completed_todos = |session: &Session| {
-            session.turns().iter().filter_map(|turn| match turn {
+            session.turns().iter().filter_map(|turn| match &**turn {
                 Turn::Assistant(assistant) => Some(assistant.items()),
                 _ => None,
-            }).flatten().filter(|item| matches!(item,
+            }).flatten().filter(|item| matches!(&***item,
                 Item::Tool(tool) if tool.name() == "todo" && tool.status() == ToolItemStatus::Completed
             )).count()
         };
@@ -1077,7 +1077,7 @@ impl<T: MisoTerminal> Model<T> {
         if self
             .pending_model
             .as_deref()
-            .is_some_and(|model| model == session.settings().model)
+            .is_some_and(|model| *model == *session.settings().model)
         {
             self.pending_model = None;
         }
@@ -1087,8 +1087,8 @@ impl<T: MisoTerminal> Model<T> {
         self.refresh_permissions_panel();
         self.refresh_agent_picker();
         self.shell_output.retain(|tool_item_id, _| {
-            session.turns().iter().any(|turn| matches!(turn,
-                Turn::Assistant(assistant) if assistant.items().iter().any(|item| matches!(item,
+            session.turns().iter().any(|turn| matches!(&**turn,
+                Turn::Assistant(assistant) if assistant.items().iter().any(|item| matches!(&**item,
                     Item::Tool(tool) if tool.id() == *tool_item_id && tool.status() == ToolItemStatus::Running
                 ))
             ))
@@ -1313,8 +1313,12 @@ impl<T: MisoTerminal> Model<T> {
                         .unwrap_or((80, 24));
                     let metrics = self.todo_layout_metrics(width, height, self.stream_line_count);
                     if let Some(session) = &self.latest_session {
-                        self.todo_view
-                            .page(down, session.todos(), width, metrics.todo_height);
+                        self.todo_view.page(
+                            down,
+                            &session.todos().iter().cloned().collect::<Vec<_>>(),
+                            width,
+                            metrics.todo_height,
+                        );
                     }
                     self.redraw = true;
                 }
@@ -1390,9 +1394,9 @@ impl<T: MisoTerminal> Model<T> {
                 progress,
             }) => {
                 let running_tool = self.latest_session.as_ref().and_then(|session| {
-                    session.turns().iter().find_map(|turn| match turn {
+                    session.turns().iter().find_map(|turn| match &**turn {
                         Turn::Assistant(assistant) => {
-                            assistant.items().iter().find_map(|item| match item {
+                            assistant.items().iter().find_map(|item| match &**item {
                                 Item::Tool(tool)
                                     if tool.id() == tool_item_id
                                         && tool.status() == ToolItemStatus::Running =>
@@ -1735,7 +1739,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn is_materializing(&self) -> bool {
-        self.latest_session.as_ref().is_some_and(|session| session.turns().iter().any(|turn| matches!(turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing)))
+        self.latest_session.as_ref().is_some_and(|session| session.turns().iter().any(|turn| matches!(&**turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing)))
     }
 
     /// History keys only apply to a free Composer: not while a submission is
@@ -2837,7 +2841,7 @@ impl<T: MisoTerminal> Model<T> {
 
         self.latest_session
             .as_ref()
-            .map(|session| session.settings().model.as_str())
+            .map(|session| &*session.settings().model)
             .unwrap_or(&self.selection_metadata.current_model)
     }
 
@@ -3169,14 +3173,14 @@ impl<T: MisoTerminal> Model<T> {
         let terminal_height = terminal_size.1;
         let metrics =
             self.todo_layout_metrics(terminal_size.0, terminal_height, self.stream_line_count);
-        let todos = self
+        let todos: Vec<_> = self
             .latest_session
             .as_ref()
-            .map(Session::todos)
+            .map(|session| session.todos().iter().cloned().collect())
             .unwrap_or_default();
         let todo_lines = self
             .todo_view
-            .lines(todos, terminal_size.0, metrics.todo_height, &theme);
+            .lines(&todos, terminal_size.0, metrics.todo_height, &theme);
         let permissions_open = self.permissions_open;
         // A permission prompt squeezed below a usable height cannot show the command it asks
         // about, so it takes the whole frame and the command can be read. A question only
@@ -3258,10 +3262,10 @@ impl<T: MisoTerminal> Model<T> {
         height: u16,
         stream_line_count: usize,
     ) -> LayoutMetrics {
-        let todos = self
+        let todos: Vec<_> = self
             .latest_session
             .as_ref()
-            .map(Session::todos)
+            .map(|session| session.todos().iter().cloned().collect())
             .unwrap_or_default();
         let base = Self::layout_metrics(
             self.composer_line_count,
@@ -3269,7 +3273,7 @@ impl<T: MisoTerminal> Model<T> {
             height,
             self.activity_visible(),
             self.active_picker.as_ref(),
-            self.todo_view.desired_height(todos, width),
+            self.todo_view.desired_height(&todos, width),
         );
         let available = height.saturating_sub(
             base.composer_height
@@ -3300,7 +3304,7 @@ impl<T: MisoTerminal> Model<T> {
             height.saturating_sub(agents_height + prompt_height),
             self.activity_visible(),
             self.active_picker.as_ref(),
-            self.todo_view.desired_height(todos, width),
+            self.todo_view.desired_height(&todos, width),
         );
         metrics.agents_height = agents_height;
         metrics.prompt_height = prompt_height;

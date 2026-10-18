@@ -6,9 +6,9 @@ use super::{
     has_user_turn_provider_start, map_tool_item_update_error, map_user_turn_update_error,
     persist_completed_outcome, persist_required, restoration_event, send_snapshot, settle_turn,
 };
+use crate::agent::live_session::LiveSession;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::protocol::{AgentError, AgentEvent};
-use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::types::{Session, ToolItemStatus};
 use crate::tool::SchedulerEvent;
 use tokio::sync::mpsc;
@@ -42,7 +42,7 @@ pub(super) fn apply_materialization_outcome(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_scheduler_event(
     session: &mut Session,
-    session_runtime: &mut SessionRuntime,
+    session_runtime: &mut LiveSession,
     event_tx: &mpsc::Sender<AgentEvent>,
     work: &mut WorkState,
     event: Option<SchedulerEvent>,
@@ -79,7 +79,7 @@ pub(super) async fn handle_scheduler_event(
                 )?;
                 work.allow_startup_call = has_user_turn_provider_start(session);
                 persist_completed_outcome(session_runtime, session, event_tx).await?;
-                if !send_snapshot(event_tx, session).await {
+                if !send_snapshot(session_runtime, event_tx, session).await {
                     return Ok(false);
                 }
                 if let Some(event) = rejection
@@ -103,7 +103,7 @@ pub(super) async fn handle_scheduler_event(
                 .map_err(map_tool_item_update_error)?;
             persist_required(session_runtime, session, event_tx).await?;
             if emit_snapshot {
-                return Ok(send_snapshot(event_tx, session).await);
+                return Ok(send_snapshot(session_runtime, event_tx, session).await);
             }
             Ok(true)
         }
@@ -121,7 +121,7 @@ pub(super) async fn handle_scheduler_event(
                 .start_provider_tool_item(item_id)
                 .map_err(map_tool_item_update_error)?;
             persist_required(session_runtime, session, event_tx).await?;
-            if emit_snapshot && !send_snapshot(event_tx, session).await {
+            if emit_snapshot && !send_snapshot(session_runtime, event_tx, session).await {
                 return Ok(false);
             }
             if !work.scheduler.acknowledge_started(item_id) {
@@ -169,7 +169,9 @@ pub(super) async fn handle_scheduler_event(
                     *session = candidate;
                 }
                 work.allow_startup_call |= allow_continuation;
-                return Ok(!emit_snapshot || send_snapshot(event_tx, session).await);
+                return Ok(
+                    !emit_snapshot || send_snapshot(session_runtime, event_tx, session).await
+                );
             }
             Ok(true)
         }
@@ -189,7 +191,7 @@ pub(super) async fn handle_scheduler_event(
 // A failed provider stream must not cancel the next User Turn's file reads.
 pub(super) async fn cancel_and_drain_provider_tools(
     session: &mut Session,
-    runtime: &mut SessionRuntime,
+    runtime: &mut LiveSession,
     event_tx: &mpsc::Sender<AgentEvent>,
     work: &mut WorkState,
 ) -> Result<(), AgentError> {
@@ -205,7 +207,7 @@ pub(super) async fn cancel_and_drain_provider_tools(
 
 pub(super) async fn cancel_and_drain_scheduler(
     session: &mut Session,
-    session_runtime: &mut SessionRuntime,
+    session_runtime: &mut LiveSession,
     event_tx: &mpsc::Sender<AgentEvent>,
     work: &mut WorkState,
 ) -> Result<(), AgentError> {
@@ -233,6 +235,7 @@ pub(super) async fn cancel_and_drain_scheduler(
         first_error.get_or_insert(err);
     }
     if had_scheduler_work || cancelled_open_items || interrupted_shell_items {
+        session_runtime.publish(session);
         let _ = event_tx.try_send(AgentEvent::SessionSnapshot(session.clone()));
     }
     match first_error {

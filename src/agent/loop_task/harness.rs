@@ -3,7 +3,7 @@
 //! test doubles that let a test hold a tool call open and observe exactly
 //! when it is entered, cancelled and released.
 use super::*;
-use crate::agent::session_runtime::StartupSessionMode;
+use crate::agent::live_session::{SessionView, StartupSessionMode};
 use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
 use crate::project::Project;
 use crate::session_store::SessionStore;
@@ -30,6 +30,8 @@ pub(super) struct LoopHarness {
     pub(super) root: uuid::Uuid,
     /// The loop's own session id: the root's id for `root`, the child's for `child`.
     pub(super) id: uuid::Uuid,
+    /// What the loop's Live Session publishes.
+    pub(super) view: SessionView,
     commands: mpsc::UnboundedSender<Command>,
     events: mpsc::Receiver<AgentEvent>,
     run: JoinHandle<Result<Session, AgentError>>,
@@ -58,13 +60,13 @@ impl LoopHarness {
     {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (runtime, session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         Self::spawn_root(
             dir,
             store,
             runtime,
-            session,
+            session_view,
             provider,
             child_provider,
             tools,
@@ -86,13 +88,13 @@ impl LoopHarness {
     {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (runtime, session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         Self::spawn_root(
             dir,
             store,
             runtime,
-            session,
+            session_view,
             provider,
             child_provider,
             tools,
@@ -103,7 +105,7 @@ impl LoopHarness {
 
     /// A root loop resumed from a pre-seeded, already-persisted session: `store`
     /// (rooted at `dir`, kept alive for the harness's lifetime) must already hold
-    /// a record for `session_id`, written via the public `Session`/`SessionRuntime`
+    /// a record for `session_id`, written via the public `Session`/`LiveSession`
     /// API before this call. This is the counterpart to `root`'s always-fresh
     /// `StartupSessionMode::New`, for tests that need to seed durable state (a
     /// pending skill request, unread file references, ...) before the loop starts
@@ -145,13 +147,13 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
-        let (runtime, session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(session_id)).unwrap();
+        let (runtime, session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::Resume(session_id)).unwrap();
         Self::spawn_root(
             dir,
             store,
             runtime,
-            session,
+            session_view,
             provider,
             child_provider,
             tools,
@@ -167,8 +169,8 @@ impl LoopHarness {
     fn spawn_root<P, C>(
         dir: tempfile::TempDir,
         store: SessionStore,
-        runtime: SessionRuntime,
-        session: Session,
+        runtime: LiveSession,
+        view: SessionView,
         provider: P,
         child_provider: Arc<C>,
         tools: Vec<Arc<dyn Tool>>,
@@ -179,6 +181,7 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
+        let session = view.observe();
         let root = session.id();
         let child_shell_rules = rules
             .reader()
@@ -239,6 +242,7 @@ impl LoopHarness {
             store,
             root,
             id: root,
+            view,
             commands,
             events,
             run,
@@ -271,8 +275,9 @@ impl LoopHarness {
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut runtime, session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (mut runtime, session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        let session = session_view.observe();
         let parent = uuid::Uuid::new_v4();
         let session = Session::delegated_from(
             session,
@@ -317,6 +322,7 @@ impl LoopHarness {
             store,
             root: parent,
             id,
+            view: session_view,
             commands,
             events,
             run,
@@ -360,6 +366,20 @@ impl LoopHarness {
     /// On-disk path of a child record, for tests that corrupt it directly.
     pub(super) fn child_record_path(&self, child_id: uuid::Uuid) -> std::path::PathBuf {
         self.store.child_session_path(self.root, child_id)
+    }
+
+    /// Closes the event channel from the UI side, as a vanished UI would.
+    pub(super) fn drop_events(&mut self) {
+        let (_, closed) = mpsc::channel(1);
+        self.events = closed;
+    }
+
+    /// Awaits the loop's end without draining events.
+    pub(super) async fn run_ended(&mut self) -> Result<Session, AgentError> {
+        tokio::time::timeout(TIMEOUT, &mut self.run)
+            .await
+            .expect("loop did not finish in time")
+            .expect("loop task panicked")
     }
 
     /// Awaits the loop's terminal outcome, draining events concurrently so the
