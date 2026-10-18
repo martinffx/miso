@@ -1,9 +1,9 @@
 # Session as persistent shared state
 
 ## Problem
-- The Agent shows the UI its work through two mechanisms: a `SessionSnapshot` event carrying a full `Session` clone, and about nine one-shot `AgentEvent` variants (`ToolProgress`, `ApprovalBatch`, `ModeChanged`, `SubmissionAccepted`, `SubmissionFailed`, `UserTurnsRestored`, `Question`, `Error`, `SessionEvent`). The UI therefore has two sources of truth and has to reconstruct edge-triggered state from events.
+- The Agent shows the UI its work through two mechanisms: a `SessionSnapshot` event carrying a full `Session` clone, and about ten one-shot `AgentEvent` variants (`ToolProgress`, `ModeChanged`, `SubmissionAccepted`, `SubmissionFailed`, `UserTurnsRestored`, `Question` (now only `QuestionEvent::Failed`), `DecisionRejected`, `RememberRules`, `Error`, and the `SessionEvent` wrapper). Waiting approvals and questions are already read from the Session snapshot (`Session::awaiting_approvals`, `asked_questions`), so only part of the UI is event-driven. The UI still has two sources of truth and has to reconstruct edge-triggered state from events.
 - `send_snapshot` deep-clones the whole Session on every streamed token, at 36 call sites.
-- The Agent saves the Session inline at 30 `persist_*` call sites. Each is a synchronous write with fsyncs on the Agent's async task, so saving stalls the loop. Durability checkpoints (the Execution Gate, "accepted means stored", clone-persist-swap for approvals and rules) couple every state change to a disk write.
+- The Agent saves the Session inline at 33 `persist_*` call sites. Each is a synchronous write with fsyncs on the Agent's async task, so saving stalls the loop. Durability checkpoints (the Execution Gate, "accepted means stored", clone-persist-swap for approvals and rules) couple every state change to a disk write.
 - Affects: the user, who sees streaming slow down as a Session grows; and maintainers, who must keep the event stream and the Session in step.
 - Today: all of it is carried by `AgentEvent` (`src/agent/protocol.rs`) and the `persist_*` helpers in `src/agent/loop_task.rs`.
 
@@ -29,8 +29,8 @@
   - Given a Session with 300 turns, when the model streams a reply, then the Agent never deep-clones the whole Session per token; a publish copies only the changed nodes.
   - Given streaming in progress, the UI renders the newest text within one frame (about 16ms) of the Agent publishing it.
 - **US-2 (must). Everything visible comes from one Session.**
-  - Given a running tool, its live output, the approval prompt, the question, the current mode and the last error are all read from the published Session. Nothing reaches the UI by another route.
-  - Given the UI misses intermediate versions between frames, it still shows the correct current state: no lost prompt and no question mounted twice.
+  - Given a running tool, its live output, the current mode, the last error, a rejected decision and a failed question reply are all read from the published Session. Waiting approvals and questions are derived from it as they are today (`awaiting_approvals`, `asked_questions`). Nothing reaches the UI by another route.
+  - Given the UI misses intermediate versions between frames, it still shows the correct current state: no lost prompt and no rejection applied twice.
   - Given I submit text, the composer clears or unlocks based on the submission outcome recorded in the Session.
 - **US-3 (must). Saving never stalls the Agent.**
   - The Agent loop never waits on a disk write.
@@ -44,8 +44,8 @@
   - The Agents picker, the child viewport and the inspector read child Sessions nested in the root Session.
   - Each child Session is still saved to its own record.
 - **US-6 (should). The Session file format does not change.**
-  - Existing `miso-session-v3` records load, and the golden fixtures in `src/session_store/fixtures/` pass without edits.
-  - Live-only state (tool progress, approval batch, question, submission outcome, error, preparation failures, children) is never written to a Session Record.
+  - Existing `miso-session-v4` records load, and the golden fixtures in `src/session_store/fixtures/` pass without edits.
+  - Live-only state (revision, mode, tool progress, submission outcome, error, prompt failures, preparation failures, children) is never written to a Session Record. Approvals and questions are durable tool lifecycles and keep being written.
 
 ## Constraints
 - ADR-0003: parse at the boundary, make impossible states impossible, test behaviour at the edges. Live-only state sits in one `#[serde(skip)]` field, so the type shows what is not durable.
@@ -53,16 +53,16 @@
 - ADR-0009: the inline viewport commits stable lines to native scrollback once, tracked by a commit boundary and line watermark. This design must not break it.
 - ADR-0002: Session Records have private permissions.
 - The Elm-style UI loop (`UiMsg` to `update` to `view`) stays. Only the source of Agent state changes.
-- File size is a signal (ADR-0003). `loop_task.rs` is already about 3,400 lines, and this change should shrink it, not grow it.
+- File size is a signal (ADR-0003). `loop_task.rs` is already about 3,500 lines, and this change should shrink it, not grow it.
 
 ## Context
 - **Wiring.** `MisoApp::run` (`src/app.rs:108`) creates an unbounded `Command` channel and a bounded (64) `AgentEvent` channel. It spawns the Agent task and runs the UI on a blocking thread.
-- **UI loop.** `run_loop` (`src/ui/realm/model.rs:2810`) drains events, drains background messages, ticks tui-realm (16ms poll) and redraws when the `redraw` flag is set. When idle it draws about 4 times a second.
-- **Agent loop.** `run_agent_loop` (`src/agent/loop_task.rs:719`) is a `tokio::select!` over commands, provider events, scheduler events, child events and questions. State changes go through the Session mutators and reducers (`scheduler_reducer.rs`).
+- **UI loop.** `run_loop` (`src/ui/realm/model.rs:3008`) drains events, drains background messages, ticks tui-realm (16ms poll) and redraws when the `redraw` flag is set. When idle it draws about 4 times a second.
+- **Agent loop.** `run_agent_loop` (`src/agent/loop_task.rs:665`) is a `tokio::select!` over commands, provider events, scheduler events and child events. State changes go through the Session mutators and reducers (`scheduler_reducer.rs`).
 - **Session shape.** `Session` (`src/agent/types/mod.rs:85`) holds `kind`, `id`, `todos: Vec`, `turns: Vec<Turn>`, `pending_restorations: Vec`, and two `#[serde(skip)]` fields, `settings` and `accumulation`. Streamed text is appended with `String::push_str` into the last `Item` of the last Streaming assistant turn. `durable_snapshot()` (`mod.rs:456`) drops streamed text from Streaming turns, and its only caller is `SessionRuntime::persist`.
 - **Persistence.** `SessionRuntime::persist` calls `SessionStore::write` (`src/session_store.rs:149`): pretty JSON, temp file, file fsync, rename, directory fsync, run synchronously on the async task. Children are written to `<project>/<root>/children/<child>.json` by their own loops.
-- **State that lives outside the Session today.** The active mode id (`ModeState`, `loop_task.rs:688`), the approval batch (derived by `ToolCallAssembly::approval_batch`, `loop_task.rs:3149`, and diffed against a local `displayed_batch`), the pending question (`QuestionService`, `question.rs:281`), tool progress (stored by the UI in `Model.shell_output`), submission outcomes (correlated by `SubmissionId`), and the last error.
-- **Existing guarantees that this design drops.** The Execution Gate waits for a durable Running checkpoint (`scheduler_reducer.rs:118`, pinned by `loop_task/tests.rs:1067`). A submission is "accepted" only after it is stored (`loop_task.rs:1800`). Approvals and shell rules are changed on a clone, stored, then swapped (`loop_task.rs:1474,1636`). The snapshot never gets ahead of the durable checkpoint (`loop_task/tests.rs:307`). They are recorded in `src/agent/CONTEXT.md:35-38,202`. One ordering is kept: a child's first record is written, and awaited, before the root receives its receipt (`subagents.rs:439`, tested at `tools/subagent.rs:343`), so a root never holds a child id with no record behind it.
+- **State that lives outside the Session today.** The active mode id (`ModeState`, `loop_task.rs:633`), tool progress (stored by the UI in `Model.shell_output`), submission outcomes (correlated by `SubmissionId`), the last error, preparation failures, decision rejections (`DecisionRejected`) and question failures (`QuestionEvent::Failed`). Approvals and questions are already Session state: durable tool lifecycles (`AwaitingApproval`, `Asked`), read with `Session::awaiting_approvals()` and `asked_questions()` and turned into prompts by `waiting_sessions` and `PromptQueue` (`ui/realm/prompts.rs`).
+- **Existing guarantees that this design drops.** The Execution Gate waits for a durable Running checkpoint (`scheduler_reducer.rs:120-131`, pinned by `loop_task/tests.rs:1067`). A submission is "accepted" only after it is stored (`enqueue_user_message`). Approvals, question answers and shell rules are changed on a clone, stored, then swapped and released (`decide_tool_calls` `loop_task.rs:1421-1523`, `answer_question` `:1558-1592`, `apply_session_rule_change` `:1797-1817`, `recheck_waiting_approvals` `:1700`, and the todo candidate in `scheduler_reducer.rs:147-170`). The snapshot never gets ahead of the durable checkpoint (`loop_task/tests.rs:307`). They are recorded in `src/agent/CONTEXT.md:35-38,213-214` and in ADR-0001 ("Approval is persisted before execution"), both of which this change amends. Line references in this paragraph are re-verified when the tasks that delete them are implemented. One ordering is kept: a child's first record is written, and awaited, before the root receives its receipt (`subagents.rs:439`, tested at `tools/subagent.rs:343`), so a root never holds a child id with no record behind it.
 - **Startup recovery** (`recover_startup_session`, `recover_children`, `session_runtime.rs:135-220`) already repairs in-flight work on resume, and is reused unchanged. It reports a tool as Interrupted only if the saved item was Running (`ToolItem::cancel`, `tool_item.rs:507`); otherwise it reports Cancelled. A tool that ran in the few milliseconds before its Running state was saved therefore reads as Cancelled after a crash.
 - **Reference model.** Om and Reagent: one persistent immutable value as the source of truth; the view is a pure function of it; reference equality is the change check.
 
@@ -74,14 +74,17 @@
 | Streaming text | `String::push_str` on the last item (`mod.rs:841-887`) | modify (`Text`, an append-only `imbl::Vector<Arc<str>>` that serializes as one string) | US-1: an append must not copy the whole reply |
 | Agent to UI transport | `mpsc<AgentEvent>` capacity 64; `send_snapshot` at 36 sites | delete (replaced by `watch<Session>`) | US-1, US-2 |
 | Disconnect detection | `event_tx.closed()` arms in biased selects (`loop_task.rs:974,1090,1163,2037`) | modify (`LiveSession::closed()`, which counts only UI-held views) | The Agent still exits when the UI goes away |
-| Tool progress | `try_send` (`scheduler_reducer.rs:179`), kept in the UI's `shell_output` map (`model.rs:462`) | modify (latest progress in `LiveState`, pruned when the tool settles) | US-2: live shell output |
-| Approval batch | Derived by `ToolCallAssembly::approval_batch`, diffed via `displayed_batch`, sent as an event | modify (the same function writes `live.approval`) | US-2 |
+| Tool progress | `try_send` (`scheduler_reducer.rs:179`), kept in the UI's `shell_output` map (`model.rs:492`) | modify (latest progress in `LiveState`, pruned when the tool settles) | US-2: live shell output |
+| Approvals | Already Session state: `ToolItemLifecycle::AwaitingApproval`, read by `Session::awaiting_approvals()`; the UI derives prompts with `waiting_sessions` and `PromptQueue` (`ui/realm/prompts.rs`); decisions go back as `Command::ToolApproval { decision }` | reuse | US-2 |
 | Mode | `ModeState.active_id` in the loop, event `ModeChanged` | modify (the loop's `ModeState` stays the authority; `live.mode` is a copy published with every update) | US-2 |
 | Submission result | `SubmissionAccepted` / `SubmissionFailed` events correlated by `SubmissionId` | modify (`live.submission`, keyed by id) | US-2: composer clear or unlock; built-ins |
 | Restorations | `pending_restorations` plus `Command::AcknowledgeRestoration`; the UI deduplicates | reuse (preparation failures move to `live.preparation_failures`) | US-2 |
-| Questions | `QuestionService.pending` plus permit-gated delivery (`question.rs:281,400`) | modify (`live.question`) | US-2 |
-| Errors | `send_error` at 19 sites, shown until the next snapshot overwrites it | modify (`live.error`, cleared on the next submit) | US-2 |
-| Saving | Sync fsync on the async task: 20 `persist_required`, 10 `persist_boundary`, `persist_completed_outcome` retrying forever | delete (replaced by the `LiveSession` saver loop and save on Drop) | US-3, US-4 |
+| Questions | Already Session state: `QuestionLifecycle::Asked`, read by `Session::asked_questions()`, which re-parses the question JSON on every call; several questions can wait at once | reuse; cache the parse on the tool item | US-1, US-2 |
+| Errors | `send_error` at 18 sites, shown until the next snapshot overwrites it | modify (`live.error`, cleared on the next submit) | US-2 |
+| Decision rejections | `AgentEvent::DecisionRejected` (also built by the root for a child, `root_subagents.rs:212-241`); the UI reopens the prompt through `PromptQueue::reject` | modify (`live.prompt_failures`, keyed by session id and tool item id; `DecisionRejection::SaveFailed` is deleted) | US-2 |
+| Question failures | `QuestionEvent::Failed`, applied by `fail_question` | modify (same `live.prompt_failures` slot) | US-2 |
+| Remember rules (child to root) | `AgentEvent::RememberRules`, consumed by the root and never shown to the UI | modify (an internal child-to-coordinator signal, not an `AgentEvent`) | US-5 |
+| Saving | Sync fsync on the async task: 20 `persist_required`, 11 `persist_boundary`, 2 `persist_completed_outcome` (retrying forever) | delete (replaced by the `LiveSession` saver loop and save on Drop) | US-3, US-4 |
 | Ordering guarantees | Execution Gate checkpoint, clone-persist-swap, accepted means stored | delete | Best-effort saving |
 | Startup recovery | `recover_startup_session`, `recover_children` (`session_runtime.rs:135-220`) | reuse | US-4 |
 | Child Sessions | Separate records; events wrapped in `SessionEvent`; 250ms coalescing (`subagents.rs:489`) | modify (nested by value in `live.children`, in launch order; wrapping and coalescing deleted) | US-5 |
@@ -185,14 +188,14 @@ Every `Session` field is O(1) to clone, so publishing after every change is chea
 ### UI
 - Each frame: `let session = self.view.observe(); self.render(&session);`. There is no change signal and no diff. Ratatui's buffer diff handles terminal output.
 - UI-local state is keyed by the ids the Session carries, so skipped intermediate versions cannot lose or duplicate anything:
-  - the question draft by `QuestionId`, discarded when `live.question` has a different id;
-  - approval focus and confirmation by tool item ids;
+  - the prompt state that exists today: `PromptQueue` (waiting order, and the `sent` overlay by `ItemId`), the question drafts by `QuestionId`, and the permission prompt's drafts and expanded rows by `ItemId`;
   - `awaiting: Option<SubmissionId>`: when `live.submission.id` equals it, act once (clear the composer, open the picker, exit), then set it to `None`.
-- **Act on a slice only when its `Arc` pointer changes.** `Option<Arc<..>>` fields are replaced whole, so a pointer change is a free change signal. A value the UI already handled (a question failure, before the user resubmits) is not applied twice.
+- **Act on a slice only when its `Arc` pointer changes.** `Option<Arc<..>>` fields are replaced whole, so a pointer change is a free change signal. A value the UI already handled (a decision rejection or question failure, before the user tries again) is not applied twice.
+- **Do work only when the Session changed.** `LiveState.revision` is bumped on every `update`. The UI still draws every frame, but runs `apply_session_snapshot` (a full re-projection, the todo reset and the prompt rebuild) and `refresh_prompts` only when the revision changed, because `asked_questions()` and `waiting_sessions` are not free at 60 frames a second. `refresh_prompts` keeps its `AppliedPrompt` equality short-circuit, and the prompt panel keeps disarming only when its selection moves: its "arm after the whole command was drawn and keys paused" rule depends on frames being drawn, not on snapshots. The panels keep using `Model.clock`.
 - **Ordering while events still exist (phases 1 to 4).** Each loop iteration drains events into a buffer, calls `observe()`, applies the Session, then dispatches the buffered events. The Agent always publishes before it sends, so a buffered event never refers to a Session newer than the one just observed. A change in the observed session id is the activation boundary that the first unwrapped root snapshot provides today.
-- Derived directly from the Session with no UI state: the mode line, transcript, tool progress, todos, the Agents picker and viewport (from `live.children`), restorations (`pending_restorations` plus `Command::AcknowledgeRestoration`), and the error.
-- A new session is detected by comparing `session.id()` with the last id the UI saw, as today (`model.rs:979`).
-- **Render cache.** A per-turn cache keyed by `Arc::ptr_eq` replaces the whole-session `render_cache` (`model.rs:466`). Finished turns are never re-projected; only the in-flight turn is. The thinking spinner stays on the 250ms tick, so a Running reasoning item does not force a re-projection every frame.
+- Derived directly from the Session with no UI state: the mode line, transcript, tool progress, todos, the waiting prompts (`waiting_sessions` over the root and `live.children`), the Agents picker and viewport (from `live.children`), restorations (`pending_restorations` plus `Command::AcknowledgeRestoration`), and the error.
+- A new session is detected by comparing `session.id()` with the last id the UI saw, as today (`apply_session_snapshot`).
+- **Render cache.** A per-turn cache keyed by `Arc::ptr_eq` replaces the whole-session `render_cache` (`model.rs:496`). Finished turns are never re-projected; only the in-flight turn is. The thinking spinner stays on the 250ms tick, so a Running reasoning item does not force a re-projection every frame.
 - **Disconnect.** `view.is_closed()` replaces the disconnected branch of `drain_agent_events`.
 - tui-realm's user event type becomes `NoUserEvent`. `UiMsg::Agent` and `agent_events.rs` are deleted.
 
@@ -205,8 +208,9 @@ Resolved here and recorded in the glossary in a later step (this skill does not 
 ## API Design
 - **Agent to UI.** One published value, `Session`, read through `SessionView::observe()`. There are no events.
 - **UI to Agent.** `Command` is unchanged, including `SessionCommand` for children and `AcknowledgeRestoration`. The UI never writes to the Session.
-- **Removed.** `AgentEvent`, `QuestionEvent`, `UiMsg::Agent`, `AgentEventSource` and `AgentEventReceiver`, `SessionEvent` wrapping, and the child 250ms snapshot coalescing.
-- **Kept in `protocol.rs`.** `Command` and the shared value types that now live inside the Session: `SubmissionId`, `AcceptedSubmission`, `QuestionId`, `ApprovalBatch`, `AgentError`, `PreparationFailure`.
+- **Removed.** `AgentEvent` (including `DecisionRejected` and `RememberRules`), `QuestionEvent`, `UiMsg::Agent`, `AgentEventSource` and `AgentEventReceiver`, `SessionEvent` wrapping, `DecisionRejection::SaveFailed`, and the child 250ms snapshot coalescing.
+- **Kept in `protocol.rs`.** `Command` and the shared value types: `SubmissionId`, `AcceptedSubmission`, `QuestionId`, `Decision`, `DecisionRejection` (without `SaveFailed`), `ApprovalNote`, `AgentError`, `PreparationFailure`.
+- **Remember rules.** A child's "always allow" stays one `Decision::Remember`. The child tells the root through an internal `ChildEvent` variant on the coordinator channel in `subagents.rs`, which the UI never sees.
 - **Signals.** `MisoApp` maps SIGHUP and SIGTERM to `Command::Shutdown`.
 - **Errors.** The Agent records an error with `update(|s| s.set_error(..))`. The UI shows `live.error`, and the Agent clears it on the next submit. There is no sequence number.
 
@@ -228,22 +232,24 @@ Resolved here and recorded in the glossary in a later step (this skill does not 
 // src/agent/types/live.rs
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveState {
+    revision: u64,                                        // bumped on every update; the UI skips unchanged frames
     mode: Arc<str>,                                       // copy of the loop's ModeState.active_id, set on every publish
     tool_progress: imbl::HashMap<ItemId, Arc<ToolProgress>>, // pruned when the tool settles
-    approval: Option<Arc<ApprovalBatch>>,                 // written from ToolCallAssembly::approval_batch()
-    question: Option<Arc<PendingQuestion>>,               // head of QuestionService's queue
     submission: Option<Arc<SubmissionOutcome>>,           // { id: SubmissionId, result: Result<AcceptedSubmission, AgentError> }
     error: Option<Arc<AgentError>>,                       // cleared on the next submit
     preparation_failures: imbl::Vector<PreparationFailure>, // goes with pending_restorations
+    prompt_failures: imbl::HashMap<PromptKey, Arc<PromptFailure>>, // decision rejections and question failures
     children: imbl::Vector<(Uuid, Session)>,              // root only, appended in launch order (an OrdMap would sort by random uuid)
 }
-pub struct PendingQuestion { id: QuestionId, request: ValidatedQuestionRequest, failure: Option<AgentError> }
+pub struct PromptKey { session_id: Uuid, tool_item_id: ItemId }
+pub enum PromptFailure { Decision(DecisionRejection), Question(AgentError) }
 ```
 
 - **Immutable replace.** `Option<Arc<..>>` fields are replaced whole, never edited in place.
 - **Lifetime across `/clear`.** `mode` is the only field with no valid default. The loop's `ModeState` stays the authority, `live.mode` is copied from it on every publish, and `begin_new_session` keeps it. Every other field resets to empty on `begin_new_session`, on load and on recovery. A submission outcome is written after the switch, as the accepted-submission event is today.
 - **Pruning.** `tool_progress` entries are removed when their tool settles, which matches today's `retain` in `apply_session_snapshot`. The UI then renders the final result from the `ToolItem`.
-- **Migration.** None. `imbl` serializes as a sequence and `Text` as one string, so `miso-session-v3` is byte-compatible. `live` is never written, and starts as `Default` on load and on recovery.
+- **Prompt failures.** A rejected decision or failed question reply writes an entry under the item's `PromptKey`. The UI acts when an entry's `Arc` pointer changes (`PromptQueue::reject` or `fail_question`, plus the error message), and the Agent prunes the entry when the item stops waiting. A refusal the root builds for a child's approval is written under the child's session id. `revision` keeps counting across `/clear`.
+- **Migration.** None. `imbl` serializes as a sequence and `Text` as one string, so `miso-session-v4` is byte-compatible. `live` is never written, and starts as `Default` on load and on recovery.
 - **Equality.** `Session: PartialEq` now includes `live`. Tests that compare a loaded Session with a live one compare `durable_snapshot()` instead.
 - **Slice access.** Accessors return iterators or `imbl` references, not `&[T]`. Roughly 400 call sites use slice APIs, mostly in tests. Most port directly (`imbl::Vector` supports indexing, `.last()`, `.len()` and reverse iteration). The range slice at `loop_task.rs:1390` and the slice patterns in tests (`types/tests.rs:906,1528`, `loop_task/tests.rs:1231`) are rewritten.
 
@@ -252,7 +258,7 @@ pub struct PendingQuestion { id: QuestionId, request: ValidatedQuestionRequest, 
 1. **Persistent Session.** `imbl`, `Text`, items, turns and the remaining fields become O(1) to clone.
 2. **LiveSession publishes; the UI reads SessionView.** Rename `SessionRuntime`, publish inside the existing snapshot path, render the root Session from the view (events buffered, then observe, apply, dispatch), then add the per-turn render cache.
 3. **Best-effort saving.** The saver, `durable_eq` and the simplified `SessionStore::write`; a `flush()` test barrier and the ported store-reading tests (about 120 assertions); every mutation through `update`; then delete the `persist_*` helpers, the Execution Gate's checkpoint wait and the tests pinned to the dropped guarantees (`loop_task/tests.rs:307,1067`, the persist-failure tests in `submission_tests.rs` and `materialization.rs`). Add the signal handlers. Saving comes before the event slices so that `loop_task.rs` is changed in a straight line, not by two phases at once.
-4. **One slice per event variant**, root only, in order: Mode with Error and Restorations, ToolProgress, Submission, Question, ApprovalBatch. Each slice adds its `LiveState` field, derives it in the UI, and stops the root from emitting the variant. The variants stay, because child loops still emit them.
+4. **One slice per event variant**, root only, in order: Mode with Error and Restorations, ToolProgress, Submission, prompt failures (`DecisionRejected` and `QuestionEvent::Failed`). Approvals and questions need no slice, because the shared prompt work already made them Session state. `RememberRules` becomes an internal child-to-coordinator signal. Each slice adds its `LiveState` field, derives it in the UI, and stops the root from emitting the variant. The variants stay, because child loops still emit them.
 5. **Children and cleanup.** Nest child Sessions in launch order, delete `SessionEvent` wrapping and the 250ms coalescing, then delete `AgentEvent` and the event channel and move tui-realm to `NoUserEvent`. Finally the glossary, ADR-0011 and `AGENTS.md`.
 
 ## Trade-offs
@@ -273,9 +279,12 @@ pub struct PendingQuestion { id: QuestionId, request: ValidatedQuestionRequest, 
   3. Power loss or a kernel crash may revert a Session to an older version, because there is no fsync.
   4. The UI sees only the latest value. Everything it acts on is keyed by id, so this is safe.
   5. The tests pinned to the dropped guarantees are deleted on purpose.
-  6. Test churn: about 74 Agent tests and about 100 UI tests match on non-snapshot events, and about 400 sites use slice access. The phasing spreads this over the slices.
+  6. Test churn: about 100 UI tests inject `AgentEvent`s (76 of them `SessionSnapshot`), a few dozen Agent tests match on events other than snapshots, and about 400 sites use slice access. The phasing spreads this over the slices.
   7. `imbl` costs a dependency, chunk memory overhead and some rewrites of range slices and slice patterns.
+  8. The shared prompt work records "approval is persisted before execution" (ADR-0001) and "persist before release" (`src/agent/CONTEXT.md:213-214`). This design drops both: an approval is no longer durable before the call runs. After a crash, recovery never restores approval authority, so a call that was approved but not yet saved is asked again or cancelled. ADR-0001 and the CONTEXT.md rule are amended in the same change.
 
 ## Open Questions
 - **Cross-process locking.** Two Miso processes that resume the same Session would overwrite each other's record. This was out of scope here; it needs its own decision (lock file, or refuse to open a Session another process holds).
+- **Child questions.** `QuestionTool` is registered for every loop, but child loops accept only `ToolApproval` commands and the root answers only its own questions. This change preserves that behaviour; whether children should ask questions at all is a separate decision.
+- **bd miso-7fo5.** This design supersedes the "UI reads Session state from a watch" part of that issue, and puts failures into the Session rather than behind a per-`Command` oneshot reply. Its oneshot-reply and root-ordered-prompts ideas are left to that issue, which is for the maintainer to narrow or close.
 - **Is `Text` worth it?** The UI joins the chunks back into one string at render time, and the in-flight turn is re-rendered every frame. The baseline test decides: `Text` is kept only if its per-delta cost beats the `String` baseline; otherwise streamed text stays a `String` inside an `Arc`'d item, and the rest of the design is unchanged. If it is kept, callers (the UI's wrapping code takes `&str`) concatenate at render time, which is cheap with the per-turn cache.

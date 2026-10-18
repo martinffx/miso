@@ -3,14 +3,16 @@
   "spec": "docs/specs/2026-10-18-session-shared-state/design.md",
   "goal": "Replace AgentEvent with a persistent, O(1)-clone Session that the Agent publishes through LiveSession/SessionView, and move saving to a best-effort background loop owned by LiveSession.",
   "preserved_behavior": [
-    "miso-session-v3 records load and save byte-compatibly; the golden fixtures in src/session_store/fixtures/ pass unchanged",
+    "miso-session-v4 records load and save byte-compatibly; the golden fixtures in src/session_store/fixtures/ pass unchanged",
     "Startup recovery (recover_startup_session, recover_children) repairs in-flight work as today; an unsaved Running tool recovers as Cancelled and a saved Running tool as Interrupted",
     "Command and all keyboard flows are unchanged: submit, cancel, approve or deny, remember rules, questions, pickers, inspector, /clear, /exit",
     "Scrollback commit (ADR-0009) shows no duplicated or missing history lines, including across resize and leaving the inspector",
     "Shell calls still need approval unless every segment matches a Permission Rule",
     "/clear saves the outgoing Session's final state; a root Session with no turns is never written, so --continue never resumes an empty Session",
     "A child's record exists on disk before the root receives its receipt",
-    "Session records stay private (0600) and the symlink rejection stays"
+    "Session records stay private (0600) and the symlink rejection stays",
+    "The shared prompt panel behaves as today: dwell, arm-after-draw, Ctrl-O focus, Decision::Remember as one step, child approvals scoped to the child",
+    "Approvals and questions stay durable tool lifecycles, read with Session::awaiting_approvals() and asked_questions()"
   ],
   "phases": [
     {
@@ -28,9 +30,16 @@
           ],
           "description": "Add an ignored, benchmark-style test (run with cargo test -- --ignored) that builds a 300-turn Session and prints three numbers: Session clone time, clone-plus-append-one-text-delta time, and SessionStore::write time. Record the numbers in the task notes. They are the baseline that T1 and T7 are compared against.",
           "files": {
-            "reuse": ["src/agent/types/mod.rs", "src/session_store.rs"],
-            "create": ["src/agent/types/baseline_tests.rs"],
-            "modify": ["src/agent/types/mod.rs"],
+            "reuse": [
+              "src/agent/types/mod.rs",
+              "src/session_store.rs"
+            ],
+            "create": [
+              "src/agent/types/baseline_tests.rs"
+            ],
+            "modify": [
+              "src/agent/types/mod.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [],
@@ -53,7 +62,9 @@
         {
           "id": "T1",
           "name": "Append-only Text for streamed content",
-          "depends_on": ["T0"],
+          "depends_on": [
+            "T0"
+          ],
           "inputs": [
             "T0 baseline numbers",
             "append_response_text and append_reasoning_summary_delta in src/agent/types/mod.rs:841-887",
@@ -61,8 +72,13 @@
           ],
           "description": "Add imbl (serde feature) to Cargo.toml. Create Text, an append-only wrapper over imbl::Vector<Arc<str>> that serializes and deserializes as one JSON string and displays as the concatenation. Switch ResponseItem.text and ReasoningItem.summary and their mutators to Text. Prompt projection and UI projection concatenate when they read it.",
           "files": {
-            "reuse": ["src/agent/projection.rs", "src/session_store/fixtures/"],
-            "create": ["src/agent/types/text.rs"],
+            "reuse": [
+              "src/agent/projection.rs",
+              "src/session_store/fixtures/"
+            ],
+            "create": [
+              "src/agent/types/text.rs"
+            ],
             "modify": [
               "Cargo.toml",
               "src/agent/types/mod.rs",
@@ -75,7 +91,11 @@
             {
               "name": "Text",
               "requirement": "US-1: an append to streamed text must not copy the whole reply",
-              "consumers": ["Session mutators", "UI projection", "prompt projection"]
+              "consumers": [
+                "Session mutators",
+                "UI projection",
+                "prompt projection"
+              ]
             }
           ],
           "validation": {
@@ -94,7 +114,9 @@
         {
           "id": "T2",
           "name": "Items in imbl::Vector of Arc",
-          "depends_on": ["T1"],
+          "depends_on": [
+            "T1"
+          ],
           "inputs": [
             "AssistantTurn and UserTurn in src/agent/types/assistant_turn.rs and user_turn.rs",
             "Range slice at src/agent/loop_task.rs:1390",
@@ -102,7 +124,9 @@
           ],
           "description": "Store AssistantTurn.items and UserTurn.items/tool_items as imbl::Vector<Arc<..>>. Accessors return the vector; mutators reach the in-flight item through back_mut or get_mut, never iter_mut, so untouched items are not copied. Port production callers, including the range slice in loop_task.rs and the &[Item] parameter in the UI projection.",
           "files": {
-            "reuse": ["src/agent/projection.rs"],
+            "reuse": [
+              "src/agent/projection.rs"
+            ],
             "create": [],
             "modify": [
               "src/agent/types/assistant_turn.rs",
@@ -133,15 +157,20 @@
         {
           "id": "T3",
           "name": "Turns and the remaining Session fields are O(1) to clone",
-          "depends_on": ["T2"],
+          "depends_on": [
+            "T2"
+          ],
           "inputs": [
             "Session fields in src/agent/types/mod.rs:85-97",
             "Mutators that iterate turns: last_assistant_turn_mut (:1369), update_child_delivery (:409), recover_submitting_user_turns (:793), retain/remove/last_mut users",
-            "ShellRules in src/agent/shell_permissions.rs:122; DelegationMetadata in src/agent/types/delegation.rs; CallSettings in types/mod.rs:166"
+            "ShellRules in src/agent/shell_permissions.rs:122; DelegationMetadata in src/agent/types/delegation.rs; CallSettings in types/mod.rs:166",
+            "Prompt data inside tool items: ToolGate and Approval in src/agent/types/tool_item.rs, QuestionLifecycle in tool_lifecycle.rs; Session::awaiting_approvals and asked_questions in types/mod.rs:632-650; the per-call re-parse in tool_item.rs question_request"
           ],
-          "description": "Store Session.turns as imbl::Vector<Arc<Turn>>; todos, pending_restorations and ShellRules as imbl::Vector; SessionKind::Delegated holds an Arc; CallSettings.model is Arc<str>. Port every mutator so it finds the turn it needs by index from the tail and never visits or copies untouched turns. Port test helpers and call sites.",
+          "description": "Store Session.turns as imbl::Vector<Arc<Turn>>; todos, pending_restorations and ShellRules as imbl::Vector; SessionKind::Delegated holds an Arc; CallSettings.model is Arc<str>. Port every mutator so it finds the turn it needs by index from the tail and never visits or copies untouched turns. Port test helpers and call sites. Tool items are Arc'd by T2, so the prompt data inside them (ToolGate, ApprovalRequest, QuestionLifecycle) is shared rather than copied. Make asked_questions() stop re-parsing the question JSON on every call by caching the parse on the item, because the UI calls it on every snapshot.",
           "files": {
-            "reuse": ["src/agent/types/delegation.rs"],
+            "reuse": [
+              "src/agent/types/delegation.rs"
+            ],
             "create": [],
             "modify": [
               "src/agent/types/mod.rs",
@@ -155,7 +184,10 @@
               "src/ui/realm/agents.rs",
               "src/ui/realm/model/tests.rs",
               "src/session_store/tests.rs",
-              "tests/agent_loop/"
+              "tests/agent_loop/",
+              "src/agent/types/tool_item.rs",
+              "src/agent/types/tool_lifecycle.rs",
+              "src/agent/question.rs"
             ],
             "delete": []
           },
@@ -165,7 +197,8 @@
               "after a text delta, every untouched turn is the same Arc as before (Arc::ptr_eq)",
               "after importing a child result, every untouched turn is the same Arc",
               "after a shell rule change, every untouched turn is the same Arc",
-              "golden session fixtures load and re-serialize unchanged"
+              "golden session fixtures load and re-serialize unchanged",
+              "asked_questions parses a question's JSON once per item, not once per call"
             ],
             "acceptance": [
               "Session::clone touches only a fixed number of fields regardless of turn count",
@@ -182,35 +215,64 @@
         {
           "id": "T4",
           "name": "LiveSession type and publishing",
-          "depends_on": ["T3"],
+          "depends_on": [
+            "T3"
+          ],
           "inputs": [
             "SessionRuntime in src/agent/session_runtime.rs and its tests",
             "send_snapshot in src/agent/loop_task.rs:3289",
             "Child session start in src/agent/subagents.rs:441",
-            "design.md Architecture (LiveSession, SessionView)"
+            "design.md Architecture (LiveSession, SessionView)",
+            "Raw snapshot sends that bypass send_snapshot: src/agent/loop_task.rs:301 and src/agent/loop_task/scheduler_reducer.rs:236"
           ],
-          "description": "Rename SessionRuntime to LiveSession (file, tests and error type). Add start (root), start_child, session(), begin_new_session and closed(). Add SessionView with observe(), is_closed() and wait_for(). Publish a Session through a watch channel inside the existing send_snapshot (one site) while still sending the SessionSnapshot event. closed() counts only UI-held views; the saver added in T7 uses a private channel.",
+          "description": "Rename SessionRuntime to LiveSession (file, tests and error type). Add start (root), start_child (used by subagents.rs), session(), begin_new_session and closed(). Add SessionView with observe(), is_closed() and wait_for(). Create src/agent/types/live.rs with a minimal LiveState { revision } as the #[serde(skip)] live field on Session; update() bumps revision on every call so the UI can tell cheaply whether anything changed. Publish a Session through a watch channel inside the existing send_snapshot (36 calls) and at the raw sends (loop_task.rs:301, scheduler_reducer.rs:236), while still sending the SessionSnapshot event. closed() counts only UI-held views; the saver added in T7 gets a private channel.",
           "files": {
-            "reuse": ["src/agent/session_runtime.rs", "src/agent/session_runtime/tests.rs"],
-            "create": ["src/agent/live_session.rs", "src/agent/live_session/tests.rs"],
+            "reuse": [
+              "src/agent/session_runtime.rs",
+              "src/agent/session_runtime/tests.rs"
+            ],
+            "create": [
+              "src/agent/live_session.rs",
+              "src/agent/live_session/tests.rs",
+              "src/agent/types/live.rs"
+            ],
             "modify": [
               "src/agent/mod.rs",
               "src/agent/loop_task.rs",
               "src/agent/subagents.rs",
-              "src/app.rs"
+              "src/app.rs",
+              "src/agent/types/mod.rs",
+              "src/agent/loop_task/scheduler_reducer.rs"
             ],
-            "delete": ["src/agent/session_runtime.rs", "src/agent/session_runtime/tests.rs"]
+            "delete": [
+              "src/agent/session_runtime.rs",
+              "src/agent/session_runtime/tests.rs"
+            ]
           },
           "new_abstractions": [
             {
               "name": "LiveSession",
               "requirement": "US-2: a single publish path for the Session",
-              "consumers": ["root agent loop", "child agent loops"]
+              "consumers": [
+                "root agent loop",
+                "child agent loops"
+              ]
             },
             {
               "name": "SessionView",
               "requirement": "US-2: the UI reads the published Session",
-              "consumers": ["UI Model", "root loop reading children (T16)"]
+              "consumers": [
+                "UI Model",
+                "root loop reading children (T16)"
+              ]
+            },
+            {
+              "name": "LiveState (revision only for now)",
+              "requirement": "US-1: the UI skips unchanged frames; later tasks add the remaining live fields",
+              "consumers": [
+                "UI run_loop",
+                "T11-T14 slices"
+              ]
             }
           ],
           "validation": {
@@ -218,7 +280,9 @@
               "observe returns the latest published Session after a burst of publishes",
               "wait_for resolves when the predicate becomes true",
               "closed() resolves when the last SessionView is dropped",
-              "start_child creates and persists a child record as today"
+              "start_child creates and persists a child record as today",
+              "update bumps live.revision once per call",
+              "the initial root snapshot and the post-cancel drain snapshot are published too"
             ],
             "acceptance": [
               "Existing session_runtime tests pass under the new name",
@@ -229,16 +293,24 @@
         {
           "id": "T5",
           "name": "UI renders the root Session from SessionView",
-          "depends_on": ["T4"],
-          "inputs": [
-            "run_loop in src/ui/realm/model.rs:2810 and drain_agent_events",
-            "apply_owned_event in src/ui/realm/model.rs:1751-1768",
-            "forward_root_events in src/agent/loop_task.rs:374-403",
-            "MisoApp::run in src/app.rs:108"
+          "depends_on": [
+            "T4"
           ],
-          "description": "MisoApp passes the root SessionView to MisoUi. In each run_loop iteration: drain events into a buffer, observe() and apply the Session, then dispatch the buffered events. A change in the observed session id is the activation boundary. Drop root SessionSnapshot events, both bare and wrapped; child snapshots still arrive as events.",
+          "inputs": [
+            "run_loop in src/ui/realm/model.rs:3008 and drain_agent_events (:994-1032)",
+            "apply_owned_event in src/ui/realm/model.rs:1826-1858 and apply_session_snapshot (:1034-1098)",
+            "refresh_prompts and AppliedPrompt (model.rs:1862-1892) and PromptPanel arming (components/prompt.rs view())",
+            "forward_root_events in src/agent/loop_task.rs:329",
+            "MisoApp::run in src/app.rs"
+          ],
+          "description": "MisoApp passes the root SessionView to MisoUi. In each run_loop iteration: drain events into a buffer, observe(), apply the Session, then dispatch the buffered events, so DecisionRejected and QuestionEvent::Failed stay ordered after the snapshot. A change in the observed session id is the activation boundary. The UI draws every frame, but runs apply_session_snapshot and refresh_prompts only when live.revision changed, because asked_questions and waiting_sessions are not free per frame. Keep the AppliedPrompt equality short-circuit and the rule that the prompt panel disarms only when its selection moves; arming depends on frames being drawn, not on snapshots. Reuse Model.clock. Drop root SessionSnapshot events, both bare and wrapped; child snapshots still arrive as events.",
           "files": {
-            "reuse": ["src/ui/realm/model.rs", "src/ui/realm/agent_events.rs"],
+            "reuse": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/agent_events.rs",
+              "src/ui/realm/prompts.rs",
+              "src/ui/realm/components/prompt.rs"
+            ],
             "create": [],
             "modify": [
               "src/app.rs",
@@ -255,10 +327,13 @@
               "new-root publish and a wrapped SubmissionAccepted in the same drain batch unlock the composer (the /clear flow)",
               "the first ToolProgress after a Running publish is applied",
               "a stale event Session never overwrites a newer published Session",
-              "scrollback commit tests for resize and leaving the inspector pass"
+              "scrollback commit tests for resize and leaving the inspector pass",
+              "a frame with an unchanged revision does not call apply_session_snapshot or rebuild the prompts",
+              "the prompt panel stays armed across frames when the Session is unchanged (FakeClock)",
+              "a prompt that appears in a published Session is shown without any event"
             ],
             "acceptance": [
-              "The 67 SessionSnapshot injections in model/tests.rs use a publish helper",
+              "The 76 SessionSnapshot injections and 62 direct apply_session_snapshot calls in model/tests.rs use a publish helper",
               "make lint && make test pass"
             ]
           }
@@ -266,15 +341,19 @@
         {
           "id": "T6",
           "name": "Per-turn render cache",
-          "depends_on": ["T5"],
+          "depends_on": [
+            "T5"
+          ],
           "inputs": [
-            "render_cache and replan_session in src/ui/realm/model.rs:466,1040-1102",
+            "render_cache and replan_session in src/ui/realm/model.rs:496,1141-1162",
             "render_session_until in src/ui/realm/projection/commit.rs",
             "CommitBoundary and committed_line_count (ADR-0009)"
           ],
           "description": "Replace the whole-session render cache with a per-turn cache keyed by Arc::ptr_eq so finished turns are never re-projected. Keep the 250ms spinner tick for Running reasoning items.",
           "files": {
-            "reuse": ["src/ui/realm/projection/commit.rs"],
+            "reuse": [
+              "src/ui/realm/projection/commit.rs"
+            ],
             "create": [],
             "modify": [
               "src/ui/realm/model.rs",
@@ -287,7 +366,10 @@
             {
               "name": "per-turn render cache",
               "requirement": "US-1: render every frame without re-projecting finished turns",
-              "consumers": ["replan_session in the UI Model", "child render cache in agents.rs"]
+              "consumers": [
+                "replan_session in the UI Model",
+                "child render cache in agents.rs"
+              ]
             }
           ],
           "validation": {
@@ -310,7 +392,10 @@
         {
           "id": "T7",
           "name": "Saver, durable_eq and simplified store write",
-          "depends_on": ["T3", "T4"],
+          "depends_on": [
+            "T3",
+            "T4"
+          ],
           "inputs": [
             "SessionStore::write in src/session_store.rs:149-172",
             "durable_snapshot in src/agent/types/mod.rs:456",
@@ -319,8 +404,13 @@
           ],
           "description": "SessionStore::write writes compact JSON with NamedTempFile (unique temp file, private mode) and renames it; remove only the two sync_all calls. Add the private live_session/saver.rs: spawned in start, JoinHandle kept by LiveSession, a loop of private watch -> durable_eq -> spawn_blocking(write); failures are logged and retried on the next change. One Arc<Mutex<Saved>> guards the store and last_saved so the loop and Drop share one write function. Drop aborts the task, then writes if dirty. Session::durable_eq and the record builder share one function (durable_parts) with exhaustive destructuring; durable_eq compares finished turns element-wise by Arc::ptr_eq, ignores the trailing Streaming turn's non-tool items, and skips Sessions with no turns. The persist_* calls stay in place for now.",
           "files": {
-            "reuse": ["src/agent/types/mod.rs", "src/session_store/tests.rs"],
-            "create": ["src/agent/live_session/saver.rs"],
+            "reuse": [
+              "src/agent/types/mod.rs",
+              "src/session_store/tests.rs"
+            ],
+            "create": [
+              "src/agent/live_session/saver.rs"
+            ],
             "modify": [
               "src/session_store.rs",
               "src/agent/live_session.rs",
@@ -333,7 +423,10 @@
             {
               "name": "Session::durable_eq",
               "requirement": "US-3: skip publishes that change nothing durable",
-              "consumers": ["saver loop", "Drop save"]
+              "consumers": [
+                "saver loop",
+                "Drop save"
+              ]
             }
           ],
           "validation": {
@@ -358,14 +451,18 @@
         {
           "id": "T8",
           "name": "flush() barrier and ported store-reading tests",
-          "depends_on": ["T7"],
+          "depends_on": [
+            "T7"
+          ],
           "inputs": [
             "LoopHarness in src/agent/loop_task/harness.rs",
             "Store-reading assertions: tests/agent_loop/new_session.rs:67, approvals.rs:380, tool_lifecycle.rs:134, loop_task/rule_tests.rs:248, harness.record"
           ],
           "description": "Add LiveSession::flush().await, a test-support wait until the saver has written the latest durable state, and the matching LoopHarness helper. Port the store-reading assertions (about 120 across about 20 files) to flush before reading.",
           "files": {
-            "reuse": ["src/agent/loop_task/harness.rs"],
+            "reuse": [
+              "src/agent/loop_task/harness.rs"
+            ],
             "create": [],
             "modify": [
               "src/agent/live_session.rs",
@@ -382,7 +479,10 @@
             {
               "name": "LiveSession::flush",
               "requirement": "Tests must wait for the asynchronous saver before reading the store",
-              "consumers": ["LoopHarness", "tests/agent_loop helpers"]
+              "consumers": [
+                "LoopHarness",
+                "tests/agent_loop helpers"
+              ]
             }
           ],
           "validation": {
@@ -399,15 +499,20 @@
         {
           "id": "T9",
           "name": "Route all mutations through LiveSession::update",
-          "depends_on": ["T8"],
+          "depends_on": [
+            "T8"
+          ],
           "inputs": [
             "Loop signatures in src/agent/loop_task.rs (session, session_runtime, event_tx)",
             "src/agent/loop_task/scheduler_reducer.rs and root_subagents.rs",
-            "Clone-persist-swap sites at loop_task.rs:1474,1636 and scheduler_reducer.rs:143-172"
+            "Clone-persist-swap sites at loop_task.rs:1474,1636 and scheduler_reducer.rs:143-172",
+            "Clone-persist-swap sites: decide_tool_calls (loop_task.rs:1421-1523), answer_question (:1558-1592), apply_session_rule_change (:1797-1817), recheck_waiting_approvals (:1700), the todo candidate (scheduler_reducer.rs:147-170)"
           ],
-          "description": "The loop holds &mut LiveSession instead of separate session and runtime values, and every Session mutation goes through update(), which publishes. Change the signatures in loop_task.rs, scheduler_reducer.rs, root_subagents.rs, child_task, harness.rs and tests/agent_loop/common.rs. Clone-persist-swap sites keep working via update(|s| *s = prepared). Mechanical change with no behaviour change.",
+          "description": "The loop holds &mut LiveSession instead of separate session and runtime values, and every Session mutation goes through update(), which publishes. Change the signatures in loop_task.rs, scheduler_reducer.rs, root_subagents.rs, child_task, harness.rs and tests/agent_loop/common.rs. LiveSession is not Clone, so the five clone-persist-swap sites (decide_tool_calls, answer_question, apply_session_rule_change, recheck_waiting_approvals, the todo candidate) keep working for now by preparing a candidate Session and applying it with update(|s| *s = prepared). Mechanical change with no behaviour change.",
           "files": {
-            "reuse": ["src/agent/live_session.rs"],
+            "reuse": [
+              "src/agent/live_session.rs"
+            ],
             "create": [],
             "modify": [
               "src/agent/loop_task.rs",
@@ -434,17 +539,23 @@
         {
           "id": "T10",
           "name": "Delete inline persistence and add shutdown signals",
-          "depends_on": ["T9"],
-          "inputs": [
-            "persist_required, persist_boundary, persist_completed_outcome in src/agent/loop_task.rs (30 call sites)",
-            "Execution Gate checkpoint at src/agent/loop_task/scheduler_reducer.rs:104,118 and src/tool/scheduler.rs:578",
-            "begin_fresh_session at loop_task.rs:2218-2228",
-            "Child record before receipt at src/agent/subagents.rs:439",
-            "Shutdown path at src/app.rs:116"
+          "depends_on": [
+            "T9"
           ],
-          "description": "Delete the persist_* helpers, persist_completed_outcome's retry-forever loop, the clone-persist-swap code, the Execution Gate's checkpoint wait (keep the in-memory acknowledge_started handshake) and acknowledge_restorations' direct write (it goes through update). begin_new_session first hands the outgoing Session's final state to the saver. Keep one awaited initial save of a child record before its receipt. Add SIGHUP and SIGTERM handlers that send Command::Shutdown (enable tokio's signal feature). Delete the tests pinned to the dropped guarantees.",
+          "inputs": [
+            "persist_required (20 calls), persist_boundary (11), persist_completed_outcome (2) and the direct persist at src/agent/loop_task.rs:1502",
+            "Execution Gate checkpoint at src/agent/loop_task/scheduler_reducer.rs:120-131 and src/tool/scheduler.rs:592",
+            "Clone-persist-swap sites listed in T9, and DecisionRejection::SaveFailed (src/agent/protocol.rs:127; UI at model.rs:1523; tests model/tests.rs:2041,2062,8932,8945)",
+            "begin_fresh_session in loop_task.rs, child record before receipt at src/agent/subagents.rs",
+            "ADR-0001:15 ('Approval is persisted before execution') and src/agent/CONTEXT.md:213-214 (persist before release)",
+            "Shutdown path at src/app.rs"
+          ],
+          "description": "Delete the persist_* helpers, persist_completed_outcome's retry-forever loop, the swap in the five clone-persist-swap sites (a decision is applied and the call released without waiting for a save), the Execution Gate's checkpoint wait (keep the in-memory acknowledge_started handshake) and acknowledge_restorations' direct write (it goes through update). Delete DecisionRejection::SaveFailed and the 'answer could not be saved' failure, with their UI handling and tests. begin_new_session first hands the outgoing Session's final state to the saver. Keep one awaited initial save of a child record before its receipt. Add SIGHUP and SIGTERM handlers that send Command::Shutdown (enable tokio's signal feature). Delete the tests pinned to the dropped guarantees. Amend ADR-0001:15 and src/agent/CONTEXT.md:213-214 in this task, so the docs never claim a guarantee the code no longer has.",
           "files": {
-            "reuse": ["src/agent/live_session.rs", "src/agent/live_session/saver.rs"],
+            "reuse": [
+              "src/agent/live_session.rs",
+              "src/agent/live_session/saver.rs"
+            ],
             "create": [],
             "modify": [
               "Cargo.toml",
@@ -455,7 +566,12 @@
               "src/agent/live_session.rs",
               "src/agent/subagents.rs",
               "src/tool/scheduler.rs",
-              "tests/agent_loop/persistence.rs"
+              "tests/agent_loop/persistence.rs",
+              "src/agent/protocol.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs",
+              "docs/adr/0001-approved-unsandboxed-shell-execution.md",
+              "src/agent/CONTEXT.md"
             ],
             "delete": [
               "persist_required, persist_boundary and persist_completed_outcome in src/agent/loop_task.rs",
@@ -469,10 +585,12 @@
               "/clear then quit leaves latest() on the old Session, not an empty one",
               "kill-and-resume leaves earlier turns intact and in-flight work interrupted",
               "the child record exists before the root receives its receipt",
-              "SIGTERM saves the Session and exits"
+              "SIGTERM saves the Session and exits",
+              "approving a shell call starts it without waiting for a save",
+              "DecisionRejection has no SaveFailed variant and the UI no longer handles it"
             ],
             "acceptance": [
-              "rg 'persist_required|persist_boundary|persist_completed_outcome' src finds nothing",
+              "rg 'persist_required|persist_boundary|persist_completed_outcome|SaveFailed' src finds nothing",
               "make lint && make test pass"
             ]
           }
@@ -486,18 +604,25 @@
         {
           "id": "T11",
           "name": "LiveState with Mode, Error and Restorations",
-          "depends_on": ["T5", "T10"],
-          "inputs": [
-            "ModeState in src/agent/loop_task.rs:688 and ModeChanged handling in model.rs:1382",
-            "send_error sites (19) and the Error arm in model.rs:1448",
-            "restoration_event and send_restored_user_turns in loop_task.rs:3296-3307; flush_restorations in model.rs:1619",
-            "design.md Data Model (LiveState)"
+          "depends_on": [
+            "T5",
+            "T10"
           ],
-          "description": "Add src/agent/types/live.rs and the #[serde(skip)] live field on Session. The loop's ModeState stays the authority and is copied into live.mode on each publish; begin_new_session keeps the mode and clears the other fields. live.error is an Option<Arc<AgentError>> cleared on the next submit. live.preparation_failures is added, and the UI keeps reading pending_restorations(). The UI renders from the value but acts only when a slice's Arc pointer changes. The root stops emitting ModeChanged, Error and UserTurnsRestored; the variants stay until T17.",
+          "inputs": [
+            "ModeState in src/agent/loop_task.rs:633 and the ModeChanged arm in src/ui/realm/model.rs:1426",
+            "send_error sites (18) and the Error arm in model.rs:1492",
+            "restoration_event (loop_task.rs:3359) and send_restored_user_turns (:745, :2812); flush_restorations in model.rs:1698",
+            "LiveState { revision } created in T4; design.md Data Model"
+          ],
+          "description": "Extend LiveState (src/agent/types/live.rs, created in T4). The loop's ModeState stays the authority and is copied into live.mode on each publish; begin_new_session keeps the mode and clears the other fields. live.error is an Option<Arc<AgentError>> cleared on the next submit. live.preparation_failures is added, and the UI keeps reading pending_restorations(). The UI renders from the value but acts only when a slice's Arc pointer changes. The root stops emitting ModeChanged, Error and UserTurnsRestored; the variants stay until T17.",
           "files": {
-            "reuse": ["src/agent/protocol.rs", "src/agent/types/mod.rs"],
-            "create": ["src/agent/types/live.rs"],
+            "reuse": [
+              "src/agent/protocol.rs",
+              "src/agent/types/mod.rs"
+            ],
+            "create": [],
             "modify": [
+              "src/agent/types/live.rs",
               "src/agent/types/mod.rs",
               "src/agent/loop_task.rs",
               "src/agent/live_session.rs",
@@ -507,13 +632,7 @@
             ],
             "delete": []
           },
-          "new_abstractions": [
-            {
-              "name": "LiveState",
-              "requirement": "US-2 and US-6: live-only state in one serde-skipped field",
-              "consumers": ["T11 Mode/Error/Restorations", "T12 ToolProgress", "T13 Submission", "T14 Question", "T15 ApprovalBatch"]
-            }
-          ],
+          "new_abstractions": [],
           "validation": {
             "tests": [
               "mode survives /clear and a resume; the mode line is never blank",
@@ -530,14 +649,18 @@
         {
           "id": "T12",
           "name": "Tool progress in the Session",
-          "depends_on": ["T11"],
+          "depends_on": [
+            "T11"
+          ],
           "inputs": [
-            "ToolProgress try_send at src/agent/loop_task/scheduler_reducer.rs:179",
-            "Model.shell_output and shell_output_projection_dirty in src/ui/realm/model.rs:462,1332-1369"
+            "ToolProgress try_send at src/agent/loop_task/scheduler_reducer.rs:177",
+            "Model.shell_output and shell_output_projection_dirty in src/ui/realm/model.rs:492, handler at :1388-1425"
           ],
           "description": "Write live.tool_progress at the scheduler reducer and prune the entry when the tool settles. The UI reads it from the Session; delete Model.shell_output and its dirty flag. The root stops emitting ToolProgress; the variant stays for child loops until T17.",
           "files": {
-            "reuse": ["src/tool/context.rs"],
+            "reuse": [
+              "src/tool/context.rs"
+            ],
             "create": [],
             "modify": [
               "src/agent/types/live.rs",
@@ -546,7 +669,9 @@
               "src/ui/realm/projection/commit.rs",
               "src/ui/realm/model/tests.rs"
             ],
-            "delete": ["Model.shell_output and shell_output_projection_dirty in src/ui/realm/model.rs"]
+            "delete": [
+              "Model.shell_output and shell_output_projection_dirty in src/ui/realm/model.rs"
+            ]
           },
           "new_abstractions": [],
           "validation": {
@@ -562,14 +687,18 @@
         {
           "id": "T13",
           "name": "Submission outcome in the Session",
-          "depends_on": ["T11"],
+          "depends_on": [
+            "T11"
+          ],
           "inputs": [
-            "SubmissionAccepted/Failed sends at loop_task.rs:1435,1793,1806,1814 and send_builtin_accepted (:1460)",
-            "awaiting, finish_accepted_submission, finish_failed_submission in src/ui/realm/model.rs:1566-1616"
+            "SubmissionAccepted sends at loop_task.rs:1338,1956,2375 and SubmissionFailed at :1324,1935,1948; send_builtin_accepted (:1349)",
+            "awaiting, is_awaiting, finish_accepted_submission, finish_failed_submission in src/ui/realm/model.rs:1645-1695"
           ],
           "description": "Write live.submission (id plus result) where the Agent sends SubmissionAccepted and SubmissionFailed. The UI acts once when live.submission.id equals its awaiting id (clear or unlock the composer, open the picker or permissions, exit), then clears awaiting. The root stops emitting the two variants; they stay until T17.",
           "files": {
-            "reuse": ["src/agent/protocol.rs"],
+            "reuse": [
+              "src/agent/protocol.rs"
+            ],
             "create": [],
             "modify": [
               "src/agent/types/live.rs",
@@ -584,7 +713,9 @@
             {
               "name": "SubmissionOutcome",
               "requirement": "US-2: the composer clears or unlocks from the submission result in the Session",
-              "consumers": ["UI submit flow"]
+              "consumers": [
+                "UI submit flow"
+              ]
             }
           ],
           "validation": {
@@ -601,34 +732,54 @@
         },
         {
           "id": "T14",
-          "name": "Question in the Session",
-          "depends_on": ["T11"],
-          "inputs": [
-            "QuestionService in src/agent/question.rs:281-285 and deliver at :400-408",
-            "reserve() select arms in loop_task.rs (:1050, :1110, :1251, :2038)",
-            "question_event and QuestionPanel in src/ui/realm/model.rs:1496-1531 and components/question.rs"
+          "name": "Prompt failures in the Session",
+          "depends_on": [
+            "T11"
           ],
-          "description": "Write live.question (id, request, failure) from the head of QuestionService's queue. Remove permit-gated delivery and the reserve() select arms. The UI mounts the panel when live.question has a different id than the mounted one, unmounts when it is gone, and keeps its draft keyed by id. A failure is applied only when its Arc pointer changes. The root stops emitting QuestionEvent; the type stays until T17.",
+          "inputs": [
+            "AgentEvent::DecisionRejected and DecisionRejection in src/agent/protocol.rs; reject_decision (loop_task.rs:1390, 7 calls) and the root's refusal for a child in root_subagents.rs:212-241",
+            "QuestionEvent::Failed and send_question_failed (loop_task.rs:1540, 6 calls)",
+            "decision_rejected (model.rs:1512), fail_question (:1583), PromptQueue::reject and the sent overlay (src/ui/realm/prompts.rs)",
+            "design.md Data Model (prompt_failures)"
+          ],
+          "description": "Add live.prompt_failures: imbl::HashMap<PromptKey, Arc<PromptFailure>>, where PromptKey is {session_id, tool_item_id} and PromptFailure is a decision rejection or a question failure. The Agent writes an entry where it sends DecisionRejected or QuestionEvent::Failed today, and prunes it when the item stops waiting. A refusal the root builds for a child is written under the child's session id. The UI acts once when an entry's Arc pointer changes (PromptQueue::reject, fail_question, and the error message). The root stops emitting both events; the variants stay until T17.",
           "files": {
-            "reuse": ["src/agent/question.rs"],
+            "reuse": [
+              "src/ui/realm/prompts.rs",
+              "src/agent/protocol.rs"
+            ],
             "create": [],
             "modify": [
               "src/agent/types/live.rs",
-              "src/agent/question.rs",
               "src/agent/loop_task.rs",
+              "src/agent/loop_task/root_subagents.rs",
               "src/ui/realm/model.rs",
-              "src/ui/realm/components/question.rs",
-              "src/ui/realm/question_state.rs",
-              "tests/agent_loop/questions.rs"
+              "src/ui/realm/prompts.rs",
+              "src/agent/loop_task/rule_tests.rs",
+              "tests/agent_loop/questions.rs",
+              "src/ui/realm/model/tests.rs"
             ],
-            "delete": ["permit-gated question delivery in src/agent/question.rs"]
+            "delete": [
+              "root emission of DecisionRejected and QuestionEvent::Failed"
+            ]
           },
-          "new_abstractions": [],
+          "new_abstractions": [
+            {
+              "name": "PromptKey and PromptFailure",
+              "requirement": "US-2: rejected decisions and failed question replies reach the UI through the Session",
+              "consumers": [
+                "PromptQueue::reject",
+                "fail_question"
+              ]
+            }
+          ],
           "validation": {
             "tests": [
-              "Completed then Presented between two frames shows the new question",
-              "failure, resubmit and several frames gives no second error and no remount",
-              "question tests in question.rs, tests/agent_loop and the UI present_question tests pass"
+              "a rejected decision reopens the prompt exactly once across many frames",
+              "a child's refused decision (not waiting) reopens its prompt",
+              "a failed question reply is shown once; resubmitting and waiting several frames gives no second error and no remount",
+              "an entry is pruned when its item stops waiting",
+              "rule_tests.rs and tests/agent_loop/questions.rs assert on the Session's prompt_failures"
             ],
             "acceptance": [
               "make lint && make test pass"
@@ -637,36 +788,42 @@
         },
         {
           "id": "T15",
-          "name": "Approval batch in the Session",
-          "depends_on": ["T11"],
-          "inputs": [
-            "ToolCallAssembly::approval_batch at src/agent/loop_task.rs:3149-3187 and displayed_batch (:823)",
-            "send_approval_batch sites (6)",
-            "ApprovalQueue in src/ui/realm/approval_queue.rs and queue_approval in model.rs:1788"
+          "name": "Remember rules as an internal child-to-root signal",
+          "depends_on": [
+            "T11"
           ],
-          "description": "Write live.approval from ToolCallAssembly::approval_batch() wherever send_approval_batch is called, and delete displayed_batch. The UI builds the ApprovalQueue from live.approval, keeping focus and confirmation keyed by tool item ids. The root stops emitting ApprovalBatch; the variant stays for child loops until T17.",
+          "inputs": [
+            "AgentEvent::RememberRules in src/agent/protocol.rs; sent at loop_task.rs:1528-1536",
+            "Root handling in src/agent/loop_task/root_subagents.rs:277-291 (forward_child_event)",
+            "ChildEvent in src/agent/subagents.rs",
+            "bd issue miso-0g4w"
+          ],
+          "description": "Replace AgentEvent::RememberRules with a variant of the internal ChildEvent on the coordinator channel in subagents.rs, so a child's 'always allow' reaches the root without being an Agent-to-UI event. Behaviour is unchanged: the child approves and releases its call, then tells the root, which stores the rules once. Remove RememberRules from protocol.rs and the UI's ignoring arm (model.rs:1503).",
           "files": {
-            "reuse": ["src/agent/loop_task.rs", "src/ui/realm/approval_queue.rs"],
+            "reuse": [
+              "src/agent/subagents.rs"
+            ],
             "create": [],
             "modify": [
-              "src/agent/types/live.rs",
+              "src/agent/protocol.rs",
               "src/agent/loop_task.rs",
+              "src/agent/loop_task/root_subagents.rs",
+              "src/agent/subagents.rs",
               "src/ui/realm/model.rs",
-              "src/ui/realm/approval_queue.rs",
-              "src/agent/loop_task/rule_tests.rs",
-              "src/ui/realm/model/tests.rs"
+              "src/agent/loop_task/rule_tests.rs"
             ],
-            "delete": ["displayed_batch bookkeeping in src/agent/loop_task.rs"]
+            "delete": [
+              "AgentEvent::RememberRules"
+            ]
           },
           "new_abstractions": [],
           "validation": {
             "tests": [
-              "approval focus and confirmation are kept across frames",
-              "FIFO order of waiting batches is kept",
-              "remember-rules flow still sends AddSessionShellRules then the decisions",
-              "rule_tests.rs passes"
+              "a child's Remember decision stores the rules on the root exactly once",
+              "the UI never receives the remembered rules (rule_tests.rs:1670 checks the Session and commands instead of an event)"
             ],
             "acceptance": [
+              "rg RememberRules src finds only the internal ChildEvent variant",
               "make lint && make test pass"
             ]
           }
@@ -680,15 +837,24 @@
         {
           "id": "T16",
           "name": "Child Sessions nested in launch order",
-          "depends_on": ["T12", "T13", "T14", "T15"],
-          "inputs": [
-            "Child forwarding in src/agent/loop_task/root_subagents.rs:254-320 and forward_root_events (loop_task.rs:374)",
-            "250ms coalescing in src/agent/subagents.rs:489",
-            "AgentViews and ChildView in src/ui/realm/agents.rs (launch_seq, phase, hidden, inspector)"
+          "depends_on": [
+            "T12",
+            "T13",
+            "T14",
+            "T15"
           ],
-          "description": "Add live.children as an imbl::Vector<(Uuid, Session)> appended in launch order. Each child loop's view feeds the coordinator, and the root swaps each child's latest Session in with update(). Child progress, error and approval come from the child Session. agents.rs reads session.live().children() and apply_child is removed. Delete SessionEvent wrapping, forward_root_events and the 250ms coalescing.",
+          "inputs": [
+            "Child forwarding in src/agent/loop_task/root_subagents.rs and forward_root_events (loop_task.rs:329)",
+            "250ms coalescing in src/agent/subagents.rs:488-520",
+            "AgentViews and ChildView in src/ui/realm/agents.rs (launch_seq, phase, hidden, inspector, sessions(), in_launch_order())",
+            "waiting_sessions in src/ui/realm/prompts.rs, which takes the children's Sessions"
+          ],
+          "description": "Add live.children as an imbl::Vector<(Uuid, Session)> appended in launch order. Each child loop's view feeds the coordinator, and the root swaps each child's latest Session in with update(). Child progress, error and approval come from the child Session. agents.rs reads session.live().children() and apply_child is removed. Delete SessionEvent wrapping, forward_root_events and the 250ms coalescing. Keep child prompts working: waiting_sessions must still receive the children's Sessions in launch order, and child approvals stay scoped to the child. Children still do not take question replies (loop_task.rs accepts only ToolApproval for a child); that behaviour is preserved.",
           "files": {
-            "reuse": ["src/agent/subagents.rs", "src/ui/realm/agents.rs"],
+            "reuse": [
+              "src/agent/subagents.rs",
+              "src/ui/realm/agents.rs"
+            ],
             "create": [],
             "modify": [
               "src/agent/types/live.rs",
@@ -697,16 +863,20 @@
               "src/agent/loop_task/root_subagents.rs",
               "src/ui/realm/agents.rs",
               "src/ui/realm/model.rs",
-              "src/ui/realm/approval_queue.rs"
+              "src/ui/realm/prompts.rs"
             ],
-            "delete": ["SessionEvent wrapping, forward_root_events and the 250ms child snapshot coalescing"]
+            "delete": [
+              "SessionEvent wrapping, forward_root_events and the 250ms child snapshot coalescing"
+            ]
           },
           "new_abstractions": [],
           "validation": {
             "tests": [
               "root_subagent_tests.rs and child_tests.rs pass",
               "agents.rs tests: picker order, hidden, phase, inspector, child approval, child progress",
-              "child results are still imported into the root exactly once"
+              "child results are still imported into the root exactly once",
+              "child prompts appear in launch order when read from live.children",
+              "a child's approval prompt is decided with a scoped command and removed when the child's Session no longer lists it"
             ],
             "acceptance": [
               "The Agents picker lists children in launch order",
@@ -717,16 +887,20 @@
         {
           "id": "T17",
           "name": "Delete AgentEvent and the event channel",
-          "depends_on": ["T16"],
+          "depends_on": [
+            "T16"
+          ],
           "inputs": [
-            "AgentEvent and QuestionEvent in src/agent/protocol.rs",
-            "RealmApp type in src/ui/realm/types.rs:120 and each component's on(&Event<AgentEvent>)",
-            "event_tx.closed() select arms in loop_task.rs (:974, :1090, :1163, :2037)",
-            "Disconnect branch in drain_agent_events (model.rs:952-973); app test at src/app.rs:462"
+            "AgentEvent and QuestionEvent in src/agent/protocol.rs (remaining: DecisionRejected is gone after T14, RememberRules after T15)",
+            "RealmApp type in src/ui/realm/types.rs:125, UiMsg::Agent (:85), event_listener_config and global_event_subscriptions (model.rs:750,774-787), PromptKeys::on (components/prompt.rs:321-327), and the composer, global_events, permissions, status and stream components",
+            "event_tx.closed() select arms in src/agent/loop_task.rs",
+            "Disconnect branch in drain_agent_events (model.rs:1008-1029), which calls fail_question; app test in src/app.rs"
           ],
           "description": "Remove AgentEvent, QuestionEvent, UiMsg::Agent, agent_events.rs, AgentEventSource/Receiver and the mpsc in app.rs. Change RealmApp to NoUserEvent across the components. Replace the event_tx.closed() arms with live.closed() and the UI disconnect branch with view.is_closed(). Keep Command and the shared value types in protocol.rs.",
           "files": {
-            "reuse": ["src/agent/protocol.rs"],
+            "reuse": [
+              "src/agent/protocol.rs"
+            ],
             "create": [],
             "modify": [
               "src/agent/protocol.rs",
@@ -737,16 +911,22 @@
               "src/ui/realm/model.rs",
               "src/ui/realm/components/",
               "src/agent/loop_task/harness.rs",
-              "tests/agent_loop/common.rs"
+              "tests/agent_loop/common.rs",
+              "src/ui/realm/components/prompt.rs",
+              "src/ui/realm/components/permission_prompt.rs",
+              "src/ui/realm/components/question_prompt.rs"
             ],
-            "delete": ["src/ui/realm/agent_events.rs"]
+            "delete": [
+              "src/ui/realm/agent_events.rs"
+            ]
           },
           "new_abstractions": [],
           "validation": {
             "tests": [
               "the agent loop exits when the UI drops its SessionView",
               "the UI shows the closed-channel error when the Agent is gone",
-              "app integration test asserts on SessionView"
+              "app integration test asserts on SessionView",
+              "the disconnect branch no longer touches the prompts"
             ],
             "acceptance": [
               "rg AgentEvent src tests finds nothing",
@@ -757,16 +937,23 @@
         {
           "id": "T18",
           "name": "Update glossary, ADRs and AGENTS.md",
-          "depends_on": ["T17"],
-          "inputs": [
-            "CONTEXT.md, src/agent/CONTEXT.md:35-38,190,202, src/ui/CONTEXT.md",
-            "docs/adr/0008-event-driven-layered-architecture.md; AGENTS.md:107",
-            "design.md Trade-offs (known limitations)"
+          "depends_on": [
+            "T17"
           ],
-          "description": "In the same change, update the glossary: redefine Session, add Live Session and Session View, drop the Execution Gate's durable checkpoint and the guarantees in src/agent/CONTEXT.md, and update the Session Projection entry in src/ui/CONTEXT.md. Write ADR-0011 with the accepted limitations (best-effort saving, no Running checkpoint, power loss may revert a Session to an older version, an unsaved Running tool recovers as Cancelled). Mark the AgentEvent contract in ADR-0008 superseded and update the AGENTS.md line. Record the decision with bd remember.",
+          "inputs": [
+            "CONTEXT.md (Session :23, Execution Gate :43), src/agent/CONTEXT.md (Agent Event :184, guarantees :35-38), src/ui/CONTEXT.md (Session Projection :7, Tool Progress :50)",
+            "docs/adr/0008-event-driven-layered-architecture.md; AGENTS.md",
+            "design.md Trade-offs (known limitations, including limitation 8)",
+            "The prompt terms added by the shared prompt work: Prompt, Waiting Session, Permission Prompt, Question Prompt, Question Draft, Approval Note, Approver, Clearance, and 'Mode Prompt'"
+          ],
+          "description": "In the same change, per CLAUDE.md: redefine Session and add Live Session and Session View in CONTEXT.md (they collide with no existing term; bare 'Prompt' now means what waits on the user), drop the Execution Gate's durable checkpoint and the remaining persist-before guarantees in src/agent/CONTEXT.md, update Agent Event, and update the Session Projection and Tool Progress entries in src/ui/CONTEXT.md. ADR-0001 and the CONTEXT.md persist-before-release rule were already amended in T10. Write ADR-0011 with the accepted limitations (best-effort saving, no Running checkpoint, power loss may revert a Session to an older version, an unsaved Running tool recovers as Cancelled, an approval is no longer durable before the call runs). Mark the AgentEvent contract in ADR-0008 superseded and update the AGENTS.md line. Record the decision with bd remember, and name bd issue miso-7fo5 as partly superseded.",
           "files": {
-            "reuse": ["docs/adr/0008-event-driven-layered-architecture.md"],
-            "create": ["docs/adr/0011-session-as-persistent-shared-state.md"],
+            "reuse": [
+              "docs/adr/0008-event-driven-layered-architecture.md"
+            ],
+            "create": [
+              "docs/adr/0011-session-as-persistent-shared-state.md"
+            ],
             "modify": [
               "CONTEXT.md",
               "src/agent/CONTEXT.md",
