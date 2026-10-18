@@ -20,9 +20,6 @@ use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 /// on viewing the rest.
 const COMMAND_CLIP_LINES: usize = 12;
 
-/// Pinned under the tab strip, so no amount of scrolling can hide it.
-const UNSANDBOXED_WARNING: &str = "Approved commands run unsandboxed with full OS authority.";
-
 /// What a numbered option does. The options a call shows depend on whether it offers rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Choice {
@@ -58,9 +55,6 @@ pub(crate) struct PermissionPrompt {
     calls: Vec<(ApprovalCall, ItemState)>,
     /// Calls whose full command the user chose to view.
     expanded: HashSet<ItemId>,
-    /// Set once a prompt that showed a shell command has gone: the unsandboxed warning is then
-    /// not repeated for the rest of the run.
-    warned: bool,
 }
 
 impl PermissionPrompt {
@@ -70,7 +64,6 @@ impl PermissionPrompt {
             chip: String::new(),
             calls: Vec::new(),
             expanded: HashSet::new(),
-            warned: false,
         }
     }
 
@@ -136,8 +129,7 @@ impl PermissionPrompt {
         PromptTab {
             key: call.tool_item_id,
             label: format!("{}. {kind}", index + 1),
-            banner: (!self.warned && command(call).is_some())
-                .then(|| UNSANDBOXED_WARNING.to_owned()),
+            banner: None,
             body,
             required_lines,
             options,
@@ -272,19 +264,6 @@ impl PermissionPrompt {
 
     pub(crate) fn view(&mut self, frame: &mut Frame, area: Rect) {
         self.panel.view(frame, area);
-    }
-
-    /// Whether a prompt for `call` shows a shell command, and so the unsandboxed warning.
-    pub(crate) fn shows_command(call: &ApprovalCall) -> bool {
-        command(call).is_some()
-    }
-
-    /// A prompt that showed the warning has gone, so it is not repeated.
-    pub(crate) fn mark_warned(&mut self) {
-        if !self.warned {
-            self.warned = true;
-            self.refresh();
-        }
     }
 
     pub(crate) fn desired_height(&self, width: u16) -> u16 {
@@ -594,38 +573,6 @@ mod tests {
         let screen = draw(&mut prompt_for(&[other]), 80, 30);
         assert!(shows(&screen, "Write file"), "{screen:#?}");
         assert!(!shows(&screen, "Write[2J"), "{screen:#?}");
-    }
-
-    #[test]
-    fn the_unsandboxed_warning_stays_on_every_tab_of_the_first_shell_prompt() {
-        let (first, second) = (shell_call("pwd", &[]), shell_call("ls", &[]));
-        let mut prompt = prompt_for(&[first, second]);
-        assert!(shows(&draw(&mut prompt, 80, 30), "unsandboxed"));
-
-        // Deciding the first call does not take the warning off the second tab of the same
-        // prompt.
-        tap(&mut prompt, Key::Enter);
-        assert!(shows(&draw(&mut prompt, 80, 30), "unsandboxed"));
-    }
-
-    #[test]
-    fn a_later_prompt_omits_the_warning_once_one_that_showed_a_command_has_gone() {
-        let (first, second) = (shell_call("pwd", &[]), shell_call("ls", &[]));
-        let mut prompt = prompt_for(std::slice::from_ref(&first));
-        assert!(shows(&draw(&mut prompt, 80, 30), "unsandboxed"));
-
-        prompt.mark_warned();
-        prompt.set_calls("root", 1, &open(std::slice::from_ref(&second)));
-        assert!(!shows(&draw(&mut prompt, 80, 30), "unsandboxed"));
-    }
-
-    #[test]
-    fn only_a_call_with_a_command_counts_as_having_shown_the_warning() {
-        let mut other = shell_call("x", &[]);
-        other.request.shell = None;
-        other.request.details = serde_json::json!({"path": "a"});
-        assert!(PermissionPrompt::shows_command(&shell_call("pwd", &[])));
-        assert!(!PermissionPrompt::shows_command(&other));
     }
 
     #[test]

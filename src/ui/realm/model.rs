@@ -70,6 +70,9 @@ use tuirealm::subscription::{EventClause, Sub, SubClause};
 const MIN_STREAM_HEIGHT: u16 = 1;
 /// Most rows the permission prompt may take above the composer.
 const PROMPT_MAX_HEIGHT: u16 = 28;
+/// Shown once in the startup banner: approved shell commands are not sandboxed (ADR-0001).
+const UNSANDBOXED_WARNING: &str = "Approved commands run unsandboxed with full OS authority.";
+
 /// Fewest rows a prompt needs to be usable above the composer: borders, a banner, the footer, a
 /// few options and a few rows of the call. Below this it takes the whole frame.
 const PROMPT_MIN_ROWS: u16 = 12;
@@ -1892,18 +1895,9 @@ impl<T: MisoTerminal> Model<T> {
     fn show_prompt(&mut self, next: Option<Shown>) {
         let was_active = self.prompt_active();
         let Some(next) = next else {
-            // Only a prompt that showed a shell command showed the unsandboxed warning.
-            let showed_command = self.prompt_calls.as_ref().is_some_and(|(_, calls)| {
-                calls
-                    .iter()
-                    .any(|(call, _)| PermissionPrompt::shows_command(call))
-            });
             self.prompt_calls = None;
             self.question_shown = None;
             if was_active {
-                if showed_command {
-                    self.permission_prompt.mark_warned();
-                }
                 self.prompt_focused = false;
                 self.restore_input_focus();
             }
@@ -3083,6 +3077,7 @@ impl<T: MisoTerminal> Model<T> {
                 ratatui::text::Line::from(text)
             })
             .collect::<Vec<_>>();
+        lines.push(ratatui::text::Line::from(UNSANDBOXED_WARNING));
         lines.extend(metadata.skills.diagnostics().iter().map(|diagnostic| {
             ratatui::text::Line::from(
                 SafeText::from_raw(&format!(

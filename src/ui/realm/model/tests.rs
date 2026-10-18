@@ -2598,6 +2598,11 @@ fn startup_banner_is_inserted_once_before_first_view() {
     let inserted = line_texts(&terminal.inserted[0]);
     assert_eq!(inserted[0], "");
     assert!(inserted[1].contains("version: 0.1.0"));
+    assert!(
+        inserted
+            .iter()
+            .any(|line| line.contains("run unsandboxed with full OS authority"))
+    );
     assert!(inserted[2].contains("provider: openai_oauth"));
     assert!(inserted[4].contains("cwd: ."));
     assert!(inserted[5].contains("theme: default"));
@@ -6657,7 +6662,7 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
 }
 
 #[test]
-fn shell_approval_surface_renders_agent_context_and_warns_once() {
+fn shell_approval_surface_renders_agent_context_without_the_startup_warning() {
     let terminal = TestBackendTerminal::new(80, 24);
     let tool_item_id = uuid::Uuid::new_v4();
     let base = Session::default();
@@ -6701,20 +6706,8 @@ fn shell_approval_surface_renders_agent_context_and_warns_once() {
     assert!(first_render.contains("Timeout: 50 ms"));
     assert!(first_render.contains("Workspace Root: /agent-workspace"));
     assert!(first_render.contains("Shell: /bin/agent-shell -c"));
-    assert!(first_render.contains("run unsandboxed"));
-
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
-    model.update(UiMsg::Tick);
-    let second_render = screen(&mut model);
-    assert!(second_render.contains("run unsandboxed"));
-
-    // Once the prompt goes away the warning counts as shown, so a later prompt omits it.
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(base.clone())));
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(waiting(
-        uuid::Uuid::new_v4(),
-    ))));
-    let later_batch_render = screen(&mut model);
-    assert!(!later_batch_render.contains("run unsandboxed"));
+    // The authority warning lives in the startup banner, never in a prompt.
+    assert!(!first_render.contains("unsandboxed"));
 }
 
 #[test]
@@ -9356,61 +9349,6 @@ fn a_command_that_does_not_fit_cannot_be_approved_without_scrolling_to_it() {
 }
 
 /// A shell call waiting for approval, with the command in the details the prompt shows.
-fn shell_call_item(id: uuid::Uuid, command: &str) -> Item {
-    awaiting_item(
-        id,
-        "Run shell command",
-        serde_json::json!({"command": command, "timeout_ms": 1000, "workspace_root": "/w", "shell": "/bin/sh"}),
-        Some(crate::tool::ShellApproval {
-            command: command.into(),
-            offer: Vec::new(),
-        }),
-    )
-}
-
-#[test]
-fn the_warning_is_still_there_for_the_first_shell_approval_after_a_question() {
-    let mut harness = UiHarness::new();
-    let root = harness.root(Session::default());
-    let question = uuid::Uuid::new_v4();
-    harness.waiting(root, vec![asked_item(question)]);
-    assert!(harness.frame().contains("┌ Question"));
-
-    // The question is answered and goes away; no command was ever shown.
-    let id = crate::agent::protocol::QuestionId {
-        session_id: root,
-        tool_item_id: question,
-    };
-    complete_question(&mut harness.model, id);
-    assert!(!harness.frame().contains("┌ Question"));
-
-    harness.waiting(
-        root,
-        vec![shell_call_item(uuid::Uuid::new_v4(), "make deploy")],
-    );
-    let frame = harness.frame();
-    assert!(frame.contains("unsandboxed"), "{frame}");
-}
-
-#[test]
-fn the_warning_stays_on_the_second_call_of_the_first_shell_prompt() {
-    let mut harness = UiHarness::new();
-    let root = harness.root(Session::default());
-    let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-    harness.waiting(
-        root,
-        vec![
-            shell_call_item(first, "ls"),
-            shell_call_item(second, "rm -rf build"),
-        ],
-    );
-    harness.frame();
-
-    harness.send(UiMsg::Decide(first, Decision::Approve { note: None }));
-    let frame = harness.frame();
-    assert!(frame.contains("unsandboxed"), "{frame}");
-}
-
 #[test]
 fn the_chip_counts_a_session_that_starts_waiting_behind_the_shown_one() {
     let mut harness = UiHarness::new();
