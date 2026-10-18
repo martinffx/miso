@@ -140,6 +140,7 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
         assistant_turn_status(&session.turns()[1]),
         Some(TurnStatus::AwaitingToolResponse)
     );
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
     assert_eq!(
         provider_tool_items(&persisted.session.turns()[1])[0].status(),
@@ -387,7 +388,9 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
             && output_call_id == "call_shell"
     ));
 
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
+    flush_store(&store).await;
     let (_runtime, restored_view) =
         LiveSession::start(store, StartupSessionMode::Resume(session.id())).unwrap();
     let restored = restored_view.observe();
@@ -520,6 +523,7 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
         fs::read_to_string(workspace.path().join("executions.txt")).unwrap(),
         "first"
     );
+    flush_store(&store).await;
     let stored = store.read(session.id()).unwrap();
     assert_eq!(provider_tool_items(&stored.session.turns()[1]), tools);
     let prompts = observations.prompts.lock().unwrap();
@@ -594,6 +598,7 @@ async fn approval_persistence_failure_blocks_execution_and_retry_executes_once()
 
     fs::remove_file(&project_dir).unwrap();
     fs::rename(&backup, &project_dir).unwrap();
+    flush_store(&store).await;
     assert_eq!(
         store
             .read(session_id)
@@ -621,6 +626,7 @@ async fn approval_persistence_failure_blocks_execution_and_retry_executes_once()
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 2);
     agent.shutdown().await;
     assert_eq!(fs::read_to_string(marker).unwrap(), "retry");
+    flush_store(&store).await;
     assert_eq!(
         store
             .read(session_id)
@@ -696,6 +702,7 @@ async fn each_shell_decision_takes_effect_without_a_confirm_step() {
     agent.shutdown().await;
     assert_eq!(fs::read_to_string(marker).unwrap(), "firstsecond");
     for call in waiting.calls {
+        flush_store(&store).await;
         assert_eq!(
             store
                 .read(session.id())
@@ -842,6 +849,7 @@ async fn shell_cancellation_revokes_the_authority_of_waiting_calls() {
     agent.shutdown().await;
     assert!(!marker.exists());
     for call in waiting.calls {
+        flush_store(&store).await;
         assert_eq!(
             store
                 .read(session.id())
@@ -899,6 +907,7 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         }
         assert!(session.await_tool_response());
         runtime.persist(&session).unwrap();
+        flush_store(&store).await;
         assert_eq!(
             store
                 .read(session.id())
@@ -908,6 +917,7 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
             Some(status)
         );
 
+        flush_store(&store).await;
         let mut agent = ShellTestAgent::start(
             &store,
             workspace.path(),
@@ -945,6 +955,7 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         assert!(agent.observations.prompts.lock().unwrap().is_empty());
         agent.shutdown().await;
         assert!(!marker.exists(), "restored {status:?} call executed");
+        flush_store(&store).await;
         assert_eq!(
             store
                 .read(session.id())
@@ -1029,6 +1040,7 @@ async fn shell_calls_continue_once_after_denial_failure_and_gated_success_settle
     let observations = agent.observations.clone();
     agent.shutdown().await;
 
+    flush_store(&store).await;
     let stored = store.read(session.id()).unwrap();
     let tools = provider_tool_items(&stored.session.turns()[1]);
     assert_eq!(
@@ -1188,6 +1200,7 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
             && output_call_id == "call_shell"
             && output == "Denied: denied by user"
     ));
+    flush_store(&store).await;
     assert_eq!(
         provider_tool_items(&store.read(session.id()).unwrap().session.turns()[1])[0].status(),
         ToolItemStatus::Denied
@@ -1308,11 +1321,13 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     assert_eq!(output["status"], "interrupted");
     assert_eq!(output["stdout"], "partial");
     assert_eq!(observations.prompts.lock().unwrap().len(), 1);
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
     assert_eq!(
         persisted.session.tool_item_status(tool_item_id),
         Some(ToolItemStatus::Interrupted)
     );
+    flush_store(&store).await;
     let (_runtime, restored_view) =
         LiveSession::start(store, StartupSessionMode::Resume(session.id())).unwrap();
     let restored = restored_view.observe();
@@ -1474,6 +1489,7 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
             && escape_name == "write"
             && escape_output == "call_escape"
     ));
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
     assert_eq!(provider_tool_items(&persisted.session.turns()[1]).len(), 4);
 }

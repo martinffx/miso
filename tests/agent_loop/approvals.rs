@@ -132,6 +132,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
     commands.send(Command::Shutdown).unwrap();
     while events.recv().await.is_some() {}
     task.await.unwrap().unwrap();
+    flush_store(&store).await;
     let stored = store.read(session_id).unwrap().session;
     assert_eq!(
         stored
@@ -142,6 +143,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
             .count(),
         1
     );
+    flush_store(&store).await;
     let (runtime, recovered) = start_runtime(store, StartupSessionMode::Resume(session_id));
     assert_eq!(recovered.turns(), stored.turns());
     let replay = ProviderObservations::default();
@@ -375,7 +377,15 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
                 == Some(TurnStatus::Finalized)
         })
         .await;
-        assert_eq!(store.read(finished.id()).unwrap().session, finished);
+        flush_store(&store).await;
+        assert_eq!(
+            store
+                .read(finished.id())
+                .unwrap()
+                .session
+                .durable_snapshot(),
+            finished.durable_snapshot()
+        );
         let tools = provider_tool_items(&finished.turns()[1]);
         assert_eq!(tools[1].status(), ToolItemStatus::Denied);
         assert_eq!(
@@ -482,7 +492,11 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
         user.tool_items()[0].result().unwrap().output().unwrap(),
         after
     );
-    assert_eq!(store.read(second.id()).unwrap().session, second);
+    flush_store(&store).await;
+    assert_eq!(
+        store.read(second.id()).unwrap().session.durable_snapshot(),
+        second.durable_snapshot()
+    );
     agent.shutdown().await;
 }
 
@@ -641,6 +655,7 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
         [0],
         "the cancelled call ran after the slot freed"
     );
+    flush_store(&store).await;
     assert_eq!(
         store
             .read(settled.id())

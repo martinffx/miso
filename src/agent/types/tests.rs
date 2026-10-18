@@ -921,6 +921,74 @@ fn durable_snapshot_drops_streamed_text_but_keeps_tool_checkpoints() {
 }
 
 #[test]
+fn durable_eq_sees_a_tool_change_in_a_streaming_turn_that_a_queued_user_turn_follows() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let tool_id = session
+        .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
+        .unwrap();
+    session.append_response_text("partial");
+    // A queued User Turn follows the Streaming turn, so the Streaming turn is mid-list.
+    session
+        .create_pending_user_turn(UserMessage::new("queued"))
+        .unwrap();
+    assert!(matches!(
+        session.turns().last().map(|turn| &**turn),
+        Some(Turn::User(_))
+    ));
+    assert_eq!(
+        session
+            .turns()
+            .iter()
+            .filter(|turn| turn
+                .as_assistant()
+                .is_some_and(|a| a.status() == TurnStatus::Streaming))
+            .count(),
+        1
+    );
+
+    let before = session.clone();
+    session.append_response_text(" more streamed text");
+    assert!(
+        session.durable_eq(&before),
+        "streamed text is not durable, even with a turn after it"
+    );
+
+    session
+        .prepare_provider_tool(
+            tool_id,
+            crate::tool::GateRequest::new(serde_json::json!({})),
+        )
+        .unwrap();
+    assert!(
+        !session.durable_eq(&before),
+        "a changed Tool Item is durable, even with a turn after it"
+    );
+
+    // The record builder agrees with `durable_eq` and passes the store's validation.
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::session_store::SessionStore::new(
+        dir.path().into(),
+        crate::project::Project::from_cwd(dir.path()).unwrap(),
+    );
+    let now = chrono::Utc::now();
+    let snapshot = session.durable_snapshot();
+    store
+        .write(&crate::session_store::SessionRecord::new(
+            None,
+            now,
+            now,
+            snapshot.clone(),
+        ))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&store.read(session.id()).unwrap().session).unwrap(),
+        serde_json::to_value(&snapshot).unwrap()
+    );
+    assert!(session.durable_eq(&session.clone()));
+}
+
+#[test]
 fn validate_accepts_multiple_done_user_turns() {
     let session = Session {
         turns: arcs(vec![
@@ -2336,4 +2404,47 @@ fn asked_questions_parses_each_question_once_not_once_per_call() {
     // A clone shares the parsed question rather than parsing again.
     assert_eq!(session.clone().asked_questions().len(), 1);
     assert_eq!(crate::agent::question::parse_count_for_test() - before, 1);
+}
+
+#[test]
+fn cancelling_or_withdrawing_with_nothing_open_keeps_the_open_turn_shared() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session.append_response_text("streaming");
+    let before = session.turns().back().cloned().unwrap();
+
+    assert!(!session.cancel_running_tool_items());
+    session.withdraw_asked_questions();
+
+    assert!(Arc::ptr_eq(&before, session.turns().back().unwrap()));
+}
+
+#[test]
+fn a_text_delta_after_a_tool_item_keeps_the_tool_item_shared() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session
+        .append_provider_tool_call("p", "c", "todo", "{}")
+        .unwrap();
+    let tool_before = session
+        .turns()
+        .back()
+        .and_then(|turn| turn.as_assistant())
+        .unwrap()
+        .items()
+        .back()
+        .cloned()
+        .unwrap();
+
+    session.append_response_text("after the tool");
+
+    let items = session
+        .turns()
+        .back()
+        .and_then(|turn| turn.as_assistant())
+        .unwrap()
+        .items()
+        .clone();
+    assert_eq!(items.len(), 2);
+    assert!(Arc::ptr_eq(&tool_before, &items[0]));
 }

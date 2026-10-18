@@ -4,7 +4,8 @@
 use super::WorkState;
 use super::{
     has_user_turn_provider_start, map_tool_item_update_error, map_user_turn_update_error,
-    persist_completed_outcome, persist_required, restoration_event, send_snapshot, settle_turn,
+    persist_completed_outcome, persist_completed_outcome_of, persist_required, restoration_event,
+    send_snapshot, settle_turn,
 };
 use crate::agent::live_session::LiveSession;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
@@ -41,8 +42,7 @@ pub(super) fn apply_materialization_outcome(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_scheduler_event(
-    session: &mut Session,
-    session_runtime: &mut LiveSession,
+    live: &mut LiveSession,
     event_tx: &mpsc::Sender<AgentEvent>,
     work: &mut WorkState,
     event: Option<SchedulerEvent>,
@@ -71,15 +71,17 @@ pub(super) async fn handle_scheduler_event(
                 let Some(outcome) = coordinator.settle(item_id, result) else {
                     return Ok(true);
                 };
-                let rejection = apply_materialization_outcome(
-                    session,
-                    &mut work.materialization,
-                    turn_id,
-                    outcome,
-                )?;
-                work.allow_startup_call = has_user_turn_provider_start(session);
-                persist_completed_outcome(session_runtime, session, event_tx).await?;
-                if !send_snapshot(session_runtime, event_tx, session).await {
+                let rejection = live.update(|session| {
+                    apply_materialization_outcome(
+                        session,
+                        &mut work.materialization,
+                        turn_id,
+                        outcome,
+                    )
+                })?;
+                work.allow_startup_call = has_user_turn_provider_start(live.session());
+                persist_completed_outcome(live, event_tx).await?;
+                if !send_snapshot(live, event_tx).await {
                     return Ok(false);
                 }
                 if let Some(event) = rejection
@@ -98,18 +100,17 @@ pub(super) async fn handle_scheduler_event(
         Some(SchedulerEvent::Prepared {
             item_id, request, ..
         }) => {
-            session
-                .prepare_provider_tool(item_id, request)
+            live.update(|session| session.prepare_provider_tool(item_id, request))
                 .map_err(map_tool_item_update_error)?;
-            persist_required(session_runtime, session, event_tx).await?;
+            persist_required(live, event_tx).await?;
             if emit_snapshot {
-                return Ok(send_snapshot(session_runtime, event_tx, session).await);
+                return Ok(send_snapshot(live, event_tx).await);
             }
             Ok(true)
         }
         Some(SchedulerEvent::Started { item_id, .. }) => {
             if !matches!(
-                session.tool_item_status(item_id),
+                live.session().tool_item_status(item_id),
                 Some(ToolItemStatus::Pending | ToolItemStatus::Approved)
             ) {
                 // The Session no longer wants this call run (it was cancelled or interrupted
@@ -117,11 +118,10 @@ pub(super) async fn handle_scheduler_event(
                 work.scheduler.reject_started(item_id);
                 return Ok(true);
             }
-            session
-                .start_provider_tool_item(item_id)
+            live.update(|session| session.start_provider_tool_item(item_id))
                 .map_err(map_tool_item_update_error)?;
-            persist_required(session_runtime, session, event_tx).await?;
-            if emit_snapshot && !send_snapshot(session_runtime, event_tx, session).await {
+            persist_required(live, event_tx).await?;
+            if emit_snapshot && !send_snapshot(live, event_tx).await {
                 return Ok(false);
             }
             if !work.scheduler.acknowledge_started(item_id) {
@@ -136,42 +136,49 @@ pub(super) async fn handle_scheduler_event(
             mut result,
             ..
         }) => {
-            if session
+            if live
+                .session()
                 .tool_item_status(item_id)
                 .is_some_and(|status| status.is_open())
             {
-                let is_todo = session
+                let is_todo = live
+                    .session()
                     .provider_tool_item(item_id)
                     .is_some_and(|tool| tool.name() == "todo");
-                // A checklist and its terminal result must become live together, after saving.
-                let mut candidate = is_todo.then(|| session.clone());
-                let settling = candidate.as_mut().unwrap_or(session);
-                if is_todo && result.status() == crate::tool::ToolStatus::Completed {
-                    let replaced =
-                        crate::agent::todo::TodoUpdate::from_result(&result).and_then(|update| {
-                            settling
-                                .replace_todos(update.todos)
-                                .map_err(|error| error.to_string())
-                        });
-                    if let Err(message) = replaced {
-                        result = crate::tool::ToolResult::from_execution(
-                            Err(crate::tool::ToolError::failure("protocol_error", message)),
-                            true,
-                        );
+                let allow_continuation = if is_todo {
+                    // A checklist and its terminal result must become live together, after
+                    // saving: prepare both on a candidate and apply it with one update.
+                    let mut candidate = live.session().clone();
+                    if result.status() == crate::tool::ToolStatus::Completed {
+                        let replaced = crate::agent::todo::TodoUpdate::from_result(&result)
+                            .and_then(|update| {
+                                candidate
+                                    .replace_todos(update.todos)
+                                    .map_err(|error| error.to_string())
+                            });
+                        if let Err(message) = replaced {
+                            result = crate::tool::ToolResult::from_execution(
+                                Err(crate::tool::ToolError::failure("protocol_error", message)),
+                                true,
+                            );
+                        }
                     }
-                }
-                settling
-                    .settle_provider_tool(item_id, result)
-                    .map_err(map_tool_item_update_error)?;
-                let allow_continuation = settle_turn(settling).allows_startup_call();
-                persist_completed_outcome(session_runtime, settling, event_tx).await?;
-                if let Some(candidate) = candidate {
-                    *session = candidate;
-                }
+                    candidate
+                        .settle_provider_tool(item_id, result)
+                        .map_err(map_tool_item_update_error)?;
+                    let allow = settle_turn(&mut candidate).allows_startup_call();
+                    persist_completed_outcome_of(live, &candidate, event_tx).await?;
+                    live.update(|session| *session = candidate);
+                    allow
+                } else {
+                    live.update(|session| session.settle_provider_tool(item_id, result))
+                        .map_err(map_tool_item_update_error)?;
+                    let allow = live.update(settle_turn).allows_startup_call();
+                    persist_completed_outcome(live, event_tx).await?;
+                    allow
+                };
                 work.allow_startup_call |= allow_continuation;
-                return Ok(
-                    !emit_snapshot || send_snapshot(session_runtime, event_tx, session).await
-                );
+                return Ok(!emit_snapshot || send_snapshot(live, event_tx).await);
             }
             Ok(true)
         }
@@ -190,24 +197,22 @@ pub(super) async fn handle_scheduler_event(
 
 // A failed provider stream must not cancel the next User Turn's file reads.
 pub(super) async fn cancel_and_drain_provider_tools(
-    session: &mut Session,
-    runtime: &mut LiveSession,
+    live: &mut LiveSession,
     event_tx: &mpsc::Sender<AgentEvent>,
     work: &mut WorkState,
 ) -> Result<(), AgentError> {
     work.scheduler.cancel_provider_tools();
     while work.scheduler.has_provider_work() {
         let event = work.scheduler.next_event().await;
-        handle_scheduler_event(session, runtime, event_tx, work, event, false).await?;
+        handle_scheduler_event(live, event_tx, work, event, false).await?;
     }
-    session.interrupt_open_tool_items();
-    session.cancel_running_tool_items();
-    persist_required(runtime, session, event_tx).await
+    live.update(|session| session.interrupt_open_tool_items());
+    live.update(|session| session.cancel_running_tool_items());
+    persist_required(live, event_tx).await
 }
 
 pub(super) async fn cancel_and_drain_scheduler(
-    session: &mut Session,
-    session_runtime: &mut LiveSession,
+    live: &mut LiveSession,
     event_tx: &mpsc::Sender<AgentEvent>,
     work: &mut WorkState,
 ) -> Result<(), AgentError> {
@@ -219,7 +224,7 @@ pub(super) async fn cancel_and_drain_scheduler(
     let mut first_error = None;
     while !work.scheduler.is_idle() {
         let event = work.scheduler.next_event().await;
-        match handle_scheduler_event(session, session_runtime, event_tx, work, event, false).await {
+        match handle_scheduler_event(live, event_tx, work, event, false).await {
             Ok(_) => {}
             Err(err) => {
                 first_error.get_or_insert(err);
@@ -227,16 +232,15 @@ pub(super) async fn cancel_and_drain_scheduler(
         }
     }
 
-    let interrupted_shell_items = session.interrupt_open_tool_items();
-    let cancelled_open_items = session.cancel_running_tool_items();
+    let interrupted_shell_items = live.update(|session| session.interrupt_open_tool_items());
+    let cancelled_open_items = live.update(|session| session.cancel_running_tool_items());
     if (cancelled_open_items || interrupted_shell_items)
-        && let Err(err) = persist_required(session_runtime, session, event_tx).await
+        && let Err(err) = persist_required(live, event_tx).await
     {
         first_error.get_or_insert(err);
     }
     if had_scheduler_work || cancelled_open_items || interrupted_shell_items {
-        session_runtime.publish(session);
-        let _ = event_tx.try_send(AgentEvent::SessionSnapshot(session.clone()));
+        let _ = event_tx.try_send(AgentEvent::SessionSnapshot(live.session().clone()));
     }
     match first_error {
         Some(err) => Err(err),

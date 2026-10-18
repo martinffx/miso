@@ -23,6 +23,7 @@ async fn resumed_startup_emits_initial_session_snapshot() {
     let session = finalized_session("saved", "history");
     let record = stored_record(session.clone(), Utc::now());
     store.write(&record).unwrap();
+    flush_store(&store).await;
     let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id()));
 
     let handle = tokio::spawn(agent_task(
@@ -39,7 +40,7 @@ async fn resumed_startup_emits_initial_session_snapshot() {
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(snapshot, session);
+    assert_eq!(snapshot.durable_snapshot(), session.durable_snapshot());
 }
 
 #[tokio::test]
@@ -52,6 +53,7 @@ async fn resumed_startup_emits_cleaned_snapshot_before_restored_turn() {
     let (session, turn_id) = materializing_session(&["first", "second"]);
     let record = stored_record(session, Utc::now());
     store.write(&record).unwrap();
+    flush_store(&store).await;
     let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id()));
 
     let handle = tokio::spawn(agent_task(
@@ -94,6 +96,7 @@ async fn resumed_session_id_is_reused_for_subsequent_provider_calls() {
     let session = finalized_session("saved", "history");
     let resumed_id = session.id();
     store.write(&stored_record(session, Utc::now())).unwrap();
+    flush_store(&store).await;
     let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(resumed_id));
 
     let handle = tokio::spawn(agent_task(
@@ -135,6 +138,7 @@ async fn resumed_startup_with_pending_turns_calls_provider_without_new_input() {
         .unwrap();
     let record = stored_record(session, Utc::now());
     store.write(&record).unwrap();
+    flush_store(&store).await;
     let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id()));
 
     let handle = tokio::spawn(agent_task(
@@ -186,6 +190,7 @@ async fn first_user_turn_persists_before_provider_completion() {
     })
     .await;
 
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
 
     drop(cmd_tx);
@@ -230,6 +235,7 @@ async fn streaming_deltas_do_not_write_on_every_token() {
             && !session.is_in_flight()
     })
     .await;
+    flush_store(&store).await;
     let first = store.read(session.id()).unwrap();
 
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -242,6 +248,7 @@ async fn streaming_deltas_do_not_write_on_every_token() {
             == Some("partial")
     })
     .await;
+    flush_store(&store).await;
     let second = store.read(session.id()).unwrap();
 
     drop(cmd_tx);
@@ -290,6 +297,7 @@ async fn finalized_assistant_turn_persists() {
     })
     .await;
 
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
 
     drop(cmd_tx);
@@ -351,6 +359,7 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
     .await;
 
     let _ = handle.await;
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
 
     assert_eq!(
@@ -371,6 +380,7 @@ async fn event_receiver_closure_while_idle_exits_without_another_command() {
         .write(&stored_record(session.clone(), Utc::now()))
         .unwrap();
     let settings = CallSettings::default();
+    flush_store(&store).await;
     let (runtime, session) = start_runtime_with_settings(
         store,
         StartupSessionMode::Resume(session.id()),
@@ -434,6 +444,7 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
         .unwrap()
         .unwrap();
 
+    flush_store(&store).await;
     let persisted = store.read(active.id()).unwrap();
     assert_eq!(
         assistant_turn_status(&persisted.session.turns()[1]),
@@ -490,6 +501,7 @@ async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() 
         .unwrap()
         .unwrap();
 
+    flush_store(&store).await;
     let persisted = store.read(active.id()).unwrap();
     assert_eq!(
         provider_tool_items(&persisted.session.turns()[1])[0].status(),
@@ -552,6 +564,7 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
 
+    flush_store(&store).await;
     let persisted = store.read(active.id()).unwrap();
     assert!(provider_tools_are_terminal(&persisted.session, 1, 8));
 }
@@ -609,6 +622,7 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
     cmd_tx.send(Command::Shutdown).unwrap();
     handle.await.unwrap().unwrap();
 
+    flush_store(&store).await;
     let persisted = store.read(active.id()).unwrap();
     assert!(provider_tools_are_terminal(&persisted.session, 1, 8));
 }

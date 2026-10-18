@@ -174,6 +174,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         let (mut runtime, session_view) =
             LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         let session = session_view.observe();
+        let flush = runtime.flush_handle();
         let root = session.id();
         runtime.persist(&session).unwrap();
         let catalog = Arc::new(AgentCatalog::default());
@@ -422,6 +423,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             })
             .unwrap();
         next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if !session.has_pending_child_results() && !session.has_submitting_child_results() && session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn, Turn::DelegatedResult(_))))).await;
+        flush.flush().await;
         let durable = store.read(root).unwrap().session;
         assert!(!durable.has_pending_child_results() && !durable.has_submitting_child_results());
         commands.send(Command::Shutdown).unwrap();
@@ -1260,16 +1262,9 @@ async fn production_forwarder_preserves_activation_and_late_child_ownership() {
         .unwrap();
     drop(tx);
     forward_root_events(rx, output).await;
-    assert_eq!(
-        events.recv().await,
-        Some(AgentEvent::SessionSnapshot(first.clone()))
-    );
+    // Root snapshots are consumed here: they only set the owner of the events that follow.
     assert!(
         matches!(events.recv().await, Some(AgentEvent::SessionEvent {root_session_id, session_id, ..}) if root_session_id == first.id() && session_id == first.id())
-    );
-    assert_eq!(
-        events.recv().await,
-        Some(AgentEvent::SessionSnapshot(second.clone()))
     );
     assert_eq!(events.recv().await, Some(late));
     assert!(
@@ -1479,7 +1474,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             let interrupted = matches!(
-                harness.record(root).turns().back().map(|turn| &**turn),
+                harness.record(root).await.turns().back().map(|turn| &**turn),
                 Some(Turn::Assistant(turn))
                     if turn.status() == crate::agent::types::TurnStatus::Interrupted
             );
@@ -1495,6 +1490,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         assert!(
             harness
                 .record(child)
+                .await
                 .delegation()
                 .unwrap()
                 .outcome()
@@ -1506,6 +1502,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         if case == "idle" {
             let root_hold_status = harness
                 .record(root)
+                .await
                 .turns()
                 .iter()
                 .map(|turn| &**turn)
@@ -1542,6 +1539,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
             matches!(
                 harness
                     .record(child)
+                    .await
                     .delegation()
                     .unwrap()
                     .outcome()

@@ -116,6 +116,7 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
             == Some(UserTurnStatus::Ready)
     })
     .await;
+    flush_store(&store).await;
     let persisted = store.read(ready.id()).unwrap().session;
 
     drop(cmd_tx);
@@ -188,7 +189,11 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(store.read(removed.id()).unwrap().session, removed);
+    flush_store(&store).await;
+    assert_eq!(
+        store.read(removed.id()).unwrap().session.durable_snapshot(),
+        removed.durable_snapshot()
+    );
     match rejection {
         AgentEvent::UserTurnsRestored {
             turns, failures, ..
@@ -259,6 +264,7 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
         user_turn_status(&ready.turns()[0]),
         Some(UserTurnStatus::Pending)
     );
+    flush_store(&store).await;
     assert_ne!(
         user_turn_status(&store.read(ready.id()).unwrap().session.turns()[0]),
         Some(UserTurnStatus::Pending)
@@ -510,12 +516,14 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
                 == Some("partial")
     })
     .await;
+    flush_store(&store).await;
     let initial_record = store.read(streaming.id()).unwrap();
 
     cmd_tx
         .send(Command::SetModel("gpt-after".to_string()))
         .unwrap();
     tokio::task::yield_now().await;
+    flush_store(&store).await;
     let after_set_model = store.read(streaming.id()).unwrap();
     cmd_tx.send(Command::Cancel).unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -596,6 +604,7 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
         panic!("missing restoration")
     })
     .await;
+    flush_store(&store).await;
     let stored = store.read(session_id).unwrap().session;
     // Queue another read to verify the drained scheduler can be reused.
     cmd_tx
@@ -651,6 +660,7 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     )
     .await
     .unwrap();
+    flush_store(&store).await;
     let stored = store.read(session_id).unwrap().session;
     assert_eq!(
         stored
@@ -666,6 +676,7 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
             AgentEvent::UserTurnsRestored { .. } | AgentEvent::SubmissionFailed { .. }
         ));
     }
+    flush_store(&store).await;
     let (recovered_runtime, recovered) = start_runtime_with_settings(
         store,
         StartupSessionMode::Resume(session_id),
@@ -763,6 +774,7 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
     })
     .await;
     assert_eq!(submitting.submitting_user_turn_ids(), selected);
+    flush_store(&store).await;
     assert_eq!(
         store
             .read(submitting.id())

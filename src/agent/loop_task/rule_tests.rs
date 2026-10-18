@@ -150,7 +150,7 @@ async fn children_reject_session_rule_commands() {
         finished.shell_rules().is_empty(),
         "a child never stores rules"
     );
-    assert!(child.record(child.id).shell_rules().is_empty());
+    assert!(child.record(child.id).await.shell_rules().is_empty());
     assert!(
         permits(&permissions, &["make", "all"]),
         "live rules are untouched"
@@ -277,7 +277,7 @@ async fn add_rules_persists_and_permits_next_call() {
     harness.events_until(snapshot_with_rules(1)).await;
 
     assert!(permits(&permissions, &["make", "all"]));
-    let stored = harness.record(harness.id);
+    let stored = harness.record(harness.id).await;
     let texts: Vec<_> = stored
         .shell_rules()
         .iter()
@@ -292,7 +292,7 @@ async fn add_rules_persists_and_permits_next_call() {
     harness.send(Command::RemoveSessionShellRule(rule("make *")));
     harness.events_until(snapshot_with_rules(0)).await;
     assert!(!permits(&permissions, &["make", "all"]));
-    assert!(harness.record(harness.id).shell_rules().is_empty());
+    assert!(harness.record(harness.id).await.shell_rules().is_empty());
 }
 
 #[tokio::test]
@@ -330,7 +330,15 @@ async fn over_bound_add_reports_error_and_keeps_loop_running() {
     harness.send(Command::AddSessionShellRules(vec![rule("make *")]));
     harness.events_until(snapshot_with_rules(1)).await;
     assert!(permits(&permissions, &["make", "all"]));
-    assert_eq!(harness.record(harness.id).shell_rules().iter().count(), 1);
+    assert_eq!(
+        harness
+            .record(harness.id)
+            .await
+            .shell_rules()
+            .iter()
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -407,7 +415,15 @@ async fn add_and_remove_session_rule_while_streaming() {
     harness.send(Command::AddSessionShellRules(vec![rule("make *")]));
     harness.events_until(snapshot_with_rules(1)).await;
     assert!(permits(&permissions, &["make", "all"]));
-    assert_eq!(harness.record(harness.id).shell_rules().iter().count(), 1);
+    assert_eq!(
+        harness
+            .record(harness.id)
+            .await
+            .shell_rules()
+            .iter()
+            .count(),
+        1
+    );
 
     harness.send(Command::RemoveSessionShellRule(rule("make *")));
     harness.events_until(snapshot_with_rules(0)).await;
@@ -456,8 +472,9 @@ async fn child_add_rules_persist_to_root_record_not_child() {
     harness.events_until(snapshot_with_rules(1)).await;
 
     assert!(permits(&permissions, &["make", "all"]));
-    let root_record = harness.record(harness.id);
+    let root_record = harness.record(harness.id).await;
     assert_eq!(root_record.shell_rules().iter().count(), 1);
+    harness.flush().await;
     let child_record = harness
         .store
         .read_child(harness.root, child)
@@ -826,7 +843,7 @@ async fn auto_approval_starts_the_call_while_siblings_keep_waiting() {
 #[tokio::test]
 async fn a_stale_denial_after_a_rule_approved_the_call_changes_nothing() {
     let mut waiting = waiting_on(&[("shell", "make build")], true).await;
-    let saved = waiting.harness.record(waiting.harness.id);
+    let saved = waiting.harness.record(waiting.harness.id).await;
     let id = saved.awaiting_approvals()[0].id();
     waiting
         .harness
@@ -1209,7 +1226,7 @@ async fn child_inherits_root_rules_live() {
     assert!(!prompted, "a call covered by a root rule must not ask");
     assert!(workspace.path().join("made_by_child").exists());
     assert!(
-        child.record(child.id).shell_rules().is_empty(),
+        child.record(child.id).await.shell_rules().is_empty(),
         "the child record carries no rules"
     );
 
@@ -1230,12 +1247,14 @@ async fn child_remember_scopes_to_root() {
     assert_eq!(
         harness
             .record(harness.id)
+            .await
             .shell_rules()
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>(),
         ["touch *"]
     );
+    harness.flush().await;
     let child_record = harness
         .store
         .read_child(harness.root, child)
@@ -1319,7 +1338,7 @@ async fn rule_change_auto_approves_across_sessions() {
     })
     .await
     .expect("both sessions' approved calls start");
-    assert!(child.record(child.id).shell_rules().is_empty());
+    assert!(child.record(child.id).await.shell_rules().is_empty());
 }
 
 #[tokio::test]
@@ -1521,6 +1540,7 @@ async fn remember_approves_manually_with_the_note_stores_the_rules_and_covers_th
     assert_eq!(
         harness
             .record(harness.id)
+            .await
             .shell_rules()
             .iter()
             .map(ToString::to_string)
@@ -1596,7 +1616,12 @@ async fn remember_past_the_rule_limit_is_rejected_and_the_call_keeps_waiting() {
         })
         .await;
     assert_eq!(
-        harness.record(harness.id).shell_rules().iter().count(),
+        harness
+            .record(harness.id)
+            .await
+            .shell_rules()
+            .iter()
+            .count(),
         MAX_SESSION_PERMISSION_RULES
     );
 
@@ -1743,12 +1768,14 @@ async fn child_remember_approves_manually_and_the_root_stores_the_rules() {
     assert_eq!(
         harness
             .record(harness.id)
+            .await
             .shell_rules()
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>(),
         ["cargo publish *"]
     );
+    harness.flush().await;
     let child_record = harness
         .store
         .read_child(harness.root, child)
@@ -1805,7 +1832,12 @@ async fn child_remember_with_a_full_root_reports_an_error_and_the_call_stays_app
         })
         .await;
     assert_eq!(
-        harness.record(harness.id).shell_rules().iter().count(),
+        harness
+            .record(harness.id)
+            .await
+            .shell_rules()
+            .iter()
+            .count(),
         MAX_SESSION_PERMISSION_RULES
     );
 

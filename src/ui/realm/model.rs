@@ -7,6 +7,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use crate::agent::live_session::SessionView;
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
 use crate::agent::protocol::{
@@ -41,8 +42,8 @@ use crate::ui::realm::file_reference::{
 use crate::ui::realm::footer::{ExitConfirmation, GitSnapshot, mode_line, status_bar_line};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
 use crate::ui::realm::projection::{
-    CommitBoundary, committed_prefix_line_count, plan_line_commit,
-    render_session_lines_with_live_shell_output, render_session_lines_with_style_and_tick,
+    CommitBoundary, TurnRenderCache, committed_prefix_line_count, plan_line_commit,
+    render_session_cached, render_session_lines_with_style_and_tick,
 };
 use crate::ui::realm::prompts::{
     ApprovalCall, ItemState, Owner, PromptHead, PromptQueue, WaitingQuestion, waiting_sessions,
@@ -434,6 +435,12 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     terminal: Option<T>,
     command_sink: Option<AgentCommandSink>,
     agent_events: Option<AgentEventSource>,
+    /// The Session the Agent publishes; the root Session comes from here, never from events.
+    view: Option<SessionView>,
+    #[cfg(test)]
+    publisher: Option<TestPublisher>,
+    #[cfg(test)]
+    snapshot_applications: usize,
     latest_session: Option<Session>,
     agents: super::agents::AgentViews,
     permission_prompt: PermissionPrompt,
@@ -457,6 +464,8 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     projection: RenderProjection,
     committed_boundary: Option<CommittedBoundary>,
     render_cache: Option<SessionRenderCache>,
+    /// Finished turns of the last render, so only turns whose `Arc` changed are projected.
+    turn_cache: TurnRenderCache,
     stream_line_count: usize,
     turn: TurnSummary,
     status_tick: usize,
@@ -587,15 +596,18 @@ impl Model<RealmTerminal> {
     pub fn new_with_io(
         command_sink: AgentCommandSink,
         agent_events: AgentEventReceiver,
+        view: SessionView,
         theme: UiTheme,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
-        Self::new(ModelOpts::runtime(
+        let mut model = Self::new(ModelOpts::runtime(
             command_sink,
             agent_events,
             theme,
             selection_metadata,
-        )?)
+        )?)?;
+        model.view = Some(view);
+        Ok(model)
     }
 }
 
@@ -615,6 +627,11 @@ impl<T: MisoTerminal> Model<T> {
             terminal: opts.terminal,
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
+            view: None,
+            #[cfg(test)]
+            publisher: None,
+            #[cfg(test)]
+            snapshot_applications: 0,
             latest_session: None,
             agents: Default::default(),
             permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone()),
@@ -632,6 +649,7 @@ impl<T: MisoTerminal> Model<T> {
             projection: RenderProjection::default(),
             committed_boundary: None,
             render_cache: None,
+            turn_cache: TurnRenderCache::default(),
             stream_line_count: 0,
             turn: TurnSummary::Idle,
             status_tick: 0,
@@ -671,6 +689,7 @@ impl<T: MisoTerminal> Model<T> {
 
     #[cfg(test)]
     fn new_test(opts: ModelOpts<T>) -> ApplicationResult<Self> {
+        let test_publisher = TestPublisher::new();
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
@@ -680,6 +699,10 @@ impl<T: MisoTerminal> Model<T> {
             terminal: opts.terminal,
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
+            // Attached by the first `publish`, so a Model that never publishes sees no Session.
+            view: None,
+            publisher: Some(test_publisher),
+            snapshot_applications: 0,
             latest_session: None,
             agents: Default::default(),
             permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone())
@@ -698,6 +721,7 @@ impl<T: MisoTerminal> Model<T> {
             projection: RenderProjection::default(),
             committed_boundary: None,
             render_cache: None,
+            turn_cache: TurnRenderCache::default(),
             stream_line_count: 0,
             turn: TurnSummary::Idle,
             status_tick: 0,
@@ -999,6 +1023,10 @@ impl<T: MisoTerminal> Model<T> {
             .unwrap_or_default();
         let drained = drain.events.len();
 
+        // The Agent publishes before it sends, so the Session observed here is never older
+        // than any buffered event: apply it first, then dispatch the events.
+        self.sync_session();
+
         // Agent events enter through the model loop bridge for now. tui-realm
         // user events remain the app-facing shape via UiMsg::Agent.
         for event in drain.events {
@@ -1031,7 +1059,30 @@ impl<T: MisoTerminal> Model<T> {
         drained
     }
 
+    /// Applies the published Session when it is new or its revision moved. The UI draws every
+    /// frame, but the re-projection and the prompt rebuild are not free per frame.
+    pub(crate) fn sync_session(&mut self) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        let session = view.observe();
+        if self.latest_session.as_ref().is_some_and(|latest| {
+            latest.id() == session.id() && latest.live().revision() == session.live().revision()
+        }) {
+            return;
+        }
+        self.set_turn(Self::turn_from_session(&session));
+        self.apply_session_snapshot(session);
+        self.refresh_activity();
+        self.refresh_status();
+        self.redraw = true;
+    }
+
     pub(crate) fn apply_session_snapshot(&mut self, session: Session) {
+        #[cfg(test)]
+        {
+            self.snapshot_applications += 1;
+        }
         let is_new_session = self
             .latest_session
             .as_ref()
@@ -1118,12 +1169,14 @@ impl<T: MisoTerminal> Model<T> {
                 width,
                 theme: self.theme.clone(),
                 thinking_tick,
-                rendered: Arc::new(render_session_lines_with_live_shell_output(
+                rendered: Arc::new(render_session_cached(
                     session,
                     &self.theme,
                     width,
                     thinking_tick,
                     &self.shell_output,
+                    true,
+                    &mut self.turn_cache,
                 )),
             });
         }
@@ -1145,12 +1198,14 @@ impl<T: MisoTerminal> Model<T> {
         } else {
             0
         };
-        let rendered = Arc::new(render_session_lines_with_live_shell_output(
+        let rendered = Arc::new(render_session_cached(
             session,
             &self.theme,
             width,
             thinking_tick,
             &self.shell_output,
+            true,
+            &mut self.turn_cache,
         ));
         self.apply_rendered_session(&rendered);
         self.render_cache = Some(SessionRenderCache {
@@ -1382,13 +1437,9 @@ impl<T: MisoTerminal> Model<T> {
             }) => {
                 self.apply_owned_event(root_session_id, session_id, *event);
             }
-            UiMsg::Agent(AgentEvent::SessionSnapshot(session)) => {
-                self.set_turn(Self::turn_from_session(&session));
-                self.apply_session_snapshot(session);
-                self.refresh_activity();
-                self.refresh_status();
-                self.redraw = true;
-            }
+            // The root Session reaches the UI only through the `SessionView`; an event copy
+            // is older than what was published and must never replace it.
+            UiMsg::Agent(AgentEvent::SessionSnapshot(_)) => {}
             UiMsg::Agent(AgentEvent::ToolProgress {
                 tool_item_id,
                 progress,
@@ -3482,6 +3533,52 @@ impl<T: MisoTerminal> Model<T> {
             status: chunks[7],
             mode_line: chunks[8],
         }
+    }
+}
+
+/// Stands in for the Agent in tests: a real `LiveSession` over a throwaway store, so a
+/// published Session carries the revision the UI gates on.
+#[cfg(test)]
+struct TestPublisher {
+    live: crate::agent::live_session::LiveSession,
+    view: SessionView,
+    _dir: tempfile::TempDir,
+}
+
+#[cfg(test)]
+impl TestPublisher {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let project =
+            crate::project::Project::from_cwd(std::path::Path::new("/tmp/projects/miso")).unwrap();
+        let store = crate::session_store::SessionStore::new(dir.path().into(), project);
+        let (live, view) = crate::agent::live_session::LiveSession::start(
+            store,
+            crate::agent::live_session::StartupSessionMode::New,
+        )
+        .unwrap();
+        Self {
+            live,
+            view,
+            _dir: dir,
+        }
+    }
+}
+
+#[cfg(test)]
+impl<T: MisoTerminal> Model<T> {
+    /// Publishes `session` as the Agent would, without letting the UI observe it yet.
+    fn publish_unsynced(&mut self, session: Session) {
+        let publisher = self.publisher.as_mut().expect("test model has a publisher");
+        publisher.live.publish(&session);
+        let view = publisher.view.clone();
+        self.view.get_or_insert(view);
+    }
+
+    /// Publishes `session` and applies it, the way one loop iteration does.
+    pub(crate) fn publish(&mut self, session: Session) {
+        self.publish_unsynced(session);
+        self.sync_session();
     }
 }
 

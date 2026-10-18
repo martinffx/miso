@@ -106,6 +106,8 @@ struct ChildView {
     // called from both `&self` and `&mut self` paths) contexts; a cache
     // write must work from either.
     render_cache: RefCell<Option<ChildRenderCache>>,
+    /// Turns of this child already projected, replayed while their `Arc` is unchanged.
+    turn_cache: RefCell<super::projection::TurnRenderCache>,
 }
 
 impl ChildView {
@@ -229,6 +231,7 @@ impl AgentViews {
                         phase,
                         delivered_outcome: None,
                         render_cache: RefCell::new(None),
+                        turn_cache: RefCell::default(),
                     },
                 );
                 ChildChange::Updated
@@ -395,12 +398,14 @@ impl AgentViews {
             .collect();
         let mut lines = child
             .map(|view| {
-                super::projection::render_session_lines_with_live_shell_output(
+                super::projection::render_session_cached(
                     &view.session,
                     theme,
                     width,
                     tick,
                     &progress,
+                    true,
+                    &mut view.turn_cache.borrow_mut(),
                 )
                 .lines
             })
@@ -537,13 +542,14 @@ impl AgentViews {
                     Some(lines) => lines,
                     None => {
                         let rendered = Arc::new(
-                            super::projection::render_session_content(
+                            super::projection::render_session_cached(
                                 session,
                                 theme,
                                 render_width,
                                 child_tick,
                                 &progress,
                                 false,
+                                &mut view.turn_cache.borrow_mut(),
                             )
                             .lines,
                         );

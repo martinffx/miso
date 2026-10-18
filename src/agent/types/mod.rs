@@ -93,6 +93,49 @@ impl TryFrom<RawSession> for Session {
     }
 }
 
+/// Borrowed durable fields of a `Session`. `streaming` is the Streaming assistant turn (there
+/// is at most one) and its index in `turns`; only its Tool Items are durable.
+struct DurableParts<'a> {
+    kind: &'a SessionKind,
+    id: Uuid,
+    todos: &'a imbl::Vector<super::todo::TodoItem>,
+    turns: &'a imbl::Vector<Arc<Turn>>,
+    pending_restorations: &'a imbl::Vector<RestoredUserTurn>,
+    streaming: Option<(usize, &'a AssistantTurn)>,
+}
+
+enum DurableTurn<'a> {
+    Whole(&'a Arc<Turn>),
+    /// A Streaming turn that has checkpointed Tool Items.
+    Tools(&'a AssistantTurn),
+}
+
+/// The Tool Items of a Streaming turn: all of it that is durable.
+fn durable_tools(turn: &AssistantTurn) -> impl Iterator<Item = &Arc<Item>> {
+    turn.items()
+        .iter()
+        .filter(|item| matches!(&***item, Item::Tool(_)))
+}
+
+impl<'a> DurableParts<'a> {
+    /// The turns as they are written: the Streaming turn reduced to its Tool Items, or absent.
+    fn durable_turns(&self) -> impl Iterator<Item = DurableTurn<'a>> {
+        let streaming = self.streaming.map(|(index, _)| index);
+        self.turns
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, turn)| {
+                if Some(index) != streaming {
+                    return Some(DurableTurn::Whole(turn));
+                }
+                let assistant = turn.as_assistant()?;
+                durable_tools(assistant)
+                    .next()
+                    .map(|_| DurableTurn::Tools(assistant))
+            })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Session {
     kind: SessionKind,
@@ -535,27 +578,96 @@ impl Session {
     /// Items (the checkpointed tool calls) and is dropped entirely when it
     /// has none. Every other turn is unchanged.
     pub fn durable_snapshot(&self) -> Session {
-        let mut durable = self.clone();
-        durable.live = LiveState::default();
-        let streaming = durable.turn_indices_where(|turn| {
-            turn.as_assistant()
-                .is_some_and(|assistant| assistant.status() == TurnStatus::Streaming)
-        });
-        for index in streaming.into_iter().rev() {
-            let Some(turn) = durable.turns.get_mut(index) else {
-                continue;
-            };
-            let Some(assistant) = Arc::make_mut(turn).as_assistant_mut() else {
-                continue;
-            };
-            assistant
-                .items
-                .retain(|item| matches!(&**item, Item::Tool(_)));
-            if assistant.items.is_empty() {
-                durable.turns.remove(index);
+        let parts = self.durable_parts();
+        let mut turns = parts.turns.clone();
+        if let Some((index, streaming)) = parts.streaming {
+            if durable_tools(streaming).next().is_some() {
+                let mut durable = streaming.clone();
+                durable
+                    .items
+                    .retain(|item| matches!(&**item, Item::Tool(_)));
+                turns.set(index, Arc::new(Turn::Assistant(durable)));
+            } else {
+                turns.remove(index);
             }
         }
-        durable
+        Session {
+            kind: parts.kind.clone(),
+            id: parts.id,
+            todos: parts.todos.clone(),
+            turns,
+            pending_restorations: parts.pending_restorations.clone(),
+            settings: self.settings.clone(),
+            accumulation: self.accumulation,
+            live: LiveState::default(),
+        }
+    }
+
+    /// True when both Sessions would be written as the same record: same durable
+    /// fields, finished turns the same `Arc`s, and the same checkpointed Tool Items in the
+    /// Streaming turn, wherever it sits (a queued User Turn can follow it). Streamed text,
+    /// tool progress and other live state do not count. Compares turns by pointer, so a
+    /// change that rebuilt an identical turn reads as a difference (a spurious save, never a
+    /// missed one).
+    pub fn durable_eq(&self, other: &Session) -> bool {
+        let (a, b) = (self.durable_parts(), other.durable_parts());
+        if a.id != b.id
+            || a.kind != b.kind
+            || a.todos != b.todos
+            || a.pending_restorations != b.pending_restorations
+        {
+            return false;
+        }
+        let (mut x, mut y) = (a.durable_turns(), b.durable_turns());
+        loop {
+            match (x.next(), y.next()) {
+                (None, None) => return true,
+                (Some(DurableTurn::Whole(p)), Some(DurableTurn::Whole(q))) if Arc::ptr_eq(p, q) => {
+                }
+                (Some(DurableTurn::Tools(p)), Some(DurableTurn::Tools(q)))
+                    if p.id == q.id
+                        && p.started_at == q.started_at
+                        && durable_tools(p).count() == durable_tools(q).count()
+                        && durable_tools(p)
+                            .zip(durable_tools(q))
+                            .all(|(i, j)| Arc::ptr_eq(i, j)) => {}
+                _ => return false,
+            }
+        }
+    }
+
+    /// A root Session with no turns is never written, so resuming never lands on an empty one.
+    pub fn is_root_without_turns(&self) -> bool {
+        matches!(self.kind, SessionKind::Root { .. }) && self.turns.is_empty()
+    }
+
+    /// The durable fields, the single definition shared by `durable_snapshot` and
+    /// `durable_eq`. Destructures `Session` exhaustively: a new field does not compile
+    /// until it is classified here as durable or not.
+    fn durable_parts(&self) -> DurableParts<'_> {
+        let Session {
+            kind,
+            id,
+            todos,
+            turns,
+            pending_restorations,
+            settings: _,
+            accumulation: _,
+            live: _,
+        } = self;
+        let streaming = turns.iter().enumerate().rev().find_map(|(index, turn)| {
+            turn.as_assistant()
+                .filter(|assistant| assistant.status() == TurnStatus::Streaming)
+                .map(|assistant| (index, assistant))
+        });
+        DurableParts {
+            kind,
+            id: *id,
+            todos,
+            turns,
+            pending_restorations,
+            streaming,
+        }
     }
 
     pub fn live(&self) -> &LiveState {
@@ -745,6 +857,14 @@ impl Session {
 
     /// Withdraws every question still waiting in the open turn, as an interrupt would.
     pub fn withdraw_asked_questions(&mut self) {
+        // Check before `make_mut`, so an unchanged turn keeps its `Arc` (the UI's turn cache).
+        if !self.open_assistant_turn().is_some_and(|turn| {
+            turn.items
+                .iter()
+                .any(|item| matches!(&**item, Item::Tool(tool) if tool.lifecycle.is_asked()))
+        }) {
+            return;
+        }
         if let Some(turn) = self.open_assistant_turn_mut() {
             for index in 0..turn.items.len() {
                 if matches!(&*turn.items[index], Item::Tool(tool) if tool.lifecycle.is_asked())
@@ -1390,6 +1510,14 @@ impl Session {
     }
 
     pub fn cancel_running_tool_items(&mut self) -> bool {
+        // Check before `make_mut`, so an unchanged turn keeps its `Arc` (the UI's turn cache).
+        if !self.open_assistant_turn().is_some_and(|turn| {
+            turn.items
+                .iter()
+                .any(|item| matches!(&**item, Item::Tool(tool) if tool.lifecycle.is_open()))
+        }) {
+            return false;
+        }
         let Some(assistant) = self.open_assistant_turn_mut() else {
             return false;
         };
@@ -1626,6 +1754,10 @@ impl Session {
     /// transitions built. Sessions are valid by construction (transitions
     /// refuse invalid states; `TryFrom<RawSession>` validates input), so this
     /// is a debug-build regression tripwire, not a runtime check.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.validate().is_ok()
+    }
+
     pub(crate) fn debug_assert_valid(&self) {
         debug_assert!(
             self.validate().is_ok(),

@@ -172,8 +172,7 @@ pub(super) fn signal_child_cancellation(
 
 pub(super) async fn drain_children(
     subagents: Option<&mut RootSubagents>,
-    session: &mut Session,
-    runtime: &mut LiveSession,
+    live: &mut LiveSession,
     events: &mpsc::Sender<AgentEvent>,
     rules: &LoopRules,
 ) -> Result<(), AgentError> {
@@ -188,7 +187,7 @@ pub(super) async fn drain_children(
             // after the caller asked to tear things down. Not a type migration
             // concern — this mirrors the original bool code, which also never
             // re-set `wake_pending` from events drained here.
-            forward_child_event(event, events, session, runtime, rules).await?;
+            forward_child_event(event, events, live, rules).await?;
         }
     }
     Ok(())
@@ -266,8 +265,7 @@ pub(super) async fn cancel_children(
 pub(super) async fn forward_child_event(
     event: ChildEvent,
     events: &mpsc::Sender<AgentEvent>,
-    parent: &mut Session,
-    runtime: &mut LiveSession,
+    live: &mut LiveSession,
     rules: &LoopRules,
 ) -> Result<bool, AgentError> {
     // A child asking the root to store the rules its user-approved call offered. The root is
@@ -279,14 +277,7 @@ pub(super) async fn forward_child_event(
         ..
     } = event
     {
-        let _ = apply_session_rule_change(
-            rules,
-            parent,
-            runtime,
-            events,
-            SessionRuleChange::Add(added),
-        )
-        .await;
+        let _ = apply_session_rule_change(rules, live, events, SessionRuleChange::Add(added)).await;
         return Ok(false);
     }
     let mut wake = false;
@@ -295,11 +286,11 @@ pub(super) async fn forward_child_event(
         result: Ok(child),
         ..
     } = &event
-        && *delegating_session_id == parent.id()
-        && parent.import_child_result(child)
+        && *delegating_session_id == live.session().id()
+        && live.update(|parent| parent.import_child_result(child))
     {
-        persist_required(runtime, parent, events).await?;
-        let _ = send_snapshot(runtime, events, parent).await;
+        persist_required(live, events).await?;
+        let _ = send_snapshot(live, events).await;
         wake = child.delegation().is_some_and(|metadata| {
             matches!(
                 metadata.outcome().cloned(),

@@ -25,6 +25,11 @@ impl Text {
         self.chunks.is_empty()
     }
 
+    /// Appends the whole text to `out` without joining it first.
+    pub fn append_to(&self, out: &mut String) {
+        self.chunks.iter().for_each(|chunk| out.push_str(chunk));
+    }
+
     /// The whole text. Borrowed when it is a single chunk, joined otherwise.
     pub fn as_cow(&self) -> Cow<'_, str> {
         match self.chunks.len() {

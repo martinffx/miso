@@ -3,7 +3,7 @@
 //! test doubles that let a test hold a tool call open and observe exactly
 //! when it is entered, cancelled and released.
 use super::*;
-use crate::agent::live_session::{SessionView, StartupSessionMode};
+use crate::agent::live_session::{FlushHandle, SessionView, StartupSessionMode};
 use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
 use crate::project::Project;
 use crate::session_store::SessionStore;
@@ -32,6 +32,7 @@ pub(super) struct LoopHarness {
     pub(super) id: uuid::Uuid,
     /// What the loop's Live Session publishes.
     pub(super) view: SessionView,
+    flush: FlushHandle,
     commands: mpsc::UnboundedSender<Command>,
     events: mpsc::Receiver<AgentEvent>,
     run: JoinHandle<Result<Session, AgentError>>,
@@ -181,6 +182,7 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
+        let flush = runtime.flush_handle();
         let session = view.observe();
         let root = session.id();
         let child_shell_rules = rules
@@ -243,6 +245,7 @@ impl LoopHarness {
             root,
             id: root,
             view,
+            flush,
             commands,
             events,
             run,
@@ -295,6 +298,7 @@ impl LoopHarness {
         );
         let id = session.id();
         runtime.persist(&session).unwrap();
+        let flush = runtime.flush_handle();
         let mut registry = ToolRegistry::default();
         registry.register_all(tools).unwrap();
         let settings = crate::agent::definitions::ChildSettings {
@@ -323,6 +327,7 @@ impl LoopHarness {
             root: parent,
             id,
             view: session_view,
+            flush,
             commands,
             events,
             run,
@@ -353,9 +358,17 @@ impl LoopHarness {
         .expect("runtime reached expected event boundary")
     }
 
+    /// Waits until the loop's latest durable state is on disk. Reads of the store go through
+    /// this, because the saver writes in the background.
+    pub(super) async fn flush(&self) {
+        self.flush.flush().await;
+    }
+
     /// The durable record for `id`: the root's own record for a root harness,
     /// or a child record (looked up under `root`, the synthetic parent) otherwise.
-    pub(super) fn record(&self, id: uuid::Uuid) -> Session {
+    /// Flushes first.
+    pub(super) async fn record(&self, id: uuid::Uuid) -> Session {
+        self.flush().await;
         self.store
             .read(id)
             .or_else(|_| self.store.read_child(self.root, id))

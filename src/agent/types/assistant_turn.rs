@@ -63,8 +63,18 @@ impl AssistantTurn {
         }
     }
 
-    /// The last item, copied on write so untouched items stay shared.
+    /// The last item when a delta can still extend it (a Response or a Running Reasoning),
+    /// copied on write. Any other last item is left shared and untouched, so a delta after a
+    /// Tool item does not copy it.
     pub(super) fn last_item_mut(&mut self) -> Option<&mut Item> {
+        let extendable = match self.items.back().map(|item| &**item) {
+            Some(Item::Response(_)) => true,
+            Some(Item::Reasoning(reasoning)) => reasoning.status == ReasoningItemStatus::Running,
+            Some(Item::Tool(_)) | None => false,
+        };
+        if !extendable {
+            return None;
+        }
         self.items.back_mut().map(Arc::make_mut)
     }
 
@@ -166,6 +176,14 @@ impl ResponseItem {
 }
 
 impl ResponseItem {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub fn append_text_to(&self, out: &mut String) {
+        self.text.append_to(out);
+    }
+
     pub fn text(&self) -> std::borrow::Cow<'_, str> {
         self.text.as_cow()
     }
@@ -208,6 +226,10 @@ impl ReasoningItem {
             started_at: Some(SystemTime::now()),
             ended_at: None,
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.summary.is_empty()
     }
 
     pub fn text(&self) -> std::borrow::Cow<'_, str> {

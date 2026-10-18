@@ -2,7 +2,7 @@ use async_stream::stream as async_stream;
 use chrono::{Duration, Utc};
 use futures::StreamExt;
 use futures::stream;
-use miso::agent::live_session::{LiveSession, StartupSessionMode};
+use miso::agent::live_session::{FlushHandle, LiveSession, StartupSessionMode};
 use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::projection::{PromptProjection, PromptTurn};
 use miso::agent::protocol::{AgentError, AgentEvent, Command, DecisionRejection};
@@ -420,11 +420,44 @@ pub(crate) fn paused_tool_session(
     (session, tool_item_id)
 }
 
+/// Saver barriers by store, so a test can wait for the background saver without holding the
+/// `LiveSession` that the loop owns.
+static FLUSHERS: Mutex<Vec<(PathBuf, FlushHandle)>> = Mutex::new(Vec::new());
+
+fn store_key(store: &SessionStore) -> PathBuf {
+    store.session_path(Uuid::nil())
+}
+
+/// Registers `runtime`'s saver for `flush_store`. `start_runtime` does this already.
+pub(crate) fn track_flush(store: &SessionStore, runtime: &LiveSession) {
+    FLUSHERS
+        .lock()
+        .unwrap()
+        .push((store_key(store), runtime.flush_handle()));
+}
+
+/// Waits until every Live Session started on `store` has written its latest durable state.
+/// Call it before reading the store: saving is asynchronous.
+pub(crate) async fn flush_store(store: &SessionStore) {
+    let key = store_key(store);
+    let handles: Vec<FlushHandle> = FLUSHERS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(candidate, _)| *candidate == key)
+        .map(|(_, handle)| handle.clone())
+        .collect();
+    for handle in handles {
+        handle.flush().await;
+    }
+}
+
 pub(crate) fn start_runtime(
     store: SessionStore,
     mode: StartupSessionMode,
 ) -> (LiveSession, Session) {
-    let (runtime, view) = LiveSession::start(store, mode).unwrap();
+    let (runtime, view) = LiveSession::start(store.clone(), mode).unwrap();
+    track_flush(&store, &runtime);
     (runtime, view.observe())
 }
 

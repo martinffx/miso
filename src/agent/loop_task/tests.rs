@@ -310,7 +310,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             // stored record already holds the materialized skill result. (Its
             // turn status may have moved on to a provider attempt by now, so
             // only the persisted result is asserted.)
-            let record = harness.record(harness.id);
+            let record = harness.record(harness.id).await;
             let Turn::User(stored) = &*record.turns()[0] else {
                 panic!("stored user turn")
             };
@@ -323,7 +323,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
                 unreachable!()
             };
             assert_eq!(turns[0].items, [text]);
-            let record = harness.record(harness.id);
+            let record = harness.record(harness.id).await;
             assert!(!record.has_ready_user_turn());
             assert!(record.turns().is_empty());
         }
@@ -415,8 +415,8 @@ async fn finish_todo(
     result: crate::tool::ToolResult,
 ) -> Result<bool, AgentError> {
     let mut work = WorkState::new(Scheduler::new(), *allow);
+    runtime.publish(session);
     let settled = handle_scheduler_event(
-        session,
         runtime,
         tx,
         &mut work,
@@ -429,6 +429,7 @@ async fn finish_todo(
         true,
     )
     .await;
+    *session = runtime.session().clone();
     *allow = work.allow_startup_call;
     settled
 }
@@ -458,6 +459,7 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
     .await
     .unwrap();
     assert_eq!(serde_json::json!(session.todos()), expected["todos"]);
+    runtime.flush().await;
     let stored = store.read(session.id()).unwrap().session;
     assert_eq!(stored.todos(), session.todos());
     assert_eq!(
@@ -480,7 +482,7 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
     )
     .await
     .unwrap();
-    assert_eq!(session, before);
+    assert_eq!(session.durable_snapshot(), before.durable_snapshot());
     assert!(rx.try_recv().is_err());
 }
 
@@ -531,7 +533,10 @@ async fn todo_settlement_retries_save_before_updating_live_state_and_continuatio
                 .is_err()
         );
     }
-    assert_eq!(session, before);
+    assert_eq!(
+        runtime.session().durable_snapshot(),
+        before.durable_snapshot()
+    );
     assert!(!allow);
     assert!(rx.try_recv().is_err());
 
@@ -560,7 +565,11 @@ async fn todo_settlement_retries_save_before_updating_live_state_and_continuatio
         serde_json::json!(session.todos()),
         todo_snapshot("new", "done")["todos"]
     );
-    assert_eq!(store.read(session.id()).unwrap().session, session);
+    runtime.flush().await;
+    assert_eq!(
+        store.read(session.id()).unwrap().session.durable_snapshot(),
+        session.durable_snapshot()
+    );
     assert!(matches!(rx.try_recv(), Ok(AgentEvent::SessionSnapshot(saved)) if saved == session));
 }
 
@@ -677,6 +686,7 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
         let id = running_todo(&mut session, &format!("replace_{index}"));
         finish_todo(&mut session, &mut runtime, &tx, &mut false, id, todo_success(snapshot.clone())).await.unwrap();
         assert_eq!(serde_json::json!(session.todos()), snapshot["todos"]);
+        runtime.flush().await;
         assert_eq!(store.read(session.id()).unwrap().session.todos(), session.todos());
     }
 }
@@ -734,27 +744,30 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
             expected.clone(),
         ));
         let (tx, _rx) = mpsc::channel(32);
+        runtime.publish(&session);
         for _ in 0..2 {
             let event = work.scheduler.next_event().await;
             assert!(matches!(
                 event,
                 Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Started { .. })
             ));
-            handle_scheduler_event(&mut session, &mut runtime, &tx, &mut work, event, true)
+            handle_scheduler_event(&mut runtime, &tx, &mut work, event, true)
                 .await
                 .unwrap();
         }
         // Completion is ready, but the Agent has not consumed its terminal event.
         completed_rx.await.unwrap();
-        cancel_and_drain_scheduler(&mut session, &mut runtime, &tx, &mut work)
+        cancel_and_drain_scheduler(&mut runtime, &tx, &mut work)
             .await
             .unwrap();
+        session = runtime.session().clone();
         if new_session {
             session = runtime.begin_new_session(CallSettings::default());
             assert!(session.todos().is_empty());
         } else {
             assert_eq!(serde_json::json!(session.todos()), expected["todos"]);
         }
+        runtime.flush().await;
         let stored = store.read(original_id).unwrap().session;
         assert_eq!(serde_json::json!(stored.todos()), expected["todos"]);
         assert_eq!(stored.tool_item_status(id), Some(ToolItemStatus::Completed));
@@ -889,6 +902,7 @@ async fn completed_user_owned_outcomes_retry_checkpoint_without_losing_results()
     // record so the directory swap below can never race an in-flight save.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
+        harness.flush().await;
         let materializing = harness.store.read(harness.id).is_ok_and(|record| {
             matches!(record.session.turns().back().map(|turn| &**turn), Some(Turn::User(user))
                 if user.status() == UserTurnStatus::Materializing)
@@ -934,7 +948,7 @@ async fn completed_user_owned_outcomes_retry_checkpoint_without_losing_results()
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
-        if user_read_status(&harness.record(harness.id)) == Some(ToolItemStatus::Completed) {
+        if user_read_status(&harness.record(harness.id).await) == Some(ToolItemStatus::Completed) {
             break;
         }
         assert!(
@@ -977,6 +991,7 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
         .unwrap();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
+        harness.flush().await;
         let running = harness.store.read(harness.id).is_ok_and(|record| {
             matches!(record.session.turns().back().map(|turn| &**turn), Some(Turn::Assistant(turn))
                 if turn.status() == crate::agent::types::TurnStatus::AwaitingToolResponse)
@@ -1032,6 +1047,7 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
     loop {
         let status = harness
             .record(harness.id)
+            .await
             .turns()
             .iter()
             .map(|turn| &**turn)
@@ -1062,7 +1078,7 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
     );
     // The retried checkpoint persisted the result captured before the failure,
     // not a blank or re-derived one.
-    let stored = harness.record(harness.id);
+    let stored = harness.record(harness.id).await;
     let persisted_output = stored
         .turns()
         .iter()
@@ -1106,9 +1122,10 @@ async fn failed_running_checkpoint_never_releases_the_registered_execution_gate(
         arguments,
     ));
     let (tx, _rx) = mpsc::channel(64);
+    runtime.publish(&session);
     let prepared = work.scheduler.next_event().await;
     assert!(matches!(prepared, Some(SchedulerEvent::Prepared { .. })));
-    handle_scheduler_event(&mut session, &mut runtime, &tx, &mut work, prepared, true)
+    handle_scheduler_event(&mut runtime, &tx, &mut work, prepared, true)
         .await
         .unwrap();
     let started = work.scheduler.next_event().await;
@@ -1122,7 +1139,7 @@ async fn failed_running_checkpoint_never_releases_the_registered_execution_gate(
     std::fs::rename(&directory, &backup).unwrap();
     std::fs::write(&directory, "block checkpoint").unwrap();
     assert!(
-        handle_scheduler_event(&mut session, &mut runtime, &tx, &mut work, started, true)
+        handle_scheduler_event(&mut runtime, &tx, &mut work, started, true)
             .await
             .is_err()
     );
@@ -1133,6 +1150,10 @@ async fn failed_running_checkpoint_never_releases_the_registered_execution_gate(
         }
     }
     assert!(!workspace.path().join("marker").exists());
+    // The background saver may still be mid-write (it is woken by every update). Wait it out while
+    // the directory is still blocked, so it cannot recreate the directory between the repairs.
+    runtime.flush().await;
+    drop(runtime);
     std::fs::remove_file(&directory).unwrap();
     std::fs::rename(&backup, &directory).unwrap();
     assert_eq!(
@@ -1290,7 +1311,7 @@ async fn rejected_text_survives_receiver_closure_after_acceptance() {
         unreachable!()
     };
     assert_eq!(turns[0].items, ["keep @../invalid.txt"]);
-    let stored = harness.record(harness.id);
+    let stored = harness.record(harness.id).await;
     assert!(stored.turns().is_empty());
     assert_eq!(
         stored.pending_restorations()[0].items,
@@ -1318,6 +1339,7 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
     assert!(
         matches!(event, AgentEvent::SubmissionFailed { submission_id, .. } if submission_id == oversized_id)
     );
+    harness.flush().await;
     assert!(
         harness.store.read(harness.id).is_err(),
         "oversized input must not persist a turn"
@@ -1340,7 +1362,7 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
         matches!(event, AgentEvent::SubmissionAccepted { submission_id, .. } if submission_id == accepted_id)
     );
     assert_eq!(
-        harness.record(harness.id).turns().len(),
+        harness.record(harness.id).await.turns().len(),
         1,
         "the agent can continue after a rejected submission"
     );
@@ -1479,7 +1501,7 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
         // The preserved read is durable, not just in the emitted snapshot. (The
         // turn's status may already be a provider attempt by now, so only the
         // stored read output is asserted.)
-        let stored = harness.record(harness.id);
+        let stored = harness.record(harness.id).await;
         let Some(Turn::User(stored_user)) = stored.turns().back().map(|turn| &**turn) else {
             panic!("stored next user turn")
         };
@@ -1516,6 +1538,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let instruction_set = InstructionSet::default();
     let skills = crate::skills::SkillCatalog::default();
     let rules = crate::agent::shell_permissions::LoopRules::None;
+    runtime.publish(&session);
     enqueue_user_message(
         LoopEnv {
             catalog: None,
@@ -1527,7 +1550,6 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
             skills: &skills,
             rules: &rules,
         },
-        &mut session,
         &mut runtime,
         &mut work,
         uuid::Uuid::new_v4(),
@@ -1552,24 +1574,19 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
             ..
         })
     ));
-    cancel_and_drain_scheduler(&mut session, &mut runtime, &event_tx, &mut work)
+    cancel_and_drain_scheduler(&mut runtime, &event_tx, &mut work)
         .await
         .unwrap();
-    handle_scheduler_event(
-        &mut session,
-        &mut runtime,
-        &event_tx,
-        &mut work,
-        late_success,
-        true,
-    )
-    .await
-    .unwrap();
+    handle_scheduler_event(&mut runtime, &event_tx, &mut work, late_success, true)
+        .await
+        .unwrap();
+    session = runtime.session().clone();
     let Turn::User(user) = &*session.turns()[0] else {
         panic!("expected user")
     };
     assert_eq!(user.status(), UserTurnStatus::Materializing);
     assert!(user.tool_items().is_empty());
+    runtime.flush().await;
     assert_eq!(
         store.read(session.id()).unwrap().session.turns(),
         session.turns()
@@ -1816,6 +1833,7 @@ async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_sh
         // recovery must keep the unfinished read's text for restoration.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         let saved = loop {
+            harness.flush().await;
             let saved = harness.store.read(harness.id).unwrap().session;
             if saved.tool_item_status(shell_id) == Some(ToolItemStatus::Cancelled) {
                 break saved;
@@ -2097,5 +2115,61 @@ async fn the_session_is_published_when_the_ui_goes_away_mid_tool() {
     assert!(
         matches!(tool_status, Some(status) if status != ToolItemStatus::Running),
         "the last published Session shows the settled tool, got {tool_status:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_enqueue_publishes_nothing_and_spends_no_revision() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(
+        state.path().to_path_buf(),
+        Project::from_cwd(workspace.path()).unwrap(),
+    );
+    let (mut runtime, _view) = LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let project_dir = store
+        .session_path(runtime.session().id())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    std::fs::create_dir_all(project_dir.parent().unwrap()).unwrap();
+    std::fs::write(&project_dir, "block session persistence").unwrap();
+    let (event_tx, mut event_rx) = mpsc::channel(64);
+    let mut work = WorkState::new(Scheduler::new(), false);
+    let registry = crate::agent::projection::test_registry_at(workspace.path());
+    let tool_limits = ToolLimits::default();
+    let prompt_modes = PromptModeRegistry::built_in();
+    let instruction_set = InstructionSet::default();
+    let skills = crate::skills::SkillCatalog::default();
+    let rules = crate::agent::shell_permissions::LoopRules::None;
+    let before = runtime.session().clone();
+
+    let result = enqueue_user_message(
+        LoopEnv {
+            catalog: None,
+            event_tx: &event_tx,
+            prompt_modes: &prompt_modes,
+            instruction_set: &instruction_set,
+            registry: &registry,
+            tool_limits: &tool_limits,
+            skills: &skills,
+            rules: &rules,
+        },
+        &mut runtime,
+        &mut work,
+        uuid::Uuid::new_v4(),
+        UserMessage::new("hello"),
+    )
+    .await;
+
+    assert!(result.is_err());
+    assert!(matches!(
+        event_rx.try_recv(),
+        Ok(AgentEvent::SubmissionFailed { .. })
+    ));
+    assert!(runtime.session().turns().is_empty());
+    assert_eq!(
+        runtime.session().live().revision(),
+        before.live().revision()
     );
 }

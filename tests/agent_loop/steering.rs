@@ -320,6 +320,7 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
         assistant_turn_text(&session.turns()[1]).as_deref(),
         Some("partial")
     );
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
     assert_eq!(persisted.session.turns().len(), 2);
     assert_eq!(
@@ -843,6 +844,7 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
     );
     assert!(session.pending_user_turn_id().is_none());
     assert_eq!(observations.prompts.lock().unwrap().len(), 1);
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
     assert_eq!(
         assistant_turn_status(&persisted.session.turns()[1]),
@@ -1135,6 +1137,7 @@ async fn idle_command_channel_closure_cancels_open_tool_items_before_exit() {
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
 
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
 
     assert!(session.has_ready_user_turn());
@@ -1207,6 +1210,7 @@ async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promo
         session.tool_item_status(tool_item_id),
         Some(ToolItemStatus::Interrupted)
     );
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
     assert_eq!(
         persisted.session.tool_item_status(tool_item_id),
@@ -1254,6 +1258,7 @@ async fn cancel_during_pending_tool_marks_the_tool_item_cancelled() {
         session.tool_item_status(tool_item_id),
         Some(ToolItemStatus::Cancelled)
     );
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
     assert_eq!(
         persisted.session.tool_item_status(tool_item_id),
@@ -1355,6 +1360,7 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
             .iter()
             .any(|tool| tool.status() == ToolItemStatus::Cancelled)
     );
+    flush_store(&store).await;
     assert!(provider_tools_are_terminal(
         &store.read(cancelled.id()).unwrap().session,
         1,

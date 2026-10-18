@@ -1832,3 +1832,82 @@ fn question_history_preserves_generic_fallback_for_unknown_results() {
     let text = line_texts(&render_session_lines(&session).lines).join("\n");
     assert!(text.contains("unknown result"));
 }
+
+fn long_session_with_streaming_tail() -> Session {
+    let mut session = Session::default();
+    for index in 0..4 {
+        session
+            .turns_mut_for_test()
+            .push(user_turn(Uuid::new_v4(), &format!("question {index}")));
+        session.turns_mut_for_test().push(assistant_turn(
+            TurnStatus::Finalized,
+            &[&format!("answer {index}\nwith a second line")],
+        ));
+    }
+    session
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "last question"));
+    session.start_assistant_turn().unwrap();
+    session.append_response_text("first line\nsecond");
+    session
+}
+
+#[test]
+fn a_finished_turn_is_not_reprojected_when_only_the_in_flight_turn_changes() {
+    let theme = default_theme();
+    let mut cache = TurnRenderCache::default();
+    let mut session = long_session_with_streaming_tail();
+    let turns = session.turns().len();
+
+    render_session_cached(&session, &theme, 40, 0, &HashMap::new(), true, &mut cache);
+    assert_eq!(cache.projected, turns);
+
+    session.append_response_text(" line grows");
+    cache.projected = 0;
+    render_session_cached(&session, &theme, 40, 0, &HashMap::new(), true, &mut cache);
+    assert_eq!(cache.projected, 1, "only the in-flight turn is projected");
+
+    // Nothing changed: every turn is replayed.
+    cache.projected = 0;
+    render_session_cached(&session, &theme, 40, 0, &HashMap::new(), true, &mut cache);
+    assert_eq!(cache.projected, 0);
+
+    // A new width invalidates every turn.
+    render_session_cached(&session, &theme, 30, 0, &HashMap::new(), true, &mut cache);
+    assert_eq!(cache.projected, turns);
+}
+
+#[test]
+fn cached_output_is_identical_to_uncached_output() {
+    let theme = default_theme();
+    let mut cache = TurnRenderCache::default();
+    let mut session = long_session_with_streaming_tail();
+    for delta in ["", " more text\nand", " a third line\n\nend"] {
+        session.append_response_text(delta);
+        for width in [40, 25, 40] {
+            let cached = render_session_cached(
+                &session,
+                &theme,
+                width,
+                0,
+                &HashMap::new(),
+                true,
+                &mut cache,
+            );
+            let plain = render_session_lines_with_style_and_tick(&session, &theme, width, 0);
+            assert_eq!(line_texts_of(&cached), line_texts_of(&plain));
+            assert_eq!(cached.stable_line_count, plain.stable_line_count);
+            assert_eq!(cached.boundary, plain.boundary);
+        }
+    }
+    session.finalize_assistant_turn().unwrap();
+    let cached = render_session_cached(&session, &theme, 40, 0, &HashMap::new(), true, &mut cache);
+    let plain = render_session_lines_with_style_and_tick(&session, &theme, 40, 0);
+    assert_eq!(line_texts_of(&cached), line_texts_of(&plain));
+    assert_eq!(cached.stable_line_count, plain.stable_line_count);
+    assert_eq!(cached.boundary, plain.boundary);
+}
+
+fn line_texts_of(rendered: &RenderedSession) -> Vec<String> {
+    rendered.lines.iter().map(|line| line.to_string()).collect()
+}

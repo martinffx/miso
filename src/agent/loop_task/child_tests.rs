@@ -91,6 +91,7 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
         );
         let (mut runtime, session_view) =
             LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        let flush = runtime.flush_handle();
         let mut session = session_view.observe();
         let parent = child_session(&mut session);
         runtime.persist(&session).unwrap();
@@ -133,6 +134,7 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
             final_session.delegation().unwrap().outcome(),
             Some(&expected)
         );
+        flush.flush().await;
         assert_eq!(
             store
                 .read_child(parent, id)
@@ -405,6 +407,7 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
     );
     let (runtime, session_view) =
         LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let flush = runtime.flush_handle();
     let mut session = session_view.observe();
     let parent = child_session(&mut session);
     let id = session.id();
@@ -447,6 +450,7 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
         .unwrap();
     commands.send(Command::Cancel).unwrap();
     assert!(!task.is_finished());
+    flush.flush().await;
     assert!(
         store
             .read_child(parent, id)
@@ -604,6 +608,7 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
     );
     let (runtime, session_view) =
         LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let flush = runtime.flush_handle();
     let mut session = session_view.observe();
     let parent = child_session(&mut session);
     let id = session.id();
@@ -653,6 +658,7 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
         final_session.delegation().unwrap().outcome().cloned(),
         expected
     );
+    flush.flush().await;
     assert_eq!(
         store
             .read_child(parent, id)
@@ -746,6 +752,7 @@ async fn loop_error_takes_precedence_over_provider_failure_in_settlement() {
     let final_session = harness.finish().await.unwrap();
     let record_outcome = harness
         .record(harness.id)
+        .await
         .delegation()
         .unwrap()
         .outcome()

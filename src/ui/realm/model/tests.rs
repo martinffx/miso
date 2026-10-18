@@ -531,13 +531,12 @@ impl UiHarness {
         self.model.process_realm_messages(msg.into_iter().collect());
     }
 
-    /// A root session snapshot: the same unscoped event the real agent loop
-    /// sends for its own session.
+    /// Publishes the root session, the way the real agent loop publishes its own.
     fn root(&mut self, session: Session) -> uuid::Uuid {
         let id = session.id();
         self.root = Some(id);
         self.sessions.insert(id, session.clone());
-        self.send(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        self.model.publish(session);
         id
     }
 
@@ -551,8 +550,8 @@ impl UiHarness {
     }
 
     /// Re-sends the snapshot of session `id` with a completed response whose `items` wait for
-    /// approval, the way the owning loop would. The root's snapshot arrives unscoped, a child's
-    /// wrapped in a `SessionEvent`.
+    /// approval, the way the owning loop would. The root is published, a child's snapshot
+    /// arrives wrapped in a `SessionEvent`.
     fn waiting(&mut self, id: uuid::Uuid, items: Vec<Item>) {
         let base = self
             .bases
@@ -1095,7 +1094,7 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
     let root = Session::default();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
+    model.publish(root.clone());
     let child = viewport_child(&root, "general");
     model.update(scoped(
         root.id(),
@@ -1161,7 +1160,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     // A streaming root prevents the compact result from entering scrollback yet.
     root.turns_mut_for_test()
         .push(assistant_turn("Root still working", TurnStatus::Streaming));
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
     let mut child = viewport_child(&root, "Reviewer");
     child.turns_mut_for_test().push(assistant_turn(
         "Old line\nFirst finding\nSecond finding\nFinal finding",
@@ -1269,7 +1268,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     root.test_select_child_results(true);
     root.test_accept_child_results();
     // Root attribution wins even before a terminal child snapshot arrives.
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
     // Un-hide the child (through the same picker toggle used to hide it
     // above) so the emptiness check below is provably about delivered
     // attribution, not merely about the child still being hidden.
@@ -1287,7 +1286,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
             ended_at: chrono::Utc::now(),
         });
     }
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
     let history = model.terminal.as_ref().unwrap().inserted.clone();
     let lines: Vec<_> = history.iter().flatten().collect();
     let text = lines
@@ -1307,7 +1306,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     assert_eq!(header.spans[1].style.bg, badge.bg);
     assert_eq!(header.spans[1].style.fg, badge.fg);
     // Repeated delivery, theme changes and resize cannot recommit a compact block.
-    model.apply_session_snapshot(root);
+    model.publish(root);
     model.terminal.as_mut().unwrap().width = 20;
     model.apply_theme("catppuccin");
     model.view().unwrap();
@@ -1333,7 +1332,7 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         ))
         .unwrap();
         let mut root = Session::new();
-        model.apply_session_snapshot(root.clone());
+        model.publish(root.clone());
         let mut child = viewport_child_labeled(
             &root,
             "検証ReviewerWithALongName",
@@ -1385,7 +1384,7 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         root.import_child_result(&child);
         root.test_select_child_results(true);
         root.test_accept_child_results();
-        model.apply_session_snapshot(root);
+        model.publish(root);
         let lines: Vec<_> = model
             .terminal
             .as_ref()
@@ -1444,7 +1443,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         )
         .unwrap();
         let mut root = Session::new();
-        model.apply_session_snapshot(root.clone());
+        model.publish(root.clone());
         let mut child = viewport_child(&root, "Reviewer");
         let unsettled = child.clone();
         model.update(scoped(
@@ -1465,7 +1464,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         root.import_child_result(&child);
         root.test_select_child_results(true);
         root.test_accept_child_results();
-        model.apply_session_snapshot(root.clone());
+        model.publish(root.clone());
         assert!(model.agent_viewport_lines(80, 10).is_empty());
         let stale = unsettled;
         model.update(scoped(
@@ -1480,7 +1479,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         ));
         let mut compacted = root.clone();
         compacted.turns_mut_for_test().clear();
-        model.apply_session_snapshot(compacted);
+        model.publish(compacted);
         // With the durable `DelegatedResult` turn now gone, the viewport
         // would show this child again (`pending && !delivered`, see
         // `agent_viewport_lines`) unless the durable-arrival step above
@@ -1493,7 +1492,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
             ModelOpts::test(UiTheme::default()).with_terminal(FakeTerminal::default()),
         )
         .unwrap();
-        recovered.apply_session_snapshot(root.clone());
+        recovered.publish(root.clone());
         recovered.update(scoped(
             root.id(),
             child.id(),
@@ -1509,7 +1508,7 @@ fn viewport_shrinks_tails_before_headers_and_protects_controls_on_small_screens(
         Model::new_test(ModelOpts::test(UiTheme::default()).with_terminal(FakeTerminal::default()))
             .unwrap();
     let root = Session::new();
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
     for name in ["First", "Second", "Third"] {
         let mut child = viewport_child(&root, name);
         child
@@ -1565,7 +1564,7 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
     ))
     .unwrap();
     let root = Session::new();
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
     let mut child = Session::delegated(
         Default::default(),
         crate::agent::types::DelegationMetadata::new(
@@ -1611,7 +1610,7 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
             .with_terminal(FakeTerminal::default()),
     )
     .unwrap();
-    restarted.apply_session_snapshot(root.clone());
+    restarted.publish(root.clone());
     restarted.update(scoped(
         root.id(),
         child.id(),
@@ -1887,9 +1886,7 @@ fn empty_agents_picker_does_not_open() {
         }),
     )
     .unwrap();
-    model.update(UiMsg::Agent(
-        AgentEvent::SessionSnapshot(Session::default()),
-    ));
+    model.publish(Session::default());
     let before = frame_text(&mut model);
 
     model.update(UiMsg::OpenPicker(PickerKind::Agents));
@@ -2394,7 +2391,7 @@ fn panel_refreshes_on_root_snapshot() {
     // The agent applies a change and reports the root Session again.
     let mut changed = session_with_rules(&["just build"]);
     changed.set_id_for_test(root);
-    harness.send(UiMsg::Agent(AgentEvent::SessionSnapshot(changed)));
+    harness.model.publish(changed);
     let frame = harness.frame();
     assert!(frame.contains("just build"), "{frame}");
     assert!(!frame.contains("make *"), "{frame}");
@@ -2671,7 +2668,7 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
     session
         .turns_mut_for_test()
         .push(assistant_turn("done", TurnStatus::Finalized));
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
     assert_no_exception_in_status_bar(&model);
 
     model.turn = TurnSummary::Streaming;
@@ -2763,18 +2760,18 @@ fn drain_agent_events_updates_model_from_session_snapshot() {
     session
         .turns_mut_for_test()
         .push(assistant_turn("", TurnStatus::Streaming));
-    tx.try_send(AgentEvent::SessionSnapshot(session.clone()))
-        .unwrap();
+    let _tx = tx;
     let mut model = Model::<RealmTerminal>::new_test(
         ModelOpts::test(crate::ui::theme::default_theme())
             .with_agent_events(AgentEventSource::new(rx)),
     )
     .unwrap();
+    model.publish_unsynced(session.clone());
     model.redraw = false;
 
     let drained = model.drain_agent_events();
 
-    assert_eq!(drained, 1);
+    assert_eq!(drained, 0);
     assert_eq!(model.projection.live_text.as_str(), "");
     assert_eq!(activity_text(&model), "⠋ working...");
     assert!(model.redraw);
@@ -2899,7 +2896,7 @@ fn todo_model() -> Model<FakeTerminal> {
 fn todo_identical_replacement_resets_scroll_once() {
     let mut model = todo_model();
     let mut session = todo_session(20);
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.publish(session.clone());
     model.update(UiMsg::ToggleTodos);
     let top_of_full = rendered_todos(&mut model);
     model.update(UiMsg::PageTodos(true));
@@ -2921,7 +2918,7 @@ fn todo_identical_replacement_resets_scroll_once() {
         )
         .unwrap();
     session.start_provider_tool_item(id).unwrap();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.publish(session.clone());
     assert_eq!(
         rendered_todos(&mut model),
         scrolled,
@@ -2941,7 +2938,7 @@ fn todo_identical_replacement_resets_scroll_once() {
             ),
         )
         .unwrap();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.publish(session.clone());
     assert_eq!(
         rendered_todos(&mut model),
         top_of_full,
@@ -2951,7 +2948,7 @@ fn todo_identical_replacement_resets_scroll_once() {
     model.update(UiMsg::PageTodos(true));
     let scrolled_again = rendered_todos(&mut model);
     session.append_response_text("continuation");
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
     assert_eq!(
         rendered_todos(&mut model),
         scrolled_again,
@@ -2963,7 +2960,7 @@ fn todo_identical_replacement_resets_scroll_once() {
 fn todo_keys_keep_composer_focus_draft_and_cursor() {
     use tuirealm::event::{Key, KeyModifiers};
     let mut model = todo_model();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(20))));
+    model.publish(todo_session(20));
     type_text(&mut model, "abc");
     send_key(&mut model, Key::Left);
     send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
@@ -3003,7 +3000,7 @@ fn todo_keys_keep_composer_focus_draft_and_cursor() {
 fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
     let mut model = todo_model();
     let mut session = todo_session(20);
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.publish(session.clone());
     model.update(UiMsg::ToggleTodos);
     let top_of_full = rendered_todos(&mut model);
     model.update(UiMsg::PageTodos(true));
@@ -3015,7 +3012,7 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
 
     session.start_assistant_turn().unwrap();
     session.append_response_text("streaming");
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.publish(session.clone());
     assert_eq!(
         rendered_todos(&mut model),
         scrolled,
@@ -3023,7 +3020,7 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
     );
 
     session.todos_mut_for_test()[1].content = "replacement".into();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.publish(session.clone());
     assert_eq!(
         rendered_todos(&mut model),
         top_of_full,
@@ -3036,7 +3033,7 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
     // collapsed state is observable right after clearing it.
     let base = session.clone();
     let waiting = || {
-        UiMsg::Agent(AgentEvent::SessionSnapshot(session_awaiting(
+        session_awaiting(
             base.clone(),
             vec![awaiting_item(
                 uuid::Uuid::new_v4(),
@@ -3044,12 +3041,12 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
                 serde_json::json!({"command":"pwd"}),
                 None,
             )],
-        )))
+        )
     };
-    let cleared = || UiMsg::Agent(AgentEvent::SessionSnapshot(base.clone()));
-    model.update(waiting());
+    let cleared = || base.clone();
+    model.publish(waiting());
     assert_eq!(model.app.focus(), Some(&Id::Approval));
-    model.update(cleared());
+    model.publish(cleared());
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(
         !rendered_todos(&mut model)[0].contains("Full"),
@@ -3057,9 +3054,9 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
     );
 
     // Compact now: a toggle sent during an approval must be ignored.
-    model.update(waiting());
+    model.publish(waiting());
     model.update(UiMsg::ToggleTodos);
-    model.update(cleared());
+    model.publish(cleared());
     assert!(
         !rendered_todos(&mut model)[0].contains("Full"),
         "ToggleTodos must be ignored while approval is active"
@@ -3067,20 +3064,20 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
 
     model.update(UiMsg::ToggleTodos);
     session.todos_mut_for_test().clear();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
     assert!(
         rendered_todos(&mut model).is_empty(),
         "clearing the todos must collapse and hide the view"
     );
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(1))));
+    model.publish(todo_session(1));
     let fresh_session = rendered_todos(&mut model);
     assert!(
         !fresh_session.is_empty() && !fresh_session[0].contains("Full"),
         "a new session must start with the todo view compact:\n{fresh_session:?}"
     );
     model.update(UiMsg::ToggleTodos);
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(2))));
+    model.publish(todo_session(2));
     let another_new_session = rendered_todos(&mut model);
     assert!(
         !another_new_session.is_empty() && !another_new_session[0].contains("Full"),
@@ -3092,7 +3089,7 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
 fn todo_picker_precedence_and_resize_preserve_usable_layout() {
     use tuirealm::event::{Key, KeyModifiers};
     let mut model = todo_model();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(20))));
+    model.publish(todo_session(20));
     let compact = rendered_todos(&mut model);
     assert!(!compact[0].contains("Full"), "{compact:?}");
 
@@ -3157,7 +3154,7 @@ fn todo_full_paging_reaches_last_description_and_focus_view_is_compact() {
     use tuirealm::event::{Key, KeyModifiers};
     let mut model = todo_model();
     let session = todo_session(20);
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
     let compact = frame_text(&mut model);
     assert!(compact.contains("15 hidden"));
     assert!(!compact.contains("Task 05"));
@@ -3191,7 +3188,7 @@ fn streaming_snapshot_updates_live_projection_without_committed_history() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
 
     assert_eq!(model.projection.committed_line_count, 1);
     assert_eq!(
@@ -3225,7 +3222,7 @@ fn streaming_snapshot_renders_thinking_items_in_live_projection() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.apply_session_snapshot(session);
+    model.publish(session);
 
     assert_eq!(
         model.projection.live_text.as_str(),
@@ -3248,7 +3245,7 @@ fn streaming_snapshot_sanitizes_live_projection() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
 
     assert_eq!(
         normalize_rendered_text(model.projection.live_text.as_str()),
@@ -3267,7 +3264,7 @@ fn finalized_assistant_snapshot_without_terminal_commits_stable_projection() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
 
     assert_eq!(model.projection.committed_line_count, 4);
     assert_eq!(model.projection.live_text.as_str(), "");
@@ -3284,7 +3281,7 @@ fn finalized_snapshot_commits_history_through_terminal() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
 
     let terminal = model.terminal.as_ref().unwrap();
     assert_eq!(terminal.inserted.len(), 1);
@@ -3306,11 +3303,11 @@ fn new_session_snapshot_resets_stale_committed_cursor_state() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.apply_session_snapshot(old_session);
+    model.publish(old_session);
     model.projection.committed_line_count = 5;
     model.projection.live_text = SafeText::from_raw("stale");
 
-    model.apply_session_snapshot(session);
+    model.publish(session);
 
     assert_eq!(model.projection.committed_line_count, 1);
     assert_eq!(model.projection.live_text.as_str(), "");
@@ -3327,8 +3324,8 @@ fn empty_new_session_clears_previous_stream_content() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.apply_session_snapshot(old_session);
-    model.apply_session_snapshot(new_session);
+    model.publish(old_session);
+    model.publish(new_session);
 
     assert_eq!(model.projection.committed_line_count, 0);
     assert_eq!(model.projection.live_text.as_str(), "");
@@ -3348,7 +3345,7 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
     session
         .turns_mut_for_test()
         .push(assistant_turn("Ready when you are.", TurnStatus::Finalized));
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.publish(session.clone());
     model.view().unwrap();
     let minimum = model.terminal.as_ref().unwrap().last_height;
     let committed = model.projection.committed_line_count;
@@ -3357,7 +3354,7 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
         .unwrap();
     session.mark_user_turn_ready(id).unwrap();
     session.select_ready_user_turns();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.publish(session.clone());
     model.view().unwrap();
     let terminal = model.terminal.as_ref().unwrap();
     assert!(terminal.last_height > minimum);
@@ -3386,7 +3383,7 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
             .collect::<Vec<_>>()
             .join("\n"),
     );
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.publish(session.clone());
     model.view().unwrap();
     let terminal = model.terminal.as_ref().unwrap();
     assert_eq!(terminal.last_height, 12);
@@ -3406,7 +3403,7 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
     assert_eq!(model.projection.committed_line_count, committed);
 
     session.mark_submitting_user_turns_done(&[id]).unwrap();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
     model.view().unwrap();
     let terminal = model.terminal.as_ref().unwrap();
     assert_eq!(terminal.last_height, minimum);
@@ -3445,7 +3442,7 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
         ))
         .unwrap();
     session.start_user_turn_materialization(id).unwrap();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.publish(session.clone());
     model.view().unwrap();
     let wide_height = model.terminal.as_ref().unwrap().last_height;
     model.terminal.as_mut().unwrap().width = 20;
@@ -3465,7 +3462,7 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
     model.close_picker();
     model.composer_changed(1);
     session.reject_user_turn(id).unwrap();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
     model.view().unwrap();
     assert!(model.terminal.as_ref().unwrap().last_height < 12);
     assert!(model.projection.live_text.as_str().is_empty());
@@ -3498,7 +3495,7 @@ fn finalized_snapshot_does_not_advance_commit_when_terminal_insert_fails() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
 
-    model.apply_session_snapshot(session);
+    model.publish(session);
 
     assert_eq!(model.projection.committed_line_count, 0);
     assert_eq!(
@@ -3527,7 +3524,7 @@ fn snapshot_handling_uses_terminal_width_for_stream_lines() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
 
-    model.apply_session_snapshot(session);
+    model.publish(session);
 
     assert_eq!(model.projection.live_text.as_str(), "");
     assert_eq!(
@@ -3551,7 +3548,7 @@ fn streaming_text_tick_updates_activity_without_replanning_projection() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
     let live_text_before = model.projection.live_text.clone();
     let committed_before = model.projection.committed_line_count;
 
@@ -3581,7 +3578,7 @@ fn running_thinking_tick_replans_projection_on_throttled_spinner_tick() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
     let live_text_before = model.projection.live_text.clone();
 
     model.tick();
@@ -3613,7 +3610,7 @@ fn flush_stable_uncommitted_lines_use_same_projection_params_as_live_render() {
     let mut model =
         Model::new_test(ModelOpts::test(theme.clone()).with_terminal(terminal)).unwrap();
 
-    model.apply_session_snapshot(session);
+    model.publish(session);
     model.restore_terminal().unwrap();
 
     let terminal = model.terminal.as_ref().unwrap();
@@ -3670,7 +3667,7 @@ fn representative_session_history_matches_previously_streamed_stable_lines() {
     let mut model =
         Model::new_test(ModelOpts::test(theme.clone()).with_terminal(terminal)).unwrap();
 
-    model.apply_session_snapshot(session.clone());
+    model.publish(session.clone());
     let streamed_stable_lines =
         line_texts(&render_session_lines_with_style(&session, &theme, 60).lines);
 
@@ -3698,7 +3695,7 @@ fn composer_changed_replans_latest_session_without_new_snapshot() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
 
-    model.apply_session_snapshot(session);
+    model.publish(session);
     assert_eq!(model.projection.committed_line_count, 0);
 
     model.terminal.as_mut().unwrap().fail_insert = false;
@@ -3725,7 +3722,7 @@ fn composer_changed_does_not_commit_streaming_partial_tail() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
 
-    model.apply_session_snapshot(session);
+    model.publish(session);
     model.update(UiMsg::ComposerChanged(3));
 
     assert_eq!(model.projection.committed_line_count, 1);
@@ -3750,7 +3747,7 @@ fn restore_flushes_stable_uncommitted_lines() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
 
-    model.apply_session_snapshot(session);
+    model.publish(session);
     model.terminal.as_mut().unwrap().fail_insert = false;
 
     model.restore_terminal().unwrap();
@@ -3776,7 +3773,7 @@ fn restore_does_not_flush_unstable_streaming_partial() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
 
-    model.apply_session_snapshot(session);
+    model.publish(session);
     model.terminal.as_mut().unwrap().fail_insert = false;
 
     model.restore_terminal().unwrap();
@@ -3803,7 +3800,7 @@ fn interrupted_session_snapshot_sets_interrupted_status() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
 
     assert_eq!(model.turn, TurnSummary::Interrupted);
     assert_eq!(activity_text(&model), "interrupted");
@@ -3820,7 +3817,7 @@ fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
 
     assert_eq!(model.turn, TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
@@ -3839,7 +3836,7 @@ fn submitting_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
 
     assert_eq!(model.turn, TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
@@ -3856,7 +3853,7 @@ fn awaiting_tool_response_snapshot_sets_active_waiting_status() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
 
     assert_eq!(model.turn, TurnSummary::AwaitingToolResponse);
     assert_eq!(activity_text(&model), "awaiting tool response");
@@ -3890,9 +3887,7 @@ fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
     };
     model.update(UiMsg::Agent(event.clone()));
     // The Composer is global: delayed delivery still belongs to its original session.
-    model.update(UiMsg::Agent(
-        AgentEvent::SessionSnapshot(Session::default()),
-    ));
+    model.publish(Session::default());
     assert_eq!(model.composer_text(), "submitted");
     assert!(rx.try_recv().is_err());
     model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
@@ -3970,7 +3965,7 @@ fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
         panic!("user");
     };
     user.set_status_for_test(UserTurnStatus::Materializing);
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
     model.update(UiMsg::Agent(AgentEvent::Error(
         crate::agent::protocol::AgentError::Other("provider".into()),
     )));
@@ -4219,9 +4214,7 @@ fn validation_model_can_hold_command_sink_and_agent_events_together() {
     session
         .turns_mut_for_test()
         .push(assistant_turn("", TurnStatus::Streaming));
-    event_tx
-        .try_send(AgentEvent::SessionSnapshot(session))
-        .unwrap();
+    let _event_tx = event_tx;
 
     let mut model = Model::<RealmTerminal>::new_test(
         ModelOpts::test(crate::ui::theme::default_theme())
@@ -4229,13 +4222,14 @@ fn validation_model_can_hold_command_sink_and_agent_events_together() {
             .with_agent_events(AgentEventSource::new(event_rx)),
     )
     .unwrap();
+    model.publish_unsynced(session);
 
     model.update(UiMsg::SubmitComposer("hello".to_string()));
     assert!(matches!(
         command_rx.try_recv().unwrap(),
         Command::SubmitComposer { text, .. } if text == "hello"
     ));
-    assert_eq!(model.drain_agent_events(), 1);
+    assert_eq!(model.drain_agent_events(), 0);
     assert_eq!(model.turn, TurnSummary::Streaming);
 }
 
@@ -4647,7 +4641,7 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
     session
         .turns_mut_for_test()
         .push(assistant_turn("hello from stream", TurnStatus::Finalized));
-    model.apply_session_snapshot(session);
+    model.publish(session);
     let before_projection = model.projection.clone();
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
 
@@ -5617,7 +5611,7 @@ fn picker_state_changes_do_not_affect_projection_state() {
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
-    model.apply_session_snapshot(session);
+    model.publish(session);
     let before_projection = model.projection.clone();
 
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
@@ -5734,9 +5728,7 @@ fn clear_acceptance_clears_the_draft_without_a_new_session_command() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/clear");
 
-    model.update(UiMsg::Agent(
-        AgentEvent::SessionSnapshot(Session::default()),
-    ));
+    model.publish(Session::default());
     accept(
         &mut model,
         id,
@@ -6408,7 +6400,7 @@ fn current_selection_marker_appears_in_model_and_theme_row_data() {
         }),
     )
     .unwrap();
-    model.apply_session_snapshot(Session::with_settings(CallSettings::with_model(
+    model.publish(Session::with_settings(CallSettings::with_model(
         "custom/model",
     )));
 
@@ -6655,7 +6647,7 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
     )
     .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.publish(session.clone());
     model.update(UiMsg::SubmitComposer("must not enqueue".to_string()));
     model.update(UiMsg::Decide(first_id, Decision::Approve { note: None }));
 
@@ -6729,7 +6721,7 @@ fn shell_approval_surface_renders_agent_context_without_the_startup_warning() {
             .collect::<String>()
     };
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.publish(session.clone());
     let first_render = screen(&mut model);
     assert!(first_render.contains("printf hello"));
     assert!(first_render.contains("Timeout: 50 ms"));
@@ -6763,7 +6755,7 @@ fn shell_output_is_ignored_after_the_tool_settles() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(running)));
+    model.publish(running);
     model.update(UiMsg::Agent(AgentEvent::ToolProgress {
         tool_item_id: tool_id,
         progress: crate::tool::context::ToolProgress {
@@ -6792,7 +6784,7 @@ fn shell_output_is_ignored_after_the_tool_settles() {
             Some("hello".to_string()),
         )],
     ));
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(settled)));
+    model.publish(settled);
     model.update(UiMsg::Agent(AgentEvent::ToolProgress {
         tool_item_id: tool_id,
         progress: crate::tool::context::ToolProgress {
@@ -6827,7 +6819,7 @@ fn generic_progress_is_coalesced_and_ignored_after_settlement() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(running)));
+    model.publish(running);
     model.update(UiMsg::Agent(AgentEvent::ToolProgress {
         tool_item_id: tool_id,
         progress: crate::tool::context::ToolProgress {
@@ -6861,7 +6853,7 @@ fn generic_progress_is_coalesced_and_ignored_after_settlement() {
             Some("hello".to_string()),
         )],
     ));
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(settled)));
+    model.publish(settled);
     model.update(UiMsg::Agent(AgentEvent::ToolProgress {
         tool_item_id: tool_id,
         progress: crate::tool::context::ToolProgress {
@@ -6888,7 +6880,7 @@ fn present_question<T: MisoTerminal>(model: &mut Model<T>) -> crate::agent::prot
         session_id: session.id(),
         tool_item_id,
     };
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
     id
 }
 
@@ -6927,7 +6919,7 @@ fn settle_question<T: MisoTerminal>(
     session
         .settle_provider_tool(id.tool_item_id, result)
         .unwrap();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
 }
 
 fn question_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event::Key) {
@@ -7015,7 +7007,7 @@ fn a_question_over_a_draft_leaves_the_keyboard_in_the_composer() {
         }),
     )
     .unwrap();
-    model.apply_session_snapshot(todo_session(20));
+    model.publish(todo_session(20));
     model.update(UiMsg::ToggleTodos);
     model.update(UiMsg::PageTodos(true));
     let scrolled = rendered_todos(&mut model);
@@ -7045,18 +7037,15 @@ fn a_question_over_a_draft_leaves_the_keyboard_in_the_composer() {
     );
     // A call needing approval joins the response that holds the question: approvals come first.
     let waiting_id = uuid::Uuid::new_v4();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session_awaiting(
+    model.publish(session_awaiting(
         base.clone(),
         vec![asked_item(id.tool_item_id), simple_call(waiting_id, "Run")],
-    ))));
+    ));
     let frame = frame_text(&mut model);
     assert!(frame.contains("Approve ·"), "{frame}");
     assert!(!frame.contains("┌ Question"), "{frame}");
     // Once nothing is left to approve, the question is next.
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session_awaiting(
-        base,
-        vec![asked_item(id.tool_item_id)],
-    ))));
+    model.publish(session_awaiting(base, vec![asked_item(id.tool_item_id)]));
     let frame = frame_text(&mut model);
     assert!(frame.contains("┌ Question"), "{frame}");
     assert!(!frame.contains("Approve ·"), "{frame}");
@@ -7125,7 +7114,7 @@ fn question_submission_is_correlated_locked_and_retained_on_failure() {
     assert!(rx.try_recv().is_err());
     // A snapshot that still shows the question keeps its prompt.
     let current = model.latest_session.clone().unwrap();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(current)));
+    model.publish(current);
     assert_eq!(model.app.focus(), Some(&Id::Question));
     // A reply the agent refused offers the question again with the same answers.
     model.update(UiMsg::Agent(AgentEvent::Question(QuestionEvent::Failed {
@@ -7233,7 +7222,7 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
     let cached_turn = session
         .create_pending_user_turn(UserMessage::new("Cache me"))
         .unwrap();
-    model.apply_session_snapshot(session.clone());
+    model.publish(session.clone());
     for _ in 0..3 {
         model.tick();
         model.view().unwrap();
@@ -7289,7 +7278,7 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
     session
         .create_pending_user_turn(UserMessage::new("New content"))
         .unwrap();
-    model.apply_session_snapshot(session);
+    model.publish(session);
     assert!(model.projection.live_text.as_str().contains("New content"));
     let mut thinking = Session::default();
     thinking
@@ -7299,7 +7288,7 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
             "",
             TurnStatus::Streaming,
         ));
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(thinking)));
+    model.publish(thinking);
     let old = model.projection.live_text.clone();
     model.tick();
     model.view().unwrap();
@@ -7361,13 +7350,13 @@ fn question_panel_stays_shown_during_resizing_and_updates() {
         session_id: session.id(),
         tool_item_id,
     };
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
     for (width, height) in [(80, 24), (30, 24), (30, 12)] {
         model.terminal.as_mut().unwrap().width = width;
         model.terminal.as_mut().unwrap().screen_height = Some(height);
         // Snapshots keep arriving while the question waits; each still holds it.
         let current = model.latest_session.clone().unwrap();
-        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(current)));
+        model.publish(current);
         model.update(UiMsg::Tick);
         model.view().unwrap();
         let rendered: String = model
@@ -7390,13 +7379,13 @@ fn question_panel_stays_shown_during_resizing_and_updates() {
 #[test]
 fn question_replacement_session_rejects_obsolete_events() {
     let (mut model, mut rx) = sink_model();
-    model.apply_session_snapshot(Session::default());
+    model.publish(Session::default());
     let old_id = present_question(&mut model);
-    model.apply_session_snapshot(Session::default());
+    model.publish(Session::default());
     assert!(!frame_text(&mut model).contains("┌ Question"));
     let new_id = present_question(&mut model);
     let current = model.latest_session.clone().unwrap();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(current)));
+    model.publish(current);
     model.update(UiMsg::Agent(AgentEvent::Question(QuestionEvent::Failed {
         id: old_id,
         error: crate::agent::protocol::AgentError::Other("stale".into()),
@@ -7468,7 +7457,7 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
     session
         .turns_mut_for_test()
         .push(assistant_turn(&long("reply-one"), TurnStatus::Finalized));
-    model.apply_session_snapshot(session.clone());
+    model.publish(session.clone());
 
     // Narrower, then continue with a new turn: only the new turn may be inserted.
     model.terminal.as_mut().unwrap().width = 16;
@@ -7478,7 +7467,7 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
     session
         .turns_mut_for_test()
         .push(assistant_turn(&long("reply-two"), TurnStatus::Finalized));
-    model.apply_session_snapshot(session.clone());
+    model.publish(session.clone());
 
     // Wider, with a streaming answer whose completed lines are stable.
     model.terminal.as_mut().unwrap().width = 70;
@@ -7487,9 +7476,9 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
         "stream-line-one\nstream-line-two\npartial",
         TurnStatus::Streaming,
     ));
-    model.apply_session_snapshot(session.clone());
+    model.publish(session.clone());
     model.terminal.as_mut().unwrap().width = 30;
-    model.apply_session_snapshot(session.clone());
+    model.publish(session.clone());
 
     // Finalize the streamed answer at another width.
     model.terminal.as_mut().unwrap().width = 50;
@@ -7498,7 +7487,7 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
         "stream-line-one\nstream-line-two\npartial done",
         TurnStatus::Finalized,
     ));
-    model.apply_session_snapshot(session.clone());
+    model.publish(session.clone());
 
     let history = inserted_text(&model);
     let needles = [
@@ -7530,7 +7519,7 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
         .turns_mut_for_test()
         .push(user_turn("brand new session"));
     model.terminal.as_mut().unwrap().width = 12;
-    model.apply_session_snapshot(fresh);
+    model.publish(fresh);
     let history = inserted_text(&model);
     assert_eq!(history.matches("brand new").count(), 1, "{history}");
 }
@@ -7565,22 +7554,22 @@ fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_or
     root.turns_mut_for_test().push(user_turn("first question"));
     root.turns_mut_for_test()
         .push(assistant_turn("first answer", TurnStatus::Finalized));
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
 
     let child = completed_child_of(&root, "REVIEW");
     assert!(root.import_child_result(&child));
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
 
     // Narrow, then a later prompt delivers the result: it moves behind the new turn.
     model.terminal.as_mut().unwrap().width = 16;
     root.turns_mut_for_test().push(user_turn("ask q2"));
     root.test_select_child_results(true);
     root.test_accept_child_results();
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
     root.turns_mut_for_test()
         .push(assistant_turn("second answer", TurnStatus::Finalized));
     model.terminal.as_mut().unwrap().width = 60;
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
 
     let history = inserted_text(&model);
     let mut previous = 0;
@@ -7620,7 +7609,7 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
     let child = completed_child_of(&root, "REVIEW");
     assert!(root.import_child_result(&child));
     root.test_select_child_results(true);
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
     let history = inserted_text(&model);
     assert!(
         !history.contains("REVIEW"),
@@ -7630,12 +7619,12 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
     // Delivery fails and reverts; a later turn arrives before redelivery.
     root.test_revert_child_results();
     root.turns_mut_for_test().push(user_turn("ask q2"));
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
     root.test_select_child_results(true);
     root.test_accept_child_results();
     root.turns_mut_for_test()
         .push(assistant_turn("answer a2", TurnStatus::Finalized));
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
 
     let history = inserted_text(&model);
     let mut previous = 0;
@@ -7707,7 +7696,7 @@ fn scrollback_shape(model: &Model<FakeTerminal>) -> (String, usize) {
 /// width, with no resizes and no incremental commits.
 fn unresized_reference_shape(session: &Session) -> (String, usize) {
     let mut reference = scrollback_model(40);
-    reference.apply_session_snapshot(session.clone());
+    reference.publish(session.clone());
     scrollback_shape(&reference)
 }
 
@@ -7741,31 +7730,31 @@ fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback(
         "answer a1 alpha beta gamma delta epsilon zeta",
         TurnStatus::Finalized,
     ));
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
 
     let child = completed_child_of(&root, "Z9");
     assert!(root.import_child_result(&child));
     model.terminal.as_mut().unwrap().width = 16;
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
 
     root.turns_mut_for_test()
         .push(user_turn("ask q2 alpha beta gamma delta epsilon"));
     root.test_select_child_results(true);
     model.terminal.as_mut().unwrap().width = 70;
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
     root.test_accept_child_results();
     model.terminal.as_mut().unwrap().width = 18;
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
     root.turns_mut_for_test().push(assistant_turn(
         "answer a2 alpha beta gamma delta epsilon zeta",
         TurnStatus::Finalized,
     ));
     model.terminal.as_mut().unwrap().width = 33;
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
     model.terminal.as_mut().unwrap().width = 12;
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
     model.terminal.as_mut().unwrap().width = 80;
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
 
     // Needles are short enough to survive wrapping at every width used.
     assert_once_in_order(&inserted_text(&model), &["q1", "a1", "q2", "Z9", "a2"]);
@@ -7790,7 +7779,7 @@ fn resize_inside_streaming_answer_after_item_cards_keeps_scrollback_exact() {
     root.turns_mut_for_test().push(streaming(
         "s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npart",
     ));
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
 
     for (width, answer) in [
         (
@@ -7808,14 +7797,14 @@ fn resize_inside_streaming_answer_after_item_cards_keeps_scrollback_exact() {
     ] {
         model.terminal.as_mut().unwrap().width = width;
         *root.turns_mut_for_test().last_mut().unwrap() = streaming(answer);
-        model.apply_session_snapshot(root.clone());
+        model.publish(root.clone());
     }
     model.terminal.as_mut().unwrap().width = 11;
     *root.turns_mut_for_test().last_mut().unwrap() = assistant_turn_with_items(
         TurnStatus::Finalized,
         items("s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npartial\ns3 iota\ntail\nend"),
     );
-    model.apply_session_snapshot(root.clone());
+    model.publish(root.clone());
 
     assert_once_in_order(
         &inserted_text(&model),
@@ -7833,7 +7822,7 @@ fn resize_after_new_session_never_replays_the_previous_sessions_scrollback() {
         "old a1 alpha beta gamma delta",
         TurnStatus::Finalized,
     ));
-    model.apply_session_snapshot(old.clone());
+    model.publish(old.clone());
 
     let mut fresh = Session::new();
     fresh.turns_mut_for_test().push(user_turn("new q1"));
@@ -7841,15 +7830,15 @@ fn resize_after_new_session_never_replays_the_previous_sessions_scrollback() {
         "new a1 alpha beta gamma delta",
         TurnStatus::Finalized,
     ));
-    model.apply_session_snapshot(fresh.clone());
+    model.publish(fresh.clone());
     model.terminal.as_mut().unwrap().width = 13;
-    model.apply_session_snapshot(fresh.clone());
+    model.publish(fresh.clone());
     fresh.turns_mut_for_test().push(assistant_turn(
         "new a2 alpha beta gamma delta",
         TurnStatus::Finalized,
     ));
     model.terminal.as_mut().unwrap().width = 50;
-    model.apply_session_snapshot(fresh.clone());
+    model.publish(fresh.clone());
 
     assert_once_in_order(
         &inserted_text(&model),
@@ -8282,7 +8271,7 @@ fn start_work<T: MisoTerminal>(model: &mut Model<T>) {
     session
         .create_pending_user_turn(UserMessage::new("work"))
         .unwrap();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.publish(session);
 }
 
 #[test]
@@ -8787,10 +8776,10 @@ fn rows_never_exceed_the_terminal_with_a_picker_open() {
 #[test]
 fn ctrl_c_under_an_approval_overlay_neither_arms_nor_quits() {
     let mut model = idle_model();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session_awaiting(
+    model.publish(session_awaiting(
         Session::default(),
         vec![simple_call(uuid::Uuid::new_v4(), "early call")],
-    ))));
+    ));
 
     model.update(ctrl_c());
     model.update(ctrl_c());
@@ -9102,7 +9091,7 @@ fn approving_through_the_panel_starts_the_call() {
     let running =
         Item::Tool(ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None).with_id(item));
     let snapshot = session_awaiting(harness.bases[&root].clone(), vec![running]);
-    harness.send(UiMsg::Agent(AgentEvent::SessionSnapshot(snapshot)));
+    harness.model.publish(snapshot);
     let frame = harness.frame();
     assert!(!frame.contains("Approve ·"), "{frame}");
     assert_eq!(harness.focus(), Some(Id::Composer));
@@ -9672,4 +9661,172 @@ fn escape_before_the_prompt_was_drawn_is_the_composers_interrupt() {
         "{sent:?}"
     );
     assert_eq!(harness.model.turn, TurnSummary::Interrupted);
+}
+
+fn owned(root: uuid::Uuid, owner: uuid::Uuid, event: AgentEvent) -> AgentEvent {
+    AgentEvent::SessionEvent {
+        root_session_id: root,
+        session_id: owner,
+        event: Box::new(event),
+    }
+}
+
+fn drained_model() -> (
+    Model<FakeTerminal>,
+    tokio::sync::mpsc::UnboundedReceiver<Command>,
+    tokio::sync::mpsc::Sender<AgentEvent>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = tokio::sync::mpsc::channel(16);
+    let model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(tx)
+            .with_agent_events(AgentEventSource::new(event_rx))
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    (model, rx, event_tx)
+}
+
+#[test]
+fn a_new_root_publish_and_its_wrapped_acceptance_in_one_drain_unlock_the_composer() {
+    use crate::agent::protocol::{AcceptedSubmission, Builtin};
+    let (mut model, mut rx, events) = drained_model();
+    model.publish(Session::default());
+    let id = submit_pasted(&mut model, &mut rx, "/clear");
+
+    let fresh = Session::default();
+    model.publish_unsynced(fresh.clone());
+    events
+        .try_send(owned(
+            fresh.id(),
+            fresh.id(),
+            AgentEvent::SubmissionAccepted {
+                submission_id: id,
+                accepted: AcceptedSubmission::Builtin(Builtin::NewSession),
+            },
+        ))
+        .unwrap();
+    model.drain_agent_events();
+
+    assert_eq!(model.composer_text(), "");
+    assert_eq!(
+        model.latest_session.as_ref().map(Session::id),
+        Some(fresh.id())
+    );
+}
+
+#[test]
+fn the_first_tool_progress_after_a_running_publish_is_applied() {
+    let tool_id = uuid::Uuid::new_v4();
+    let mut running = Session::default();
+    running.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::Streaming,
+        vec![Item::Tool(
+            ToolItem::fixture(
+                "shell",
+                r#"{"command":"printf hello","timeout_ms":50}"#,
+                ToolItemStatus::Running,
+                None,
+            )
+            .with_id(tool_id),
+        )],
+    ));
+    let (mut model, _rx, events) = drained_model();
+    model.publish_unsynced(running);
+    events
+        .try_send(AgentEvent::ToolProgress {
+            tool_item_id: tool_id,
+            progress: crate::tool::context::ToolProgress {
+                text: "hello".into(),
+                data: None,
+            },
+        })
+        .unwrap();
+
+    model.drain_agent_events();
+
+    assert!(model.shell_output.contains_key(&tool_id));
+}
+
+#[test]
+fn a_stale_event_session_never_overwrites_a_newer_published_session() {
+    let mut newer = Session::default();
+    newer
+        .create_pending_user_turn(crate::agent::types::UserMessage::new("newer"))
+        .unwrap();
+    let older = Session::default();
+    let id = newer.id();
+    let (mut model, _rx, events) = drained_model();
+    model.publish(newer);
+    let published = model.latest_session.clone();
+    let mut stale = older;
+    stale.turns_mut_for_test().clear();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(stale.clone())));
+    events
+        .try_send(owned(id, id, AgentEvent::SessionSnapshot(stale)))
+        .unwrap();
+    model.drain_agent_events();
+
+    assert_eq!(model.latest_session, published);
+}
+
+#[test]
+fn a_frame_with_an_unchanged_revision_does_not_apply_the_session_again() {
+    let (mut model, _rx, _events) = drained_model();
+    model.publish(Session::default());
+    let applied = model.snapshot_applications;
+
+    model.drain_agent_events();
+    model.drain_agent_events();
+    assert_eq!(model.snapshot_applications, applied);
+
+    model.publish(Session::default());
+    assert_eq!(model.snapshot_applications, applied + 1);
+}
+
+#[test]
+fn the_prompt_panel_stays_armed_across_frames_when_the_session_is_unchanged() {
+    use std::time::Duration;
+    let clock = FakeClock::new();
+    let mut harness = UiHarness::with_clock(clock.clock());
+    harness
+        .model
+        .permission_prompt
+        .set_dwell(Duration::from_millis(300));
+    let root = harness.root(Session::default());
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
+    harness.frame();
+    clock.advance(Duration::from_millis(300));
+    let applied = harness.model.snapshot_applications;
+
+    for _ in 0..3 {
+        harness.model.drain_agent_events();
+        harness.frame();
+        clock.advance(Duration::from_millis(16));
+    }
+    assert_eq!(harness.model.snapshot_applications, applied);
+
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(harness.commands().len(), 1);
+}
+
+#[test]
+fn a_prompt_in_a_published_session_is_shown_without_any_event() {
+    let (mut model, _rx, _events) = drained_model();
+    let base = Session::default();
+    model.publish(base.clone());
+    assert_eq!(model.app.focus(), Some(&Id::Composer));
+
+    model.publish(session_awaiting(
+        base,
+        vec![simple_call(uuid::Uuid::new_v4(), "Run")],
+    ));
+
+    assert!(model.prompt_active());
+    assert_eq!(model.app.focus(), Some(&Id::Approval));
 }

@@ -70,6 +70,7 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
     })
     .await;
 
+    flush_store(&store).await;
     let persisted = store.read(old_id).unwrap();
 
     drop(cmd_tx);
@@ -188,6 +189,7 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
 
+    flush_store(&store).await;
     assert!(provider_tools_are_terminal(
         &store.read(old.id()).unwrap().session,
         1,

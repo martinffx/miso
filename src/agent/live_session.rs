@@ -1,9 +1,13 @@
 use crate::agent::types::{CallSettings, RunOutcome, Session, SessionKind, TurnId};
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
+pub use saver::FlushHandle;
+use saver::Saver;
 use thiserror::Error;
 use tokio::sync::watch;
 use uuid::Uuid;
+
+mod saver;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupSessionMode {
@@ -12,12 +16,19 @@ pub enum StartupSessionMode {
     Resume(Uuid),
 }
 
-#[derive(Debug, Clone)]
 pub struct LiveSession {
     store: SessionStore,
-    active_record: Option<ActiveRecord>,
     session: Session,
     published: watch::Sender<Session>,
+    saver: Saver,
+}
+
+impl std::fmt::Debug for LiveSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveSession")
+            .field("session", &self.session)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Read-only access to the Session a `LiveSession` publishes. Held by the UI.
@@ -48,7 +59,7 @@ pub(crate) struct SessionRecovery {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ActiveRecord {
+pub(super) struct ActiveRecord {
     created_at: DateTime<Utc>,
     branch: Option<String>,
 }
@@ -90,7 +101,9 @@ impl LiveSession {
         Self::validate_startup(&store, mode)?;
 
         match mode {
-            StartupSessionMode::New => Ok(Self::with_session(store, None, Session::default())),
+            StartupSessionMode::New => {
+                Ok(Self::with_session(store, None, None, Session::default()))
+            }
             StartupSessionMode::Continue => {
                 let record = store
                     .latest()?
@@ -109,7 +122,7 @@ impl LiveSession {
         store: SessionStore,
         session: Session,
     ) -> Result<(Self, SessionView), LiveSessionError> {
-        let (mut live, view) = Self::with_session(store, None, session);
+        let (mut live, view) = Self::with_session(store, None, None, session);
         let first = live.session.clone();
         live.persist(&first)?;
         Ok((live, view))
@@ -118,15 +131,17 @@ impl LiveSession {
     fn with_session(
         store: SessionStore,
         active_record: Option<ActiveRecord>,
+        last_saved: Option<Session>,
         session: Session,
     ) -> (Self, SessionView) {
         let (published, receiver) = watch::channel(session.clone());
+        let saver = Saver::start(store.clone(), active_record, last_saved, &session);
         (
             Self {
                 store,
-                active_record,
                 session,
                 published,
+                saver,
             },
             SessionView(receiver),
         )
@@ -142,6 +157,7 @@ impl LiveSession {
         let result = f(&mut self.session);
         self.session.live_mut().bump_revision();
         self.published.send_replace(self.session.clone());
+        self.saver.notify(&self.session);
         result
     }
 
@@ -160,22 +176,18 @@ impl LiveSession {
     }
 
     pub fn persist(&mut self, session: &Session) -> Result<(), LiveSessionError> {
-        let now = Utc::now();
-        let active_record = self.active_record.get_or_insert_with(|| ActiveRecord {
-            created_at: now,
-            branch: self.store.project_branch().map(str::to_string),
-        });
-        self.store.write(&SessionRecord::new(
-            active_record.branch.clone(),
-            active_record.created_at,
-            now,
-            session.durable_snapshot(),
-        ))?;
+        self.saver
+            .lock()
+            .write(session, self.session.live().revision())?;
         Ok(())
     }
 
     pub fn begin_new_session(&mut self, settings: CallSettings) -> Session {
-        self.active_record = None;
+        {
+            let mut saved = self.saver.lock();
+            saved.write_if_dirty(&self.session);
+            saved.reset_record();
+        }
         let fresh = Session::with_settings(settings);
         self.publish(&fresh);
         self.session.clone()
@@ -212,38 +224,42 @@ impl LiveSession {
         &self,
         parent_id: Uuid,
     ) -> Result<Vec<SessionRecord>, LiveSessionError> {
-        let mut children = self.store.children(parent_id)?;
-        for record in &mut children {
-            if record
-                .session
-                .delegation()
-                .is_some_and(|metadata| !metadata.is_settled())
-            {
-                let mut recovered = record.session.clone();
-                recovered.recover_open_tool_response_turns();
-                let incomplete_response = recovered
-                    .turns()
-                    .iter()
-                    .rev()
-                    .find_map(|turn| {
-                        turn.as_assistant()
-                            .map(|assistant| assistant.response_text())
-                    })
-                    .unwrap_or_default();
-                recovered
-                    .settle_delegation(RunOutcome::Interrupted {
-                        incomplete_response,
-                    })
-                    .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
-                self.store.checkpoint_recovery(record, recovered.clone())?;
-                record.session = recovered;
-            }
-        }
-        Ok(children)
+        recover_children_in(&self.store, parent_id)
+    }
+
+    /// Test support: waits until the latest published durable state is on disk.
+    #[doc(hidden)]
+    pub async fn flush(&self) {
+        self.flush_handle().flush().await;
+    }
+
+    /// Test support: a barrier that outlives moving this `LiveSession` into a loop. It is not a
+    /// `SessionView`, so holding one never keeps `closed()` from resolving.
+    #[doc(hidden)]
+    pub fn flush_handle(&self) -> FlushHandle {
+        self.saver.flush_handle()
+    }
+
+    #[cfg(test)]
+    fn write_count(&self) -> u64 {
+        self.saver.lock().writes()
     }
 
     pub fn store(&self) -> &SessionStore {
         &self.store
+    }
+}
+
+impl Drop for LiveSession {
+    /// Stops the saver, then saves the last published Session if it differs from what is on
+    /// disk. Runs on shutdown, close and panic unwinding. A half-changed working copy is never
+    /// saved, because `update` publishes only after its closure returns.
+    fn drop(&mut self) {
+        self.saver.abort();
+        // The published Session, not the working copy: a panic inside an `update` closure
+        // leaves the working copy half-changed.
+        let published = self.published.borrow().clone();
+        self.saver.lock().write_if_dirty(&published);
     }
 }
 
@@ -253,23 +269,58 @@ fn start_from_record(
 ) -> Result<(LiveSession, SessionView), LiveSessionError> {
     ensure_root(&record.session)?;
     let mut recovery = recover_startup_session(record.session.clone());
-    let (mut runtime, view) = LiveSession::with_session(
-        store,
-        Some(ActiveRecord::from_record(&record)),
-        recovery.session.clone(),
-    );
-    for child in runtime.recover_children(record.id())? {
+    // Finish recovery before a LiveSession exists: a failure here must not leave one behind
+    // whose Drop rewrites a partially recovered record.
+    for child in recover_children_in(&store, record.id())? {
         recovery.session.import_child_result(&child.session);
     }
     if recovery.session != record.session {
-        runtime
-            .store
-            .checkpoint_recovery(&record, recovery.session.clone())?;
+        store.checkpoint_recovery(&record, recovery.session.clone())?;
     }
-    // Startup state is not a change: replace the initial value without bumping the revision.
-    runtime.session = recovery.session.clone();
-    runtime.published.send_replace(recovery.session);
+    let (runtime, view) = LiveSession::with_session(
+        store,
+        Some(ActiveRecord::from_record(&record)),
+        None,
+        recovery.session.clone(),
+    );
+    // Startup state is not a change. What is on disk now is the recovered Session, so the
+    // saver has nothing to write yet.
+    runtime.saver.lock().mark_saved(&recovery.session);
     Ok((runtime, view))
+}
+
+fn recover_children_in(
+    store: &SessionStore,
+    parent_id: Uuid,
+) -> Result<Vec<SessionRecord>, LiveSessionError> {
+    let mut children = store.children(parent_id)?;
+    for record in &mut children {
+        if record
+            .session
+            .delegation()
+            .is_some_and(|metadata| !metadata.is_settled())
+        {
+            let mut recovered = record.session.clone();
+            recovered.recover_open_tool_response_turns();
+            let incomplete_response = recovered
+                .turns()
+                .iter()
+                .rev()
+                .find_map(|turn| {
+                    turn.as_assistant()
+                        .map(|assistant| assistant.response_text())
+                })
+                .unwrap_or_default();
+            recovered
+                .settle_delegation(RunOutcome::Interrupted {
+                    incomplete_response,
+                })
+                .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
+            store.checkpoint_recovery(record, recovered.clone())?;
+            record.session = recovered;
+        }
+    }
+    Ok(children)
 }
 
 fn ensure_root(session: &Session) -> Result<(), LiveSessionError> {
@@ -301,3 +352,55 @@ fn recover_startup_session(mut session: Session) -> SessionRecovery {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod flush_tests {
+    use super::*;
+    use crate::agent::types::UserMessage;
+    use crate::project::Project;
+
+    fn live() -> (tempfile::TempDir, LiveSession) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (live, _view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+        (dir, live)
+    }
+
+    fn add_turn(session: &mut Session, text: &str) {
+        let id = session
+            .create_pending_user_turn(UserMessage::new(text))
+            .unwrap();
+        session.mark_user_turn_ready(id).unwrap();
+        let selected = session.select_ready_user_turns();
+        session.mark_submitting_user_turns_done(&selected).unwrap();
+    }
+
+    #[tokio::test]
+    async fn flush_returns_only_after_the_latest_durable_state_is_on_disk() {
+        let (_dir, mut live) = live();
+        let id = live.session().id();
+        for index in 0..5 {
+            live.update(|session| add_turn(session, &format!("turn {index}")));
+            live.flush().await;
+            assert_eq!(
+                live.store().read(id).unwrap().session.turns().len(),
+                index + 1
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_flush_handle_flushes_after_the_live_session_moved_to_another_task() {
+        let (_dir, mut live) = live();
+        let id = live.session().id();
+        let store = live.store().clone();
+        let handle = live.flush_handle();
+        tokio::spawn(async move {
+            live.update(|session| add_turn(session, "moved"));
+            std::future::pending::<()>().await;
+        });
+        tokio::task::yield_now().await;
+        handle.flush().await;
+        assert_eq!(store.read(id).unwrap().session.turns().len(), 1);
+    }
+}

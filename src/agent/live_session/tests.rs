@@ -1122,3 +1122,230 @@ async fn wait_for_reports_false_when_the_live_session_is_dropped_first() {
     drop(live);
     assert!(!view.wait_for(|session| session.live().revision() > 0).await);
 }
+
+// Saver
+
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+
+fn add_finished_user_turn(session: &mut Session, text: &str) {
+    let id = session
+        .create_pending_user_turn(UserMessage::new(text))
+        .unwrap();
+    session.mark_user_turn_ready(id).unwrap();
+    let selected = session.select_ready_user_turns();
+    session.mark_submitting_user_turns_done(&selected).unwrap();
+}
+
+async fn wait_for_writes(live: &LiveSession, writes: u64) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while live.write_count() < writes {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected {writes} writes, saw {}", live.write_count()));
+}
+
+#[tokio::test]
+async fn text_delta_publishes_do_not_write() {
+    let (_dir, mut live, _view) = new_live();
+    live.update(|session| add_finished_user_turn(session, "hello"));
+    wait_for_writes(&live, 1).await;
+    live.update(|session| session.start_assistant_turn().unwrap());
+    for _ in 0..40 {
+        live.update(|session| session.append_response_text("delta "));
+        tokio::task::yield_now().await;
+    }
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(live.write_count(), 1, "streamed text is not durable");
+
+    live.update(|session| session.finalize_assistant_turn().unwrap());
+    wait_for_writes(&live, 2).await;
+    let stored = live.store().read(live.session().id()).unwrap().session;
+    assert_eq!(stored.turns().len(), 2);
+}
+
+#[tokio::test]
+async fn a_durable_change_writes_exactly_once() {
+    let (_dir, mut live, _view) = new_live();
+    live.update(|session| add_finished_user_turn(session, "hello"));
+    wait_for_writes(&live, 1).await;
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(live.write_count(), 1);
+    let stored = live.store().read(live.session().id()).unwrap().session;
+    assert_eq!(stored.turns().len(), 1);
+}
+
+#[tokio::test]
+async fn a_burst_of_changes_coalesces_into_fewer_writes() {
+    let (_dir, mut live, _view) = new_live();
+    for index in 0..20 {
+        live.update(|session| add_finished_user_turn(session, &format!("turn {index}")));
+    }
+    wait_for_writes(&live, 1).await;
+    tokio::time::sleep(SETTLE).await;
+    let id = live.session().id();
+    assert!(live.write_count() < 20, "saw {} writes", live.write_count());
+    assert_eq!(live.store().read(id).unwrap().session.turns().len(), 20);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_write_is_retried_on_the_next_change() {
+    let (dir, mut live, _view) = new_live();
+    let id = live.session().id();
+    let path = live.store().session_path(id);
+    // A symlink at the record path makes every write fail.
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let target = dir.path().join("elsewhere");
+    std::fs::write(&target, "x").unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+
+    live.update(|session| add_finished_user_turn(session, "first"));
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(live.write_count(), 0, "the write failed");
+
+    std::fs::remove_file(&path).unwrap();
+    live.update(|session| add_finished_user_turn(session, "second"));
+    wait_for_writes(&live, 1).await;
+    assert_eq!(live.store().read(id).unwrap().session.turns().len(), 2);
+}
+
+#[tokio::test]
+async fn drop_writes_the_last_published_session() {
+    let (_dir, mut live, _view) = new_live();
+    let id = live.session().id();
+    let store = live.store().clone();
+    live.update(|session| add_finished_user_turn(session, "unsaved"));
+    drop(live);
+    let stored = store.read(id).unwrap().session;
+    let Turn::User(user) = &*stored.turns()[0] else {
+        panic!("expected a user turn")
+    };
+    assert_eq!(user.items().len(), 1);
+}
+
+#[test]
+fn drop_writes_without_a_runtime() {
+    let (_dir, mut live, _view) = new_live();
+    let id = live.session().id();
+    let store = live.store().clone();
+    live.update(|session| add_finished_user_turn(session, "unsaved"));
+    drop(live);
+    let stored = store.read(id).unwrap().session;
+    let Turn::User(user) = &*stored.turns()[0] else {
+        panic!("expected a user turn")
+    };
+    assert_eq!(user.items().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn drop_during_an_in_flight_save_leaves_a_readable_newest_record() {
+    for round in 0..30u64 {
+        let (_dir, mut live, _view) = new_live();
+        let id = live.session().id();
+        let store = live.store().clone();
+        live.update(|session| add_finished_user_turn(session, "first"));
+        tokio::time::sleep(std::time::Duration::from_micros(round * 100)).await;
+        live.update(|session| add_finished_user_turn(session, "second"));
+        drop(live);
+        assert_eq!(store.read(id).unwrap().session.turns().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_session_with_no_turns_is_never_written() {
+    let (_dir, mut live, _view) = new_live();
+    let id = live.session().id();
+    let store = live.store().clone();
+    live.update(|session| session.set_model("a/b".into()));
+    live.begin_new_session(CallSettings::with_model("c/d"));
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(live.write_count(), 0);
+    drop(live);
+    assert!(store.read(id).is_err());
+    assert!(store.latest().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn closed_still_resolves_while_the_saver_runs() {
+    let (_dir, mut live, view) = new_live();
+    live.update(|session| add_finished_user_turn(session, "hello"));
+    let waiter = tokio::spawn(async move {
+        live.closed().await;
+        live
+    });
+    tokio::task::yield_now().await;
+    drop(view);
+    let live = tokio::time::timeout(std::time::Duration::from_secs(3), waiter)
+        .await
+        .expect("closed resolves although the saver follows the Session")
+        .unwrap();
+    wait_for_writes(&live, 1).await;
+}
+
+#[tokio::test]
+async fn begin_new_session_saves_the_outgoing_session_first() {
+    let (_dir, mut live, _view) = new_live();
+    let old = live.session().id();
+    live.update(|session| add_finished_user_turn(session, "last words"));
+    live.begin_new_session(CallSettings::default());
+    assert_eq!(live.store().read(old).unwrap().session.turns().len(), 1);
+}
+
+#[test]
+fn a_panic_inside_update_never_saves_the_partial_change() {
+    use crate::agent::todo::{TodoItem, TodoStatus};
+    let todo = |content: &str| TodoItem {
+        content: content.into(),
+        status: TodoStatus::Todo,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    let (mut live, view) = LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    live.update(|session| {
+        session
+            .create_pending_user_turn(UserMessage::new("hello"))
+            .unwrap();
+        session.replace_todos(vec![todo("published")]).unwrap();
+    });
+    let id = view.observe().id();
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        live.update(|session| {
+            session.replace_todos(vec![todo("half applied")]).unwrap();
+            panic!("closure fails after mutating");
+        })
+    }));
+    assert!(panicked.is_err());
+    drop(live);
+
+    let stored = store.read(id).unwrap().session;
+    assert_eq!(stored.todos().len(), 1);
+    assert_eq!(stored.todos()[0].content, "published");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_resume_leaves_the_record_byte_identical() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    let parent = record_for(finalized_session("launch"), Utc::now() - Duration::hours(1));
+    let child = record_for(delegated(Session::new(), parent.id()), Utc::now());
+    store.write(&parent).unwrap();
+    store.write(&child).unwrap();
+    // The store refuses to write through a symlink, so recovering the unsettled child fails.
+    let child_path = store.child_session_path(parent.id(), child.id());
+    let elsewhere = dir.path().join("child-copy.json");
+    std::fs::rename(&child_path, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &child_path).unwrap();
+    let parent_path = store.session_path(parent.id());
+    let before = std::fs::read(&parent_path).unwrap();
+
+    let started = LiveSession::start(store.clone(), StartupSessionMode::Resume(parent.id()));
+    let failed = started.is_err();
+    drop(started);
+
+    assert!(failed, "recovery should fail on the symlinked child record");
+    assert_eq!(std::fs::read(&parent_path).unwrap(), before);
+}

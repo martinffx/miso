@@ -48,6 +48,7 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
         .unwrap()
         .unwrap();
 
+    flush_store(&store).await;
     let persisted = store.read(submitting.id()).unwrap();
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
     assert!(persisted.session.has_ready_user_turn());
@@ -91,6 +92,7 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     drop(cmd_tx);
     let _ = handle.await;
 
+    flush_store(&store).await;
     let persisted = store.read(cancelled.id()).unwrap();
 
     assert_eq!(submitting.id(), cancelled.id());
@@ -147,6 +149,7 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     drop(cmd_tx);
     let _ = handle.await;
 
+    flush_store(&store).await;
     let persisted = store.read(submitting.id()).unwrap();
     assert_eq!(cancelled.id(), submitting.id());
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
@@ -193,6 +196,7 @@ async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() 
     drop(cmd_tx);
     let _ = handle.await;
 
+    flush_store(&store).await;
     let persisted = store.read(submitting.id()).unwrap();
     assert_ne!(cleared.id(), submitting.id());
     assert!(persisted.session.has_ready_user_turn());
@@ -230,10 +234,12 @@ async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_rest
     cmd_tx.send(Command::Shutdown).unwrap();
     let _ = handle.await;
 
+    flush_store(&store).await;
     let persisted = store.read(submitting.id()).unwrap();
     assert!(persisted.session.has_ready_user_turn());
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
 
+    flush_store(&store).await;
     let (runtime, resumed) = start_runtime_with_settings(
         store,
         StartupSessionMode::Resume(submitting.id()),
@@ -462,6 +468,7 @@ async fn provider_error_before_first_event_reverts_submitting_to_ready() {
     drop(cmd_tx);
     let _ = handle.await;
 
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
     assert_eq!(
         persisted.session.has_ready_user_turn(),
@@ -503,6 +510,7 @@ async fn stream_end_before_first_event_does_not_create_empty_interrupted_assista
     drop(cmd_tx);
     let _ = handle.await;
 
+    flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
     assert_eq!(session.turns().len(), 1);
     assert_eq!(persisted.session.turns().len(), 1);
@@ -521,6 +529,7 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
     let record = stored_record(session, Utc::now());
     store.write(&record).unwrap();
     let settings = CallSettings::with_model("current/model");
+    flush_store(&store).await;
     let (runtime, session) = start_runtime_with_settings(
         store,
         StartupSessionMode::Resume(record.id()),

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::live_session::{LiveSession, LiveSessionError, StartupSessionMode};
+use crate::agent::live_session::{LiveSession, LiveSessionError, SessionView, StartupSessionMode};
 use crate::agent::loop_task::agent_task_with_subagents;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
@@ -110,8 +110,9 @@ impl MisoApp {
         let (agent_event_tx, agent_event_rx) = tokio::sync::mpsc::channel(64);
         let shutdown_tx = agent_cmd_tx.clone();
 
+        let view = self.agent.view.clone();
         let agent_handle = self.agent.spawn(agent_cmd_rx, agent_event_tx);
-        let ui_result = self.ui.run(agent_cmd_tx, agent_event_rx).await;
+        let ui_result = self.ui.run(agent_cmd_tx, agent_event_rx, view).await;
 
         let _ = shutdown_tx.send(Command::Shutdown);
         match agent_handle.await {
@@ -164,13 +165,14 @@ impl MisoUi {
         self,
         command_sink: AgentCommandSink,
         agent_events: AgentEventReceiver,
+        view: SessionView,
     ) -> io::Result<()> {
         let theme = self.theme;
         let selection_metadata = self.selection_metadata;
         let catalog = self.catalog;
         tokio::task::spawn_blocking(move || {
             let mut model =
-                Model::new_with_io(command_sink, agent_events, theme, selection_metadata)?;
+                Model::new_with_io(command_sink, agent_events, view, theme, selection_metadata)?;
             model.set_agent_catalog(catalog);
             model.run()
         })
@@ -184,6 +186,8 @@ pub struct MisoAgent {
     initial_settings: CallSettings,
     initial_session: Session,
     session_runtime: LiveSession,
+    /// What the UI reads: the Session `session_runtime` publishes.
+    view: SessionView,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
@@ -226,8 +230,7 @@ impl MisoAgent {
         auth_path: PathBuf,
         max_children: usize,
     ) -> io::Result<Self> {
-        // The UI reads the published Session from `_view` once it is wired in.
-        let (session_runtime, _view) =
+        let (session_runtime, view) =
             LiveSession::start(session_store, startup_mode).map_err(map_live_session_error)?;
         let mut initial_session = session_runtime.session().clone();
         initial_session.replace_settings(initial_settings.clone());
@@ -241,6 +244,7 @@ impl MisoAgent {
             initial_settings,
             initial_session,
             session_runtime,
+            view,
             prompt_modes,
             initial_mode_id,
             instruction_set,
@@ -433,6 +437,7 @@ mod tests {
         let root_id = app.agent.initial_session.id();
         let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
         let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+        let view = app.agent.view.clone();
         let task = app.agent.spawn(command_rx, event_tx);
         command_tx
             .send(Command::SubmitComposer {
@@ -455,41 +460,52 @@ mod tests {
                 "app must advertise {name}"
             );
         }
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            let mut completed_children = std::collections::HashSet::new();
-            let mut delivered = false;
-            let mut question_completed = false;
-            while let Some(event) = event_rx.recv().await {
-                if let AgentEvent::SessionEvent { session_id, event, .. } = event
-                    && let AgentEvent::SessionSnapshot(session) = *event {
-                    if session_id != root_id && session.delegation().is_some_and(|d| d.is_settled()) {
-                        completed_children.insert(session_id);
-                    }
-                    if session_id == root_id {
-                        // The root's question waits in its snapshot until it is answered:
-                        // decline it as soon as it is listed, then wait for it to settle.
-                        if let Some((tool_item_id, _)) = session.asked_questions().into_iter().next() {
-                            command_tx.send(Command::QuestionResponse(crate::agent::protocol::QuestionResponse {
-                                id: crate::agent::protocol::QuestionId { session_id: root_id, tool_item_id },
-                                reply: crate::agent::question::QuestionReply::Declined {},
-                            })).unwrap();
-                        }
-                        question_completed |= session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn,
-                            Turn::Assistant(turn) if turn.items().iter().any(|item| matches!(&**item,
-                                crate::agent::types::Item::Tool(tool)
-                                    if tool.name() == "question" && tool.status() == crate::agent::types::ToolItemStatus::Completed))));
-                        let results = session.turns().iter().map(|turn| &**turn).filter(|turn| matches!(turn,
-                            Turn::DelegatedResult(turn) if turn.attribution().delivery == ResultDeliveryState::Accepted)).count();
-                        let continued = session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn,
-                            Turn::Assistant(turn) if turn.response_text().contains("root continues")));
-                        delivered |= results == 2 && continued;
+        // Child snapshots still arrive as events; the root is read from its published Session.
+        let completed_children = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        let events_task = tokio::spawn({
+            let completed_children = completed_children.clone();
+            async move {
+                while let Some(event) = event_rx.recv().await {
+                    if let AgentEvent::SessionEvent {
+                        session_id, event, ..
+                    } = event
+                        && let AgentEvent::SessionSnapshot(session) = *event
+                        && session_id != root_id
+                        && session.delegation().is_some_and(|d| d.is_settled())
+                    {
+                        completed_children.lock().unwrap().insert(session_id);
                     }
                 }
-                if completed_children.len() == 2 && delivered && question_completed { break; }
             }
-            assert_eq!(completed_children.len(), 2);
-            assert!(delivered);
-            assert!(question_completed);
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut view = view;
+            let mut delivered = false;
+            let mut question_completed = false;
+            assert!(view.wait_for(|session| {
+                // The root's question waits in its Session until it is answered:
+                // decline it as soon as it is listed, then wait for it to settle.
+                if let Some((tool_item_id, _)) = session.asked_questions().into_iter().next() {
+                    command_tx.send(Command::QuestionResponse(crate::agent::protocol::QuestionResponse {
+                        id: crate::agent::protocol::QuestionId { session_id: root_id, tool_item_id },
+                        reply: crate::agent::question::QuestionReply::Declined {},
+                    })).unwrap();
+                }
+                question_completed |= session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn,
+                    Turn::Assistant(turn) if turn.items().iter().any(|item| matches!(&**item,
+                        crate::agent::types::Item::Tool(tool)
+                            if tool.name() == "question" && tool.status() == crate::agent::types::ToolItemStatus::Completed))));
+                let results = session.turns().iter().map(|turn| &**turn).filter(|turn| matches!(turn,
+                    Turn::DelegatedResult(turn) if turn.attribution().delivery == ResultDeliveryState::Accepted)).count();
+                let continued = session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn,
+                    Turn::Assistant(turn) if turn.response_text().contains("root continues")));
+                delivered |= results == 2 && continued;
+                delivered && question_completed
+            }).await);
+            while completed_children.lock().unwrap().len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(completed_children.lock().unwrap().len(), 2);
         }).await.expect("app must finish both delegated assignments");
         let mut child_requests = 0;
         while let Ok(request) = requests_rx.try_recv() {
@@ -511,7 +527,7 @@ mod tests {
         assert_eq!(child_requests, 2);
         command_tx.send(Command::Shutdown).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while event_rx.recv().await.is_some() {}
+            events_task.await.unwrap();
             task.await.unwrap().unwrap();
         })
         .await

@@ -127,6 +127,7 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
     agent.shutdown().await;
     fs::remove_file(workspace.path().join("context.txt")).unwrap();
     fs::remove_file(workspace.path().join("space name.txt")).unwrap();
+    flush_store(&store).await;
     let resumed = ShellTestAgent::start(
         &store,
         workspace.path(),
@@ -184,6 +185,7 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
     })
     .await
     .unwrap();
+    flush_store(&store).await;
     let stored = store.read(session_id).unwrap().session;
     assert!(stored.turns().is_empty());
     assert_eq!(stored.pending_restorations().len(), 1);
@@ -288,6 +290,7 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
         })
         .await;
         session_id = snapshot.id();
+        flush_store(&store).await;
         let stored = store.read(session_id).unwrap().session;
         let Turn::User(user) = &*stored.turns()[index * 2] else {
             panic!("expected user turn")
@@ -314,6 +317,7 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
                 .unwrap()
         );
     }
+    flush_store(&store).await;
     let stored = store.read(session_id).unwrap().session;
     assert_eq!(
         provider_tool_items(&stored.turns()[1])[0]
@@ -371,6 +375,7 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
     agent.shutdown().await;
     fs::remove_file(source).unwrap();
     fs::remove_file(workspace.path().join("context.txt")).unwrap();
+    flush_store(&store).await;
     let mut resumed = ShellTestAgent::start(
         &store,
         workspace.path(),
@@ -440,6 +445,7 @@ async fn skill_model_disabled_returns_a_durable_tool_error_and_continues() {
             == Some(TurnStatus::Finalized)
     })
     .await;
+    flush_store(&store).await;
     let stored = store.read(finished.id()).unwrap().session;
     let tool = provider_tool_items(&stored.turns()[1])[0];
     assert_eq!(tool.status(), ToolItemStatus::Failed);
@@ -543,6 +549,7 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
             })
             .await
             .unwrap();
+        flush_store(&store).await;
         let stored = store.read(session_id).unwrap().session;
         assert!(stored.turns().is_empty(), "{scenario}");
         assert_eq!(stored.pending_restorations()[0].items, [text]);
@@ -627,6 +634,7 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
         .unwrap();
     let ready = wait_for_snapshot(&mut agent.events, 5000, |s| s.has_ready_user_turn()).await;
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
+    flush_store(&store).await;
     let stored = store.read(ready.id()).unwrap().session;
     // Streaming text is transient, so its Assistant Turn is absent from storage.
     let Some(Turn::User(user)) = stored.turns().back().map(|turn| &**turn) else {

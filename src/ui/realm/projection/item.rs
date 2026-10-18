@@ -140,10 +140,10 @@ pub(super) fn project_assistant_blocks_with_live_shell_output(
     for item in items {
         match &**item {
             Item::Response(response) => {
-                if response.text().is_empty() {
+                if response.is_empty() {
                     state.empty_response_before = true;
                 } else {
-                    response_buffer.push_str(&response.text());
+                    response.append_text_to(&mut response_buffer);
                     state.empty_response_before = false;
                 }
             }
@@ -188,11 +188,11 @@ fn project_assistant_item_block(
     match item {
         Item::Response(_) => None,
         Item::Reasoning(thinking) => {
-            if thinking.text().is_empty() && thinking.status() == ReasoningItemStatus::Completed {
+            if thinking.is_empty() && thinking.status() == ReasoningItemStatus::Completed {
                 return None;
             }
             let title = match thinking.status() {
-                ReasoningItemStatus::Running if thinking.text().is_empty() => {
+                ReasoningItemStatus::Running if thinking.is_empty() => {
                     crate::ui::realm::thinking_indicator::running_thinking_placeholder_title(
                         thinking_tick,
                     )

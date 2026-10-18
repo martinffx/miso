@@ -88,12 +88,14 @@ async fn provider_call_id_reused_from_an_earlier_turn_is_a_protocol_error_and_se
     assert_eq!(call_ids, vec!["call_reused".to_string()]);
 
     // The stored session is still readable and the agent still accepts work.
+    flush_store(&store).await;
     store.read(after_reuse.id()).unwrap();
     enqueue("three");
     let last = wait_for_snapshot(&mut event_rx, 2000, |session| {
         assistant_turns(session) == 3 && !session.has_active_assistant_turn()
     })
     .await;
+    flush_store(&store).await;
     assert_eq!(
         store.read(last.id()).unwrap().session.turns().len(),
         last.turns().len()

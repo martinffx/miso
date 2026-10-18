@@ -158,15 +158,12 @@ impl SessionStore {
         create_private_directory(parent)?;
         repair_private_directory(parent)?;
         reject_symlink(&path)?;
-        let json = serde_json::to_string_pretty(record)?;
+        let json = serde_json::to_vec(record)?;
         let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        temporary.write_all(json.as_bytes())?;
+        temporary.write_all(&json)?;
         repair_private_file(temporary.path())?;
-        temporary.as_file().sync_all()?;
         temporary.persist(&path).map_err(|error| error.error)?;
         repair_private_file(&path)?;
-        #[cfg(unix)]
-        fs::File::open(parent)?.sync_all()?;
         Ok(())
     }
 

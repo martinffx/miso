@@ -93,6 +93,7 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
             serde_json::json!(settled.todos()),
             serde_json::from_str::<serde_json::Value>(&arguments).unwrap()["todos"]
         );
+        flush_store(&store).await;
         assert_eq!(
             store.read(settled.id()).unwrap().session.todos(),
             settled.todos()
@@ -182,6 +183,7 @@ async fn todo_provider_context_tracks_replacement_invalid_input_and_clearing() {
         assert!(contexts[3].todos.is_empty());
     }
     assert!(final_session.todos().is_empty());
+    flush_store(&store).await;
     assert!(
         store
             .read(final_session.id())

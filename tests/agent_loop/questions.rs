@@ -94,7 +94,8 @@ async fn next_question_failure(events: &mut Events) -> QuestionId {
     .expect("question failure timed out")
 }
 
-fn saved_status(store: &miso::session_store::SessionStore, id: QuestionId) -> ToolItemStatus {
+async fn saved_status(store: &miso::session_store::SessionStore, id: QuestionId) -> ToolItemStatus {
+    flush_store(store).await;
     store
         .read(id.session_id)
         .unwrap()
@@ -189,6 +190,7 @@ async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
         Some(ToolItemStatus::Completed)
     );
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
+    flush_store(&store).await;
     let saved = store.read(first.session_id).unwrap().session;
     assert_eq!(
         saved
@@ -290,7 +292,7 @@ async fn interrupting_withdraws_a_waiting_question_without_declining_it() {
         stopped.tool_item_status(id.tool_item_id),
         Some(ToolItemStatus::Interrupted)
     );
-    assert_eq!(saved_status(&store, id), ToolItemStatus::Interrupted);
+    assert_eq!(saved_status(&store, id).await, ToolItemStatus::Interrupted);
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
 
     // A late reply cannot revive it.
@@ -345,7 +347,7 @@ async fn a_failed_save_leaves_the_question_waiting_and_a_retry_settles_it() {
     // With the store back, the same question is still waiting and the retry settles it.
     fs::remove_file(&directory).unwrap();
     fs::rename(&backup, &directory).unwrap();
-    assert_eq!(saved_status(&store, id), ToolItemStatus::Running);
+    assert_eq!(saved_status(&store, id).await, ToolItemStatus::Running);
     agent.commands.send(decline(id)).unwrap();
     wait_for_snapshot(&mut agent.events, 5000, |s| {
         s.turns()
@@ -355,7 +357,7 @@ async fn a_failed_save_leaves_the_question_waiting_and_a_retry_settles_it() {
             == Some(TurnStatus::Finalized)
     })
     .await;
-    assert_eq!(saved_status(&store, id), ToolItemStatus::Completed);
+    assert_eq!(saved_status(&store, id).await, ToolItemStatus::Completed);
     let prompts = agent.observations.prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 2);
     assert_eq!(
@@ -416,7 +418,8 @@ async fn a_new_session_withdraws_the_question_and_rejects_late_replies() {
     wait_for_snapshot(&mut agent.events, 5000, |s| s.id() != id.session_id).await;
     agent.commands.send(decline(id)).unwrap();
     assert_eq!(next_question_failure(&mut agent.events).await, id);
-    assert_eq!(saved_status(&store, id), ToolItemStatus::Interrupted);
+    assert_eq!(saved_status(&store, id).await, ToolItemStatus::Interrupted);
+    flush_store(&store).await;
     assert_eq!(store.read(replacement.id()).unwrap().session, replacement);
     agent.shutdown().await;
 }
@@ -444,6 +447,7 @@ async fn shutdown_and_channel_closure_release_waiting_questions() {
             .unwrap()
             .unwrap()
             .unwrap();
+        flush_store(&store).await;
         let saved = store.read(id.session_id).unwrap().session;
         assert_eq!(
             saved.tool_item_status(id.tool_item_id),
@@ -506,6 +510,7 @@ async fn a_provider_failure_withdraws_the_waiting_questions() {
     .await
     .unwrap();
     assert!(failed);
+    flush_store(&store).await;
     let saved = store.read(waiting.id()).unwrap().session;
     assert!(!saved.has_open_tool_item());
     agent.shutdown().await;
@@ -721,6 +726,7 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
         let prompts = agent.observations.prompts.lock().unwrap().clone();
         assert_eq!(prompts.len(), 2);
         assert_eq!(question_output(&prompts[1], "question_call"), expected);
+        flush_store(&store).await;
         let saved = store.read(id.session_id).unwrap().session;
         let output = saved
             .provider_tool_item(id.tool_item_id)
@@ -734,6 +740,7 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
         agent.shutdown().await;
 
         // A later run replays the stored result with no `question` tool registered.
+        flush_store(&store).await;
         let (runtime, recovered) =
             start_runtime(store.clone(), StartupSessionMode::Resume(id.session_id));
         let observations = ProviderObservations::default();
@@ -787,10 +794,11 @@ async fn crash_recovery_withdraws_a_waiting_question_without_reopening_it() {
     );
     submit(&agent, "ask");
     let (id, _) = wait_for_question(&mut agent.events).await;
-    assert_eq!(saved_status(&store, id), ToolItemStatus::Running);
+    assert_eq!(saved_status(&store, id).await, ToolItemStatus::Running);
     agent.task.abort();
     assert!(agent.task.await.unwrap_err().is_cancelled());
 
+    flush_store(&store).await;
     let mut resumed = ShellTestAgent::start(
         &store,
         root.path(),
@@ -803,7 +811,15 @@ async fn crash_recovery_withdraws_a_waiting_question_without_reopening_it() {
     .await;
     assert!(!recovered.has_open_tool_item());
     assert!(recovered.asked_questions().is_empty());
-    assert_eq!(store.read(id.session_id).unwrap().session, recovered);
+    flush_store(&store).await;
+    assert_eq!(
+        store
+            .read(id.session_id)
+            .unwrap()
+            .session
+            .durable_snapshot(),
+        recovered.durable_snapshot()
+    );
     resumed.commands.send(Command::Shutdown).unwrap();
     while let Some(event) =
         tokio::time::timeout(std::time::Duration::from_secs(5), resumed.events.recv())
