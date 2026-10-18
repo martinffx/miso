@@ -899,7 +899,7 @@ impl<T: MisoTerminal> Model<T> {
         if session.is_in_flight()
             || session.has_pending_user_turn()
             || session.has_submitting_user_turn()
-            || session.turns().iter().any(|turn| matches!(turn, Turn::User(user) if matches!(user.status(), UserTurnStatus::Materializing | UserTurnStatus::Ready)))
+            || session.turns().iter().any(|turn| matches!(turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing))
         {
             TurnSummary::Streaming
         } else if session.has_active_assistant_turn() {
