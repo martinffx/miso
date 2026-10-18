@@ -49,20 +49,20 @@ Who has the problem: anyone approving tool calls or answering the model's questi
 
 ## User Stories
 
-- **US-1 (must) One look for every prompt.** Permission and question prompts use the same `PromptPanel`: a tab strip (☐ unanswered, ✔ answered), numbered options with descriptions, a pinned footer, and wrap-aware scrolling that keeps the selected option visible.
-  - Keys: ↑/↓ move, a digit selects an option without committing it, ←/→ switch tabs, `Tab` opens a note on the selected option, Enter commits, Esc interrupts. `j`/`k` are not bound.
+- **US-1 (must) One look for every prompt.** Permission and question prompts use the same `PromptPanel`: a tab strip (○ open, ✓ answered, … sent, ! refused), numbered options with descriptions, a pinned footer, and wrap-aware scrolling that keeps the selected option visible.
+  - Keys: ↑/↓ move, a digit selects an option without committing it, ←/→ switch tabs, `Tab` opens a note on the selected option, Enter commits, Esc leaves an open note and otherwise interrupts. `j`/`k` are not bound.
   - Only Enter commits, and only with no modifiers held. `A`/`D`/`R` are removed.
   - A printable key the panel does not bind returns focus to the composer, is typed there, and disarms the panel, so typing a reply and pressing Enter never commits an option.
 - **US-2 (must) Permission prompt, one tab per waiting call.**
   - Options: `1 Run once`, `2 Run, and always allow <rules>`, `3 Deny`. Option 2 appears only when the call offers rules (`request.shell.offer`).
-  - Enter sends that call's decision at once. The tab shows ✔ (sent) until a snapshot drops it.
+  - Enter sends that call's decision at once. The tab shows `Sent; waiting for the agent` until a snapshot drops it.
   - The selection is a call's `ItemId`, never an index. After a commit, or when the selected call vanishes because a rule approved it, the selection moves to the next undecided tab, and Enter and digits are inert until that tab has been drawn. A snapshot never moves the selection onto a different call.
-  - The chip names the Waiting Session and shows "n of m". The unsandboxed warning is shown once per session on the chip line. The 12-line command clip and `V` stay.
+  - The chip names the Waiting Session and shows "n of m" when several wait. The unsandboxed warning is shown in the call's text until the first decision or until the prompt has been shown once. The 12-line command clip and `V` stay.
 - **US-3 (must) Question prompt, one tab per question in a `question` call.**
-  - Options are the model's options plus "None of the above". Enter records that tab's answer, and the reply is sent once every tab has one.
+  - Options are the model's options plus "None of the above". Enter records that tab's answer, and the reply is sent once every tab has one. An answered tab can be answered again until then.
   - There is no Review tab and no "Skip unanswered?".
   - Esc declines the whole call. An invalid reply reopens the prompt with the error.
-  - The kind label ("Permission" / "Question from the model") is set by miso, so a model question cannot pass as a permission prompt.
+  - The chip reads "Question" and permission tabs are labelled "Shell command" or the tool's title by miso, so a model question cannot pass as a permission prompt.
 - **US-4 (must) Prompts never steal typing.**
   - A prompt is drawn above the composer. When it appears, it takes focus only if the composer draft is empty. Otherwise it stays unfocused, shows "Ctrl-O: answer", and leaves the draft untouched.
   - Ctrl-O moves focus between the composer and the prompt. Emptying the composer does not move focus.
@@ -75,7 +75,7 @@ Who has the problem: anyone approving tool calls or answering the model's questi
 - **US-7 (should) Esc per Waiting Session.** Esc on the root's prompt cancels the turn. Esc on a Subagent Run's prompt denies that run's waiting calls. A second Esc before the snapshot arrives does nothing; it never cancels the root turn.
 - **US-8 (should) Decisions are confirmed or explained.**
   - A sent decision marks only its own tab as sent, until a snapshot reflects it or the agent rejects that `ItemId`.
-  - A rejected decision reopens the tab with the reason, e.g. "already approved; it can no longer be denied".
+  - A rejected decision reopens the tab if the call still waits, and tells the user why either way, e.g. "that call was already decided and can no longer be changed".
   - Rejections from one Waiting Session never reopen another Session's tabs.
   - A Session keeps its place in the queue while its tabs are sent.
 - **US-9 (should) Any asked question is answerable.** The agent accepts a reply for any `Asked` question in the open turn, not only the one the UI shows first. Within one Waiting Session, the UI still shows the permission prompt first and then questions in call order.
@@ -126,38 +126,39 @@ Who has the problem: anyone approving tool calls or answering the model's questi
 ### UI (`src/ui/realm`)
 
 **`PromptPanel<K>`** (`components/prompt.rs`, new). Presentation only; it knows no domain types.
-- Input: `set_tabs(chip, Vec<PromptTab<K, V>>)`.
-- It owns the selected key, a draft per key (highlight and note), the note editor (`Composer::note_editor`), the wrap cache, follow-selection, scroll and the footer.
-- **Reconcile by key.** Drafts for keys that are still present survive. If the selected key disappears, the selection moves to the next tab in the old order.
+- Input: `set_tabs(chip, Vec<PromptTab<K>>)`, where `PromptTab { key, label, body, options, state }` and `TabState` is `Open`, `Sent`, `Answered` or `Rejected(reason)`. A tab accepts a commit unless it is `Sent`.
+- It owns the selected key, a draft per key (highlight and note), the note editor (`Composer::note_editor`), the focus hint, and two `ScrollList`s (the body, and the pinned options) that cache wrapped lines by width and follow the selection once.
+- **Reconcile by key.** Drafts for keys that are still present survive. If the selected key disappears, the selection moves to the next tab in the old order, else the nearest earlier one.
 - **Arming.** Any change of the selected key disarms the panel. `view()` re-arms it once the selected tab has been drawn. While disarmed, Enter and digits are ignored. Enter counts only with no modifiers held. A commit disarms the panel and moves to the next open tab. The panel never marks a tab sent: `PromptQueue` owns that.
+- Keys: ↑/↓ and Ctrl-P/N highlight, digits select, ←/→ and PageUp/PageDown change tab, `Tab` opens the note, Home/End and Ctrl-↑/↓ scroll the body, Esc leaves an open note and otherwise interrupts, Ctrl-C interrupts.
 - Output: `PanelOutcome::Commit { key, option, note }`, `PanelOutcome::Interrupt`, or `PanelOutcome::TypeThrough(char)` for a printable key it does not bind. Nothing else leaves the panel.
 
-**Adapters** (the mounted tuirealm components, each wrapping a panel)
+**Adapters** (plain structs owned by `Model`; each wraps a panel and returns a `PromptEvent`, either a `UiMsg` or a type-through character)
 - **`PermissionPrompt`** (`K = ItemId`). It maps the committed option index to `RunOnce`, `AlwaysAllow` or `Deny`.
-  - It builds tabs from `WaitingCalls`, sanitizing command and title text. The options come from `request.shell.offer`.
+  - It builds tabs from the Waiting Session's calls, sanitizing command and title text. The options come from `request.shell.offer`.
   - On commit it parses the note into an `ApprovalNote` (the note editor already enforces the length limit).
-  - It emits `UiMsg::Decide(ItemId, Decision)`.
-  - The "warning once per session" state lives with the model/queue, not in the panel.
-- **`QuestionPrompt`** (`K = question id`). It maps the option index to an option or "None of the above".
-  - It records answers locally. Once the last tab is answered, it emits `UiMsg::QuestionReply` with today's `QuestionResponse`.
-  - Esc emits a decline.
-- Deleted: `ApprovalSurface`, `QuestionPanel` and `Questionnaire`. `permissions.rs` reuses the panel's list and wrap helper.
+  - It emits `UiMsg::Decide(ItemId, Decision)`, and `UiMsg::Interrupt` for Esc and Ctrl-C.
+  - `V` folds and unfolds a long command unless the note editor has the keyboard. The unsandboxed warning is held by the adapter, and `Model` marks it shown when the prompt goes away.
+- **`QuestionPrompt`** (`K` = question index within the call). It maps the option index to an option or "None of the above".
+  - It records answers locally, and an answered tab can be answered again. Once every tab is answered, it emits `UiMsg::QuestionReply` with today's `QuestionResponse`.
+  - Esc and Ctrl-C emit a decline. `fail(error)` puts the error on the last answered tab and keeps the answers.
+- A small `PromptKeys` component stays mounted at `Id::Approval` and `Id::Question`. It only turns keys into `UiMsg::PromptKey`, which `Model` routes to the adapter on screen.
+- Deleted: `ApprovalSurface`, `QuestionPanel`, `Questionnaire`, `QuestionState` and `ApprovalQueue`. `permissions.rs` is unchanged: it word-wraps through ratatui and follows the selection every frame, while `ScrollList` hard-wraps by character and follows once, so sharing it would change how rules and paths wrap.
 
 **`prompts.rs`**
-- `prompts(root, children)` stays pure. Per Waiting Session it returns `WaitingCalls` (every `AwaitingApproval` call) first, then one `WaitingQuestion` per `Asked` question call.
-- The data types are renamed so they no longer clash with the adapters.
+- `waiting_sessions(root, children)` is pure. Per Waiting Session it returns its calls (every `AwaitingApproval` call) first, then one `WaitingQuestion` per `Asked` question call.
+- The data types are named `WaitingSession` and `WaitingQuestion` so they do not clash with the adapters.
 
 **`PromptQueue`** (replaces `PromptOrder`, `ApprovalQueue`'s showing state and `QuestionState`)
 - It keeps the first-seen order of Waiting Sessions, counting Sessions that only have sent items.
 - Overlay: a `HashSet<ItemId>` of decisions and replies already sent (the owner is read from the snapshot). An entry is dropped when a snapshot no longer lists that item as waiting, or when a `DecisionRejected` or `QuestionEvent::Failed` arrives for that id. A generic `Error` clears nothing. A child's `DecisionRejected` is routed to the queue before the child view sees it.
 - When a rejected call is no longer waiting (for example `AlreadyDecided`), the UI shows a notice instead of reopening a tab; it reopens the tab only when the call is still waiting (for example `SaveFailed`).
-- `head()` returns the prompt to show, with sent items marked `Sent`. A Waiting Session stays at the head while it has sent items, so Esc on a child prompt whose calls are all sent is a no-op.
-- What remains of `ApprovalQueue` (owner scoping, interrupt action) moves here or into `PermissionPrompt`. No queue-named type is left behind.
+- `head()` returns the session to show, with sent items marked `Sent`. A Waiting Session stays at the head while it has sent items, so Esc on a child prompt whose calls are all sent is a no-op.
 
 **`Model`**
-- It re-applies the panel only when `head()` differs from the last applied one.
-- The panel is drawn above the composer and grows to content up to a cap; the full-screen approval page is removed.
-- Focus moves to a new prompt only if the draft is empty. Ctrl-O toggles focus. `TypeThrough` moves focus to the composer and types the character there. Esc and Ctrl-C are routed by the focused component.
+- It re-applies the prompt only when `head()` differs from the last applied one.
+- The prompt is drawn in its own band above the composer, sized to content up to 20 rows; the full-screen approval page is removed. Over the permissions page it sits at the bottom, and over the agent inspector it covers the foot of the screen.
+- Focus moves to a new prompt only if the draft is empty. Ctrl-O toggles focus from the composer, the prompt and the inspector. `TypeThrough` moves focus to the composer and types the character there. An interrupt that reaches `Model` while the composer has the keyboard is the composer's own: it clears the draft and never denies calls or cancels the turn.
 - `SessionCommand` scoping is unchanged.
 
 ### Agent
@@ -168,7 +169,7 @@ Who has the problem: anyone approving tool calls or answering the model's questi
   - A manual decision for a call that is not `AwaitingApproval`, one that cannot be saved, or one that arrives while the turn is not paused, sends `DecisionRejected { tool_item_id, reason }`. So does a decision for an unknown or stopped child. The rule recheck never sends one.
 - **Remember (root call).** The rules are the call's own `request.shell.offer`; the command does not carry them. One prepared clone approves the call `Manual { note }` and adds those rules to the root Session. Then: persist, commit, publish the rules, release the call, and re-check the other waiting calls (they become `Auto`). If adding the rules is refused (the rule limit), the decision is rejected with `RulesRefused` and the call keeps waiting.
 - **Remember (child call).** The child loop approves the call `Manual { note }`, persists and releases it, then sends `AgentEvent::RememberRules(rules)`. The root's `forward_child_event` consumes it and applies `SessionRuleChange::Add`, which persists and publishes; the rules handle is threaded to every path that forwards child events. Because the approval comes first, the child's own re-check cannot claim the call. If applying the rules fails, the call stays user-approved and the root reports an `Error`.
-- **Questions.** `answer_question` accepts any `Asked` question in the open turn, via `Session::asked_question(id)`.
+- **Questions.** `answer_question` accepts any `Asked` question in the open turn, found with `Session::asked_questions()`. The singular `asked_question()`, which encoded the UI's approvals-first order, is removed.
 - `AddSessionShellRules` stays for `/permissions` only.
 
 ### Where untrusted input is parsed
@@ -201,10 +202,11 @@ enum Decision {
 }
 ```
 
-- `Remember` is only valid for a call that offers rules; otherwise it is rejected.
+- `Remember` is only valid for a call that offers rules; otherwise it is rejected with `RulesRefused`. It carries no rules: the agent reads them from the call's `request.shell.offer`.
 - A child's decision is still `SessionCommand { child, ToolApproval { … } }`.
 - `AddSessionShellRules`, `RemoveSessionShellRule` and `QuestionResponse` are unchanged.
-- Tests use the `approve(id)`, `deny(id)` and `remember(id, rules)` helpers.
+- Tests use the `approve(id)`, `deny(id)` and `remember(id)` helpers.
+- The request struct a tool supplies for approval is `ApprovalRequest` (`tool::context`), not `ToolApproval`, so it no longer shares a name with this command.
 
 ### Events (Agent → UI)
 
@@ -214,7 +216,7 @@ enum DecisionRejection { AlreadyDecided, NotWaiting, SaveFailed, RulesRefused }
 ```
 
 - A child's rejection arrives wrapped in `SessionEvent { session_id, … }`.
-- For `AlreadyDecided` on a deny, the UI shows "already approved; it can no longer be denied".
+- For `AlreadyDecided` the UI shows "that call was already decided and can no longer be changed"; it does not remember which decision it sent.
 - `QuestionEvent::Failed` is unchanged, and it also clears its id in the overlay.
 - A generic `Error` no longer touches prompt state.
 
@@ -228,7 +230,7 @@ enum DecisionRejection { AlreadyDecided, NotWaiting, SaveFailed, RulesRefused }
 
 - `UiMsg::Decide(ItemId, Decision)` replaces `ApprovalDecide` and `ApprovalRemember`.
 - `UiMsg::QuestionReply` is unchanged.
-- `UiMsg::FocusPrompt` is the Ctrl-O toggle.
+- `UiMsg::FocusPrompt` is the Ctrl-O toggle, and `UiMsg::PromptKey(KeyEvent)` carries a key to the prompt that has the keyboard.
 - Panel contract:
   - `PromptTab<K> { key, label, body, options: Vec<PromptOption>, state: TabState }`
   - `enum TabState { Open, Sent, Answered, Rejected(String) }` is set by the adapters from the queue overlay.
@@ -263,6 +265,7 @@ UI state is in memory only: `PromptQueue` (Session order and overlay) and the pa
 
 **Known limits**
 - Holding Enter down could commit one tab per frame. Arming on render stops a fast double-tap but not key repeat.
+- `permissions.rs` keeps its own list and wrap code (see Adapters).
 - A prompt that appears while the user has a draft needs Ctrl-O to answer.
 - `j`/`k` no longer move the selection in the question prompt.
 - Calls already allowed by rules are not shown.

@@ -12,6 +12,7 @@ the session format; see [CHANGELOG.md](../CHANGELOG.md).
 - [Instruction files](#instruction-files)
 - [File references](#file-references)
 - [Tools](#tools)
+- [Approval prompts](#approval-prompts)
 - [Shell permission rules](#shell-permission-rules)
 - [Subagents](#subagents)
 - [Skills](#skills)
@@ -60,7 +61,8 @@ appear in the picker; see [Skills](#skills).
 
 ### Ctrl+C and Esc
 
-1. During an approval prompt, either one denies or cancels it.
+1. While an approval or question [prompt](#approval-prompts) has the keyboard,
+   either one acts on it. From the Composer they never answer a prompt.
 2. Otherwise, while the assistant is working, either one cancels the turn
    (`interrupted` appears).
 3. Otherwise, if the Composer has a draft, either one clears it.
@@ -282,6 +284,38 @@ cancellation Miso tries to terminate the command's process group. Detached
 descendants and abrupt Miso termination can escape cleanup. Non-UTF-8 paths show as
 reversible `unix-bytes:` hex values in approval text.
 
+## Approval prompts
+
+When a tool call needs your approval, a panel opens above the Composer with one tab
+per waiting call. A Subagent Run's calls name the run that owns them. Each call
+offers numbered options: **1 Run once**, **2 Run and always allow** (only when Miso
+can offer a [rule](#shell-permission-rules) for the command) and **3 Deny**. Each
+choice takes effect at once, and approving starts the call. A call shows
+`Sent; waiting for the agent` until the agent confirms. A command over 12 lines is
+clipped; `V` unfolds it.
+
+The panel takes the keyboard only when the Composer is empty. With a draft in the
+Composer it waits and says so; press Ctrl+O to answer it, and Ctrl+O again to go
+back. A key the panel does not use returns you to the Composer and is typed there,
+so a reply you type can never answer a prompt. Enter and the digits act only once
+the selected tab has been drawn, so a repeated key cannot decide a call you have
+not seen.
+
+| Keys | Action |
+| --- | --- |
+| Up/Down, Ctrl-P/Ctrl-N | Move the highlight |
+| `1`-`9` | Highlight that option |
+| Enter | Confirm the highlighted option |
+| Left/Right, PageUp/PageDown | Previous/next tab |
+| Tab | Open or leave a note on the option |
+| Home/End, Ctrl-Up/Ctrl-Down | Scroll the text |
+| Ctrl+O | Move the keyboard between the Composer and the prompt |
+| Esc, Ctrl+C | Leave the note first. Then, on the root's approval, cancel the turn; on a Subagent Run's, deny its waiting calls (a repeat before they settle does nothing); on a question, dismiss it |
+
+A note on **Run once** reaches the assistant as `User note: …` after the output; on
+**Deny** it is the reason. Notes are plain text. Calls that a rule already allows
+are not shown.
+
 ## Shell permission rules
 
 A shell command skips approval when every command in it (split on `|`, `&&`, `||`,
@@ -290,10 +324,10 @@ A shell command skips approval when every command in it (split on `|`, `&&`, `||
 - **Defaults:** `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `grep`, `which`, `echo`,
   `git status`, `git branch`.
 - **`miso.toml`:** `[permissions] shell = [...]`.
-- **Session rules** added with "approve and don't ask again" (`R`) or `/permissions`.
+- **Session rules** added with **Run and always allow** or `/permissions`.
 
 A rule is whitespace-separated words with an optional trailing `*` for any further
-arguments (`cargo test *`). "Approve and don't ask again" adds the exact command
+arguments (`cargo test *`). **Run and always allow** adds the exact command
 you were shown, never a wildcard; add patterns in `miso.toml` or `/permissions`.
 `read_roots` lists extra directories the agent may read but never write (absolute
 or `~/...`). Rules or roots that no longer parse or exist are skipped with a
@@ -447,31 +481,25 @@ start empty.
 
 ## Questions
 
-In any Mode, the assistant can ask several single-choice questions in one turn. The
-panel shows one at a time, keeps your Composer draft, and takes focus ahead of shell
-approval. Each question offers its options plus **None of the above**. Tab attaches
+In any Mode, the assistant can ask several single-choice questions in one turn.
+They appear in the same panel as [approvals](#approval-prompts), one tab per
+question, with the same keys and the same rule about the keyboard: with a draft in
+the Composer the panel waits for Ctrl+O. A session's approvals come before its
+questions. Each question offers its options plus **None of the above**. Tab attaches
 a note (including an alternative answer) to an option. Notes are plain text:
 `/commands` and `@path` are not interpreted.
 
-Enter records the current choice and advances; on the last question it submits all
-answers. Highlighting alone records nothing, and changing a recorded answer needs
-Enter to confirm it again. If some questions are unconfirmed, Miso asks before
-submitting them as skipped.
+Enter confirms the highlighted option and moves to the next unanswered question. You
+can go back to an answered question and answer it again. When every question has an
+answer, Miso sends them all at once; there is no review step and no skipping.
+Highlighting alone records nothing.
 
-| Action | Keys |
-| --- | --- |
-| Previous/next choice | Up/Down, `k`/`j`, Ctrl-P/Ctrl-N |
-| Previous/next question | Left/Right, `h`/`l`, Ctrl-B/Ctrl-F, PageUp/PageDown |
-| Open/leave the option's note | Tab |
-| Record and advance, or submit | Enter |
-| Newline in a note | Shift-Enter, Ctrl-Enter, or Alt-Enter |
-| Scroll question text | Ctrl-Up/Ctrl-Down; Home/End for top/bottom |
-| Leave the note, then dismiss all | Esc or Ctrl-C |
-
-Notes support the Composer's Emacs bindings. Dismissing sends no partial answers and
-does not cancel the turn; the assistant gets a declined result and continues.
-History shows each answer and note, and marks skipped, dismissed, and interrupted
-questions. Restarting does not restore drafts or reopen unfinished questionnaires.
+Esc (or Ctrl+C) leaves an open note, then dismisses the whole call. Dismissing
+sends no partial answers and does not cancel the turn; the assistant gets a declined
+result and continues. If the agent refuses the reply, the panel reopens with the
+error and keeps your answers.
+History shows each answer and note, and marks dismissed and interrupted questions.
+Restarting does not restore unsent answers or reopen unfinished questions.
 
 Limits per call: 10 questions with up to 10 options each; question text 2,000
 characters, option labels 120, descriptions 500, IDs and headers 64. Oversized
