@@ -31,7 +31,12 @@ pub struct ApprovalSurface {
     /// Calls whose full command the user chose to view, by tool item id.
     expanded: HashSet<uuid::Uuid>,
     owner: String,
-    selected: usize,
+    /// The call a decision key applies to, by id: an index would slide onto the next call as soon
+    /// as the selected one is decided.
+    selected: Option<uuid::Uuid>,
+    /// Set by `view` once the selected call has been drawn; a selection change or a decision
+    /// clears it. A decision key is ignored until the user has seen the call it would decide.
+    armed: bool,
     scroll: u16,
     /// Set when the selection or its content changed; the next render scrolls the selected call
     /// into view, then clears it so PageUp/PageDown still scroll freely.
@@ -55,7 +60,8 @@ impl ApprovalSurface {
             proposals: Vec::new(),
             expanded: HashSet::new(),
             owner: String::new(),
-            selected: 0,
+            selected: None,
+            armed: false,
             scroll: 0,
             follow_selection: true,
             theme: default_theme(),
@@ -63,28 +69,29 @@ impl ApprovalSurface {
         }
     }
 
+    /// Where the selected call sits in the prompt.
+    fn selected_index(&self) -> Option<usize> {
+        let id = self.selected?;
+        self.data
+            .as_ref()?
+            .calls
+            .iter()
+            .position(|call| call.tool_item_id == id)
+    }
+
     /// Whether the selected call can be approved with "don't ask again": it offers at least one
     /// rule.
     fn can_remember(&self) -> bool {
-        self.data
-            .as_ref()
-            .is_some_and(|data| self.selected < data.calls.len())
-            && self
-                .proposals
-                .get(self.selected)
+        self.selected_index().is_some_and(|index| {
+            self.proposals
+                .get(index)
                 .is_some_and(|rules| !rules.is_empty())
-    }
-
-    fn selected_id(&self) -> Option<uuid::Uuid> {
-        self.data
-            .as_ref()
-            .and_then(|data| data.calls.get(self.selected))
-            .map(|call| call.tool_item_id)
+        })
     }
 
     /// How many lines the selected call's command has, if it is a shell call.
     fn selected_command_lines(&self) -> Option<usize> {
-        let call = self.data.as_ref()?.calls.get(self.selected)?;
+        let call = self.data.as_ref()?.calls.get(self.selected_index()?)?;
         let command = call.request.details["command"].as_str()?;
         Some(sanitize_terminal_text(command).split('\n').count())
     }
@@ -96,10 +103,7 @@ impl ApprovalSurface {
     }
 
     fn selected_expanded(&self) -> bool {
-        self.data
-            .as_ref()
-            .and_then(|data| data.calls.get(self.selected))
-            .is_some_and(|call| self.expanded.contains(&call.tool_item_id))
+        self.selected.is_some_and(|id| self.expanded.contains(&id))
     }
 
     #[cfg(test)]
@@ -114,6 +118,7 @@ impl ApprovalSurface {
 
     fn rendering(&self) -> Option<Rendering> {
         let data = self.data.as_ref()?;
+        let selected_index = self.selected_index();
         let mut selected = 0..0;
 
         let mut lines = Vec::new();
@@ -143,10 +148,14 @@ impl ApprovalSurface {
 
         for (index, call) in data.calls.iter().enumerate() {
             let call_start = lines.len();
-            let marker = if index == self.selected { ">" } else { " " };
+            let marker = if Some(index) == selected_index {
+                ">"
+            } else {
+                " "
+            };
             lines.push(Line::styled(
                 format!("{marker} Call {}: awaiting decision", index + 1),
-                if index == self.selected {
+                if Some(index) == selected_index {
                     self.theme.accent_bold
                 } else {
                     self.theme.primary_bold
@@ -206,7 +215,7 @@ impl ApprovalSurface {
                     self.theme.secondary,
                 ));
             }
-            if index == self.selected && self.can_remember() {
+            if Some(index) == selected_index && self.can_remember() {
                 lines.push(Line::styled(
                     "  Approving with R also allows these commands without asking, for this session and its Subagent Runs:",
                     self.theme.secondary,
@@ -218,7 +227,7 @@ impl ApprovalSurface {
                     )
                 }));
             }
-            if index == self.selected {
+            if Some(index) == selected_index {
                 selected = call_start..lines.len();
             }
             lines.push(Line::default());
@@ -244,6 +253,17 @@ impl ApprovalSurface {
             footer: Line::styled(footer, self.theme.secondary),
             selected,
         })
+    }
+}
+
+impl ApprovalSurface {
+    /// The selected call, for a decision: only once it has been drawn, and only once. The next
+    /// decision needs the next call to be selected and drawn first.
+    fn take_armed_selection(&mut self) -> Option<uuid::Uuid> {
+        if !std::mem::take(&mut self.armed) {
+            return None;
+        }
+        self.selected
     }
 }
 
@@ -290,6 +310,7 @@ impl Component for ApprovalSurface {
             Paragraph::new(Text::from(layout.footer)).wrap(Wrap { trim: false }),
             footer_area,
         );
+        self.armed = body_area.height > 0 && !layout.selected.is_empty();
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -321,7 +342,14 @@ impl Component for ApprovalSurface {
             && let Ok(data) = serde_json::from_str::<Option<ApprovalPrompt>>(&value)
         {
             if let Some(data) = &data {
-                self.selected = self.selected.min(data.calls.len().saturating_sub(1));
+                if !data
+                    .calls
+                    .iter()
+                    .any(|call| Some(call.tool_item_id) == self.selected)
+                {
+                    self.selected = data.calls.first().map(|call| call.tool_item_id);
+                    self.armed = false;
+                }
                 self.follow_selection = true;
             } else {
                 self.warning_consumed |= self.data.as_ref().is_some_and(|data| {
@@ -329,7 +357,8 @@ impl Component for ApprovalSurface {
                         .iter()
                         .any(|call| call.request.details["command"].is_string())
                 });
-                self.selected = 0;
+                self.selected = None;
+                self.armed = false;
                 self.scroll = 0;
                 self.expanded.clear();
             }
@@ -354,19 +383,26 @@ impl Component for ApprovalSurface {
 impl AppComponent<UiMsg, AgentEvent> for ApprovalSurface {
     fn on(&mut self, event: &Event<AgentEvent>) -> Option<UiMsg> {
         let key = event.as_keyboard()?;
-        let call_count = self.data.as_ref()?.calls.len();
+        let calls = &self.data.as_ref()?.calls;
         let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // Ctrl-A and friends belong to the composer's line editing; only the bare key decides.
+        let bare = (key.modifiers - KeyModifiers::SHIFT).is_empty();
 
         match key.code {
             Key::Char('c' | 'C') if is_ctrl => Some(UiMsg::Interrupt(InterruptSource::CtrlC)),
             Key::Esc => Some(UiMsg::Interrupt(InterruptSource::Esc)),
-            Key::Up => {
-                self.selected = self.selected.saturating_sub(1);
-                self.follow_selection = true;
-                None
-            }
-            Key::Down => {
-                self.selected = (self.selected + 1).min(call_count.saturating_sub(1));
+            Key::Up | Key::Down => {
+                let last = calls.len().saturating_sub(1);
+                let current = self.selected_index().unwrap_or(0);
+                let next = if key.code == Key::Up {
+                    current.saturating_sub(1)
+                } else {
+                    (current + 1).min(last)
+                };
+                if next != current {
+                    self.selected = calls.get(next).map(|call| call.tool_item_id);
+                    self.armed = false;
+                }
                 self.follow_selection = true;
                 None
             }
@@ -378,23 +414,22 @@ impl AppComponent<UiMsg, AgentEvent> for ApprovalSurface {
                 self.scroll = self.scroll.saturating_add(5);
                 None
             }
-            Key::Char('a' | 'A') => Some(UiMsg::ApprovalDecide(self.selected_id()?, true)),
-            Key::Char('d' | 'D') => Some(UiMsg::ApprovalDecide(self.selected_id()?, false)),
+            Key::Char('a' | 'A') if bare => {
+                Some(UiMsg::ApprovalDecide(self.take_armed_selection()?, true))
+            }
+            Key::Char('d' | 'D') if bare => {
+                Some(UiMsg::ApprovalDecide(self.take_armed_selection()?, false))
+            }
             Key::Char('v' | 'V') if self.can_toggle_view() => {
-                if let Some(call) = self
-                    .data
-                    .as_ref()
-                    .and_then(|data| data.calls.get(self.selected))
+                if let Some(id) = self.selected
+                    && !self.expanded.remove(&id)
                 {
-                    let id = call.tool_item_id;
-                    if !self.expanded.remove(&id) {
-                        self.expanded.insert(id);
-                    }
+                    self.expanded.insert(id);
                 }
                 None
             }
-            Key::Char('r' | 'R') if self.can_remember() => {
-                Some(UiMsg::ApprovalRemember(self.selected_id()?))
+            Key::Char('r' | 'R') if bare && self.can_remember() => {
+                Some(UiMsg::ApprovalRemember(self.take_armed_selection()?))
             }
             _ => None,
         }
@@ -435,10 +470,12 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
     #[test]
     fn approval_surface_routes_decisions_by_item_id() {
         let mut surface = surface_with_command("printf 'hello'");
+        screen(&mut surface, 100, 30);
         assert_eq!(
             surface.on(&key(Key::Char('a'))),
             Some(UiMsg::ApprovalDecide(uuid::Uuid::nil(), true))
         );
+        screen(&mut surface, 100, 30);
         assert_eq!(
             surface.on(&key(Key::Char('d'))),
             Some(UiMsg::ApprovalDecide(uuid::Uuid::nil(), false))
@@ -522,6 +559,73 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
     }
 
     #[test]
+    fn a_decision_waits_for_the_selected_call_to_be_drawn() {
+        let mut surface = three_long_calls();
+        let first = uuid::Uuid::from_u128(1);
+        let second = uuid::Uuid::from_u128(2);
+
+        // Never drawn: nothing is decided.
+        assert_eq!(surface.on(&key(Key::Char('a'))), None);
+
+        screen(&mut surface, 100, 30);
+        assert_eq!(
+            surface.on(&key(Key::Char('a'))),
+            Some(UiMsg::ApprovalDecide(first, true))
+        );
+        // The commit disarms: a repeat before the next draw decides nothing.
+        assert_eq!(surface.on(&key(Key::Char('a'))), None);
+
+        // Moving the selection disarms until the new call is drawn.
+        screen(&mut surface, 100, 30);
+        surface.on(&key(Key::Down));
+        assert_eq!(surface.on(&key(Key::Char('d'))), None);
+        screen(&mut surface, 100, 30);
+        assert_eq!(
+            surface.on(&key(Key::Char('d'))),
+            Some(UiMsg::ApprovalDecide(second, false))
+        );
+    }
+
+    #[test]
+    fn decided_call_leaving_the_prompt_does_not_slide_the_selection_onto_the_next() {
+        let mut surface = three_long_calls();
+        screen(&mut surface, 100, 30);
+        let mut data = surface.data.clone().unwrap();
+        data.calls.remove(0);
+        surface.attr(
+            Attribute::Custom(APPROVAL_SURFACE_ATTR),
+            AttrValue::String(serde_json::to_string(&data).unwrap()),
+        );
+        // The next call was never drawn as selected, so it cannot be decided yet.
+        assert_eq!(surface.on(&key(Key::Char('a'))), None);
+    }
+
+    #[test]
+    fn control_and_alt_modified_decision_keys_are_ignored() {
+        let mut surface = surface_with_command("printf 'hello'");
+        with_proposals(&mut surface, &["echo *"]);
+        screen(&mut surface, 100, 30);
+        for code in ['a', 'd', 'r'] {
+            for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+                let event = Event::Keyboard(tuirealm::event::KeyEvent {
+                    code: Key::Char(code),
+                    modifiers,
+                });
+                assert_eq!(surface.on(&event), None, "{code} with {modifiers:?}");
+            }
+        }
+        // Shift alone is how an upper-case letter arrives.
+        let shifted = Event::Keyboard(tuirealm::event::KeyEvent {
+            code: Key::Char('A'),
+            modifiers: KeyModifiers::SHIFT,
+        });
+        assert_eq!(
+            surface.on(&shifted),
+            Some(UiMsg::ApprovalDecide(uuid::Uuid::nil(), true))
+        );
+    }
+
+    #[test]
     fn selected_call_proposals_and_footer_stay_on_screen() {
         let mut surface = three_long_calls();
         surface.attr(
@@ -591,14 +695,17 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
         with_proposals(&mut long, &["echo *"]);
         // Nothing has to be expanded or scrolled before the decision is available.
         assert!(rendered(&long).contains("more lines"));
+        screen(&mut long, 100, 30);
         assert_eq!(
             long.on(&key(Key::Char('a'))),
             Some(UiMsg::ApprovalDecide(uuid::Uuid::nil(), true))
         );
+        screen(&mut long, 100, 30);
         assert_eq!(
             long.on(&key(Key::Char('d'))),
             Some(UiMsg::ApprovalDecide(uuid::Uuid::nil(), false))
         );
+        screen(&mut long, 100, 30);
         assert_eq!(
             long.on(&key(Key::Char('r'))),
             Some(UiMsg::ApprovalRemember(uuid::Uuid::nil()))
@@ -652,6 +759,7 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
     fn surface_receives_parsed_proposals() {
         let mut undecided = surface_with_command("printf 'hello'");
         with_proposals(&mut undecided, &["cargo publish *", "git push"]);
+        screen(&mut undecided, 100, 30);
 
         assert_eq!(
             undecided.on(&key(Key::Char('r'))),

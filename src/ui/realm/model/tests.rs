@@ -1998,7 +1998,7 @@ fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling(
     // Both denials are in flight: the prompt waits for the child's snapshot to reflect them
     // and is not cleared as it would be on Cancel.
     harness.clear_waiting(child);
-    assert!(!harness.model.approval_active());
+    assert!(!harness.frame().contains("Tool approval"));
 }
 
 #[test]
@@ -2012,7 +2012,7 @@ fn a_child_error_offers_the_rejected_decision_again() {
     // The decision is sent, so the call is hidden until a snapshot reflects it.
     harness.send(UiMsg::ApprovalDecide(item, true));
     assert_eq!(harness.commands().len(), 1);
-    assert!(!harness.model.approval_active());
+    assert!(!harness.frame().contains("child call"));
 
     // The child rejects it (for example it could not save): the call still waits, so it returns.
     harness.send(scoped(
@@ -2022,8 +2022,9 @@ fn a_child_error_offers_the_rejected_decision_again() {
             "session persistence failed".into(),
         )),
     ));
-    assert!(harness.model.approval_active());
-    assert_eq!(harness.model.approval_calls()[0].tool_item_id, item);
+    let offered_again = harness.frame();
+    assert!(offered_again.contains("Tool approval"), "{offered_again}");
+    assert!(offered_again.contains("child call"), "{offered_again}");
 }
 
 #[test]
@@ -2050,7 +2051,8 @@ fn root_approval_queues_behind_a_displayed_child_without_misrouting() {
         still_displaying_child.contains(&child.to_string()),
         "{still_displaying_child}"
     );
-    assert_eq!(harness.model.approval_calls()[0].tool_item_id, child_item);
+    assert!(still_displaying_child.contains("child call"));
+    assert!(!still_displaying_child.contains("root call"));
 
     harness.send(UiMsg::ApprovalDecide(child_item, true));
     assert_eq!(
@@ -2072,7 +2074,67 @@ fn root_approval_queues_behind_a_displayed_child_without_misrouting() {
         displaying_root.contains(&root_id.to_string()),
         "{displaying_root}"
     );
-    assert_eq!(harness.model.approval_calls()[0].tool_item_id, root_item);
+    assert!(displaying_root.contains("root call"), "{displaying_root}");
+}
+
+/// A frame is drawn so the selected call is on screen, which is when the surface accepts a
+/// decision key.
+#[test]
+fn a_repeated_decision_key_before_a_redraw_decides_only_one_call() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.waiting(
+        root,
+        vec![
+            simple_call(uuid::Uuid::new_v4(), "first root call"),
+            simple_call(uuid::Uuid::new_v4(), "second root call"),
+        ],
+    );
+    harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "child call")]);
+    let shown = harness.frame();
+    assert!(shown.contains("Tool approval"), "{shown}");
+
+    // Two keystrokes arrive before the next frame: the second must not reach a call that was
+    // never drawn, whoever owns it.
+    harness.key(tuirealm::event::Key::Char('a'));
+    harness.key(tuirealm::event::Key::Char('a'));
+
+    let sent = harness.commands();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+}
+
+#[test]
+fn control_modified_decision_keys_send_no_command() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let item = uuid::Uuid::new_v4();
+    harness.waiting(root, proposing_batch(item, &["cargo publish *"]));
+    let shown = harness.frame();
+    assert!(shown.contains("Tool approval"), "{shown}");
+
+    for key in ['a', 'd', 'r'] {
+        harness.key_with_modifiers(
+            tuirealm::event::Key::Char(key),
+            tuirealm::event::KeyModifiers::CONTROL,
+        );
+    }
+
+    assert_eq!(harness.commands(), vec![]);
+}
+
+#[test]
+#[ignore = "fixed in T10b: a new prompt must not take focus from a composer draft"]
+fn a_prompt_arriving_mid_draft_leaves_typing_in_the_composer() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.key(tuirealm::event::Key::Char('x'));
+
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "late call")]);
+    harness.key(tuirealm::event::Key::Char('a'));
+    harness.key(tuirealm::event::Key::Char('d'));
+
+    assert_eq!(harness.model.composer_text(), "xad");
+    assert_eq!(harness.commands(), vec![]);
 }
 
 fn proposing_batch(item: uuid::Uuid, propose: &[&str]) -> Vec<Item> {
@@ -6345,8 +6407,13 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
             ),
         ],
     );
-    let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            })
+            .with_command_sink(tx),
     )
     .unwrap();
 
@@ -6370,7 +6437,9 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
 
     // Each decision takes effect on its own: the decided call leaves the prompt at once and
     // the next one is shown, with no confirm step.
-    assert_eq!(model.approval_calls()[0].tool_item_id, second_id);
+    let next = frame_text(&mut model);
+    assert!(next.contains("printf second"), "{next}");
+    assert!(!next.contains("printf first"), "{next}");
     model.update(UiMsg::ApprovalDecide(second_id, false));
     assert_eq!(
         rx.try_recv().unwrap(),
@@ -6739,7 +6808,7 @@ fn question_focus_preserves_composer_and_approval_decisions() {
         vec![asked_item(id.tool_item_id), simple_call(waiting_id, "Run")],
     ))));
     assert_eq!(model.app.focus(), Some(&Id::Approval));
-    assert_eq!(model.approval_calls()[0].tool_item_id, waiting_id);
+    assert!(frame_text(&mut model).contains("Tool approval"));
     // Once nothing is left to approve, the question is next.
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session_awaiting(
         base,

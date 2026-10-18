@@ -42,8 +42,6 @@ use crate::ui::realm::projection::{
     CommitBoundary, committed_prefix_line_count, plan_line_commit,
     render_session_lines_with_live_shell_output, render_session_lines_with_style_and_tick,
 };
-#[cfg(test)]
-use crate::ui::realm::prompts::ApprovalCall;
 use crate::ui::realm::prompts::{
     ApprovalPrompt, Owner, Prompt, PromptOrder, QuestionPrompt, prompts,
 };
@@ -1821,11 +1819,6 @@ impl<T: MisoTerminal> Model<T> {
         );
         self.refresh_approval_surface();
         self.redraw = true;
-    }
-
-    #[cfg(test)]
-    fn approval_calls(&self) -> &[ApprovalCall] {
-        self.approval.calls()
     }
 
     fn approval_active(&self) -> bool {
