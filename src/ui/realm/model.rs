@@ -3161,8 +3161,10 @@ impl<T: MisoTerminal> Model<T> {
         let permissions_open = self.permissions_open;
         // A permission prompt squeezed below a usable height cannot show the command it asks
         // about, so it takes the whole frame and the command can be read. A question only
-        // needs its first line, so it stays in its band.
+        // needs its first line, so it stays in its band. While the composer keeps the keyboard
+        // the composer stays on screen, so keys never land in a widget the user cannot see.
         let prompt_fills_frame = self.approval_active()
+            && self.app.focus() == Some(&self.prompt_focus_id())
             && !permissions_open
             && metrics.prompt_height < PROMPT_MIN_ROWS.min(prompt_rows_wanted);
         let viewport_height = if permissions_open || prompt_fills_frame {

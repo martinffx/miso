@@ -9524,3 +9524,34 @@ fn a_question_behind_an_open_picker_does_not_take_its_keys() {
     assert!(frame_text(&mut model).contains("/help"));
     question_key(&mut model, Key::Esc);
 }
+
+#[test]
+fn a_small_terminal_keeps_the_draft_in_view_until_the_prompt_has_the_keyboard() {
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(14),
+        ..Default::default()
+    });
+    let root = harness.root(Session::default());
+    for ch in "my precious draft".chars() {
+        harness.key(tuirealm::event::Key::Char(ch));
+    }
+    harness.waiting(
+        root,
+        proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]),
+    );
+    assert_eq!(harness.focus(), Some(Id::Composer));
+
+    // The composer owns the keyboard, so it stays on screen with the draft it would clear.
+    let unfocused = harness.frame();
+    assert!(unfocused.contains("my precious draft"), "{unfocused}");
+
+    // Ctrl-O gives the keyboard to the prompt, which now takes the whole frame.
+    harness.key_with_modifiers(
+        tuirealm::event::Key::Char('o'),
+        tuirealm::event::KeyModifiers::CONTROL,
+    );
+    let focused = harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    assert!(focused.contains("cargo publish"), "{focused}");
+    assert!(!focused.contains("my precious draft"), "{focused}");
+}

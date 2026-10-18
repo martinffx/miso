@@ -269,7 +269,7 @@ UI state is in memory only: `PromptQueue` (Session order and overlay) and the pa
 - A prompt that appears while the user has a draft needs Ctrl-O to answer.
 - `j`/`k` no longer move the selection in the question prompt.
 - Calls already allowed by rules are not shown.
-- The full-screen approval page is gone, except as a fallback on small terminals. Long commands rely on the 12-line clip, `V`, and scrolling: the tab does not arm until the command has been on screen.
+- The full-screen approval page is gone, except as a fallback on small terminals, and only while the prompt has the keyboard (otherwise the composer stays in view). Long commands rely on the 12-line clip, `V`, and scrolling: the tab does not arm until the command has been on screen.
 - About 50 prompt tests are rewritten. `Questionnaire` and its tests are deleted. About 46 `approved:` sites change.
 - `RememberRules` is an `AgentEvent` that travels only from a child to the root.
 
