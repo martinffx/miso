@@ -1284,8 +1284,7 @@ impl<T: MisoTerminal> Model<T> {
         match msg {
             UiMsg::InspectKey(key) => self.inspect_key(key),
             UiMsg::ToggleTodos => {
-                if !self.question_active()
-                    && !self.approval_active()
+                if !self.prompt_active()
                     && self.active_picker.is_none()
                     && self
                         .latest_session
@@ -1297,10 +1296,7 @@ impl<T: MisoTerminal> Model<T> {
                 }
             }
             UiMsg::PageTodos(down) => {
-                if self.todo_view.is_full()
-                    && !self.question_active()
-                    && !self.approval_active()
-                    && self.active_picker.is_none()
+                if self.todo_view.is_full() && !self.prompt_active() && self.active_picker.is_none()
                 {
                     let (width, height) = self
                         .terminal
@@ -1664,12 +1660,12 @@ impl<T: MisoTerminal> Model<T> {
             AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)) => {
                 // A Question or Approval that arrived while the built-in was in
                 // flight owns the keys; a picker opened now would hide it.
-                if !self.approval_active() && !self.question_active() {
+                if !self.prompt_active() {
                     self.open_picker(picker.into());
                 }
             }
             AcceptedSubmission::Builtin(Builtin::OpenPermissions) => {
-                if !self.approval_active() && !self.question_active() {
+                if !self.prompt_active() {
                     self.open_permissions();
                 }
             }
@@ -1728,10 +1724,7 @@ impl<T: MisoTerminal> Model<T> {
     /// History keys only apply to a free Composer: not while a submission is
     /// awaited, an approval or question owns the keys, or a picker is open.
     fn history_keys_enabled(&self) -> bool {
-        self.awaiting.is_none()
-            && !self.approval_active()
-            && !self.question_active()
-            && self.active_picker.is_none()
+        self.awaiting.is_none() && !self.prompt_active() && self.active_picker.is_none()
     }
 
     fn history_older(&mut self) {
@@ -1775,7 +1768,7 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
 
-        if self.approval_active() || self.question_active() {
+        if self.prompt_active() {
             return;
         }
         self.disarm_exit();
@@ -1838,8 +1831,6 @@ impl<T: MisoTerminal> Model<T> {
                     ChildChange::Updated => {
                         if is_snapshot {
                             self.refresh_agent_picker();
-                        }
-                        if is_snapshot {
                             self.refresh_prompts();
                         }
                         self.redraw = true;
@@ -1918,7 +1909,8 @@ impl<T: MisoTerminal> Model<T> {
         }
         match next {
             Shown::Calls(owner, calls) => {
-                // An approval takes the frame; a question leaves the checklist as it is.
+                // A new permission prompt resets the checklist to its compact view so the prompt
+                // has room; a question leaves it as it is.
                 if !self.approval_active() {
                     self.todo_view = Default::default();
                 }
@@ -2012,7 +2004,7 @@ impl<T: MisoTerminal> Model<T> {
             Some(PromptEvent::Msg(msg)) => self.update(msg),
             // A key the prompt does not bind is meant for the composer: hand over the keyboard
             // and type it there, so nothing typed afterwards can answer the prompt.
-            Some(PromptEvent::TypeThrough(_)) => {
+            Some(PromptEvent::TypeThrough) => {
                 // Over the Permissions page or the inspector the composer is not on screen, and
                 // handing the key to what is would turn it into a command there.
                 if self.permissions_open || self.agents.is_inspecting() {
@@ -2949,8 +2941,8 @@ impl<T: MisoTerminal> Model<T> {
             self.clear_composer();
             self.disarm_exit();
         } else if source == InterruptSource::CtrlC && !self.prompt_active() {
-            // The Mode Line is hidden behind an approval overlay, so an exit prompt
-            // armed here would be invisible and a second press would quit silently.
+            // While a prompt is on screen Ctrl-C belongs to the prompt or the composer
+            // (see the early returns above), so the exit confirmation is not armed here.
             let now = self.now();
             if self.exit.is_armed(now) {
                 self.quit = true;
@@ -3165,7 +3157,7 @@ impl<T: MisoTerminal> Model<T> {
             .lines(todos, terminal_size.0, metrics.todo_height, &theme);
         let permissions_open = self.permissions_open;
         // A permission prompt squeezed below a usable height cannot show the command it asks
-        // about, so it takes the whole frame, as the old approval page did. A question only
+        // about, so it takes the whole frame and the command can be read. A question only
         // needs its first line, so it stays in its band.
         let prompt_fills_frame = self.approval_active()
             && !permissions_open

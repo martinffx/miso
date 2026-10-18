@@ -6970,10 +6970,18 @@ fn a_question_over_a_draft_leaves_the_keyboard_in_the_composer() {
     send_key(&mut model, tuirealm::event::Key::Char('x'));
     let base = model.latest_session.clone().unwrap_or_default();
     let id = present_question(&mut model);
-    // The question shows, but the draft keeps the keyboard.
-    assert!(model.question_active());
+    // The question is not drawn over the full todo view, and the draft keeps the keyboard.
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert_eq!(model.composer_text(), "x");
+    // Ctrl-O shows the question is the prompt on screen: it takes the keyboard and gives it back.
+    for expected in [Id::Question, Id::Composer] {
+        send_key_with_modifiers(
+            &mut model,
+            tuirealm::event::Key::Char('o'),
+            tuirealm::event::KeyModifiers::CONTROL,
+        );
+        assert_eq!(model.app.focus(), Some(&expected));
+    }
     model.update(UiMsg::ToggleTodos);
     model.update(UiMsg::PageTodos(true));
     assert_eq!(
@@ -6987,14 +6995,17 @@ fn a_question_over_a_draft_leaves_the_keyboard_in_the_composer() {
         base.clone(),
         vec![asked_item(id.tool_item_id), simple_call(waiting_id, "Run")],
     ))));
-    assert!(model.approval_active() && !model.question_active());
-    assert!(frame_text(&mut model).contains("Approve ·"));
+    let frame = frame_text(&mut model);
+    assert!(frame.contains("Approve ·"), "{frame}");
+    assert!(!frame.contains("┌ Question"), "{frame}");
     // Once nothing is left to approve, the question is next.
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session_awaiting(
         base,
         vec![asked_item(id.tool_item_id)],
     ))));
-    assert!(model.question_active() && !model.approval_active());
+    let frame = frame_text(&mut model);
+    assert!(frame.contains("┌ Question"), "{frame}");
+    assert!(!frame.contains("Approve ·"), "{frame}");
     // Ctrl-O hands the keyboard to the question and back.
     send_key_with_modifiers(
         &mut model,
@@ -7103,9 +7114,9 @@ fn question_disconnect_keeps_the_question_without_success_or_quit() {
     // dismisses the question locally.
     question_key(&mut model, tuirealm::event::Key::Esc);
     assert_eq!(model.app.focus(), Some(&Id::Question));
-    assert!(model.question_active());
+    assert!(frame_text(&mut model).contains("┌ Question"));
     question_key(&mut model, tuirealm::event::Key::Esc);
-    assert!(!model.question_active());
+    assert!(!frame_text(&mut model).contains("┌ Question"));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(matches!(model.turn, TurnSummary::Error(_)));
     model.interrupt(InterruptSource::CtrlC);
@@ -7276,7 +7287,7 @@ fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
                 },
             ));
     model.process_realm_messages(message.into_iter().collect());
-    assert!(!model.question_active());
+    assert!(!frame_text(&mut model).contains("┌ Question"));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(matches!(model.turn, TurnSummary::Error(_)));
 }
@@ -7324,13 +7335,11 @@ fn question_panel_stays_shown_during_resizing_and_updates() {
 }
 #[test]
 fn question_replacement_session_rejects_obsolete_events() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let (mut model, mut rx) = sink_model();
     model.apply_session_snapshot(Session::default());
     let old_id = present_question(&mut model);
     model.apply_session_snapshot(Session::default());
-    assert!(!model.question_active());
+    assert!(!frame_text(&mut model).contains("┌ Question"));
     let new_id = present_question(&mut model);
     let current = model.latest_session.clone().unwrap();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(current)));
@@ -7338,8 +7347,10 @@ fn question_replacement_session_rejects_obsolete_events() {
         id: old_id,
         error: crate::agent::protocol::AgentError::Other("stale".into()),
     })));
-    assert_eq!(model.question_shown.map(|(id, _)| id), Some(new_id));
+    assert!(frame_text(&mut model).contains("┌ Question"));
     assert_eq!(model.app.focus(), Some(&Id::Question));
+    question_key(&mut model, tuirealm::event::Key::Enter);
+    assert!(matches!(rx.try_recv(), Ok(Command::QuestionResponse(r)) if r.id == new_id));
 }
 
 #[test]
@@ -8721,7 +8732,7 @@ fn ctrl_c_under_an_approval_overlay_neither_arms_nor_quits() {
     model.update(ctrl_c());
     model.update(ctrl_c());
 
-    assert!(!model.quit, "the exit prompt is hidden behind the overlay");
+    assert!(!model.quit, "a prompt on screen owns Ctrl-C");
     assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
 }
 
@@ -8963,12 +8974,8 @@ fn a_rejected_decision_on_a_decided_call_tells_the_user() {
         reason: crate::agent::protocol::DecisionRejection::AlreadyDecided,
     }));
 
-    // The approval page covers the status row, so read the notice from the turn it sets.
-    assert!(
-        matches!(&harness.model.turn, TurnSummary::Error(message) if message.contains("already decided")),
-        "{:?}",
-        harness.model.turn
-    );
+    let frame = harness.frame();
+    assert!(frame.contains("already decided"), "{frame}");
 }
 
 #[test]
@@ -9322,8 +9329,7 @@ fn the_warning_is_still_there_for_the_first_shell_approval_after_a_question() {
     let root = harness.root(Session::default());
     let question = uuid::Uuid::new_v4();
     harness.waiting(root, vec![asked_item(question)]);
-    harness.frame();
-    assert!(harness.model.question_active());
+    assert!(harness.frame().contains("┌ Question"));
 
     // The question is answered and goes away; no command was ever shown.
     let id = crate::agent::protocol::QuestionId {
@@ -9331,7 +9337,7 @@ fn the_warning_is_still_there_for_the_first_shell_approval_after_a_question() {
         tool_item_id: question,
     };
     complete_question(&mut harness.model, id);
-    assert!(!harness.model.question_active());
+    assert!(!harness.frame().contains("┌ Question"));
 
     harness.waiting(
         root,

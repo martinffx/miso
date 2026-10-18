@@ -94,13 +94,13 @@ Continuation is not a story of its own: it means every call from a response has 
 
 - Every transition is a method on the lifecycle: `prepared`, `approved(by)`, `started`, `settled(result)` for `Exec`; `asked` moves an unprepared call to `Question`, and `settled(result)` answers (a completed result) or withdraws (cancelled or interrupted) an asked question.
 - The question's request is derived from `ToolItem.input` (`question_request()`), not stored twice; `answer` reuses `normalize` against it.
-- Session accessors the UI calls: `awaiting_approvals()` (only when the open turn is `AwaitingToolResponse` and every call in it is prepared) and `asked_question()` (first asked question, only once no approval is left). `has_open_tool_item` counts both kinds. `withdraw_asked_questions()` ends waiting questions when a response overflows.
+- Session accessors the UI calls: `awaiting_approvals()` (only when the open turn is `AwaitingToolResponse` and every call in it is prepared) and `asked_questions()` (every asked question in call order, once the response is complete; the UI decides what to show first). `has_open_tool_item` counts both kinds. `withdraw_asked_questions()` ends waiting questions when a response overflows.
 
 ### Agent loop (the IO edge)
 
 - A completed `question` call is validated and recorded as `Asked`. It is never admitted to the scheduler.
 - Scheduler `Prepared`: a call with an approval becomes `AwaitingApproval`; a call without one stays `Pending` with its canonical arguments and starts.
-- `ToolApproval { approved, note }`: a decision for a call that is not `AwaitingApproval` is a no-op. Otherwise approve gives `Approved(Manual { note })` and deny gives `Denied` with the note. The order is transition, persist, commit, `release_approval`, snapshot, so a failed save releases nothing. One `after_settle()` then restarts or interrupts the turn from session state.
+- `ToolApproval { approved, note }`: a manual decision for a call that is not `AwaitingApproval` is answered with `DecisionRejected`. Otherwise approve gives `Approved(Manual { note })` and deny gives `Denied` with the note. The order is transition, persist, commit, `release_approval`, snapshot, so a failed save releases nothing. One `after_settle()` then restarts or interrupts the turn from session state.
 - Rule recheck gives `Approved(Auto)` and a release.
 - `QuestionResponse`: a valid reply settles the question, then the loop persists and sends a snapshot. An invalid reply sends `QuestionEvent::Failed` and leaves the question `Asked`.
 - Deleted: `ExecuteApprovedTools`, `executed`, `approval_batch`, `send_approval_batch`, `displayed_batch`, `QuestionService`, `QuestionClient` and the question tool's behavior. `QuestionTool` stays registered as a definition only (schema, eligibility, root-only scope); its `execute` refuses. A scheduler `Started` for a call the session no longer wants run is rejected instead of acknowledged.
@@ -145,8 +145,8 @@ Command::QuestionResponse(QuestionResponse)                                     
 
 ### Errors
 
-- A `ToolApproval` for a call that is not `AwaitingApproval` is a no-op. That includes a call that is `Approved` but still queued behind `concurrent_tools`: a decision is final, so a denial cannot withdraw it. It is withdrawn only by cancelling the turn.
-- A `QuestionResponse` becomes `QuestionEvent::Failed`, and the item stays `Asked`, when it names another session, when the item is not the question the session currently offers (approvals are still waiting, or an earlier question is first), when the reply fails `normalize`, or when the answer cannot be saved.
+- A manual `ToolApproval` for a call that is not `AwaitingApproval` is answered with `DecisionRejected` (`AlreadyDecided` or `NotWaiting`). That includes a call that is `Approved` but still queued behind `concurrent_tools`: a decision is final, so a denial cannot withdraw it. It is withdrawn only by cancelling the turn.
+- A `QuestionResponse` becomes `QuestionEvent::Failed`, and the item stays `Asked`, when it names another session, when the item is not an `Asked` question in the open turn, when the reply fails `normalize`, or when the answer cannot be saved.
 
 ## Data Model
 

@@ -4,9 +4,6 @@
 //! keyed by `K` and map the [`PanelOutcome`] it returns back to commands. It never marks a tab
 //! sent; the adapters set [`TabState`] from the prompt queue.
 
-// Nothing mounts the panel until the permission and question adapters land (T8, T9).
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -61,7 +58,9 @@ impl TabState {
     }
 }
 
-/// One tab. The panel sanitizes everything it draws, so adapters pass model text as it is.
+/// One tab. The panel sanitizes everything it draws (label, banner, body, options, chip). An
+/// adapter may sanitize earlier, and must where it counts or clips lines; sanitizing twice is
+/// harmless.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PromptTab<K> {
     pub key: K,
@@ -87,7 +86,7 @@ pub(crate) enum PanelOutcome<K> {
     },
     Interrupt,
     /// A printable key the panel does not bind; the caller types it into the composer.
-    TypeThrough(char),
+    TypeThrough,
 }
 
 /// Wrapped lines drawn through a scrolling window, rebuilt only when the width changes or the
@@ -263,7 +262,7 @@ impl AppComponent<crate::ui::realm::types::UiMsg, AgentEvent> for PromptKeys {
 pub(crate) enum PromptEvent {
     Msg(crate::ui::realm::types::UiMsg),
     /// A printable key the prompt does not bind; the model types it into the composer.
-    TypeThrough(char),
+    TypeThrough,
 }
 
 /// What the user has entered on one tab.
@@ -534,14 +533,19 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.option_list.follow_selection();
     }
 
-    fn digit(&mut self, digit: usize) -> Option<PanelOutcome<K>> {
-        let count = self.selected_tab()?.options.len();
-        if self.is_armed() && (1..=count).contains(&digit) {
-            self.draft_mut()?.highlight = digit - 1;
+    fn digit(&mut self, digit: usize) {
+        let Some(tab) = self.selected_tab() else {
+            return;
+        };
+        let count = tab.options.len();
+        if self.is_armed()
+            && (1..=count).contains(&digit)
+            && let Some(draft) = self.draft_mut()
+        {
+            draft.highlight = digit - 1;
             self.option_list.invalidate();
             self.option_list.follow_selection();
         }
-        None
     }
 
     fn commit(&mut self) -> Option<PanelOutcome<K>> {
@@ -653,10 +657,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             }
             Key::Char(ch @ '1'..='9') => {
                 if plain {
-                    self.digit(usize::from(ch as u8 - b'0'))
-                } else {
-                    None
+                    self.digit(usize::from(ch as u8 - b'0'));
                 }
+                None
             }
             Key::Char(ch)
                 if !key
@@ -665,7 +668,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                     && !ch.is_control() =>
             {
                 self.arming = Arming::Disarmed;
-                Some(PanelOutcome::TypeThrough(ch))
+                Some(PanelOutcome::TypeThrough)
             }
             _ => None,
         }
@@ -909,6 +912,32 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use ratatui::Frame;
+
+    /// Draws one frame of `width` x `height` and returns its rows with trailing blanks trimmed.
+    pub(crate) fn rows(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> Vec<String> {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).expect("TestBackend never fails");
+        terminal.draw(draw).expect("TestBackend never fails");
+        let buffer = terminal.backend().buffer().clone();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol().to_owned())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    pub(crate) fn shows(screen: &[String], text: &str) -> bool {
+        screen.iter().any(|row| row.contains(text))
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::theme::default_theme;
@@ -1036,11 +1065,11 @@ mod tests {
         let mut panel = armed(&["a"]);
         assert_eq!(
             tap(&mut panel, Key::Char('j')),
-            Some(PanelOutcome::TypeThrough('j'))
+            Some(PanelOutcome::TypeThrough)
         );
         assert_eq!(
             press(&mut panel, Key::Char('A'), KeyModifiers::SHIFT),
-            Some(PanelOutcome::TypeThrough('A'))
+            Some(PanelOutcome::TypeThrough)
         );
         assert_eq!(tap(&mut panel, Key::Enter), None);
     }
@@ -1225,25 +1254,13 @@ mod tests {
     }
 
     fn screen(panel: &mut PromptPanel<&'static str>, width: u16, height: u16) -> Vec<String> {
-        let backend = ratatui::backend::TestBackend::new(width, height);
-        let mut terminal = ratatui::Terminal::new(backend).expect("TestBackend never fails");
-        terminal
-            .draw(|frame| panel.view(frame, frame.area()))
-            .expect("TestBackend never fails");
-        let buffer = terminal.backend().buffer().clone();
-        (0..height)
-            .map(|y| {
-                (0..width)
-                    .map(|x| buffer[(x, y)].symbol().to_owned())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_owned()
-            })
-            .collect()
+        test_support::rows(width, height, |frame| {
+            panel.view(frame, frame.area());
+        })
     }
 
     fn shows(screen: &[String], text: &str) -> bool {
-        screen.iter().any(|row| row.contains(text))
+        test_support::shows(screen, text)
     }
 
     fn long_body(key: &'static str, lines: usize) -> PromptTab<&'static str> {

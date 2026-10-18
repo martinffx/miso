@@ -19,7 +19,6 @@ pub(crate) enum Owner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ApprovalCall {
     pub tool_item_id: ItemId,
-    pub name: String,
     pub request: crate::tool::ApprovalRequest,
 }
 
@@ -60,7 +59,6 @@ fn waiting_session(owner: Owner, session: &Session) -> Option<WaitingSession> {
         .filter_map(|tool| {
             Some(ApprovalCall {
                 tool_item_id: tool.id(),
-                name: tool.name().to_owned(),
                 request: tool.approval()?.clone(),
             })
         })
@@ -135,7 +133,6 @@ impl PromptHead {
 #[derive(Debug, Default)]
 pub(crate) struct PromptQueue {
     waiting: Vec<WaitingSession>,
-    seen: Vec<Owner>,
     sent: HashSet<ItemId>,
 }
 
@@ -150,14 +147,13 @@ impl PromptQueue {
         let listed: HashSet<ItemId> = waiting.iter().flat_map(WaitingSession::item_ids).collect();
         self.sent.retain(|id| listed.contains(id));
 
-        self.seen
-            .retain(|owner| waiting.iter().any(|session| session.owner == *owner));
-        for session in &waiting {
-            if !self.seen.contains(&session.owner) {
-                self.seen.push(session.owner);
-            }
-        }
-        waiting.sort_by_key(|session| self.seen.iter().position(|seen| *seen == session.owner));
+        let previous = std::mem::take(&mut self.waiting);
+        waiting.sort_by_key(|session| {
+            previous
+                .iter()
+                .position(|p| p.owner == session.owner)
+                .unwrap_or(usize::MAX)
+        });
         self.waiting = waiting;
     }
 

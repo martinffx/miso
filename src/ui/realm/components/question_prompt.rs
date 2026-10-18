@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::prompt::{PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::question::{QuestionReply, QuestionSelection, ValidatedQuestionRequest};
+use crate::agent::types::normalize_note;
 use crate::ui::realm::prompts::{ItemState, WaitingQuestion};
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::UiMsg;
@@ -163,16 +164,15 @@ impl QuestionPrompt {
         match self.panel.on_key(key)? {
             PanelOutcome::Commit { key, option, note } => self.answer(key, option, &note),
             PanelOutcome::Interrupt => self.decline(),
-            PanelOutcome::TypeThrough(ch) => Some(PromptEvent::TypeThrough(ch)),
+            PanelOutcome::TypeThrough => Some(PromptEvent::TypeThrough),
         }
     }
 
     fn answer(&mut self, index: usize, option: usize, note: &str) -> Option<PromptEvent> {
         let (id, request) = self.current.as_ref()?;
         let count = request.questions.get(index)?.options.len();
-        let note = Some(note.trim())
-            .filter(|note| !note.is_empty())
-            .map(str::to_owned);
+        // The editor enforces the length limit, so only a blank note normalizes to `None`.
+        let note = normalize_note(Some(note.to_owned())).ok().flatten();
         let selection = if option == count {
             QuestionSelection::None { note }
         } else {
@@ -258,6 +258,7 @@ mod tests {
     use crate::agent::question::{
         Question, QuestionOption, QuestionReply, QuestionRequest, QuestionSelection,
     };
+    use crate::ui::realm::components::prompt::test_support;
     use crate::ui::realm::types::UiMsg;
     use crate::ui::theme::default_theme;
     use std::collections::BTreeMap;
@@ -303,25 +304,13 @@ mod tests {
     }
 
     fn draw(prompt: &mut QuestionPrompt, width: u16, height: u16) -> Vec<String> {
-        let backend = ratatui::backend::TestBackend::new(width, height);
-        let mut terminal = ratatui::Terminal::new(backend).expect("TestBackend never fails");
-        terminal
-            .draw(|frame| prompt.view(frame, frame.area()))
-            .expect("TestBackend never fails");
-        let buffer = terminal.backend().buffer().clone();
-        (0..height)
-            .map(|y| {
-                (0..width)
-                    .map(|x| buffer[(x, y)].symbol().to_owned())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_owned()
-            })
-            .collect()
+        test_support::rows(width, height, |frame| {
+            prompt.view(frame, frame.area());
+        })
     }
 
     fn shows(screen: &[String], text: &str) -> bool {
-        screen.iter().any(|row| row.contains(text))
+        test_support::shows(screen, text)
     }
 
     fn tap(prompt: &mut QuestionPrompt, code: Key) -> Option<PromptEvent> {

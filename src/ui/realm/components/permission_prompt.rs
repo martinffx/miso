@@ -239,7 +239,7 @@ impl PermissionPrompt {
                 };
                 Some(PromptEvent::Msg(UiMsg::Interrupt(source)))
             }
-            PanelOutcome::TypeThrough(ch) => Some(PromptEvent::TypeThrough(ch)),
+            PanelOutcome::TypeThrough => Some(PromptEvent::TypeThrough),
         }
     }
 
@@ -312,6 +312,7 @@ mod tests {
     use crate::agent::shell_permissions::PermissionRule;
     use crate::agent::types::ApprovalNote;
     use crate::tool::{ApprovalRequest, ShellApproval};
+    use crate::ui::realm::components::prompt::test_support;
     use crate::ui::realm::types::{InterruptSource, UiMsg};
     use crate::ui::theme::default_theme;
     use tuirealm::event::{Key, KeyEvent, KeyModifiers};
@@ -323,7 +324,6 @@ mod tests {
     fn shell_call(command: &str, offer: &[&str]) -> ApprovalCall {
         ApprovalCall {
             tool_item_id: uuid::Uuid::new_v4(),
-            name: "shell".into(),
             request: ApprovalRequest {
                 title: "Run shell command".into(),
                 details: serde_json::json!({
@@ -355,25 +355,13 @@ mod tests {
     }
 
     fn draw(prompt: &mut PermissionPrompt, width: u16, height: u16) -> Vec<String> {
-        let backend = ratatui::backend::TestBackend::new(width, height);
-        let mut terminal = ratatui::Terminal::new(backend).expect("TestBackend never fails");
-        terminal
-            .draw(|frame| prompt.view(frame, frame.area()))
-            .expect("TestBackend never fails");
-        let buffer = terminal.backend().buffer().clone();
-        (0..height)
-            .map(|y| {
-                (0..width)
-                    .map(|x| buffer[(x, y)].symbol().to_owned())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_owned()
-            })
-            .collect()
+        test_support::rows(width, height, |frame| {
+            prompt.view(frame, frame.area());
+        })
     }
 
     fn shows(screen: &[String], text: &str) -> bool {
-        screen.iter().any(|row| row.contains(text))
+        test_support::shows(screen, text)
     }
 
     fn tap(prompt: &mut PermissionPrompt, code: Key) -> Option<PromptEvent> {
@@ -486,7 +474,7 @@ mod tests {
         let mut prompt = prompt_for(&[shell_call("pwd", &[])]);
         assert_eq!(
             tap(&mut prompt, Key::Char('v')),
-            Some(PromptEvent::TypeThrough('v'))
+            Some(PromptEvent::TypeThrough)
         );
     }
 
@@ -618,7 +606,7 @@ mod tests {
         let mut prompt = prompt_for(&[shell_call("pwd", &[])]);
         assert_eq!(
             tap(&mut prompt, Key::Char('j')),
-            Some(PromptEvent::TypeThrough('j'))
+            Some(PromptEvent::TypeThrough)
         );
     }
 }

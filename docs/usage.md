@@ -62,7 +62,9 @@ appear in the picker; see [Skills](#skills).
 ### Ctrl+C and Esc
 
 1. While an approval or question [prompt](#approval-prompts) has the keyboard,
-   either one acts on it. From the Composer they never answer a prompt.
+   either one acts on it. While a prompt is on screen but the Composer has the
+   keyboard, they only clear a non-empty draft; they never answer a prompt or
+   cancel the turn.
 2. Otherwise, while the assistant is working, either one cancels the turn
    (`interrupted` appears).
 3. Otherwise, if the Composer has a draft, either one clears it.
@@ -289,7 +291,8 @@ reversible `unix-bytes:` hex values in approval text.
 When a tool call needs your approval, a panel opens above the Composer with one tab
 per waiting call. A Subagent Run's calls name the run that owns them. Each call
 offers numbered options: **1 Run once**, **2 Run and always allow** (only when Miso
-can offer a [rule](#shell-permission-rules) for the command) and **3 Deny**. Each
+can offer a [rule](#shell-permission-rules) for the command) and **3 Deny**. Deny
+is always the last option, so it is option 2 when the call offers no rule. Each
 choice takes effect at once, and approving starts the call. A call shows
 `Sent; waiting for the agent` until the agent confirms. A command over 12 lines is
 clipped; `V` unfolds it.
@@ -313,9 +316,9 @@ not seen.
 | Ctrl+O | Move the keyboard between the Composer and the prompt |
 | Esc, Ctrl+C | Leave the note first. Then, on the root's approval, cancel the turn; on a Subagent Run's, deny its waiting calls (a repeat before they settle does nothing); on a question, dismiss it |
 
-A note on **Run once** reaches the assistant as `User note: …` after the output; on
-**Deny** it is the reason. Notes are plain text. Calls that a rule already allows
-are not shown.
+A note on **Run once** or **Run and always allow** reaches the assistant as
+`User note: …` after the output; on **Deny** it is the reason. Notes are plain
+text. Calls that a rule already allows are not shown.
 
 ## Shell permission rules
 
@@ -490,8 +493,9 @@ questions. Each question offers its options plus **None of the above**. Tab atta
 a note (including an alternative answer) to an option. Notes are plain text:
 `/commands` and `@path` are not interpreted.
 
-Enter confirms the highlighted option and moves to the next unanswered question. You
-can go back to an answered question and answer it again. When every question has an
+Enter confirms the highlighted option and moves to the next unanswered question
+after the current one (it does not wrap back to earlier ones). You can go back
+to an answered question and answer it again. When every question has an
 answer, Miso sends them all at once; there is no review step and no skipping.
 Highlighting alone records nothing.
 

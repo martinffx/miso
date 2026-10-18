@@ -283,8 +283,8 @@ impl AgentViews {
         !self.children.is_empty()
     }
 
-    /// The label of child `id`'s current delegation, if any — used to name
-    /// the approval owner in the surface attribute `Model` sets.
+    /// The label of child `id`'s current delegation, if any, used to name
+    /// the Waiting Session on the prompt chip.
     pub(super) fn session_label(&self, id: uuid::Uuid) -> Option<&str> {
         self.children
             .get(&id)
@@ -929,7 +929,10 @@ mod tests {
         let change = views.apply_child(id, AgentEvent::SessionSnapshot(settled));
 
         assert_eq!(change, ChildChange::Updated);
-        assert_eq!(views.children[&id].phase, ChildPhase::AwaitingDelivery);
+        assert!(
+            viewport_text(&views, &UiTheme::default()).contains("general"),
+            "a settled-but-undelivered child must still show"
+        );
     }
 
     #[test]
