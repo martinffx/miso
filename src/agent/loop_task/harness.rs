@@ -8,8 +8,8 @@ use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationM
 use crate::project::Project;
 use crate::session_store::SessionStore;
 use crate::tool::{
-    GateRequest, SharedAdmission, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility,
-    ToolError, ToolOutput, ToolScope,
+    ApprovalRequest, GateRequest, SharedAdmission, Tool, ToolContext, ToolDefinition,
+    ToolEligibility, ToolError, ToolOutput, ToolScope,
 };
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -410,7 +410,7 @@ pub(super) struct HoldTool {
     pub(super) signalled: Arc<Notify>,
     pub(super) release: Arc<Notify>,
     executions: Arc<AtomicUsize>,
-    approval: Option<ToolApproval>,
+    approval: Option<ApprovalRequest>,
     output: ToolOutput,
 }
 impl HoldTool {
@@ -435,7 +435,7 @@ impl HoldTool {
     /// Makes the tool approval-gated: `permission()` then blocks (before
     /// `entered` fires) until the loop has approved the call
     /// (`Command::ToolApproval`) or a permission rule has.
-    pub(super) fn approval(mut self, approval: ToolApproval) -> Self {
+    pub(super) fn approval(mut self, approval: ApprovalRequest) -> Self {
         self.approval = Some(approval);
         self
     }

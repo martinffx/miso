@@ -132,11 +132,14 @@ impl ToolItemOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ToolGate {
     arguments: serde_json::Value,
-    approval: crate::tool::ToolApproval,
+    approval: crate::tool::ApprovalRequest,
 }
 
 impl ToolGate {
-    pub(super) fn new(arguments: serde_json::Value, approval: crate::tool::ToolApproval) -> Self {
+    pub(super) fn new(
+        arguments: serde_json::Value,
+        approval: crate::tool::ApprovalRequest,
+    ) -> Self {
         Self {
             arguments,
             approval,
@@ -211,7 +214,7 @@ impl Admitted {
         }
     }
 
-    fn approval(&self) -> Option<&crate::tool::ToolApproval> {
+    fn approval(&self) -> Option<&crate::tool::ApprovalRequest> {
         match self {
             Self::Ungated(_) => None,
             Self::Approved(approval) => Some(&approval.gate.approval),
@@ -239,7 +242,7 @@ impl Clearance {
         }
     }
 
-    fn approval(&self) -> Option<&crate::tool::ToolApproval> {
+    fn approval(&self) -> Option<&crate::tool::ApprovalRequest> {
         match self {
             Self::Ungated(_) => None,
             Self::Approved(approval) => Some(&approval.gate.approval),
@@ -392,7 +395,7 @@ impl ToolItemLifecycle {
     }
 
     /// The approval prompt the call was gated on, if any.
-    pub(super) fn approval(&self) -> Option<&crate::tool::ToolApproval> {
+    pub(super) fn approval(&self) -> Option<&crate::tool::ApprovalRequest> {
         match self {
             Self::AwaitingApproval(gate) => Some(&gate.approval),
             Self::Approved(approval) => Some(&approval.gate.approval),
@@ -525,7 +528,7 @@ impl ToolItemLifecycle {
         let gate = || {
             ToolGate::new(
                 serde_json::json!({}),
-                crate::tool::ToolApproval {
+                crate::tool::ApprovalRequest {
                     shell: None,
                     title: "approve".into(),
                     details: serde_json::json!({}),
@@ -663,7 +666,7 @@ impl ToolItem {
         self.lifecycle.result()
     }
 
-    pub fn approval(&self) -> Option<&crate::tool::ToolApproval> {
+    pub fn approval(&self) -> Option<&crate::tool::ApprovalRequest> {
         self.lifecycle.approval()
     }
 
@@ -792,7 +795,7 @@ impl ToolItem {
         input: impl Into<String>,
         status: ToolItemStatus,
         arguments: serde_json::Value,
-        approval: crate::tool::ToolApproval,
+        approval: crate::tool::ApprovalRequest,
     ) -> Self {
         let mut item = Self::fixture(name, input, ToolItemStatus::Pending, None);
         let gate = ToolGate::new(arguments, approval);
@@ -822,7 +825,7 @@ impl ToolItem {
     pub(crate) fn with_gate(
         mut self,
         arguments: serde_json::Value,
-        approval: crate::tool::ToolApproval,
+        approval: crate::tool::ApprovalRequest,
     ) -> Self {
         let gate = ToolGate::new(arguments, approval);
         let approved = || Approval::new(gate.clone(), Approver::Auto);
@@ -892,13 +895,13 @@ pub enum ToolItemUpdateError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool::{ToolApproval, ToolOutput, ToolResult};
+    use crate::tool::{ApprovalRequest, ToolOutput, ToolResult};
     use serde_json::json;
 
     fn gate() -> ToolGate {
         ToolGate::new(
             json!({"command": "ls"}),
-            ToolApproval {
+            ApprovalRequest {
                 shell: None,
                 title: "Run".into(),
                 details: json!({}),

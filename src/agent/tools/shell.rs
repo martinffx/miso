@@ -11,8 +11,8 @@ use crate::agent::shell::{parse_shell_input, shell_tool_definition};
 use crate::agent::shell_permissions::{ShellPermissions, Verdict};
 use crate::config::ToolLimits;
 use crate::tool::{
-    GateRequest, ShellApproval, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility,
-    ToolError, ToolOutput, ToolScope,
+    ApprovalRequest, GateRequest, ShellApproval, Tool, ToolContext, ToolDefinition,
+    ToolEligibility, ToolError, ToolOutput, ToolScope,
 };
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
 use serde_json::{Value, json};
@@ -59,11 +59,11 @@ impl ShellTool {
     /// The approval to request for `input`, or `None` when the permissions let it skip approval.
     /// A command that cannot be read fully, or that leaves the workspace, always prompts and
     /// offers no rules.
-    fn approval_for(&self, input: &ShellInput) -> Option<ToolApproval> {
+    fn approval_for(&self, input: &ShellInput) -> Option<ApprovalRequest> {
         let Verdict::Prompt { offer } = self.permissions.evaluate(&input.command) else {
             return None;
         };
-        Some(ToolApproval {
+        Some(ApprovalRequest {
             title: "Run shell command".into(),
             details: json!({
                 "command": input.command,

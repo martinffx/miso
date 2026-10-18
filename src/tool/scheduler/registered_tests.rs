@@ -1,5 +1,5 @@
 use super::*;
-use crate::tool::{ToolApproval, ToolDefinition, ToolEligibility, ToolOutput, ToolScope};
+use crate::tool::{ApprovalRequest, ToolDefinition, ToolEligibility, ToolOutput, ToolScope};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -27,7 +27,7 @@ impl Tool for Fixture {
         let mut gate = GateRequest::new(args.clone());
         gate.exclusive_resource = args["resource"].as_str().map(PathBuf::from);
         if args["approval"] == true {
-            gate.approval = Some(ToolApproval {
+            gate.approval = Some(ApprovalRequest {
                 shell: None,
                 title: "Review".into(),
                 details: args.clone(),

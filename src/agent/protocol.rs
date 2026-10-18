@@ -210,7 +210,6 @@ pub enum AgentEvent {
         turns: Vec<RestoredUserTurn>,
         failures: Vec<PreparationFailure>,
     },
-    // ApprovalRequest is stubbed for v2
     /// A manual decision on this call was not applied. Never sent for a decision a permission
     /// rule made.
     DecisionRejected {

@@ -126,11 +126,8 @@ pub(super) enum ChildChange {
     /// any more, an `Error` for a child with no known session yet, or an
     /// event type this module doesn't track.
     Ignored,
-    /// The child's rendered state changed. `settled` is true when this
-    /// snapshot shows the child's delegation as concluded (an outcome is
-    /// set) — `Model` uses it to re-check the approval queue for that
-    /// child, since a settled child can't still be awaiting approval.
-    Updated { settled: bool },
+    /// The child's rendered state changed.
+    Updated,
 }
 
 /// What a keypress should do while the inspector is open.
@@ -234,7 +231,7 @@ impl AgentViews {
                         render_cache: RefCell::new(None),
                     },
                 );
-                ChildChange::Updated { settled }
+                ChildChange::Updated
             }
             AgentEvent::ToolProgress {
                 tool_item_id,
@@ -243,14 +240,14 @@ impl AgentViews {
                 Some(view) if tool_is_running(&view.session, tool_item_id) => {
                     view.progress.insert(tool_item_id, progress);
                     *view.render_cache.get_mut() = None;
-                    ChildChange::Updated { settled: false }
+                    ChildChange::Updated
                 }
                 _ => ChildChange::Ignored,
             },
             AgentEvent::Error(error) => match self.children.get_mut(&owner) {
                 Some(view) => {
                     view.error = Some(error.to_string());
-                    ChildChange::Updated { settled: false }
+                    ChildChange::Updated
                 }
                 None => ChildChange::Ignored,
             },
@@ -896,7 +893,7 @@ mod tests {
 
         let change = views.apply_child(child.id(), AgentEvent::SessionSnapshot(child));
 
-        assert_eq!(change, ChildChange::Updated { settled: false });
+        assert_eq!(change, ChildChange::Updated);
     }
 
     #[test]
@@ -916,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_child_settling_snapshot_reports_settled() {
+    fn apply_child_settling_snapshot_moves_the_child_to_awaiting_delivery() {
         let root = Session::new();
         let running = child_with_outcome(&root, "general", None);
         let id = running.id();
@@ -931,7 +928,8 @@ mod tests {
         );
         let change = views.apply_child(id, AgentEvent::SessionSnapshot(settled));
 
-        assert_eq!(change, ChildChange::Updated { settled: true });
+        assert_eq!(change, ChildChange::Updated);
+        assert_eq!(views.children[&id].phase, ChildPhase::AwaitingDelivery);
     }
 
     #[test]
@@ -988,7 +986,7 @@ mod tests {
             },
         );
 
-        assert_eq!(change, ChildChange::Updated { settled: false });
+        assert_eq!(change, ChildChange::Updated);
     }
 
     #[test]
@@ -1024,7 +1022,7 @@ mod tests {
 
         let change = views.apply_child(id, AgentEvent::Error(AgentError::Other("boom".into())));
 
-        assert_eq!(change, ChildChange::Updated { settled: false });
+        assert_eq!(change, ChildChange::Updated);
     }
 
     #[test]
@@ -1084,7 +1082,7 @@ mod tests {
             }),
         );
         let change = views.apply_child(id, AgentEvent::SessionSnapshot(settled.clone()));
-        assert_eq!(change, ChildChange::Updated { settled: true });
+        assert_eq!(change, ChildChange::Updated);
         assert!(
             viewport_text(&views, &UiTheme::default()).contains("general"),
             "a settled-but-undelivered child must still show"
@@ -1129,7 +1127,7 @@ mod tests {
         // A resend of the same settled snapshot must not move the child
         // back to `AwaitingDelivery` (and so back into the live viewport).
         let change = views.apply_child(id, AgentEvent::SessionSnapshot(settled));
-        assert_eq!(change, ChildChange::Updated { settled: true });
+        assert_eq!(change, ChildChange::Updated);
         assert!(
             !viewport_text(&views, &UiTheme::default()).contains("general"),
             "a delivered child must not reappear on a repeated settled snapshot"
@@ -1467,7 +1465,7 @@ mod tests {
             }),
         );
         let change = views.apply_child(id, AgentEvent::SessionSnapshot(settled.clone()));
-        assert_eq!(change, ChildChange::Updated { settled: true });
+        assert_eq!(change, ChildChange::Updated);
 
         let before = viewport_text(&views, &theme);
         assert!(

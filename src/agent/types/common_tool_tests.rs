@@ -1,6 +1,6 @@
 use super::tool_item::ToolItemLifecycle;
 use super::*;
-use crate::tool::{GateRequest, ToolApproval, ToolError, ToolResult};
+use crate::tool::{ApprovalRequest, GateRequest, ToolError, ToolResult};
 use serde_json::json;
 
 #[test]
@@ -11,7 +11,7 @@ fn generic_approval_and_terminal_result_preserve_domain_errors() {
         .append_provider_tool_call("provider", "call", "runtime_action", "{}")
         .unwrap();
     let mut request = GateRequest::new(json!({"resolved":true}));
-    request.approval = Some(ToolApproval {
+    request.approval = Some(ApprovalRequest {
         shell: None,
         title: "Review runtime action".into(),
         details: json!({"resource":"record"}),
@@ -324,7 +324,7 @@ fn only_a_call_waiting_for_a_decision_can_be_approved() {
         .append_provider_tool_call("provider", "call", "runtime_action", "{}")
         .unwrap();
     let mut request = GateRequest::new(json!({"resolved": true}));
-    request.approval = Some(ToolApproval {
+    request.approval = Some(ApprovalRequest {
         shell: None,
         title: "Review runtime action".into(),
         details: json!({"resource": "record"}),

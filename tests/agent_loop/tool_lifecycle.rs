@@ -834,7 +834,7 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         let mut gate = miso::tool::GateRequest::new(
             serde_json::json!({"command":"printf stale >> executions", "timeout_ms":5000}),
         );
-        gate.approval = Some(miso::tool::ToolApproval {
+        gate.approval = Some(miso::tool::ApprovalRequest {
             shell: None,
             title: "Run shell command".into(),
             details: serde_json::json!({}),

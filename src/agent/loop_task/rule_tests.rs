@@ -11,8 +11,8 @@ use crate::agent::shell_permissions::{
 use crate::project::Project;
 use crate::session_store::SessionStore;
 use crate::tool::{
-    GateRequest, ShellApproval, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility,
-    ToolError, ToolOutput, ToolScope,
+    ApprovalRequest, GateRequest, ShellApproval, Tool, ToolContext, ToolDefinition,
+    ToolEligibility, ToolError, ToolOutput, ToolScope,
 };
 use std::sync::Mutex;
 
@@ -27,7 +27,7 @@ enum ApprovalDecision {
 /// A call a snapshot offers for the user's decision.
 struct Offered {
     tool_item_id: ItemId,
-    request: ToolApproval,
+    request: ApprovalRequest,
 }
 
 /// The calls a snapshot offers for approval, once the response is complete.
@@ -573,7 +573,7 @@ impl Tool for GatedTool {
         let command = arguments["command"].as_str().unwrap_or_default().to_owned();
         context
             .permission(GateRequest {
-                approval: Some(ToolApproval {
+                approval: Some(ApprovalRequest {
                     shell: (self.definition.name == "shell").then(|| ShellApproval {
                         command: command.clone(),
                         offer: self.offer.clone(),

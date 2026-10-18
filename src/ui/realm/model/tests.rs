@@ -1017,7 +1017,7 @@ fn awaiting_item(
             "{}",
             ToolItemStatus::AwaitingApproval,
             serde_json::json!({}),
-            crate::tool::ToolApproval {
+            crate::tool::ApprovalRequest {
                 shell,
                 title: title.into(),
                 details,
@@ -2294,8 +2294,7 @@ fn panel_refreshes_on_root_snapshot() {
     assert!(!frame.contains("make *"), "{frame}");
 
     // A child's snapshot is not the root's rules and must not touch the panel.
-    let child = harness.child(root, session_with_rules(&[]));
-    let _ = child;
+    harness.child(root, session_with_rules(&[]));
     let frame = harness.frame();
     assert!(frame.contains("just build"), "{frame}");
 }
@@ -7201,10 +7200,9 @@ fn question_command_disconnect_and_dismissal_never_send_cancel() {
     ));
     assert!(rx.try_recv().is_err());
     complete_question(&mut model, id);
-    let next = present_question(&mut model);
+    present_question(&mut model);
     drop(rx);
     question_key(&mut model, tuirealm::event::Key::Enter);
-    let _ = next;
     assert_eq!(model.app.focus(), Some(&Id::Question));
 }
 

@@ -20,7 +20,7 @@ pub(crate) enum Owner {
 pub(crate) struct ApprovalCall {
     pub tool_item_id: ItemId,
     pub name: String,
-    pub request: crate::tool::ToolApproval,
+    pub request: crate::tool::ApprovalRequest,
 }
 
 /// Every call of one session waiting for a decision, in call order.
@@ -210,7 +210,7 @@ mod tests {
     fn gate_request() -> crate::tool::GateRequest {
         crate::tool::GateRequest {
             arguments: serde_json::json!({"command": "pwd"}),
-            approval: Some(crate::tool::ToolApproval {
+            approval: Some(crate::tool::ApprovalRequest {
                 shell: None,
                 title: "Run shell command".into(),
                 details: serde_json::json!({"command": "pwd"}),

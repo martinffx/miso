@@ -289,7 +289,7 @@ mod tests {
     use crate::agent::protocol::Decision;
     use crate::agent::shell_permissions::PermissionRule;
     use crate::agent::types::ApprovalNote;
-    use crate::tool::{ShellApproval, ToolApproval};
+    use crate::tool::{ApprovalRequest, ShellApproval};
     use crate::ui::realm::types::{InterruptSource, UiMsg};
     use crate::ui::theme::default_theme;
     use tuirealm::event::{Key, KeyEvent, KeyModifiers};
@@ -302,7 +302,7 @@ mod tests {
         ApprovalCall {
             tool_item_id: uuid::Uuid::new_v4(),
             name: "shell".into(),
-            request: ToolApproval {
+            request: ApprovalRequest {
                 title: "Run shell command".into(),
                 details: serde_json::json!({
                     "command": command,

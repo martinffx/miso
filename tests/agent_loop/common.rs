@@ -653,7 +653,7 @@ pub(crate) async fn wait_for_shell_output(
 /// A call waiting for the user's decision, as a snapshot shows it.
 pub(crate) struct WaitingCall {
     pub(crate) tool_item_id: miso::agent::types::ItemId,
-    pub(crate) request: miso::tool::ToolApproval,
+    pub(crate) request: miso::tool::ApprovalRequest,
 }
 
 /// The calls a snapshot offers for approval.

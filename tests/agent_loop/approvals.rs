@@ -187,8 +187,8 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
 #[tokio::test]
 async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own() {
     use miso::tool::{
-        GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
-        ToolOutput, ToolRegistry, ToolScope,
+        ApprovalRequest, GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility,
+        ToolError, ToolOutput, ToolRegistry, ToolScope,
     };
     use serde_json::json;
     struct RuntimeAction {
@@ -218,7 +218,7 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
             let mut gate = GateRequest::new(arguments);
             gate.exclusive_resource = Some(PathBuf::from("shared-runtime-resource"));
             if index < 3 {
-                gate.approval = Some(ToolApproval {
+                gate.approval = Some(ApprovalRequest {
                     shell: None,
                     title: format!("Review action {index}"),
                     details: json!({"index":index}),
@@ -468,8 +468,8 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
 #[tokio::test]
 async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_is_cancelled() {
     use miso::tool::{
-        GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
-        ToolOutput, ToolRegistry, ToolScope,
+        ApprovalRequest, GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility,
+        ToolError, ToolOutput, ToolRegistry, ToolScope,
     };
     use serde_json::json;
     struct SlotHolder {
@@ -489,7 +489,7 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
             let index = arguments["index"].as_u64().unwrap();
             let mut gate = GateRequest::new(arguments);
             if index == 1 {
-                gate.approval = Some(ToolApproval {
+                gate.approval = Some(ApprovalRequest {
                     shell: None,
                     title: "Review action 1".into(),
                     details: json!({"index": 1}),

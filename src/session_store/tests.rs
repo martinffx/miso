@@ -125,7 +125,7 @@ fn todo_storage_rejects_malformed_present_lists() {
 #[test]
 fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
     use crate::agent::session_runtime::{SessionRuntime, StartupSessionMode};
-    use crate::tool::{GateRequest, ToolApproval};
+    use crate::tool::{ApprovalRequest, GateRequest};
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), project());
@@ -135,7 +135,7 @@ fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
         .append_provider_tool_call("p", "c", "runtime", "{}")
         .unwrap();
     let mut request = GateRequest::new(json!({}));
-    request.approval = Some(ToolApproval {
+    request.approval = Some(ApprovalRequest {
         shell: None,
         title: "approve".into(),
         details: json!({}),

@@ -118,7 +118,7 @@ impl ToolLifecycle {
         }
     }
 
-    pub(super) fn approval(&self) -> Option<&crate::tool::ToolApproval> {
+    pub(super) fn approval(&self) -> Option<&crate::tool::ApprovalRequest> {
         match self {
             Self::Exec(lifecycle) => lifecycle.approval(),
             Self::Question(_) => None,

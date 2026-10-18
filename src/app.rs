@@ -465,8 +465,8 @@ mod tests {
                         completed_children.insert(session_id);
                     }
                     if session_id == root_id {
-                        // The root's question waits in its snapshot; decline it once, then see
-                        // it settled.
+                        // The root's question waits in its snapshot until it is answered:
+                        // decline it as soon as it is listed, then wait for it to settle.
                         if let Some((tool_item_id, _)) = session.asked_questions().into_iter().next() {
                             command_tx.send(Command::QuestionResponse(crate::agent::protocol::QuestionResponse {
                                 id: crate::agent::protocol::QuestionId { session_id: root_id, tool_item_id },

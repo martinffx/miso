@@ -66,7 +66,7 @@ impl ToolCancellation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolApproval {
+pub struct ApprovalRequest {
     pub title: String,
     /// What the approval panel shows. Decisions never read it back: typed data goes in `shell`.
     pub details: Value,
@@ -76,7 +76,7 @@ pub struct ToolApproval {
     pub shell: Option<ShellApproval>,
 }
 
-/// The shell-specific part of a [`ToolApproval`].
+/// The shell-specific part of a [`ApprovalRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellApproval {
     pub command: String,
@@ -87,7 +87,7 @@ pub struct ShellApproval {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateRequest {
     pub arguments: Value,
-    pub approval: Option<ToolApproval>,
+    pub approval: Option<ApprovalRequest>,
     pub exclusive_resource: Option<PathBuf>,
 }
 
@@ -348,16 +348,19 @@ mod tests {
     fn shell_approval_round_trips_and_is_omitted_when_absent() {
         use crate::agent::shell_permissions::PermissionRule;
 
-        let plain = ToolApproval {
+        let plain = ApprovalRequest {
             title: "Run".into(),
             details: serde_json::json!({}),
             shell: None,
         };
         let json = serde_json::to_value(&plain).unwrap();
         assert!(json.get("shell").is_none());
-        assert_eq!(serde_json::from_value::<ToolApproval>(json).unwrap(), plain);
+        assert_eq!(
+            serde_json::from_value::<ApprovalRequest>(json).unwrap(),
+            plain
+        );
 
-        let shell = ToolApproval {
+        let shell = ApprovalRequest {
             shell: Some(ShellApproval {
                 command: "cargo publish".into(),
                 offer: vec![PermissionRule::try_from("cargo publish".to_owned()).unwrap()],
@@ -366,6 +369,9 @@ mod tests {
         };
         let json = serde_json::to_value(&shell).unwrap();
         assert_eq!(json["shell"]["offer"], serde_json::json!(["cargo publish"]));
-        assert_eq!(serde_json::from_value::<ToolApproval>(json).unwrap(), shell);
+        assert_eq!(
+            serde_json::from_value::<ApprovalRequest>(json).unwrap(),
+            shell
+        );
     }
 }

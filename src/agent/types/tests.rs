@@ -1163,7 +1163,7 @@ fn successful_result_cannot_bypass_approval() {
                     session.provider_tool_item(tool_id).unwrap().input(),
                 )
                 .unwrap(),
-                approval: Some(crate::tool::ToolApproval {
+                approval: Some(crate::tool::ApprovalRequest {
                     shell: None,
                     title: "Run shell command".into(),
                     details: serde_json::json!({}),
@@ -1198,7 +1198,7 @@ fn a_denial_is_refused_once_the_call_is_approved() {
                 id,
                 crate::tool::GateRequest {
                     arguments: serde_json::json!({"command":"pwd"}),
-                    approval: Some(crate::tool::ToolApproval {
+                    approval: Some(crate::tool::ApprovalRequest {
                         shell: None,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
@@ -1705,7 +1705,7 @@ fn approving_a_shell_call_creates_a_durable_approved_state() {
                     session.provider_tool_item(tool_id).unwrap().input(),
                 )
                 .unwrap(),
-                approval: Some(crate::tool::ToolApproval {
+                approval: Some(crate::tool::ApprovalRequest {
                     shell: None,
                     title: "Run shell command".into(),
                     details: serde_json::json!({}),
@@ -1745,7 +1745,7 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
                         session.provider_tool_item(tool_id).unwrap().input(),
                     )
                     .unwrap(),
-                    approval: Some(crate::tool::ToolApproval {
+                    approval: Some(crate::tool::ApprovalRequest {
                         shell: None,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
@@ -1834,7 +1834,7 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
                         session.provider_tool_item(tool_id).unwrap().input(),
                     )
                     .unwrap(),
-                    approval: Some(crate::tool::ToolApproval {
+                    approval: Some(crate::tool::ApprovalRequest {
                         shell: None,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
@@ -2008,7 +2008,7 @@ fn stored_shell_rules_that_do_not_load_are_dropped_not_fatal() {
 fn gate_request() -> crate::tool::GateRequest {
     crate::tool::GateRequest {
         arguments: serde_json::json!({"command":"pwd"}),
-        approval: Some(crate::tool::ToolApproval {
+        approval: Some(crate::tool::ApprovalRequest {
             shell: None,
             title: "Run shell command".into(),
             details: serde_json::json!({}),

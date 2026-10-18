@@ -1811,7 +1811,7 @@ impl<T: MisoTerminal> Model<T> {
                 let is_snapshot = matches!(event, AgentEvent::SessionSnapshot(_));
                 match self.agents.apply_child(owner, event) {
                     ChildChange::Ignored => {}
-                    ChildChange::Updated { .. } => {
+                    ChildChange::Updated => {
                         if is_snapshot {
                             self.refresh_agent_picker();
                         }

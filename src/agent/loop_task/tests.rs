@@ -1340,8 +1340,8 @@ fn provider_tool<'a>(
     })
 }
 
-fn shell_approval() -> crate::tool::ToolApproval {
-    crate::tool::ToolApproval {
+fn shell_approval() -> crate::tool::ApprovalRequest {
+    crate::tool::ApprovalRequest {
         shell: None,
         title: "Run shell command".into(),
         details: serde_json::json!({}),
