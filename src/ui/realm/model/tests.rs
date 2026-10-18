@@ -4208,7 +4208,7 @@ impl MisoTerminal for TestBackendTerminal {
         self.terminal
             .draw(render)
             .map(|_frame| ())
-            .map_err(|e| io::Error::other(e.to_string()))
+            .or_else(|e| match e {})
     }
 
     fn draw_with_height<F>(&mut self, height: u16, render: F) -> io::Result<()>
@@ -4220,10 +4220,7 @@ impl MisoTerminal for TestBackendTerminal {
     }
 
     fn size(&self) -> io::Result<(u16, u16)> {
-        let size = self
-            .terminal
-            .size()
-            .map_err(|e| io::Error::other(e.to_string()))?;
+        let size = self.terminal.size().expect("TestBackend never fails");
         Ok((size.width, size.height))
     }
 
