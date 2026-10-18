@@ -1,12 +1,8 @@
 # Agent
 
-This context defines the language for the Agent-owned session model: durable sessions, ordered turns, durable items, steering input, and live events.
+This context defines the language for the Agent-owned session model: durable sessions, ordered turns, durable items, steering input, and live events. This is part of Miso's single language: product-wide terms such as UI, Agent, Session, Turn, and Provider are defined once in the root `CONTEXT.md`.
 
 ## Language
-
-**Agent**:
-The runtime boundary that owns the active Session and advances it in response to user input and provider output.
-_Avoid_: UI, product.
 
 **Agent Definition**:
 A startup-loaded name, description, prompt, optional identity color, and settings overrides used to launch a child. YAML frontmatter can supply the name; otherwise the filename supplies it. Built-in `general` inherits the delegating agent's settings.
@@ -20,18 +16,13 @@ _Avoid_: Parent Session, background shell task.
 The root Session that launched a Subagent Run. This relationship is distinct from compaction's Parent Session.
 _Avoid_: Parent Session when referring to delegation ownership.
 
-**Session**:
-A durable conversation context owned by the Agent.
-_Avoid_: Transcript, in-memory state only.
-
 **Todo**:
 An Agent-maintained work description with status `todo`, `in_progress`, or `done`.
 _Avoid_: Beads issue, durable Item.
 
 **Checklist**:
-The Session's current ordered Todos, replaced as a whole by a successful `todo`
-call. Historical Tool results retain their own snapshots.
-_Avoid_: Replayed tool history, cross-Session task list.
+The Session's ordered, Agent-maintained list of current Todos, replaced as a whole by a successful `todo` call. It records current progress and survives continue and resume; historical Tool results retain their own snapshots.
+_Avoid_: Project task tracker, shared task list, replayed tool history.
 
 **Pending Restoration**:
 A durable Session record retaining a removed User Turn's identity and ordered text until the UI acknowledges insertion into the Composer. It is excluded from conversation and Provider projections.
@@ -41,34 +32,22 @@ _Avoid_: User Turn, persisted Composer draft.
 The SHA-256 of the complete raw file bytes used to produce a bounded File Reference snapshot. Optional Tool Item metadata used to deduplicate unchanged user-owned snapshots in Prompt Projection.
 _Avoid_: Hash of truncated output, shared file cache.
 
-**Session Store**:
-The durable storage boundary for Sessions.
-_Avoid_: Auth store, config file.
-
 Completed Tool outcomes remain in memory while a failed Session Store I/O
 checkpoint retries. Provider continuation and new execution gates wait for that
 checkpoint. Graceful shutdown also waits; forced termination can lose outcomes
 that have not been saved. There is no separate crash-recovery journal.
 
-**Session Record**:
-The serialized durable representation of one Session in the Session Store.
-_Avoid_: Session when the stored form matters.
-
 **Instruction File**:
-Runtime-only context loaded before Agent startup and appended to provider-facing System Context for future calls. Instruction Files do not become Turns, Items, or Session Record content.
-_Avoid_: User Turn, System Turn, durable Session history.
+A supported `AGENTS.md` file, discovered once at startup from global or Project locations and loaded before Agent startup. Its contents are appended to the active Mode Prompt to form provider-facing System Context for future calls. Instruction Files do not become Turns, Items, or Session Record content.
+_Avoid_: Prompt, User Turn, System Turn, durable Session history.
 
 **Skill Invocation**:
-A `skill` tool call with a name and plain-text arguments. The scheduler supplies its trusted user or model origin; the tool enforces the startup Catalog invocation flags. Accepted results retain the complete body, canonical base directory, arguments, and body SHA-256 in the requesting Turn.
-_Avoid_: Instruction File, active-skill state.
+A request to load a Skill through the `skill` tool, with a name and plain-text arguments, owned by the User Turn or Assistant Turn that requested it. The scheduler supplies its trusted user or model origin; the tool enforces the startup Catalog invocation flags. Accepted results retain the complete body, canonical base directory, arguments, and body SHA-256 in the requesting Turn.
+_Avoid_: Mode switch, prompt replacement, Instruction File, active-skill state.
 
 **User Turn Preparation**:
 Transactional loading of requested skills and File References, including references in skill arguments, before inference. Both share call and aggregate output budgets. A rejected preparation restores the original input; every accepted skill invocation remains durable.
 _Avoid_: Model-requested tool work, projection deduplication.
-
-**Turn**:
-The canonical ordered unit inside a Session.
-_Avoid_: Entry, message.
 
 **User Turn**:
 A Turn that carries one or more user-authored User Items.
@@ -111,16 +90,16 @@ One durable assistant-authored unit inside an Assistant Turn.
 _Avoid_: User item, raw event.
 
 **Summary Turn**:
-A Turn that carries a Session Summary into a compacted child Session.
+The initial Turn in a compacted child Session that carries the Session Summary.
 _Avoid_: Assistant turn, system turn.
 
 **Item**:
-A durable unit inside a Turn. Provider-facing and UI Session Projections decide whether and how it appears.
+A durable unit inside a Turn. The Prompt Projection and the UI's Session Projection each decide whether and how it appears.
 _Avoid_: Event when referring to persisted content.
 
 **Reasoning Item**:
-A durable Item that captures provider reasoning continuity metadata and visible reasoning summary text. The UI may label this as Thinking, but the durable Agent model treats it as provider reasoning, not raw chain-of-thought.
-_Avoid_: Hidden chain-of-thought, raw reasoning tokens, ordinary assistant response text.
+A durable assistant Item that captures provider-native reasoning continuity data plus visible reasoning summary text. The UI may label the summary as Thinking, but the durable Agent model treats it as provider reasoning.
+_Avoid_: Raw chain-of-thought, hidden chain-of-thought, raw reasoning tokens, ordinary assistant response text.
 
 **Tool Item**:
 A durable record of one tool interaction, including request, status, and result,
@@ -137,8 +116,8 @@ The immutable Agent-owned review data for approval-required calls emitted by one
 _Avoid_: Provider stream, permission policy.
 
 **Permission Rule**:
-A shell glob that lets a Shell Call skip approval when every segment of its canonical command matches a rule in the union of Default Permissions, Config, and Session Rules. A call with an unparseable command, or with even one unmatched segment, still prompts. Not a security boundary.
-_Avoid_: Allowlist, permission policy.
+A shell glob (literal words with an optional trailing `*`) that lets a Shell Call skip approval when it matches every pipeline/`;`/`&&`/`||` segment of its canonical command. Rules come from three sources combined by union with no precedence: Default Permissions, user-authored Config, and Session Rules. A call with an unparseable command, or with even one unmatched segment, still prompts. Permission Rules only reduce prompts; they are not a security boundary.
+_Avoid_: Allowlist, permission policy, deny rule.
 
 **Default Permissions**:
 The built-in, fixed Permission Rules for routine read-only commands that have no flag able to run a program or write a file (ADR-0005; `git status` is the accepted exception, since git runs hooks named in the repository config).
@@ -151,8 +130,8 @@ The lexical check that a Shell Call naming a path outside the Workspace Root alw
 An extra directory from `[permissions] read_roots` in the config. The `read` tool may open files there, and a Shell Call may name paths there only when every segment is a file-reading Default Permission. Nothing there can be written or run without a prompt.
 
 **Session Rules**:
-The Permission Rules stored on the root Session Record and read live by every Subagent Run of that Delegating Session. Only the root loop writes them, through Session transitions that refuse a Delegated Session.
-_Avoid_: Remembered approvals.
+The Permission Rules stored on the root Session Record and read live by every Subagent Run of that Delegating Session. They are added by explicit "don't ask again" choices or `/permissions`, and the user can remove them; Config and Default Permissions are read-only. Only the root loop writes them, through Session transitions that refuse a Delegated Session.
+_Avoid_: Remembered approvals, per-agent rules.
 
 **Tool Answer**:
 A user-authored or tool-produced response recorded on the matching Tool Item inside the current Assistant Turn.
@@ -181,10 +160,6 @@ _Avoid_: Steering submission, new user message.
 **Event**:
 A live runtime signal that updates Session projection or durable Items while work is in flight.
 _Avoid_: Durable history unit.
-
-**Session Projection**:
-The rendered or provider-facing view derived from the Agent-owned Session.
-_Avoid_: Session itself.
 
 **Agent Command**:
 A request sent to the Agent boundary, such as submitting Composer text or interrupting work.
