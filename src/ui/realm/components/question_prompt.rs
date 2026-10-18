@@ -46,9 +46,9 @@ struct Answers {
 }
 
 impl QuestionPrompt {
-    pub(crate) fn new(theme: UiTheme) -> Self {
+    pub(crate) fn new(theme: UiTheme, clock: super::prompt::Clock) -> Self {
         Self {
-            panel: PromptPanel::new(theme.clone()),
+            panel: PromptPanel::new(theme.clone(), clock),
             theme,
             current: None,
             states: HashMap::new(),
@@ -230,11 +230,6 @@ impl QuestionPrompt {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_clock(&mut self, clock: super::prompt::Clock) {
-        self.panel.set_clock(clock);
-    }
-
-    #[cfg(test)]
     pub(crate) fn set_dwell(&mut self, dwell: std::time::Duration) {
         self.panel.set_dwell(dwell);
     }
@@ -297,7 +292,11 @@ mod tests {
     }
 
     fn prompt_for(question: &WaitingQuestion) -> QuestionPrompt {
-        let mut prompt = QuestionPrompt::new(default_theme()).without_dwell();
+        let mut prompt = QuestionPrompt::new(
+            default_theme(),
+            crate::ui::realm::components::prompt::system_clock(),
+        )
+        .without_dwell();
         prompt.set_question(question, ItemState::Open);
         draw(&mut prompt, 80, 24);
         prompt

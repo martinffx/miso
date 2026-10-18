@@ -236,6 +236,7 @@ fn skill_submissions_are_sent_raw_for_the_agent_to_resolve() {
 
 fn model_with_cwd(cwd: &Path) -> Model<FakeTerminal> {
     Model::new_test(ModelOpts {
+        clock: system_clock(),
         command_sink: None,
         agent_events: None,
         terminal: Some(FakeTerminal {
@@ -471,11 +472,27 @@ impl UiHarness {
     }
 
     fn with_terminal(terminal: FakeTerminal) -> Self {
+        Self::build(terminal, system_clock())
+    }
+
+    /// An 80x24 terminal whose time, and so the prompt's dwell, the test moves by hand.
+    fn with_clock(clock: Clock) -> Self {
+        Self::build(
+            FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            },
+            clock,
+        )
+    }
+
+    fn build(terminal: FakeTerminal, clock: Clock) -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let model = Model::new_test(
             ModelOpts::test(UiTheme::default())
                 .with_terminal(terminal)
-                .with_command_sink(tx),
+                .with_command_sink(tx)
+                .with_clock(clock),
         )
         .unwrap();
         Self {
@@ -2137,7 +2154,12 @@ fn hand_clock() -> (
 #[test]
 fn a_second_enter_a_frame_after_the_first_decides_nothing_until_the_dwell_passes() {
     use std::time::Duration;
-    let mut harness = UiHarness::new();
+    let (clock, now) = hand_clock();
+    let mut harness = UiHarness::with_clock(clock);
+    harness
+        .model
+        .permission_prompt
+        .set_dwell(Duration::from_millis(300));
     let root = harness.root(Session::default());
     let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     harness.waiting(
@@ -2147,12 +2169,6 @@ fn a_second_enter_a_frame_after_the_first_decides_nothing_until_the_dwell_passes
             simple_call(second, "second root call"),
         ],
     );
-    let (clock, now) = hand_clock();
-    harness.model.permission_prompt.set_clock(clock);
-    harness
-        .model
-        .permission_prompt
-        .set_dwell(Duration::from_millis(300));
     harness.frame();
     *now.lock().unwrap() += Duration::from_millis(300);
 
@@ -2591,6 +2607,7 @@ fn startup_banner_is_inserted_once_before_first_view() {
 #[test]
 fn current_theme_name_tracks_configured_theme() {
     let model = Model::<RealmTerminal>::new_test(ModelOpts {
+        clock: system_clock(),
         command_sink: None,
         agent_events: None,
         terminal: None,
@@ -4804,6 +4821,7 @@ fn picker_height_leaves_room_for_the_composer_gap_and_mode_line() {
 #[test]
 fn startup_selection_metadata_is_stored_in_ui_model_state() {
     let model = Model::<RealmTerminal>::new_test(ModelOpts {
+        clock: system_clock(),
         command_sink: None,
         agent_events: None,
         terminal: None,
@@ -4838,6 +4856,7 @@ fn startup_selection_metadata_is_stored_in_ui_model_state() {
 #[test]
 fn model_catalog_includes_the_current_configured_model() {
     let mut model = Model::new_test(ModelOpts {
+        clock: system_clock(),
         command_sink: None,
         agent_events: None,
         terminal: Some(FakeTerminal {
@@ -5306,6 +5325,7 @@ fn file_picker_enter_with_no_match_closes_without_submit() {
     let temp = TempDir::new().unwrap();
     write_file(temp.path(), "src/main.rs");
     let mut model = Model::new_test(ModelOpts {
+        clock: system_clock(),
         command_sink: Some(tx),
         agent_events: None,
         terminal: Some(FakeTerminal {
@@ -5376,6 +5396,7 @@ fn typed_and_pasted_agent_mentions_submit_the_same_unnormalized_text() {
     for paste in [false, true] {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+            clock: system_clock(),
             command_sink: Some(tx),
             agent_events: None,
             terminal: None,
@@ -5416,6 +5437,7 @@ fn typed_and_pasted_agent_mentions_select_without_launching() {
     for paste in [false, true] {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+            clock: system_clock(),
             command_sink: Some(tx),
             agent_events: None,
             terminal: None,
@@ -5443,6 +5465,7 @@ fn selecting_file_reference_replaces_active_token_without_submitting() {
     let temp = TempDir::new().unwrap();
     write_file(temp.path(), "src/main.rs");
     let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+        clock: system_clock(),
         command_sink: Some(tx),
         agent_events: None,
         terminal: None,
@@ -6279,6 +6302,7 @@ fn slash_in_a_multiline_draft_is_ordinary_text() {
 fn model_selection_sends_set_model() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut model = Model::new_test(ModelOpts {
+        clock: system_clock(),
         command_sink: Some(tx),
         agent_events: None,
         terminal: Some(FakeTerminal {
@@ -6431,6 +6455,7 @@ fn theme_selection_updates_live_component_styles() {
 fn model_picker_select_preserves_current_selection_by_default() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+        clock: system_clock(),
         command_sink: Some(tx),
         agent_events: None,
         terminal: None,
@@ -6477,6 +6502,7 @@ fn theme_picker_select_preserves_current_selection_by_default() {
 fn reopening_model_picker_before_snapshot_uses_pending_selection() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let mut model = Model::new_test(ModelOpts {
+        clock: system_clock(),
         command_sink: Some(tx),
         agent_events: None,
         terminal: Some(FakeTerminal {
@@ -6526,6 +6552,7 @@ fn failed_model_send_does_not_set_pending_selection() {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     drop(rx);
     let mut model = Model::new_test(ModelOpts {
+        clock: system_clock(),
         command_sink: Some(tx),
         agent_events: None,
         terminal: Some(FakeTerminal {
@@ -8336,7 +8363,7 @@ fn mode_changed_updates_the_mode_line() {
     assert_eq!(mode_line_text(&model), "plan mode (shift+tab to cycle)");
 }
 
-/// A clock the test moves by hand, injected through `Model::with_clock`.
+/// A clock the test moves by hand, injected through `ModelOpts::with_clock`.
 #[derive(Clone)]
 struct FakeClock(Arc<Mutex<Instant>>);
 
@@ -8357,7 +8384,10 @@ impl FakeClock {
 
 fn idle_model_with_clock() -> (Model<RealmTerminal>, FakeClock) {
     let clock = FakeClock::new();
-    let model = idle_model().with_clock(clock.clock());
+    let model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_clock(clock.clock()),
+    )
+    .unwrap();
     (model, clock)
 }
 
@@ -9554,4 +9584,31 @@ fn a_small_terminal_keeps_the_draft_in_view_until_the_prompt_has_the_keyboard() 
     assert_eq!(harness.focus(), Some(Id::Approval));
     assert!(focused.contains("cargo publish"), "{focused}");
     assert!(!focused.contains("my precious draft"), "{focused}");
+}
+
+#[test]
+fn esc_on_a_child_prompt_denies_the_calls_still_open_after_one_was_approved() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let child = harness.waiting_child(vec![
+        simple_call(first, "first call"),
+        simple_call(second, "second call"),
+    ]);
+
+    harness.frame();
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(harness.commands().len(), 1);
+    harness.key(tuirealm::event::Key::Esc);
+
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: child,
+            command: Box::new(Command::ToolApproval {
+                tool_item_id: second,
+                decision: Decision::Deny { note: None },
+            }),
+        }]
+    );
 }

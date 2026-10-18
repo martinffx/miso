@@ -24,7 +24,7 @@ use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::{
     PERMISSIONS_DATA_ATTR, PERMISSIONS_THEME_ATTR, PermissionsData, PermissionsPanel,
 };
-use crate::ui::realm::components::prompt::{Clock, PromptEvent, PromptKeys};
+use crate::ui::realm::components::prompt::{Clock, PromptEvent, PromptKeys, system_clock};
 use crate::ui::realm::components::question_prompt::QuestionPrompt;
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
@@ -522,6 +522,8 @@ struct ModelOpts<T = RealmTerminal> {
     terminal: Option<T>,
     theme: UiTheme,
     selection_metadata: StartupSelectionMetadata,
+    /// The time source of the model and its prompts; tests move it by hand.
+    clock: Clock,
 }
 
 impl ModelOpts<RealmTerminal> {
@@ -537,6 +539,7 @@ impl ModelOpts<RealmTerminal> {
             terminal: Some(RealmTerminal::new()?),
             theme,
             selection_metadata,
+            clock: system_clock(),
         })
     }
 }
@@ -550,7 +553,13 @@ impl<T> ModelOpts<T> {
             terminal: None,
             theme,
             selection_metadata: StartupSelectionMetadata::default(),
+            clock: system_clock(),
         }
+    }
+
+    fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
     }
 
     fn with_terminal(mut self, terminal: T) -> Self {
@@ -603,7 +612,7 @@ impl<T: MisoTerminal> Model<T> {
             agent_events: opts.agent_events,
             latest_session: None,
             agents: Default::default(),
-            permission_prompt: PermissionPrompt::new(opts.theme.clone()),
+            permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone()),
             prompt_return_focus: None,
             prompt_calls: None,
             prompt_focused: false,
@@ -627,7 +636,7 @@ impl<T: MisoTerminal> Model<T> {
             git: None,
             git_probe: Some(Arc::new(git_probe::probe) as GitProbeFn),
             git_schedule: ProbeSchedule::Idle,
-            clock: Arc::new(Instant::now),
+            clock: opts.clock.clone(),
             exit: ExitConfirmation::Disarmed,
             quit: false,
             redraw: true,
@@ -645,7 +654,7 @@ impl<T: MisoTerminal> Model<T> {
             background_rx,
             spawn_file_reference_search: true,
             startup_banner_inserted: false,
-            question_prompt: QuestionPrompt::new(opts.theme.clone()),
+            question_prompt: QuestionPrompt::new(opts.theme.clone(), opts.clock.clone()),
             question_shown: None,
             permissions_open: false,
             shell_output: std::collections::HashMap::new(),
@@ -668,7 +677,8 @@ impl<T: MisoTerminal> Model<T> {
             agent_events: opts.agent_events,
             latest_session: None,
             agents: Default::default(),
-            permission_prompt: PermissionPrompt::new(opts.theme.clone()).without_dwell(),
+            permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone())
+                .without_dwell(),
             prompt_return_focus: None,
             prompt_calls: None,
             prompt_focused: false,
@@ -692,7 +702,7 @@ impl<T: MisoTerminal> Model<T> {
             git: None,
             git_probe: None,
             git_schedule: ProbeSchedule::Idle,
-            clock: Arc::new(Instant::now),
+            clock: opts.clock.clone(),
             exit: ExitConfirmation::Disarmed,
             quit: false,
             redraw: true,
@@ -710,7 +720,8 @@ impl<T: MisoTerminal> Model<T> {
             background_rx,
             spawn_file_reference_search: false,
             startup_banner_inserted: false,
-            question_prompt: QuestionPrompt::new(opts.theme.clone()).without_dwell(),
+            question_prompt: QuestionPrompt::new(opts.theme.clone(), opts.clock.clone())
+                .without_dwell(),
             question_shown: None,
             permissions_open: false,
             shell_output: std::collections::HashMap::new(),
@@ -795,14 +806,6 @@ impl<T: MisoTerminal> Model<T> {
 
     fn now(&self) -> Instant {
         (self.clock)()
-    }
-
-    #[cfg(test)]
-    fn with_clock(mut self, clock: Clock) -> Self {
-        self.permission_prompt.set_clock(clock.clone());
-        self.question_prompt.set_clock(clock.clone());
-        self.clock = clock;
-        self
     }
 
     #[cfg(test)]
@@ -2890,11 +2893,15 @@ impl<T: MisoTerminal> Model<T> {
             self.redraw = true;
             return;
         }
-        // A child's decisions are on their way: a repeated Esc must neither send them again nor
-        // fall through and cancel the root's turn.
+        // Every call of a child is already decided and its decisions are on their way: a
+        // repeated Esc must neither send them again nor fall through and cancel the root's turn.
         if let Some(head) = self.prompt_queue.head()
             && matches!(head.owner, Owner::Child(_))
             && head.has_sent()
+            && !head
+                .calls
+                .iter()
+                .any(|(_, state)| *state == ItemState::Open)
         {
             self.redraw = true;
             return;
