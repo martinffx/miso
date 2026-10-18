@@ -18,4 +18,5 @@ pub use status::StatusLine;
 pub use stream::StreamView;
 
 pub mod permissions;
+pub mod prompt;
 pub mod question;
