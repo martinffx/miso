@@ -294,9 +294,10 @@ choice takes effect at once, and approving starts the call. A call shows
 `Sent; waiting for the agent` until the agent confirms. A command over 12 lines is
 clipped; `V` unfolds it.
 
-The panel takes the keyboard only when the Composer is empty. With a draft in the
-Composer it waits and says so; press Ctrl+O to answer it, and Ctrl+O again to go
-back. A key the panel does not use returns you to the Composer and is typed there,
+The panel takes the keyboard only from an empty Composer (or the transcript view),
+never from a draft, the `/permissions` page or an agent inspector. Then it waits and
+says so, including that Ctrl+O then Esc cancels; press Ctrl+O to answer it, and
+Ctrl+O again to go back. A key the panel does not use returns you to the Composer and is typed there,
 so a reply you type can never answer a prompt. Enter and the digits act only once
 the selected tab has been drawn, so a repeated key cannot decide a call you have
 not seen.

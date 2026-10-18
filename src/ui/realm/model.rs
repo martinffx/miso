@@ -1889,9 +1889,14 @@ impl<T: MisoTerminal> Model<T> {
         };
         if !was_active {
             self.prompt_return_focus = self.app.focus().copied();
-            // The prompt only takes the keyboard from an idle composer, so a draft in progress
-            // is not answered by accident.
-            self.prompt_focused = self.composer_text().is_empty();
+            // The prompt only takes the keyboard from an idle composer or the stream, never from
+            // the Permissions page or the inspector, and never from a draft in progress, so what
+            // the user is typing is not answered by accident.
+            self.prompt_focused = match self.app.focus() {
+                Some(Id::Composer) => self.composer_text().is_empty(),
+                Some(Id::Stream) => true,
+                _ => false,
+            };
         }
         match next {
             Shown::Calls(owner, calls) => {
@@ -1990,6 +1995,12 @@ impl<T: MisoTerminal> Model<T> {
             // A key the prompt does not bind is meant for the composer: hand over the keyboard
             // and type it there, so nothing typed afterwards can answer the prompt.
             Some(PromptEvent::TypeThrough(_)) => {
+                // Over the Permissions page or the inspector the composer is not on screen, and
+                // handing the key to what is would turn it into a command there.
+                if self.permissions_open || self.agents.is_inspecting() {
+                    self.redraw = true;
+                    return;
+                }
                 self.set_prompt_focus(false);
                 self.forward_key_to_focus(key);
             }

@@ -2428,20 +2428,95 @@ fn escape_closes_the_panel_and_returns_focus_to_the_composer() {
 }
 
 #[test]
-fn an_approval_takes_the_frame_from_the_permissions_panel_and_gives_it_back() {
+fn an_approval_shows_over_the_permissions_panel_without_taking_its_keyboard() {
     let mut harness = harness_with_startup_rules();
     let root = harness.root(Session::default());
     harness.open_permissions();
 
     harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
-    assert_eq!(harness.focus(), Some(Id::Approval));
+    // The panel is where the user is typing, so the prompt waits for Ctrl-O.
+    assert_eq!(harness.focus(), Some(Id::Permissions));
     let frame = harness.frame();
     assert!(frame.contains("Approve ·"), "{frame}");
     assert!(frame.contains("Session rules (editable)"), "{frame}");
+    assert!(frame.contains("Ctrl-O then Esc: cancel"), "{frame}");
 
     harness.clear_waiting(root);
     assert_eq!(harness.focus(), Some(Id::Permissions));
     assert!(harness.frame().contains("Session rules (editable)"));
+}
+
+#[test]
+fn ctrl_o_on_the_permissions_page_takes_the_prompt_and_gives_it_back() {
+    let mut harness = harness_with_startup_rules();
+    let root = harness.root(Session::default());
+    harness.open_permissions();
+    harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
+    let ctrl_o = tuirealm::event::KeyModifiers::CONTROL;
+
+    harness.key_with_modifiers(tuirealm::event::Key::Char('o'), ctrl_o);
+    assert_eq!(harness.focus(), Some(Id::Approval));
+
+    harness.key_with_modifiers(tuirealm::event::Key::Char('o'), ctrl_o);
+    assert_eq!(harness.focus(), Some(Id::Permissions));
+}
+
+#[test]
+fn ctrl_o_does_not_become_text_in_the_rule_entry() {
+    let mut harness = harness_with_startup_rules();
+    let root = harness.root(Session::default());
+    harness.open_permissions();
+    harness.key(tuirealm::event::Key::Char('a'));
+    harness.key(tuirealm::event::Key::Char('x'));
+    harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
+    let ctrl_o = tuirealm::event::KeyModifiers::CONTROL;
+
+    harness.key_with_modifiers(tuirealm::event::Key::Char('o'), ctrl_o);
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    harness.key_with_modifiers(tuirealm::event::Key::Char('o'), ctrl_o);
+    assert_eq!(harness.focus(), Some(Id::Permissions));
+
+    // The entry is as it was left: "x" plus what is typed now.
+    harness.key(tuirealm::event::Key::Char('y'));
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(
+        harness.commands(),
+        vec![Command::AddSessionShellRules(vec![permission_rule("xy")])]
+    );
+}
+
+#[test]
+fn a_key_typed_through_over_the_permissions_page_is_dropped_not_given_to_the_rules() {
+    let mut harness = harness_with_startup_rules();
+    let root = harness.root(session_with_rules(&["make *"]));
+    harness.open_permissions();
+    harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
+    harness.key_with_modifiers(
+        tuirealm::event::Key::Char('o'),
+        tuirealm::event::KeyModifiers::CONTROL,
+    );
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    harness.frame();
+
+    // 'd' removes the selected rule on the permissions page. Here it was meant for neither.
+    harness.key(tuirealm::event::Key::Char('d'));
+
+    assert_eq!(harness.commands(), vec![]);
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    assert_eq!(harness.model.composer_text(), "");
+}
+
+#[test]
+fn a_prompt_arriving_while_the_stream_has_the_keyboard_takes_it_and_gives_it_back() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.model.app.active(&Id::Stream).unwrap();
+
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
+    assert_eq!(harness.focus(), Some(Id::Approval));
+
+    harness.clear_waiting(root);
+    assert_eq!(harness.focus(), Some(Id::Stream));
 }
 
 #[test]
@@ -6836,9 +6911,12 @@ fn root_question_is_visible_during_child_inspection_and_restores_focus() {
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
 
     let id = present_question(&mut harness.model);
+    // The question shows over the inspector, which keeps the keyboard until Ctrl-O.
     let frame = harness.frame();
-    assert_eq!(harness.focus(), Some(Id::Question));
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
     assert!(frame.contains("Choose language"), "{frame}");
+    harness.key_with_modifiers(Key::Char('o'), tuirealm::event::KeyModifiers::CONTROL);
+    assert_eq!(harness.focus(), Some(Id::Question));
     complete_question(&mut harness.model, id);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     harness.frame();

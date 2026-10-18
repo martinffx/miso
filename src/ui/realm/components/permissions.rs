@@ -217,6 +217,11 @@ impl AppComponent<UiMsg, AgentEvent> for PermissionsPanel {
     fn on(&mut self, event: &Event<AgentEvent>) -> Option<UiMsg> {
         let key = event.as_keyboard()?;
 
+        // Ctrl-O hands the keyboard to a prompt that is waiting; it never becomes rule text.
+        if matches!(key.code, Key::Char('o' | 'O')) && key.modifiers == KeyModifiers::CONTROL {
+            return Some(UiMsg::FocusPrompt);
+        }
+
         if let Some(text) = self.adding.as_mut() {
             return match key.code {
                 Key::Esc => {

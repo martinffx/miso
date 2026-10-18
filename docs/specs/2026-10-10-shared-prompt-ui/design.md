@@ -64,7 +64,7 @@ Who has the problem: anyone approving tool calls or answering the model's questi
   - Esc declines the whole call. An invalid reply reopens the prompt with the error.
   - The chip reads "Question" and permission tabs are labelled "Shell command" or the tool's title by miso, so a model question cannot pass as a permission prompt.
 - **US-4 (must) Prompts never steal typing.**
-  - A prompt is drawn above the composer. When it appears, it takes focus only if the composer draft is empty. Otherwise it stays unfocused, shows "Ctrl-O: answer", and leaves the draft untouched.
+  - A prompt is drawn above the composer. When it appears, it takes focus only if the composer has the keyboard and its draft is empty, or the stream view has it. It never takes the keyboard from the Permissions page or the agent inspector, and not from a draft. Otherwise it stays unfocused, shows "Ctrl-O: answer this prompt • Ctrl-O then Esc: cancel", and leaves the draft untouched. Ctrl-O works from the composer, the Permissions page, the inspector and the prompt. A key the prompt does not bind is dropped, not typed, while the Permissions page or the inspector is showing.
   - Ctrl-O moves focus between the composer and the prompt. Emptying the composer does not move focus.
   - Esc and Ctrl-C act on the focused component. An interrupt from the composer never denies calls or cancels the turn through the prompt.
 - **US-5 (must) "Always allow" is one decision.** Option 2 records the call as approved by the user, with its note, and adds the rules to the root Session, for the root and for Subagent Runs alike. Other waiting calls the new rules cover are approved by rule. Nothing the user approved is recorded as `Auto`.
@@ -158,7 +158,7 @@ Who has the problem: anyone approving tool calls or answering the model's questi
 **`Model`**
 - It re-applies the prompt only when `head()` differs from the last applied one.
 - The prompt is drawn in its own band above the composer, sized to content up to 28 rows and placed before the subagent blocks. A permission prompt that cannot get 12 rows takes the whole frame instead, so the command can be read. While a prompt is on screen the poll takes up to eight queued events per tick, so a burst of keys is handled before the next frame; a key that reaches the prompt after the keyboard moved on is forwarded to whoever has it. Over the permissions page it sits at the bottom, and over the agent inspector it covers the foot of the screen.
-- Focus moves to a new prompt only if the draft is empty. Ctrl-O toggles focus from the composer, the prompt and the inspector. `TypeThrough` moves focus to the composer and types the character there. An interrupt that reaches `Model` while the composer has the keyboard is the composer's own: it clears the draft and never denies calls or cancels the turn.
+- Focus moves to a new prompt only from an idle composer or the stream view, not from a draft, the Permissions page or the inspector. Ctrl-O toggles focus from the composer, the Permissions page, the prompt and the inspector. `TypeThrough` moves focus to the composer and types the character there. An interrupt that reaches `Model` while the composer has the keyboard is the composer's own: it clears the draft and never denies calls or cancels the turn.
 - `SessionCommand` scoping is unchanged.
 
 ### Agent
