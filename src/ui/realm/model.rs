@@ -1444,6 +1444,8 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::Agent(AgentEvent::DecisionRejected { reason, .. }) => {
                 self.decision_rejected(reason);
             }
+            // The root consumes this before it reaches the UI.
+            UiMsg::Agent(AgentEvent::RememberRules(_)) => {}
             UiMsg::Agent(AgentEvent::Question(event)) => self.question_event(event),
             #[cfg(test)]
             UiMsg::Quit => self.quit = true,
@@ -1456,6 +1458,9 @@ impl<T: MisoTerminal> Model<T> {
         self.refresh_prompts();
         if let Some(message) = match reason {
             DecisionRejection::AlreadyDecided | DecisionRejection::NotWaiting => None,
+            DecisionRejection::RulesRefused => {
+                Some("the rules for this call could not be added: the decision was not applied")
+            }
             DecisionRejection::SaveFailed => {
                 Some("session persistence failed: the decision was not applied")
             }
@@ -1956,19 +1961,15 @@ impl<T: MisoTerminal> Model<T> {
         self.redraw = true;
     }
 
-    /// Approves call `id` and remembers the rules it proposes: the rules go to the root Session
-    /// first, then the ordinary owner-scoped approval follows.
+    /// Approves call `id` and remembers the rules it offers, in one command.
     fn remember_approval(&mut self, id: crate::agent::types::ItemId) {
-        let Some(commands) = self.approval.remember_commands(id) else {
+        let Some(command) = self.approval.remember_command(id) else {
             return;
         };
-        for command in commands {
-            if !self.send_agent_command_or_error(command) {
-                return;
-            }
+        if self.send_agent_command_or_error(command) {
+            self.prompt_order.mark_sent(id);
+            self.refresh_prompts();
         }
-        self.prompt_order.mark_sent(id);
-        self.refresh_prompts();
     }
 
     fn inspect_key(&mut self, key: tuirealm::event::KeyEvent) {

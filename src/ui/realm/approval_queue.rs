@@ -157,23 +157,18 @@ impl ApprovalQueue {
         }))
     }
 
-    /// The commands for "approve and don't ask again" on call `id`, in the order they must be
-    /// sent: the unscoped rule add (only the root Session stores rules, whichever agent is
-    /// being asked), then the ordinary owner-scoped approval, so a child's approval still
-    /// reaches the child. `None` when the call offers no rules or is not shown.
-    pub(super) fn remember_commands(&self, id: ItemId) -> Option<Vec<Command>> {
+    /// The one owner-scoped command for "approve and don't ask again" on call `id`. The agent
+    /// reads the rules from the call's own offer, so none travel with it. `None` when the call
+    /// offers no rules or is not shown.
+    pub(super) fn remember_command(&self, id: ItemId) -> Option<Command> {
         let (index, call) = self.call(id)?;
-        let rules = self.proposals().get(index)?;
-        if rules.is_empty() {
+        if self.proposals().get(index)?.is_empty() {
             return None;
         }
-        Some(vec![
-            Command::AddSessionShellRules(rules.clone()),
-            self.scope(Command::ToolApproval {
-                tool_item_id: call.tool_item_id,
-                decision: Decision::Approve { note: None },
-            }),
-        ])
+        Some(self.scope(Command::ToolApproval {
+            tool_item_id: call.tool_item_id,
+            decision: Decision::Remember { note: None },
+        }))
     }
 
     /// See [`InterruptAction`].
@@ -319,38 +314,27 @@ mod tests {
     }
 
     #[test]
-    fn remember_sends_add_rules_then_owner_scoped_approval() {
+    fn remember_is_one_owner_scoped_command() {
         let call_id = uuid::Uuid::new_v4();
         let offered = proposing(call_id, Some(&["cargo publish *"]));
+        let remember = |scope: Owner| {
+            let mut queue = ApprovalQueue::default();
+            queue.show(Some((scope, offered.clone())));
+            queue.remember_command(call_id)
+        };
+        let command = |session_id| Command::SessionCommand {
+            session_id,
+            command: Box::new(Command::ToolApproval {
+                tool_item_id: call_id,
+                decision: Decision::Remember { note: None },
+            }),
+        };
 
-        // A child's approval: the rules go to the root unscoped, the approval to the child.
+        // The rules are not in the command: the agent reads them from the call's offer.
         let child = uuid::Uuid::new_v4();
-        let mut queue = ApprovalQueue::default();
-        queue.show(Some((Owner::Child(child), offered.clone())));
-        assert_eq!(
-            queue.remember_commands(call_id),
-            Some(vec![
-                Command::AddSessionShellRules(vec![rule("cargo publish *")]),
-                Command::SessionCommand {
-                    session_id: child,
-                    command: Box::new(Command::ToolApproval {
-                        tool_item_id: call_id,
-                        decision: Decision::Approve { note: None },
-                    }),
-                },
-            ])
-        );
-
-        // The root's own approval is scoped to the root the same way.
+        assert_eq!(remember(Owner::Child(child)), Some(command(child)));
         let root = uuid::Uuid::new_v4();
-        let mut queue = ApprovalQueue::default();
-        queue.show(Some((Owner::Root(root), offered)));
-        let commands = queue.remember_commands(call_id).unwrap();
-        assert!(matches!(commands[0], Command::AddSessionShellRules(_)));
-        assert!(matches!(
-            &commands[1],
-            Command::SessionCommand { session_id, .. } if *session_id == root
-        ));
+        assert_eq!(remember(Owner::Root(root)), Some(command(root)));
     }
 
     #[test]
@@ -360,7 +344,7 @@ mod tests {
             let id = uuid::Uuid::new_v4();
             let mut queue = ApprovalQueue::default();
             queue.show(Some((owner, proposing(id, offer))));
-            assert_eq!(queue.remember_commands(id), None, "{offer:?}");
+            assert_eq!(queue.remember_command(id), None, "{offer:?}");
             assert_eq!(
                 queue.proposals(),
                 [Vec::<PermissionRule>::new()],
@@ -373,7 +357,7 @@ mod tests {
             owner,
             proposing(uuid::Uuid::new_v4(), Some(&["ls *"])),
         )));
-        assert_eq!(queue.remember_commands(uuid::Uuid::new_v4()), None);
+        assert_eq!(queue.remember_command(uuid::Uuid::new_v4()), None);
     }
 
     #[test]

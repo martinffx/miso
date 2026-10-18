@@ -2171,7 +2171,7 @@ fn proposing_batch(item: uuid::Uuid, propose: &[&str]) -> Vec<Item> {
 }
 
 #[test]
-fn remember_on_a_child_approval_adds_rules_to_the_root_and_approves_for_the_child() {
+fn remember_on_a_child_approval_is_one_command_scoped_to_the_child() {
     let mut harness = UiHarness::new();
     harness.root(Session::default());
     let item = uuid::Uuid::new_v4();
@@ -2183,23 +2183,17 @@ fn remember_on_a_child_approval_adds_rules_to_the_root_and_approves_for_the_chil
 
     // A real key press, routed to the focused approval surface.
     harness.key(tuirealm::event::Key::Char('r'));
-    let rule =
-        crate::agent::shell_permissions::PermissionRule::try_from("cargo publish *".to_owned())
-            .unwrap();
+    // The rules are not in the command: the agent reads the call's own offer, and no separate
+    // AddSessionShellRules is sent.
     assert_eq!(
         harness.commands(),
-        vec![
-            // Unscoped: only the root Session stores rules, whichever agent was prompting.
-            Command::AddSessionShellRules(vec![rule]),
-            // Scoped: the approval still reaches the child through the existing routing.
-            Command::SessionCommand {
-                session_id: child,
-                command: Box::new(Command::ToolApproval {
-                    tool_item_id: item,
-                    decision: Decision::Approve { note: None },
-                }),
-            },
-        ]
+        vec![Command::SessionCommand {
+            session_id: child,
+            command: Box::new(Command::ToolApproval {
+                tool_item_id: item,
+                decision: Decision::Remember { note: None },
+            }),
+        }]
     );
 }
 

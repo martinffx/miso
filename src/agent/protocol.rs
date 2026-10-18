@@ -102,8 +102,17 @@ pub enum Command {
 /// What the user decides for one waiting call. The optional note is delivered to the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
-    Approve { note: Option<ApprovalNote> },
-    Deny { note: Option<ApprovalNote> },
+    Approve {
+        note: Option<ApprovalNote>,
+    },
+    Deny {
+        note: Option<ApprovalNote>,
+    },
+    /// Approve, and also allow the rules the call offers (`request.shell.offer`) for this
+    /// session and its Subagent Runs. The rules travel with the call, not with the command.
+    Remember {
+        note: Option<ApprovalNote>,
+    },
 }
 
 /// Why the agent did not apply a user's decision on a waiting call. The call keeps whatever state
@@ -116,6 +125,8 @@ pub enum DecisionRejection {
     NotWaiting,
     /// The decision could not be saved, so it was not applied.
     SaveFailed,
+    /// The call offers no rules to remember, or the session refused them (rule limit).
+    RulesRefused,
 }
 
 /// The UI picker a built-in asks for.
@@ -206,6 +217,9 @@ pub enum AgentEvent {
         tool_item_id: ItemId,
         reason: DecisionRejection,
     },
+    /// A child loop asks the root to store the rules its user-approved call offered. The root
+    /// consumes it in `forward_child_event`; it never reaches the UI.
+    RememberRules(Vec<crate::agent::shell_permissions::PermissionRule>),
     /// Something went wrong.
     Error(AgentError),
 }

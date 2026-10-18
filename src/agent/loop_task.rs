@@ -652,8 +652,9 @@ async fn forward_and_wake(
     events: &mpsc::Sender<AgentEvent>,
     session: &mut Session,
     runtime: &mut SessionRuntime,
+    rules: &LoopRules,
 ) -> Result<(), AgentError> {
-    let wake = forward_child_event(event, events, session, runtime).await?;
+    let wake = forward_child_event(event, events, session, runtime, rules).await?;
     if wake && let Some(children) = role.root_subagents_mut() {
         children.raise_wake();
     }
@@ -773,6 +774,7 @@ async fn run_agent_loop<P: Provider>(
                     session,
                     &mut session_runtime,
                     &event_tx,
+                    env.rules,
                 )
                 .await?;
             }
@@ -935,7 +937,7 @@ async fn run_agent_loop<P: Provider>(
                     }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime).await?;
+                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime, env.rules).await?;
                 }
                 continue;
             }
@@ -1009,7 +1011,7 @@ async fn run_agent_loop<P: Provider>(
                 }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime).await?;
+                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime, env.rules).await?;
                 }
                 continue;
             }
@@ -1133,7 +1135,7 @@ async fn run_agent_loop<P: Provider>(
             }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime).await?;
+                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime, env.rules).await?;
                 }
                 continue;
             }
@@ -1169,6 +1171,7 @@ async fn run_agent_loop<P: Provider>(
         session,
         &mut session_runtime,
         &event_tx,
+        &rules,
     )
     .await;
     let shutdown_result = match &mut role {
@@ -1361,6 +1364,8 @@ async fn send_builtin_accepted(
 enum Ruling {
     Approve(Approver),
     Deny(Option<ApprovalNote>),
+    /// Approve manually and add the call's own offered rules.
+    Remember(Option<ApprovalNote>),
 }
 
 impl Ruling {
@@ -1401,6 +1406,7 @@ impl From<Decision> for Ruling {
         match decision {
             Decision::Approve { note } => Self::Approve(Approver::Manual { note }),
             Decision::Deny { note } => Self::Deny(note),
+            Decision::Remember { note } => Self::Remember(note),
         }
     }
 }
@@ -1411,6 +1417,7 @@ impl From<Decision> for Ruling {
 /// reported as `DecisionRejected` and leaves the Session untouched and nothing released; a
 /// permission rule's decision is silently skipped. Returns false once the event channel is
 /// closed.
+#[allow(clippy::too_many_arguments)]
 async fn decide_tool_calls(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
@@ -1419,6 +1426,7 @@ async fn decide_tool_calls(
     work: &mut WorkState,
     ids: &[ItemId],
     ruling: &Ruling,
+    rules: &LoopRules,
 ) -> bool {
     let mut waiting = Vec::new();
     for &id in ids {
@@ -1442,6 +1450,7 @@ async fn decide_tool_calls(
     }
     let mut prepared_session = session.clone();
     let mut prepared_runtime = session_runtime.clone();
+    let mut remembered = Vec::new();
     for &tool_item_id in &waiting {
         let result = match ruling {
             Ruling::Approve(by) => prepared_session.approve_provider_tool(tool_item_id, by.clone()),
@@ -1454,6 +1463,33 @@ async fn decide_tool_calls(
                     false,
                 ),
             ),
+            Ruling::Remember(note) => {
+                // The rules are the call's own offer, so they cannot name a different command
+                // than the one the user is looking at. Only the root stores rules: a child asks
+                // it to, once its own approval is saved.
+                let offer = prepared_session
+                    .provider_tool_item(tool_item_id)
+                    .and_then(|tool| tool.approval())
+                    .and_then(|approval| approval.shell.as_ref())
+                    .map(|shell| shell.offer.clone())
+                    .unwrap_or_default();
+                let stored = if matches!(prepared_session.kind(), SessionKind::Root { .. }) {
+                    rules.writer().is_some() && prepared_session.add_shell_rules(&offer).is_ok()
+                } else {
+                    true
+                };
+                if offer.is_empty() || !stored {
+                    return reject_decision(
+                        event_tx,
+                        tool_item_id,
+                        DecisionRejection::RulesRefused,
+                    )
+                    .await;
+                }
+                remembered.extend(offer);
+                prepared_session
+                    .approve_provider_tool(tool_item_id, Approver::Manual { note: note.clone() })
+            }
         };
         if let Err(err) = result {
             return if ruling.is_manual() {
@@ -1477,12 +1513,26 @@ async fn decide_tool_calls(
     }
     *session = prepared_session;
     *session_runtime = prepared_runtime;
-    let approved = matches!(ruling, Ruling::Approve(_));
+    if matches!(ruling, Ruling::Remember(_))
+        && let Some(writer) = rules.writer()
+    {
+        writer.replace(session.shell_rules().clone());
+    }
+    let approved = !matches!(ruling, Ruling::Deny(_));
     for &tool_item_id in &waiting {
         work.scheduler.release_approval(tool_item_id, approved);
     }
     if after_settle(session, work, call) {
         persist_boundary(session_runtime, session, event_tx).await;
+    }
+    if !remembered.is_empty()
+        && !matches!(session.kind(), SessionKind::Root { .. })
+        && event_tx
+            .send(AgentEvent::RememberRules(remembered))
+            .await
+            .is_err()
+    {
+        return false;
     }
     send_snapshot(event_tx, session).await
 }
@@ -1679,6 +1729,7 @@ async fn recheck_waiting_approvals(
         work,
         &now_permitted,
         &Ruling::Approve(Approver::Auto),
+        rules,
     )
     .await
 }
@@ -2231,7 +2282,7 @@ async fn wait_for_stream_start<P: Provider>(
             }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(role, event, event_tx, session, session_runtime).await?;
+                    forward_and_wake(role, event, event_tx, session, session_runtime, env.rules).await?;
                 }
             }
             stream = &mut startup => {
@@ -2314,6 +2365,7 @@ async fn begin_fresh_session(
         session,
         session_runtime,
         event_tx,
+        rules,
     )
     .await?;
     *session = session_runtime.begin_new_session(mode.settings.clone());
@@ -2438,6 +2490,7 @@ async fn process_idle_command(
                 work,
                 &[tool_item_id],
                 &decision.into(),
+                env.rules,
             )
             .await;
             Ok(if kept_open {

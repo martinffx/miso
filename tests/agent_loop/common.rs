@@ -465,7 +465,8 @@ pub(crate) async fn wait_for_snapshot(
             Ok(Some(
                 AgentEvent::ToolProgress { .. }
                 | AgentEvent::Question(_)
-                | AgentEvent::DecisionRejected { .. },
+                | AgentEvent::DecisionRejected { .. }
+                | AgentEvent::RememberRules(_),
             )) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(
@@ -631,6 +632,7 @@ pub(crate) async fn wait_for_shell_output(
                 AgentEvent::ModeChanged(_)
                 | AgentEvent::Question(_)
                 | AgentEvent::DecisionRejected { .. }
+                | AgentEvent::RememberRules(_)
                 | AgentEvent::ToolProgress { .. },
             )) => {}
             Ok(Some(
@@ -690,6 +692,7 @@ pub(crate) async fn wait_for_awaiting_approvals(
                 AgentEvent::ModeChanged(_)
                 | AgentEvent::Question(_)
                 | AgentEvent::DecisionRejected { .. }
+                | AgentEvent::RememberRules(_)
                 | AgentEvent::ToolProgress { .. },
             )) => {}
             Ok(Some(
@@ -716,7 +719,8 @@ pub(crate) async fn next_snapshot(
             Ok(Some(
                 AgentEvent::ToolProgress { .. }
                 | AgentEvent::Question(_)
-                | AgentEvent::DecisionRejected { .. },
+                | AgentEvent::DecisionRejected { .. }
+                | AgentEvent::RememberRules(_),
             )) => {}
             Ok(Some(AgentEvent::ModeChanged(mode_id))) => {
                 panic!("unexpected mode change before snapshot: {mode_id}")
@@ -758,7 +762,8 @@ pub(crate) async fn wait_for_error(
             Ok(Some(
                 AgentEvent::ToolProgress { .. }
                 | AgentEvent::Question(_)
-                | AgentEvent::DecisionRejected { .. },
+                | AgentEvent::DecisionRejected { .. }
+                | AgentEvent::RememberRules(_),
             )) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(
@@ -818,7 +823,8 @@ pub(crate) async fn wait_for_mode_changed(
             Ok(Some(
                 AgentEvent::ToolProgress { .. }
                 | AgentEvent::Question(_)
-                | AgentEvent::DecisionRejected { .. },
+                | AgentEvent::DecisionRejected { .. }
+                | AgentEvent::RememberRules(_),
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(Some(AgentEvent::SessionEvent { .. })) => {
@@ -846,6 +852,7 @@ pub(crate) async fn wait_for_submission_accepted(
                 AgentEvent::ModeChanged(_)
                 | AgentEvent::Question(_)
                 | AgentEvent::DecisionRejected { .. }
+                | AgentEvent::RememberRules(_)
                 | AgentEvent::ToolProgress { .. },
             )) => {}
             Ok(Some(
@@ -889,7 +896,8 @@ pub(crate) async fn wait_for_error_and_snapshot(
             Ok(Some(
                 AgentEvent::ToolProgress { .. }
                 | AgentEvent::Question(_)
-                | AgentEvent::DecisionRejected { .. },
+                | AgentEvent::DecisionRejected { .. }
+                | AgentEvent::RememberRules(_),
             )) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(
