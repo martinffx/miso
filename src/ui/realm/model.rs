@@ -1267,6 +1267,8 @@ impl<T: MisoTerminal> Model<T> {
             }
             UiMsg::QuestionReply(response) => self.reply_to_question(response),
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
+            // Nothing emits `Decide` until `PermissionPrompt` is mounted (T10b).
+            UiMsg::Decide(..) => {}
             UiMsg::ApprovalDecide(id, approved) => self.decide_approval(id, approved),
             UiMsg::ApprovalRemember(id) => self.remember_approval(id),
             UiMsg::PermissionsAdd(rule) => {

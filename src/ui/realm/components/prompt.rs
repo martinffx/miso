@@ -165,6 +165,14 @@ fn wrapped_lines(text: &str, width: u16, style: ratatui::style::Style) -> Vec<Li
         .collect()
 }
 
+/// What an adapter hands the model after a key press.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PromptEvent {
+    Msg(crate::ui::realm::types::UiMsg),
+    /// A printable key the prompt does not bind; the model types it into the composer.
+    TypeThrough(char),
+}
+
 /// What the user has entered on one tab.
 #[derive(Debug, Default, Clone)]
 struct Draft {
@@ -202,6 +210,11 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             editing: false,
             armed: false,
         }
+    }
+
+    /// Whether the note editor has the keyboard, so adapters leave letter keys to it.
+    pub(crate) fn is_editing(&self) -> bool {
+        self.editing
     }
 
     pub(crate) fn selected(&self) -> Option<K> {

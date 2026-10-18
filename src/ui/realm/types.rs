@@ -33,6 +33,11 @@ pub enum UiMsg {
     PageTodos(bool),
     SubmitComposer(String),
     QuestionReply(crate::agent::protocol::QuestionResponse),
+    /// One decision for a waiting call, from the shared prompt panel; it takes effect at once.
+    Decide(
+        crate::agent::types::ItemId,
+        crate::agent::protocol::Decision,
+    ),
     /// Approve or deny the waiting call; the decision takes effect at once.
     ApprovalDecide(crate::agent::types::ItemId, bool),
     /// Approve the call and remember the rules it proposes ("don't ask again").
