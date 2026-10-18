@@ -7,3 +7,4 @@
 
 .worktrees/
 *.log
+.beads.gate.lock
