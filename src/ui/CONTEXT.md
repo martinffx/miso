@@ -54,8 +54,6 @@ Updates are coalesced at the next draw and cleared on settlement or Session chan
 Stored common results render without requiring a registered implementation.
 _Avoid_: Tool result, Session output.
 
-The Approval surface renders the calls a Session snapshot shows as waiting, one decision at a time; each decision takes effect on its own. Literal command tabs display as spaces and the label discloses that transformation; the UI does not alter the canonical command used for execution.
-
 **AnswerBlock**:
 The rendered assistant conclusion shown as plain prose after any preceding ItemCards.
 _Avoid_: Event card, tool output.
@@ -68,8 +66,20 @@ _Avoid_: Prompt box, editor.
 The accepted Composer submissions of the current Miso run, oldest to newest, which Up and Down recall into the Composer. It survives `/clear` and is lost on exit. It is UI input, not a Session Turn or Session Record, and it holds only text the Agent accepted: not failed submissions or built-ins run from the Command Picker. Recalling replaces the draft; the draft is kept aside only while browsing and is dropped once the recalled entry is edited.
 _Avoid_: Session history, transcript, command log.
 
+**Waiting Session**:
+A Session, the root or a Subagent Run, whose snapshot shows something waiting on the user (see **Prompt** in the Agent glossary). The UI queues Waiting Sessions in the order each first had something waiting and prompts for the first. It stays first while any of its decisions or replies is on its way, so a later Session's prompt never appears under a keystroke meant for an earlier one.
+_Avoid_: Approval owner, prompt queue entry.
+
+**Permission Prompt**:
+The panel above the Composer that shows a Waiting Session's calls awaiting approval, one tab per call. Each tab offers numbered options: run once, run and always allow (only when the call offers rules), and deny, each with an optional note. A choice takes effect on its own and is sent as one command. Literal command tabs display as spaces and the tab says so; a command over 12 lines is clipped until `V` unfolds it. It takes the keyboard only from an empty Composer; otherwise it waits, and Ctrl-O hands the keyboard over and back. Enter and digit keys act only once the selected tab has been drawn.
+_Avoid_: Approval surface, approval overlay, approval page.
+
+**Question Prompt**:
+The panel in the same place that shows one tab per question of an asked `question` call, with the model's options plus "None of the above" and an optional note. It shows a Waiting Session's questions only once none of its calls await approval. Answers stay local and can be revised until every question has one; then one reply is sent. Esc declines the whole call. A refused reply reopens the prompt with the error and keeps the answers.
+_Avoid_: Questionnaire panel, review tab, skipped answer.
+
 **Question Draft**:
-The user's local choices and per-choice notes in a Questionnaire. Recording an answer with Enter retains it as a draft until the whole batch is submitted. Dismissal discards every draft in the batch.
+The answers and per-answer notes the user has entered in a Question Prompt before its reply is sent. Dismissal discards them.
 _Avoid_: Tool Answer, User Item, durable history.
 
 **File Reference**:
@@ -97,7 +107,7 @@ The one-line footer under the Composer that shows metadata only: the active mode
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
-The bottom row of the Viewport. It shows the active Mode by id with the Shift+Tab hint, for example `plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it, but a full-screen approval overlay does. In a very short terminal it gives way first so the Composer keeps its text row.
+The bottom row of the Viewport. It shows the active Mode by id with the Shift+Tab hint, for example `plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first so the Composer keeps its text row.
 _Avoid_: Status Bar, mode label.
 
 **Git Snapshot**:
@@ -105,7 +115,7 @@ The branch and diff stat read by one background probe, refreshed at startup and 
 _Avoid_: Git status, live git state.
 
 **Exit Confirmation**:
-The 1.5 second window after a first Ctrl-C on an idle turn with an empty Composer, during which the Mode Line reads `Press Ctrl-C again to exit` and a second Ctrl-C quits. Only Ctrl-C opens or confirms it, never Esc, and it does not open while an approval overlay hides the Mode Line. Editing the Composer or submitting closes it; Shift+Tab does not.
+The 1.5 second window after a first Ctrl-C on an idle turn with an empty Composer, during which the Mode Line reads `Press Ctrl-C again to exit` and a second Ctrl-C quits. Only Ctrl-C opens or confirms it, never Esc, and it does not open while a prompt is on screen. Editing the Composer or submitting closes it; Shift+Tab does not.
 _Avoid_: Double-press timer.
 
 **Stream Section**:
@@ -171,7 +181,7 @@ _Avoid_: Persistent settings screen, Agent control.
 - Running Agent Blocks appear above the Composer by default. `/agents` Space toggles the selected running child's visibility. Identity colors remain consistent across blocks, picker, inspector, and scrollback.
 - Child inspection reuses transcript rendering without a Composer. `/agents` or plain Down from an empty unlocked Composer that is not browsing Composer History opens the picker (Ctrl+N never does); Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
-- Approval overlays retain immutable Session ownership and restore the previous view. Queue simultaneous prompts in the order owners first had something waiting; each decision takes effect on its own.
+- Prompts keep immutable Session ownership and hand the keyboard back to where it was when they go. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. An interrupt from the Composer is the Composer's own and never answers a prompt.
 
 - Retain submitted Composer text and block edits, paste, picker replacement, and duplicate submission until its matching acceptance. Send failure or correlated submission failure preserves text and unlocks editing.
 - Insert session-scoped restored User Item text in original order before any newer draft, separated by blank lines. Deduplicate by Session ID and Turn ID, and buffer restoration while submission acknowledgment is pending. Acknowledge restoration only after insertion; the resulting Composer text is then an ordinary unsaved draft.
