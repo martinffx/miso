@@ -24,7 +24,7 @@ Who has the problem: anyone approving tool calls or answering the model's questi
 
 **In scope**
 - A shared `PromptPanel<K>` widget with `PermissionPrompt` and `QuestionPrompt` adapters. Permission and question prompts stay separate prompts.
-- Selecting by `ItemId` and arming on render; modifier-free commits; focus that never leaves the composer while it has a draft.
+- Selecting by `ItemId` and arming on render; modifier-free commits; focus that never leaves the composer while it has a draft or a picker is open.
 - One owner-scoped "always allow" decision; `Decision` replaces `approved: bool`; a correlated `DecisionRejected` event.
 - `PromptQueue`, which replaces `PromptOrder`, `ApprovalQueue`'s showing state and `QuestionState`.
 - Notes on approve and deny in the UI.

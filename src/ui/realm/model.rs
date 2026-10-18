@@ -1899,10 +1899,13 @@ impl<T: MisoTerminal> Model<T> {
         if !was_active {
             self.prompt_return_focus = self.app.focus().copied();
             // The prompt only takes the keyboard from an idle composer or the stream, never from
-            // the Permissions page or the inspector, and never from a draft in progress, so what
-            // the user is typing is not answered by accident.
+            // the Permissions page or the inspector, never from a draft in progress and never
+            // from an open picker, so what the user is typing or choosing is not answered by
+            // accident.
             self.prompt_focused = match self.app.focus() {
-                Some(Id::Composer) => self.composer_text().is_empty(),
+                Some(Id::Composer) => {
+                    self.composer_text().is_empty() && self.active_picker.is_none()
+                }
                 Some(Id::Stream) => true,
                 _ => false,
             };
@@ -1923,9 +1926,6 @@ impl<T: MisoTerminal> Model<T> {
                 self.prompt_calls = Some((owner, calls));
             }
             Shown::Question(question, state) => {
-                if self.question_shown.map(|(id, _)| id) != Some(question.id) {
-                    self.close_picker();
-                }
                 self.question_prompt.set_question(&question, state);
                 self.prompt_calls = None;
                 self.question_shown = Some((question.id, state));
@@ -2047,6 +2047,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn set_prompt_focus(&mut self, focused: bool) {
+        if focused && self.active_picker.is_some() {
+            self.close_picker();
+        }
         self.prompt_focused = focused;
         self.restore_input_focus();
         self.redraw = true;

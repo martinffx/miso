@@ -9474,3 +9474,53 @@ fn a_refused_reply_for_a_question_no_longer_shown_tells_the_user_and_keeps_its_a
     harness.key(Key::Enter);
     assert_eq!(harness.commands(), original);
 }
+
+#[test]
+fn a_call_waiting_behind_an_open_picker_does_not_take_its_keys() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let child = viewport_child(&Session::default(), "Reviewer");
+    harness.child(root, child);
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+
+    harness.waiting_child(proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]));
+    harness.key(Key::Down);
+    harness.key(Key::Enter);
+    harness.key(Key::Esc);
+
+    assert_eq!(harness.commands(), vec![], "{}", harness.frame());
+}
+
+#[test]
+fn ctrl_o_over_an_open_picker_hands_the_keyboard_to_the_prompt() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.child(root, viewport_child(&Session::default(), "Reviewer"));
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.waiting_child(proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]));
+
+    harness.key_with_modifiers(Key::Char('o'), tuirealm::event::KeyModifiers::CONTROL);
+
+    assert_eq!(harness.focus(), Some(Id::Approval));
+}
+
+#[test]
+fn a_question_behind_an_open_picker_does_not_take_its_keys() {
+    use tuirealm::event::Key;
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    model.open_picker(PickerKind::Commands);
+
+    present_question(&mut model);
+
+    assert_eq!(model.app.focus(), Some(&Id::Composer));
+    assert!(frame_text(&mut model).contains("/help"));
+    question_key(&mut model, Key::Esc);
+}

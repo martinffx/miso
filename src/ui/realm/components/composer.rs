@@ -689,6 +689,12 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             return Some(UiMsg::Redraw);
         }
         if self.picker.is_open() {
+            if !self.plain_text
+                && matches!(key.code, Key::Char('o' | 'O'))
+                && key.modifiers == KeyModifiers::CONTROL
+            {
+                return Some(UiMsg::FocusPrompt);
+            }
             let is_modified_enter = matches!(key.code, Key::Enter)
                 && key
                     .modifiers

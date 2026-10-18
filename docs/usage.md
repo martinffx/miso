@@ -298,7 +298,7 @@ choice takes effect at once, and approving starts the call. A call shows
 clipped; `V` unfolds it.
 
 The panel takes the keyboard only from an empty Composer (or the transcript view),
-never from a draft, the `/permissions` page or an agent inspector. Then it waits and
+never from a draft, an open picker, the `/permissions` page or an agent inspector. Then it waits and
 says so, including that Ctrl+O then Esc cancels; press Ctrl+O to answer it, and
 Ctrl+O again to go back. A key the panel does not use returns you to the Composer and is typed there,
 so a reply you type can never answer a prompt. Enter and the digits act only once
@@ -488,7 +488,7 @@ start empty.
 In any Mode, the assistant can ask several single-choice questions in one turn.
 They appear in the same panel as [approvals](#approval-prompts), one tab per
 question, with the same keys and the same rule about the keyboard: with a draft in
-the Composer the panel waits for Ctrl+O. A session's approvals come before its
+the Composer or a picker open the panel waits for Ctrl+O. A session's approvals come before its
 questions. Each question offers its options plus **None of the above**. Tab attaches
 a note (including an alternative answer) to an option. Notes are plain text:
 `/commands` and `@path` are not interpreted.
