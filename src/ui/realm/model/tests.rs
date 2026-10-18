@@ -2141,21 +2141,11 @@ fn two_keys_handled_in_one_batch_decide_only_one_call() {
     assert_eq!(sent.len(), 1, "{sent:?}");
 }
 
-/// A clock the test moves by hand, for the prompt's dwell.
-fn hand_clock() -> (
-    std::sync::Arc<dyn Fn() -> std::time::Instant + Send + Sync>,
-    std::sync::Arc<std::sync::Mutex<std::time::Instant>>,
-) {
-    let now = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
-    let shared = now.clone();
-    (std::sync::Arc::new(move || *shared.lock().unwrap()), now)
-}
-
 #[test]
 fn a_second_enter_a_frame_after_the_first_decides_nothing_until_the_dwell_passes() {
     use std::time::Duration;
-    let (clock, now) = hand_clock();
-    let mut harness = UiHarness::with_clock(clock);
+    let clock = FakeClock::new();
+    let mut harness = UiHarness::with_clock(clock.clock());
     harness
         .model
         .permission_prompt
@@ -2170,19 +2160,19 @@ fn a_second_enter_a_frame_after_the_first_decides_nothing_until_the_dwell_passes
         ],
     );
     harness.frame();
-    *now.lock().unwrap() += Duration::from_millis(300);
+    clock.advance(Duration::from_millis(300));
 
     harness.key(tuirealm::event::Key::Enter);
     assert_eq!(harness.commands().len(), 1);
 
     // The real loop draws between events, so the second call is on screen for one frame...
     harness.frame();
-    *now.lock().unwrap() += Duration::from_millis(16);
+    clock.advance(Duration::from_millis(16));
     // ...which is not long enough to have read it.
     harness.key(tuirealm::event::Key::Enter);
     assert_eq!(harness.commands(), vec![]);
 
-    *now.lock().unwrap() += Duration::from_millis(300);
+    clock.advance(Duration::from_millis(300));
     harness.key(tuirealm::event::Key::Enter);
     let sent = harness.commands();
     assert_eq!(sent.len(), 1, "{sent:?}");

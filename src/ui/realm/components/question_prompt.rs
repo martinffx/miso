@@ -20,7 +20,6 @@ use tuirealm::event::KeyEvent;
 const NONE_OF_THE_ABOVE: &str = "None of the above";
 
 pub(crate) struct QuestionPrompt {
-    theme: UiTheme,
     panel: PromptPanel<usize>,
     current: Option<(QuestionId, ValidatedQuestionRequest)>,
     /// What the user answered per question call, kept while another call is shown.
@@ -48,8 +47,7 @@ struct Answers {
 impl QuestionPrompt {
     pub(crate) fn new(theme: UiTheme, clock: super::prompt::Clock) -> Self {
         Self {
-            panel: PromptPanel::new(theme.clone(), clock),
-            theme,
+            panel: PromptPanel::new(theme, clock),
             current: None,
             states: HashMap::new(),
             sent: false,
@@ -241,7 +239,6 @@ impl QuestionPrompt {
     }
 
     pub(crate) fn set_theme(&mut self, theme: UiTheme) {
-        self.theme = theme.clone();
         self.panel.set_theme(theme);
     }
 }
@@ -530,10 +527,11 @@ mod tests {
         .unwrap();
         question.request = request;
         let screen = draw(&mut prompt_for(&question), 80, 24);
+        assert!(shows(&screen, "Why?"), "{screen:#?}");
+        assert!(shows(&screen, "1. Yes"), "{screen:#?}");
         assert!(
-            screen
-                .iter()
-                .all(|row| !row.contains('\u{1b}') && !row.contains('\u{7}'))
+            !shows(&screen, "[2J") && !shows(&screen, "[31m"),
+            "{screen:#?}"
         );
     }
 

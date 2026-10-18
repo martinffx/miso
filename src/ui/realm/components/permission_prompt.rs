@@ -537,19 +537,16 @@ mod tests {
     fn model_text_is_sanitized_in_the_rendered_tab() {
         let call = shell_call("echo \u{1b}[31mred\u{7}", &[]);
         let screen = draw(&mut prompt_for(&[call]), 80, 30);
-        assert!(shows(&screen, "echo"));
-        assert!(
-            screen
-                .iter()
-                .all(|row| !row.contains('\u{1b}') && !row.contains('\u{7}'))
-        );
+        assert!(shows(&screen, "echo red"), "{screen:#?}");
+        assert!(!shows(&screen, "[31m"), "{screen:#?}");
 
         let mut other = shell_call("x", &[]);
         other.request.shell = None;
         other.request.details = serde_json::json!({"path": "a\u{1b}[2Jb"});
         other.request.title = "Write\u{1b}[2J file".into();
         let screen = draw(&mut prompt_for(&[other]), 80, 30);
-        assert!(screen.iter().all(|row| !row.contains('\u{1b}')));
+        assert!(shows(&screen, "Write file"), "{screen:#?}");
+        assert!(!shows(&screen, "Write[2J"), "{screen:#?}");
     }
 
     #[test]

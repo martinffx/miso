@@ -27,6 +27,12 @@ use tuirealm::props::{AttrValue, Attribute};
 /// Source of the current time. `Model` hands its own to the panels, so tests move time for all of them at once.
 pub(crate) type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
+/// Ctrl-O: the key that hands the keyboard to a waiting prompt from the components that would
+/// otherwise take it.
+pub(crate) fn is_focus_prompt_key(key: &KeyEvent) -> bool {
+    matches!(key.code, Key::Char('o' | 'O')) && key.modifiers == KeyModifiers::CONTROL
+}
+
 /// The wall clock, for everything that is not a test.
 pub(crate) fn system_clock() -> Clock {
     Arc::new(Instant::now)
@@ -1109,6 +1115,21 @@ mod tests {
     }
 
     #[test]
+    fn escape_leaves_an_open_note_first_but_ctrl_c_interrupts_at_once() {
+        let mut panel = armed(&["a"]);
+        tap(&mut panel, Key::Tab);
+        assert!(panel.is_editing());
+        assert_eq!(
+            press(&mut panel, Key::Char('c'), KeyModifiers::CONTROL),
+            Some(PanelOutcome::Interrupt)
+        );
+
+        assert_eq!(tap(&mut panel, Key::Esc), None);
+        assert!(!panel.is_editing());
+        assert_eq!(tap(&mut panel, Key::Esc), Some(PanelOutcome::Interrupt));
+    }
+
+    #[test]
     fn moving_between_tabs_disarms_and_stops_at_the_ends() {
         let mut panel = armed(&["a", "b"]);
         tap(&mut panel, Key::Left);
@@ -1373,7 +1394,10 @@ mod tests {
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![tab]);
         let screen = screen(&mut panel, 80, 24);
-        assert!(screen.iter().all(|row| !row.contains('\u{1b}')));
+        // The drawing layer would drop the escape byte on its own, so the leftover `[31m` is what
+        // shows that the whole sequence was stripped.
+        assert!(shows(&screen, "ls red"), "{screen:#?}");
+        assert!(!shows(&screen, "[31m"), "{screen:#?}");
     }
 
     #[test]

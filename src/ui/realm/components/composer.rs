@@ -1,5 +1,6 @@
 use crate::agent::protocol::AgentEvent;
 use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
+use crate::ui::realm::components::prompt::is_focus_prompt_key;
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::{InterruptSource, UiMsg};
@@ -689,10 +690,7 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             return Some(UiMsg::Redraw);
         }
         if self.picker.is_open() {
-            if !self.plain_text
-                && matches!(key.code, Key::Char('o' | 'O'))
-                && key.modifiers == KeyModifiers::CONTROL
-            {
+            if !self.plain_text && is_focus_prompt_key(key) {
                 return Some(UiMsg::FocusPrompt);
             }
             let is_modified_enter = matches!(key.code, Key::Enter)
@@ -767,10 +765,7 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         {
             return Some(UiMsg::ToggleTodos);
         }
-        if !self.plain_text
-            && matches!(key.code, Key::Char('o' | 'O'))
-            && key.modifiers == KeyModifiers::CONTROL
-        {
+        if !self.plain_text && is_focus_prompt_key(key) {
             return Some(UiMsg::FocusPrompt);
         }
         if !self.plain_text && key.modifiers.is_empty() {

@@ -314,7 +314,8 @@ held key cannot decide a call you have not seen. The digits move the highlight a
 | Tab | Open or leave a note on the option |
 | Home/End, Ctrl-Up/Ctrl-Down | Scroll the text |
 | Ctrl+O | Move the keyboard between the Composer and the prompt |
-| Esc, Ctrl+C | Leave the note first. Then, on the root's approval, cancel the turn; on a Subagent Run's, deny its waiting calls (a repeat before they settle does nothing); on a question, dismiss it |
+| Esc | Leaves an open note first. Otherwise, on the root's approval, cancels the turn; on a Subagent Run's, denies its waiting calls (a repeat before they settle does nothing); on a question, dismisses it |
+| Ctrl+C | The same actions at once, even with a note open |
 
 A note on **Run once** or **Run and always allow** reaches the assistant as
 `User note: …` after the output; on **Deny** it is the reason. Notes are plain
@@ -499,7 +500,7 @@ to an answered question and answer it again. When every question has an
 answer, Miso sends them all at once; there is no review step and no skipping.
 Highlighting alone records nothing.
 
-Esc (or Ctrl+C) leaves an open note, then dismisses the whole call. Dismissing
+Esc leaves an open note, then dismisses the whole call; Ctrl+C dismisses it at once. Dismissing
 sends no partial answers and does not cancel the turn; the assistant gets a declined
 result and continues. If the agent refuses the reply, the panel reopens with the
 error and keeps your answers.
