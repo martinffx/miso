@@ -506,7 +506,7 @@ where
         );
     }
     let (remember_tx, mut remember_rx) = mpsc::unbounded_channel();
-    let task = crate::agent::loop_task::child_task_remembering(
+    let task = crate::agent::loop_task::child_task(
         commands,
         provider,
         session,

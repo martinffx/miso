@@ -421,8 +421,7 @@ async fn finish_todo(
             result,
             work: crate::tool::SchedulerWork::ProviderTool,
         }),
-    )
-    .await;
+    );
     *session = runtime.session().clone();
     *allow = work.allow_startup_call;
     settled
@@ -646,9 +645,7 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
                 event,
                 Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Started { .. })
             ));
-            handle_scheduler_event(&mut runtime, &mut work, event)
-                .await
-                .unwrap();
+            handle_scheduler_event(&mut runtime, &mut work, event).unwrap();
         }
         // Completion is ready, but the Agent has not consumed its terminal event.
         completed_rx.await.unwrap();
@@ -1254,9 +1251,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     cancel_and_drain_scheduler(&mut runtime, &mut work)
         .await
         .unwrap();
-    handle_scheduler_event(&mut runtime, &mut work, late_success)
-        .await
-        .unwrap();
+    handle_scheduler_event(&mut runtime, &mut work, late_success).unwrap();
     session = runtime.session().clone();
     let Turn::User(user) = &*session.turns()[0] else {
         panic!("expected user")

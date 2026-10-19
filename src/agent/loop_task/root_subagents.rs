@@ -185,7 +185,7 @@ pub(super) async fn drain_children(
             // after the caller asked to tear things down. Not a type migration
             // concern — this mirrors the original bool code, which also never
             // re-set `wake_pending` from events drained here.
-            forward_child_event(event, live, rules).await?;
+            forward_child_event(event, live, rules)?;
         }
     }
     Ok(())
@@ -258,7 +258,7 @@ pub(super) fn cancel_children(subagents: Option<&mut RootSubagents>, live: &mut 
     }
 }
 
-pub(super) async fn forward_child_event(
+pub(super) fn forward_child_event(
     event: ChildEvent,
     live: &mut LiveSession,
     rules: &LoopRules,

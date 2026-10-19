@@ -39,7 +39,7 @@ pub(super) fn apply_materialization_outcome(
     }
 }
 
-pub(super) async fn handle_scheduler_event(
+pub(super) fn handle_scheduler_event(
     live: &mut LiveSession,
     work: &mut WorkState,
     event: Option<SchedulerEvent>,
@@ -146,14 +146,20 @@ pub(super) async fn handle_scheduler_event(
                         .settle_provider_tool(item_id, result)
                         .map_err(map_tool_item_update_error)?;
                     let allow = settle_turn(&mut candidate).allows_startup_call();
-                    live.update(|session| *session = candidate);
+                    live.update(|session| {
+                        *session = candidate;
+                        session.live_mut().prune_tool_progress(item_id);
+                    });
                     allow
                 } else {
-                    live.update(|session| session.settle_provider_tool(item_id, result))
-                        .map_err(map_tool_item_update_error)?;
-                    live.update(settle_turn).allows_startup_call()
+                    live.update(|session| {
+                        session.settle_provider_tool(item_id, result)?;
+                        let allow = settle_turn(session).allows_startup_call();
+                        session.live_mut().prune_tool_progress(item_id);
+                        Ok(allow)
+                    })
+                    .map_err(map_tool_item_update_error)?
                 };
-                live.update(|session| session.live_mut().prune_tool_progress(item_id));
                 work.allow_startup_call |= allow_continuation;
             }
             Ok(())
@@ -177,11 +183,12 @@ pub(super) async fn cancel_and_drain_provider_tools(
     work.scheduler.cancel_provider_tools();
     while work.scheduler.has_provider_work() {
         let event = work.scheduler.next_event().await;
-        handle_scheduler_event(live, work, event).await?;
+        handle_scheduler_event(live, work, event)?;
     }
-    live.update(|session| session.interrupt_open_tool_items());
-    live.update(|session| session.cancel_running_tool_items());
-    live.update(|session| session.live_mut().clear_tool_progress());
+    live.update(|session| {
+        session.cancel_running_tool_items();
+        session.live_mut().clear_tool_progress();
+    });
     Ok(())
 }
 
@@ -196,14 +203,15 @@ pub(super) async fn cancel_and_drain_scheduler(
     let mut first_error = None;
     while !work.scheduler.is_idle() {
         let event = work.scheduler.next_event().await;
-        if let Err(err) = handle_scheduler_event(live, work, event).await {
+        if let Err(err) = handle_scheduler_event(live, work, event) {
             first_error.get_or_insert(err);
         }
     }
 
-    live.update(|session| session.interrupt_open_tool_items());
-    live.update(|session| session.cancel_running_tool_items());
-    live.update(|session| session.live_mut().clear_tool_progress());
+    live.update(|session| {
+        session.cancel_running_tool_items();
+        session.live_mut().clear_tool_progress();
+    });
     match first_error {
         Some(err) => Err(err),
         None => Ok(()),

@@ -514,9 +514,8 @@ struct SessionRenderCache {
     rendered: Arc<crate::ui::realm::projection::RenderedSession>,
 }
 
-/// Whether `replan_latest_session`'s cache needs rebuilding: true when the
-/// shell-output projection was marked dirty, when there is no cache yet, or
-/// when the content width, theme, or thinking tick it was built for no
+/// Whether `replan_latest_session`'s cache needs rebuilding: true when there
+/// is no cache yet, or when the content width, theme, or thinking tick it was built for no
 /// longer matches (screen *height* and other cosmetic state deliberately
 /// don't invalidate the cache). Exercising this directly, rather than only
 /// by counting rebuilds through a full `Model` via a `#[cfg(test)]` counter,

@@ -101,9 +101,7 @@ impl LiveSession {
         Self::validate_startup(&store, mode)?;
 
         match mode {
-            StartupSessionMode::New => {
-                Ok(Self::with_session(store, None, None, Session::default()))
-            }
+            StartupSessionMode::New => Ok(Self::with_session(store, None, Session::default())),
             StartupSessionMode::Continue => {
                 let record = store
                     .latest()?
@@ -122,7 +120,7 @@ impl LiveSession {
         store: SessionStore,
         session: Session,
     ) -> Result<(Self, SessionView), LiveSessionError> {
-        let (mut live, view) = Self::with_session(store, None, None, session);
+        let (mut live, view) = Self::with_session(store, None, session);
         let first = live.session.clone();
         live.persist(&first)?;
         Ok((live, view))
@@ -131,11 +129,10 @@ impl LiveSession {
     fn with_session(
         store: SessionStore,
         active_record: Option<ActiveRecord>,
-        last_saved: Option<Session>,
         session: Session,
     ) -> (Self, SessionView) {
         let (published, receiver) = watch::channel(session.clone());
-        let saver = Saver::start(store.clone(), active_record, last_saved, &session);
+        let saver = Saver::start(store.clone(), active_record, &session);
         (
             Self {
                 store,
@@ -219,15 +216,6 @@ impl LiveSession {
         Ok(())
     }
 
-    /// Settle stored children when their root is activated after all live runners have drained.
-    /// Inspection must use `SessionStore::children` instead.
-    pub fn recover_children(
-        &self,
-        parent_id: Uuid,
-    ) -> Result<Vec<SessionRecord>, LiveSessionError> {
-        recover_children_in(&self.store, parent_id)
-    }
-
     /// Test support: waits until the latest published durable state is on disk.
     #[doc(hidden)]
     pub async fn flush(&self) {
@@ -281,7 +269,6 @@ fn start_from_record(
     let (runtime, view) = LiveSession::with_session(
         store,
         Some(ActiveRecord::from_record(&record)),
-        None,
         recovery.session.clone(),
     );
     // Startup state is not a change. What is on disk now is the recovered Session, so the

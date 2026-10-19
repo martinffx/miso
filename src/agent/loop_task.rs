@@ -313,35 +313,8 @@ pub(crate) async fn agent_task_with_subagents<P: Provider>(
 }
 
 /// Run one fresh delegated assignment, returning only after its terminal outcome is applied to its Session. The child's record is saved by its Live Session, last when that is dropped.
-#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn child_task<P: Provider>(
-    command_rx: mpsc::UnboundedReceiver<Command>,
-    provider: P,
-    session: Session,
-    runtime: LiveSession,
-    settings: crate::agent::definitions::ChildSettings,
-    limits: ToolLimits,
-    admission: crate::tool::SharedAdmission,
-    shell_rules: ShellPermissions,
-) -> Result<Session, AgentError> {
-    child_task_remembering(
-        command_rx,
-        provider,
-        session,
-        runtime,
-        settings,
-        limits,
-        admission,
-        shell_rules,
-        None,
-    )
-    .await
-}
-
-/// `child_task` that also hands the rules a user chose to remember to its coordinator.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn child_task_remembering<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
     provider: P,
     session: Session,
@@ -625,13 +598,13 @@ struct LoopState {
 /// Applies a child event to the root's Live Session and, if the child
 /// completed or failed, raises the coordinator's Wake signal (a pending Cancel
 /// still wins). Shared by every `select!` arm that awaits `next_event()`.
-async fn forward_and_wake(
+fn forward_and_wake(
     role: &mut LoopRole,
     event: ChildEvent,
     live: &mut LiveSession,
     rules: &LoopRules,
 ) -> Result<(), AgentError> {
-    let wake = forward_child_event(event, live, rules).await?;
+    let wake = forward_child_event(event, live, rules)?;
     if wake && let Some(children) = role.root_subagents_mut() {
         children.raise_wake();
     }
@@ -856,7 +829,7 @@ async fn run_agent_loop<P: Provider>(
                     }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut role, event, &mut live, env.rules).await?;
+                    forward_and_wake(&mut role, event, &mut live, env.rules)?;
                 }
                 continue;
             }
@@ -872,7 +845,7 @@ async fn run_agent_loop<P: Provider>(
                         }
                     }
                     scheduler_event = state.work.scheduler.next_event() => {
-                        handle_scheduler_event(&mut live, &mut state.work, scheduler_event).await?;
+                        handle_scheduler_event(&mut live, &mut state.work, scheduler_event)?;
                         // Keyed to the scheduler being idle, not to `has_open_tool_item`: the
                         // scheduler reducer settles calls without access to the call state, so
                         // this is where the deferred interrupt runs after a scheduler result.
@@ -894,7 +867,7 @@ async fn run_agent_loop<P: Provider>(
                 }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut role, event, &mut live, env.rules).await?;
+                    forward_and_wake(&mut role, event, &mut live, env.rules)?;
                 }
                 continue;
             }
@@ -996,13 +969,13 @@ async fn run_agent_loop<P: Provider>(
             }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut role, event, &mut live, env.rules).await?;
+                    forward_and_wake(&mut role, event, &mut live, env.rules)?;
                 }
                 continue;
             }
 
             scheduler_event = state.work.scheduler.next_event(), if !state.work.scheduler.is_idle() => {
-                handle_scheduler_event(&mut live, &mut state.work, scheduler_event).await?;
+                handle_scheduler_event(&mut live, &mut state.work, scheduler_event)?;
             }
         }
     }
@@ -1052,10 +1025,11 @@ async fn run_agent_loop<P: Provider>(
             completed,
             response,
         );
-        live.update(|session| session.interrupt_assistant_turn());
-        live.update(|session| session
-            .settle_delegation(outcome))
-            .map_err(|error| AgentError::Other(error.to_string()))?;
+        live.update(|session| {
+            session.interrupt_assistant_turn();
+            session.settle_delegation(outcome)
+        })
+        .map_err(|error| AgentError::Other(error.to_string()))?;
         return Ok(());
     }
     result.and(cleanup)
@@ -1241,7 +1215,6 @@ impl From<Decision> for Ruling {
 /// waits for a save. A manual decision for a call that is not waiting is recorded as a prompt
 /// failure and leaves the Session untouched and nothing released; a permission rule's decision
 /// is silently skipped.
-#[allow(clippy::too_many_arguments)]
 fn decide_tool_calls(
     live: &mut LiveSession,
     call: &mut CallState,
@@ -1634,7 +1607,7 @@ async fn prepare_activated_session(
         }),
         _ => false,
     });
-    prepare_user_turn(env, live, work, turn_id, needs_preparation).await
+    prepare_user_turn(env, live, work, turn_id, needs_preparation)
 }
 
 fn append_pending_user_turn(
@@ -1703,10 +1676,10 @@ async fn enqueue_user_message(
             }
         })
         .ok_or_else(|| AgentError::Other("enqueued user turn is missing".to_string()))?;
-    prepare_user_turn(env, live, work, turn_id, needs_preparation).await
+    prepare_user_turn(env, live, work, turn_id, needs_preparation)
 }
 
-async fn prepare_user_turn(
+fn prepare_user_turn(
     env: LoopEnv<'_>,
     live: &mut LiveSession,
     work: &mut WorkState,
@@ -1819,7 +1792,6 @@ fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError>
         .map_err(map_user_turn_update_error)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn wait_for_stream_start<P: Provider>(
     role: &mut LoopRole,
     env: LoopEnv<'_>,
@@ -1949,7 +1921,7 @@ async fn wait_for_stream_start<P: Provider>(
             }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(role, event, live, env.rules).await?;
+                    forward_and_wake(role, event, live, env.rules)?;
                 }
             }
             stream = &mut startup => {
@@ -1963,7 +1935,7 @@ async fn wait_for_stream_start<P: Provider>(
                 });
             }
             scheduler_event = work.scheduler.next_event(), if !work.scheduler.is_idle() => {
-                handle_scheduler_event(live, work, scheduler_event).await?;
+                handle_scheduler_event(live, work, scheduler_event)?;
             }
         }
     }
@@ -1987,7 +1959,6 @@ struct FreshSession {
 
 /// Replaces the Session for `/clear`: cancels and drains work, recovers the old Session (its
 /// final state is saved as the switch happens), then starts the new one and acknowledges the requester under the new root.
-#[allow(clippy::too_many_arguments)]
 async fn begin_fresh_session(
     role: &mut LoopRole,
     live: &mut LiveSession,
@@ -2360,20 +2331,24 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningStarted { provider_id }) => {
-            live.update(accept_submitting_turn_on_first_provider_event)?;
-            live.update(|session| session.start_reasoning_item(provider_id));
+            live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                session.start_reasoning_item(provider_id);
+                Ok::<(), AgentError>(())
+            })?;
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningDone(reasoning)) => {
-            live.update(accept_submitting_turn_on_first_provider_event)?;
             live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
                 session.complete_reasoning_item(
                     reasoning.provider_id,
                     reasoning.summaries,
                     reasoning.content,
                     reasoning.encrypted_content,
-                )
-            });
+                );
+                Ok::<(), AgentError>(())
+            })?;
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningTextDelta { .. }) => {
@@ -2386,19 +2361,21 @@ async fn handle_stream_event(
             call_id,
             name,
         }) => {
-            live.update(accept_submitting_turn_on_first_provider_event)?;
-            if let Err(error) =
-                live.update(|session| tool_calls.start(session, item_id, call_id, name))
-            {
+            let assembled = live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                Ok::<_, AgentError>(tool_calls.start(session, item_id, call_id, name))
+            })?;
+            if let Err(error) = assembled {
                 send_error(live, AgentError::Other(error));
             }
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallArgumentsDelta { item_id, delta }) => {
-            live.update(accept_submitting_turn_on_first_provider_event)?;
-            if let Err(error) =
-                live.update(|session| tool_calls.append_delta(session, &item_id, delta))
-            {
+            let assembled = live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                Ok::<_, AgentError>(tool_calls.append_delta(session, &item_id, delta))
+            })?;
+            if let Err(error) = assembled {
                 send_error(live, AgentError::Other(error));
             }
             for invocation in tool_calls.take_admissible() {
@@ -2407,10 +2384,11 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallArgumentsDone { item_id, arguments }) => {
-            live.update(accept_submitting_turn_on_first_provider_event)?;
-            if let Err(error) =
-                live.update(|session| tool_calls.complete(session, &item_id, arguments))
-            {
+            let assembled = live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                Ok::<_, AgentError>(tool_calls.complete(session, &item_id, arguments))
+            })?;
+            if let Err(error) = assembled {
                 send_error(live, AgentError::Other(error));
             }
             for invocation in tool_calls.take_admissible() {
@@ -2419,10 +2397,13 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::Done { stop_reason }) => {
-            live.update(accept_submitting_turn_on_first_provider_event)?;
             let had_tool_calls = tool_calls.has_calls();
             let overflowed = tool_calls.overflowed();
-            live.update(|session| tool_calls.fail_incomplete(session));
+            live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                tool_calls.fail_incomplete(session);
+                Ok::<(), AgentError>(())
+            })?;
             for invocation in tool_calls.take_admissible() {
                 work.scheduler.admit(invocation);
             }

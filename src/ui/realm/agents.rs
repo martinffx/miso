@@ -470,7 +470,6 @@ impl AgentViews {
             let SessionKind::Delegated(d) = session.kind() else {
                 continue;
             };
-            let progress = view.progress();
             let content: Vec<Line<'static>> = if let Some(outcome) = view.outcome() {
                 super::projection::split_and_wrap_lines(
                     outcome.response(),
@@ -497,6 +496,7 @@ impl AgentViews {
                 let lines = match cached {
                     Some(lines) => lines,
                     None => {
+                        let progress = view.progress();
                         let rendered = Arc::new(
                             super::projection::render_session_cached(
                                 session,

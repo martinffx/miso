@@ -212,7 +212,7 @@ fn fresh_child_checkpoint_needs_no_human_turn_and_lookup_is_parent_scoped() {
     assert!(store.roots().unwrap().is_empty());
     assert_eq!(store.latest().unwrap(), None);
     assert!(LiveSession::start(store.clone(), StartupSessionMode::Continue).is_err());
-    let recovered = runtime.recover_children(parent).unwrap();
+    let recovered = recover_children_in(&store, parent).unwrap();
     assert_eq!(recovered.len(), 1);
     assert!(recovered[0].session.turns().is_empty());
     assert!(recovered[0].session.delegation().unwrap().is_settled());
@@ -252,7 +252,10 @@ fn child_checkpoint_keeps_terminal_response_and_discards_uncommitted_streaming_t
         .unwrap();
     runtime.persist(&child).unwrap();
     assert_eq!(store.read_child(parent, child.id()).unwrap().session, child);
-    assert_eq!(runtime.recover_children(parent).unwrap()[0].session, child);
+    assert_eq!(
+        recover_children_in(&store, parent).unwrap()[0].session,
+        child
+    );
 }
 
 #[test]
@@ -347,7 +350,7 @@ fn child_terminal_outcomes_survive_repeated_recovery_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), project());
     let parent = Uuid::new_v4();
-    let (runtime, _) = LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (_runtime, _) = LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     for outcome in [
         RunOutcome::Completed {
             response: "unable to solve".into(),
@@ -370,8 +373,8 @@ fn child_terminal_outcomes_survive_repeated_recovery_unchanged() {
         child.session.settle_delegation(outcome).unwrap();
         store.write(&child).unwrap();
         let bytes = std::fs::read(store.child_session_path(parent, child.id())).unwrap();
-        runtime.recover_children(parent).unwrap();
-        runtime.recover_children(parent).unwrap();
+        recover_children_in(&store, parent).unwrap();
+        recover_children_in(&store, parent).unwrap();
         assert_eq!(
             std::fs::read(store.child_session_path(parent, child.id())).unwrap(),
             bytes

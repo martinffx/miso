@@ -86,9 +86,9 @@ impl Saved {
         {
             return;
         }
-        // Sessions are valid by construction. A broken one is skipped rather than panicking
-        // in the saver or, worse, in Drop.
-        if !session.is_valid() {
+        // Sessions are valid by construction; this debug-only tripwire skips a broken one
+        // rather than panicking in the saver or, worse, in Drop.
+        if cfg!(debug_assertions) && !session.is_valid() {
             tracing::warn!(session = %session.id(), "not saving an invalid session");
             return;
         }
@@ -120,13 +120,12 @@ impl Saver {
     pub(super) fn start(
         store: SessionStore,
         active_record: Option<ActiveRecord>,
-        last_saved: Option<Session>,
         initial: &Session,
     ) -> Self {
         let shared = Arc::new(Mutex::new(Saved {
             store,
             active_record,
-            last_saved,
+            last_saved: None,
             saved_revision: None,
             writes: 0,
             on_disk: false,

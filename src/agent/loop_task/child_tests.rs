@@ -121,6 +121,7 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
                 ToolLimits::default(),
                 crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
                 crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                None,
             ),
         )
         .await
@@ -248,6 +249,7 @@ async fn child_tools_require_approval_then_continue_assignment() {
         ToolLimits::default(),
         crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
         crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+        None,
     ));
     let mut view = session_view.clone();
     assert!(
@@ -333,6 +335,7 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
         ToolLimits::default(),
         crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
         crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+        None,
     ));
     let mut view = session_view.clone();
     assert!(
@@ -427,6 +430,7 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
         ToolLimits::default(),
         crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
         crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+        None,
     ));
     tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
         .await
@@ -520,6 +524,7 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
             ToolLimits::default(),
             crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
             crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+            None,
         ));
         tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
             .await
@@ -570,6 +575,7 @@ async fn recovered_child_cannot_restart() {
             ToolLimits::default(),
             crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
             crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+            None,
         )
         .await
         .is_err()
@@ -618,6 +624,7 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
             },
             crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
             crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+            None,
         ),
     )
     .await

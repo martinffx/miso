@@ -351,7 +351,7 @@ fn shutdown_on_signals(
 
 /// Leaves at once, after giving the terminal back.
 fn hard_exit() {
-    let _ = ratatui::crossterm::terminal::disable_raw_mode();
+    let _ = crate::ui::realm::restore_terminal_modes(true, true);
     std::process::exit(1);
 }
 

@@ -16,4 +16,5 @@ mod types;
 
 pub use model::{Model, PermissionsOverview, StartupSelectionMetadata};
 pub use slash::ModeCatalogEntry;
+pub use terminal::restore_terminal_modes;
 pub use types::AgentCommandSink;

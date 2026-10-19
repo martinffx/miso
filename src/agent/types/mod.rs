@@ -1511,27 +1511,14 @@ impl Session {
 
     pub fn cancel_running_tool_items(&mut self) -> bool {
         // Check before `make_mut`, so an unchanged turn keeps its `Arc` (the UI's turn cache).
-        if !self.open_assistant_turn().is_some_and(|turn| {
-            turn.items
-                .iter()
-                .any(|item| matches!(&**item, Item::Tool(tool) if tool.lifecycle.is_open()))
-        }) {
+        if !self.has_open_tool_item() {
             return false;
         }
         let Some(assistant) = self.open_assistant_turn_mut() else {
             return false;
         };
-
-        let mut cancelled_any = false;
-        for index in 0..assistant.items.len() {
-            if matches!(&*assistant.items[index], Item::Tool(tool) if tool.lifecycle.is_open())
-                && let Item::Tool(tool) = Arc::make_mut(&mut assistant.items[index])
-            {
-                tool.cancel();
-                cancelled_any = true;
-            }
-        }
-        cancelled_any
+        assistant.cancel_open_tools();
+        true
     }
 
     pub fn interrupt_open_tool_items(&mut self) -> bool {

@@ -324,6 +324,7 @@ impl LoopHarness {
             limits,
             SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
             shell_rules,
+            None,
         ));
         Self {
             _dir: dir,
