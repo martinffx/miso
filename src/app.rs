@@ -109,11 +109,14 @@ impl MisoApp {
         let (agent_cmd_tx, agent_cmd_rx) = tokio::sync::mpsc::unbounded_channel();
         let (agent_event_tx, agent_event_rx) = tokio::sync::mpsc::channel(64);
         let shutdown_tx = agent_cmd_tx.clone();
+        let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signals = shutdown_on_signals(shutdown_tx.clone(), quit.clone(), hard_exit)?;
 
         let view = self.agent.view.clone();
         let agent_handle = self.agent.spawn(agent_cmd_rx, agent_event_tx);
-        let ui_result = self.ui.run(agent_cmd_tx, agent_event_rx, view).await;
+        let ui_result = self.ui.run(agent_cmd_tx, agent_event_rx, view, quit).await;
 
+        signals.abort();
         let _ = shutdown_tx.send(Command::Shutdown);
         match agent_handle.await {
             Ok(Ok(())) => {}
@@ -166,6 +169,7 @@ impl MisoUi {
         command_sink: AgentCommandSink,
         agent_events: AgentEventReceiver,
         view: SessionView,
+        quit: Arc<std::sync::atomic::AtomicBool>,
     ) -> io::Result<()> {
         let theme = self.theme;
         let selection_metadata = self.selection_metadata;
@@ -174,6 +178,7 @@ impl MisoUi {
             let mut model =
                 Model::new_with_io(command_sink, agent_events, view, theme, selection_metadata)?;
             model.set_agent_catalog(catalog);
+            model.set_external_quit(quit);
             model.run()
         })
         .await
@@ -309,6 +314,50 @@ impl MisoAgent {
     }
 }
 
+/// Turns SIGHUP (terminal closed) and SIGTERM into `Command::Shutdown`, so each loop saves its
+/// last published Session and exits, and tells the UI to quit even with an unsent draft. A second
+/// signal means the shutdown is stuck: `hard_exit` runs. The handlers are registered before this
+/// returns, so a signal that arrives right after cannot take the default action.
+#[cfg(unix)]
+fn shutdown_on_signals(
+    commands: tokio::sync::mpsc::UnboundedSender<Command>,
+    quit: Arc<std::sync::atomic::AtomicBool>,
+    hard_exit: impl FnOnce() + Send + 'static,
+) -> io::Result<JoinHandle<()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(tokio::spawn(async move {
+        tokio::select! {
+            _ = hangup.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        let _ = commands.send(Command::Shutdown);
+        quit.store(true, std::sync::atomic::Ordering::SeqCst);
+        // The handlers stay installed, so a second signal arrives here instead of killing us.
+        tokio::select! {
+            _ = hangup.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        hard_exit();
+    }))
+}
+
+#[cfg(not(unix))]
+fn shutdown_on_signals(
+    _commands: tokio::sync::mpsc::UnboundedSender<Command>,
+    _quit: Arc<std::sync::atomic::AtomicBool>,
+    _hard_exit: impl FnOnce() + Send + 'static,
+) -> io::Result<JoinHandle<()>> {
+    Ok(tokio::spawn(async {}))
+}
+
+/// Leaves at once, after giving the terminal back.
+fn hard_exit() {
+    let _ = ratatui::crossterm::terminal::disable_raw_mode();
+    std::process::exit(1);
+}
+
 fn map_live_session_error(err: LiveSessionError) -> io::Error {
     match err {
         LiveSessionError::Store(store_err) => map_session_store_error(store_err),
@@ -345,6 +394,35 @@ mod tests {
             std::env::temp_dir(),
             Project::from_cwd(Path::new("/tmp/projects/miso")).unwrap(),
         )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn signals_shut_the_agent_down_quit_the_ui_and_a_second_one_exits_hard() {
+        for signal in [libc::SIGTERM, libc::SIGHUP] {
+            let (commands, mut received) = tokio::sync::mpsc::unbounded_channel();
+            let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (hard, hard_exited) = tokio::sync::oneshot::channel();
+            let forwarder = shutdown_on_signals(commands, quit.clone(), move || {
+                let _ = hard.send(());
+            })
+            .unwrap();
+            // The handlers are registered, so the signal is caught instead of ending the test.
+            // SAFETY: raising a signal in this process has no memory-safety preconditions.
+            assert_eq!(unsafe { libc::raise(signal) }, 0);
+            let command = tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
+                .await
+                .expect("the signal reaches the agent as a command");
+            assert!(matches!(command, Some(Command::Shutdown)), "{command:?}");
+            assert!(quit.load(std::sync::atomic::Ordering::SeqCst));
+
+            assert_eq!(unsafe { libc::raise(signal) }, 0);
+            tokio::time::timeout(std::time::Duration::from_secs(2), hard_exited)
+                .await
+                .expect("a second signal exits hard")
+                .unwrap();
+            forwarder.await.unwrap();
+        }
     }
 
     #[tokio::test]

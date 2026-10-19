@@ -638,13 +638,13 @@ fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
     runtime.persist(&session).unwrap();
     let original = session.id();
     let before = store.read(original).unwrap();
-    let mut other = runtime.begin_new_session(CallSettings::default());
-    runtime.persist(&other).unwrap();
+    let other = runtime.begin_new_session(CallSettings::default());
+    // The UI acknowledges a batch of the earlier Session after /clear.
     runtime
-        .acknowledge_restorations(&mut other, original, &[turn_id])
+        .acknowledge_restorations(original, &[turn_id])
         .unwrap();
     runtime
-        .acknowledge_restorations(&mut other, original, &[turn_id])
+        .acknowledge_restorations(original, &[turn_id])
         .unwrap();
     let after = store.read(original).unwrap();
     assert!(after.session.pending_restorations().is_empty());
@@ -653,22 +653,27 @@ fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
         "ack must not change which session is latest"
     );
     assert_ne!(other.id(), original);
-    let other_id = other
-        .create_pending_user_turn(UserMessage::new("other text"))
-        .unwrap();
-    other.reject_user_turn(other_id).unwrap();
-    runtime.persist(&other).unwrap();
+    // The live Session's acknowledgment goes through `update` and is saved with its turns.
     let id = other.id();
-    runtime
-        .acknowledge_restorations(&mut other, id, &[other_id])
-        .unwrap();
+    let other_id = runtime.update(|session| {
+        add_finished_user_turn(session, "kept");
+        let rejected = session
+            .create_pending_user_turn(UserMessage::new("other text"))
+            .unwrap();
+        session.reject_user_turn(rejected).unwrap();
+        rejected
+    });
+    runtime.acknowledge_restorations(id, &[other_id]).unwrap();
+    assert!(runtime.session().pending_restorations().is_empty());
+    drop(runtime);
     let (_, resumed_view) = LiveSession::start(store, StartupSessionMode::Resume(id)).unwrap();
     let resumed = resumed_view.observe();
     assert!(resumed.pending_restorations().is_empty());
+    assert_eq!(resumed.turns().len(), 1);
 }
 
 #[test]
-fn failed_restoration_acknowledgment_keeps_memory_and_disk_recoverable() {
+fn failed_restoration_acknowledgment_for_an_earlier_session_keeps_the_record_recoverable() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let (mut runtime, session_view) =
@@ -679,18 +684,14 @@ fn failed_restoration_acknowledgment_keeps_memory_and_disk_recoverable() {
         .unwrap();
     session.reject_user_turn(turn_id).unwrap();
     runtime.persist(&session).unwrap();
-    let original_path = store.session_path(session.id());
+    let id = session.id();
+    runtime.begin_new_session(CallSettings::default());
+    let original_path = store.session_path(id);
     // Preserve the record at a backup path and force the atomic replace to fail.
     let backup = original_path.with_extension("backup");
     std::fs::rename(&original_path, &backup).unwrap();
     std::fs::create_dir(&original_path).unwrap();
-    let id = session.id();
-    assert!(
-        runtime
-            .acknowledge_restorations(&mut session, id, &[turn_id])
-            .is_err()
-    );
-    assert_eq!(session.pending_restorations().len(), 1);
+    assert!(runtime.acknowledge_restorations(id, &[turn_id]).is_err());
     let durable: SessionRecord = serde_json::from_slice(&std::fs::read(backup).unwrap()).unwrap();
     assert_eq!(
         durable.session.pending_restorations(),
@@ -1348,4 +1349,44 @@ fn a_failed_resume_leaves_the_record_byte_identical() {
 
     assert!(failed, "recovery should fail on the symlinked child record");
     assert_eq!(std::fs::read(&parent_path).unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_root_that_loses_its_last_turn_leaves_no_resumable_record() {
+    let (_dir, mut live, _view) = new_live();
+    let id = live.session().id();
+    let rejected = live.update(|session| {
+        session
+            .create_pending_user_turn(UserMessage::new("@missing.txt"))
+            .unwrap()
+    });
+    live.flush().await;
+    assert_eq!(live.store().read(id).unwrap().session.turns().len(), 1);
+
+    live.update(|session| session.reject_user_turn(rejected).unwrap());
+    live.acknowledge_restorations(id, &[rejected]).unwrap();
+    live.flush().await;
+    assert!(live.store().read(id).is_err());
+    assert!(live.store().latest().unwrap().is_none());
+
+    // A later turn is saved again, as a new record for the same Session.
+    live.update(|session| add_finished_user_turn(session, "again"));
+    live.flush().await;
+    assert_eq!(live.store().latest().unwrap().unwrap().id(), id);
+}
+
+#[tokio::test]
+async fn acknowledging_a_restoration_never_writes_an_empty_root() {
+    let (_dir, mut live, _view) = new_live();
+    let id = live.session().id();
+    let rejected = live.update(|session| {
+        let turn = session
+            .create_pending_user_turn(UserMessage::new("@missing.txt"))
+            .unwrap();
+        session.reject_user_turn(turn).unwrap();
+        turn
+    });
+    live.acknowledge_restorations(id, &[rejected]).unwrap();
+    live.flush().await;
+    assert!(live.store().latest().unwrap().is_none());
 }

@@ -50,14 +50,9 @@ async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
         })
         .unwrap();
 
-    assert_eq!(
-        event_rx.recv().await.unwrap(),
-        AgentEvent::SubmissionAccepted {
-            submission_id,
-            accepted: miso::agent::protocol::AcceptedSubmission::UserTurn,
-        }
-    );
+    wait_for_submission_accepted(&mut event_rx, submission_id).await;
     let materializing = next_snapshot(&mut event_rx).await;
+    flush_store(&store).await;
     let persisted = store.read(materializing.id()).unwrap();
 
     drop(cmd_tx);
@@ -67,10 +62,11 @@ async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
         user_turn_status(&materializing.turns()[0]),
         Some(UserTurnStatus::Materializing)
     );
-    assert_eq!(
-        user_turn_status(&persisted.session.turns()[0]),
-        Some(UserTurnStatus::Materializing)
-    );
+    // The saver writes the latest Session, which may already have moved past Materializing once
+    // the read finished. The stored turn holds the submitted text and has left Pending.
+    let stored = &persisted.session.turns()[0];
+    assert_eq!(user_turn_text(stored).as_deref(), Some("Use @context.txt"));
+    assert_ne!(user_turn_status(stored), Some(UserTurnStatus::Pending));
 }
 
 #[tokio::test]
@@ -184,31 +180,26 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
     let turn_id = materializing.open_accumulation_turn_id().unwrap();
     let removed = next_snapshot(&mut event_rx).await;
     assert!(removed.turns().is_empty());
-    let rejection = event_rx.recv().await.unwrap();
+    let failed = wait_for_published(&mut event_rx, 5000, |session| {
+        !session.live().preparation_failures().is_empty()
+    })
+    .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    flush_store(&store).await;
+    // The Session now has no turns, so it is not written again; the store never holds an empty
+    // root.
+    assert_no_empty_root_written(&store, removed.id()).await;
+    assert!(!removed.pending_restorations().is_empty());
+    let restorations = removed.pending_restorations();
+    assert_eq!(restorations.len(), 1);
+    assert_eq!(restorations[0].turn_id, turn_id);
     assert_eq!(
-        store.read(removed.id()).unwrap().session.durable_snapshot(),
-        removed.durable_snapshot()
+        restorations[0].items,
+        vec!["keep this text and missing @does-not-exist.txt"]
     );
-    match rejection {
-        AgentEvent::UserTurnsRestored {
-            turns, failures, ..
-        } => {
-            assert_eq!(turns.len(), 1);
-            assert_eq!(turns[0].turn_id, turn_id);
-            let items = &turns[0].items;
-            assert_eq!(
-                items,
-                &vec!["keep this text and missing @does-not-exist.txt"]
-            );
-            assert_eq!(failures.len(), 1);
-        }
-        event => panic!("expected rejection after removal snapshot, got {event:?}"),
-    }
+    assert_eq!(failed.live().preparation_failures().len(), 1);
 }
 
 #[tokio::test]
@@ -239,13 +230,7 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
         })
         .unwrap();
 
-    assert_eq!(
-        event_rx.recv().await.unwrap(),
-        AgentEvent::SubmissionAccepted {
-            submission_id,
-            accepted: miso::agent::protocol::AcceptedSubmission::UserTurn,
-        }
-    );
+    wait_for_submission_accepted(&mut event_rx, submission_id).await;
     let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
             .turns()
@@ -269,43 +254,6 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
         user_turn_status(&store.read(ready.id()).unwrap().session.turns()[0]),
         Some(UserTurnStatus::Pending)
     );
-}
-
-#[tokio::test]
-async fn enqueue_checkpoint_failure_emits_no_acceptance_or_provider_call() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-    let observations = ProviderObservations::default();
-    let provider = ScriptedProvider::new(vec![], observations.clone());
-    let state = tempfile::tempdir().unwrap();
-    let invalid_store_root = state.path().join("not-a-directory");
-    fs::write(&invalid_store_root, "occupied").unwrap();
-    let store = session_store(&invalid_store_root);
-    let settings = CallSettings::default();
-    let (runtime, session) =
-        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
-    let submission_id = Uuid::new_v4();
-
-    cmd_tx
-        .send(Command::SubmitComposer {
-            submission_id,
-            text: "recoverable text".into(),
-        })
-        .unwrap();
-
-    let event = event_rx.recv().await.unwrap();
-    let result = handle.await.unwrap();
-
-    assert!(
-        matches!(event, AgentEvent::SubmissionFailed {submission_id: id, ..} if id == submission_id)
-    );
-    assert!(result.is_err());
-    assert!(event_rx.try_recv().is_err());
-    assert!(observations.prompts.lock().unwrap().is_empty());
-    drop(cmd_tx);
 }
 
 #[tokio::test]
@@ -592,20 +540,15 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
         workspace.path().to_path_buf(),
         ToolLimits::default(),
     ));
-    let restored = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while let Some(event) = event_rx.recv().await {
-            if let AgentEvent::UserTurnsRestored { turns, .. } = event {
-                return turns
-                    .into_iter()
-                    .flat_map(|turn| turn.items)
-                    .collect::<Vec<_>>();
-            }
-        }
-        panic!("missing restoration")
+    let restored = wait_for_published(&mut event_rx, 2000, |session| {
+        !session.pending_restorations().is_empty()
     })
-    .await;
-    flush_store(&store).await;
-    let stored = store.read(session_id).unwrap().session;
+    .await
+    .pending_restorations()
+    .iter()
+    .flat_map(|turn| turn.items.clone())
+    .collect::<Vec<_>>();
+    assert_no_empty_root_written(&store, session_id).await;
     // Queue another read to verify the drained scheduler can be reused.
     cmd_tx
         .send(Command::SubmitComposer {
@@ -616,11 +559,7 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
     let ready = wait_for_snapshot(&mut event_rx, 500, |s| s.has_ready_user_turn()).await;
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
-    assert_eq!(
-        restored.unwrap(),
-        vec!["read @context.txt", "and explain it"]
-    );
-    assert!(stored.turns().is_empty());
+    assert_eq!(restored, vec!["read @context.txt", "and explain it"]);
     assert_eq!(ready.turns().len(), 1);
 }
 
@@ -638,9 +577,10 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
         CallSettings::default(),
     );
     let session_id = session.id();
+    let submission_id = Uuid::new_v4();
     cmd_tx
         .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
+            submission_id,
             text: "read @context.txt".into(),
         })
         .unwrap();
@@ -660,6 +600,13 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     )
     .await
     .unwrap();
+    let published = last_published();
+    let outcome = published
+        .live()
+        .submission()
+        .expect("the submission was answered");
+    assert_eq!(outcome.id, submission_id);
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result);
     flush_store(&store).await;
     let stored = store.read(session_id).unwrap().session;
     assert_eq!(
@@ -670,12 +617,8 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
             .and_then(user_turn_status),
         Some(UserTurnStatus::Materializing)
     );
-    while let Ok(event) = event_rx.try_recv() {
-        assert!(!matches!(
-            event,
-            AgentEvent::UserTurnsRestored { .. } | AgentEvent::SubmissionFailed { .. }
-        ));
-    }
+    assert!(stored.pending_restorations().is_empty());
+    while event_rx.try_recv().is_ok() {}
     flush_store(&store).await;
     let (recovered_runtime, recovered) = start_runtime_with_settings(
         store,
@@ -698,11 +641,10 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     .unwrap();
     assert!(matches!(
         events_rx.recv().await,
-        Some(AgentEvent::SessionSnapshot(_))
+        Some(AgentEvent::SessionSnapshot(snapshot))
+            if snapshot.pending_restorations().len() == 1
+                && snapshot.pending_restorations()[0].items == vec!["read @context.txt"]
     ));
-    assert!(
-        matches!(events_rx.recv().await, Some(AgentEvent::UserTurnsRestored { turns, .. }) if turns.len() == 1 && turns[0].items == vec!["read @context.txt"])
-    );
 }
 
 struct GatedStartupProvider {

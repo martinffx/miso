@@ -3,9 +3,8 @@
 
 use super::WorkState;
 use super::{
-    has_user_turn_provider_start, map_tool_item_update_error, map_user_turn_update_error,
-    persist_completed_outcome, persist_completed_outcome_of, persist_required, restoration_event,
-    send_snapshot, settle_turn,
+    has_user_turn_provider_start, is_root, map_tool_item_update_error, map_user_turn_update_error,
+    restoration_event, send_snapshot, settle_turn,
 };
 use crate::agent::live_session::LiveSession;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
@@ -34,7 +33,12 @@ pub(super) fn apply_materialization_outcome(
                 .reject_user_turn(turn_id)
                 .map_err(map_user_turn_update_error)?;
             *materialization = None;
-            Ok(Some(restoration_event(session, failures)))
+            if is_root(session) {
+                session.live_mut().set_preparation_failures(failures);
+                Ok(None)
+            } else {
+                Ok(Some(restoration_event(session, failures)))
+            }
         }
         MaterializationOutcome::Cancelled => Ok(None),
     }
@@ -80,7 +84,6 @@ pub(super) async fn handle_scheduler_event(
                     )
                 })?;
                 work.allow_startup_call = has_user_turn_provider_start(live.session());
-                persist_completed_outcome(live, event_tx).await?;
                 if !send_snapshot(live, event_tx).await {
                     return Ok(false);
                 }
@@ -102,7 +105,6 @@ pub(super) async fn handle_scheduler_event(
         }) => {
             live.update(|session| session.prepare_provider_tool(item_id, request))
                 .map_err(map_tool_item_update_error)?;
-            persist_required(live, event_tx).await?;
             if emit_snapshot {
                 return Ok(send_snapshot(live, event_tx).await);
             }
@@ -120,7 +122,6 @@ pub(super) async fn handle_scheduler_event(
             }
             live.update(|session| session.start_provider_tool_item(item_id))
                 .map_err(map_tool_item_update_error)?;
-            persist_required(live, event_tx).await?;
             if emit_snapshot && !send_snapshot(live, event_tx).await {
                 return Ok(false);
             }
@@ -146,8 +147,8 @@ pub(super) async fn handle_scheduler_event(
                     .provider_tool_item(item_id)
                     .is_some_and(|tool| tool.name() == "todo");
                 let allow_continuation = if is_todo {
-                    // A checklist and its terminal result must become live together, after
-                    // saving: prepare both on a candidate and apply it with one update.
+                    // A checklist and its terminal result must become live together: prepare
+                    // both on a candidate and apply it with one update.
                     let mut candidate = live.session().clone();
                     if result.status() == crate::tool::ToolStatus::Completed {
                         let replaced = crate::agent::todo::TodoUpdate::from_result(&result)
@@ -167,22 +168,27 @@ pub(super) async fn handle_scheduler_event(
                         .settle_provider_tool(item_id, result)
                         .map_err(map_tool_item_update_error)?;
                     let allow = settle_turn(&mut candidate).allows_startup_call();
-                    persist_completed_outcome_of(live, &candidate, event_tx).await?;
                     live.update(|session| *session = candidate);
                     allow
                 } else {
                     live.update(|session| session.settle_provider_tool(item_id, result))
                         .map_err(map_tool_item_update_error)?;
-                    let allow = live.update(settle_turn).allows_startup_call();
-                    persist_completed_outcome(live, event_tx).await?;
-                    allow
+                    live.update(settle_turn).allows_startup_call()
                 };
+                live.update(|session| session.live_mut().prune_tool_progress(item_id));
                 work.allow_startup_call |= allow_continuation;
                 return Ok(!emit_snapshot || send_snapshot(live, event_tx).await);
             }
             Ok(true)
         }
         Some(SchedulerEvent::Progress { item_id, progress }) => {
+            if is_root(live.session()) {
+                // The root publishes progress in its live state; only a running tool has any.
+                if live.session().tool_item_status(item_id) == Some(ToolItemStatus::Running) {
+                    live.update(|session| session.live_mut().set_tool_progress(item_id, progress));
+                }
+                return Ok(true);
+            }
             match event_tx.try_send(AgentEvent::ToolProgress {
                 tool_item_id: item_id,
                 progress,
@@ -208,7 +214,8 @@ pub(super) async fn cancel_and_drain_provider_tools(
     }
     live.update(|session| session.interrupt_open_tool_items());
     live.update(|session| session.cancel_running_tool_items());
-    persist_required(live, event_tx).await
+    live.update(|session| session.live_mut().clear_tool_progress());
+    Ok(())
 }
 
 pub(super) async fn cancel_and_drain_scheduler(
@@ -234,11 +241,7 @@ pub(super) async fn cancel_and_drain_scheduler(
 
     let interrupted_shell_items = live.update(|session| session.interrupt_open_tool_items());
     let cancelled_open_items = live.update(|session| session.cancel_running_tool_items());
-    if (cancelled_open_items || interrupted_shell_items)
-        && let Err(err) = persist_required(live, event_tx).await
-    {
-        first_error.get_or_insert(err);
-    }
+    live.update(|session| session.live_mut().clear_tool_progress());
     if had_scheduler_work || cancelled_open_items || interrupted_shell_items {
         let _ = event_tx.try_send(AgentEvent::SessionSnapshot(live.session().clone()));
     }

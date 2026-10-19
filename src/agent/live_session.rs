@@ -189,25 +189,26 @@ impl LiveSession {
             saved.reset_record();
         }
         let fresh = Session::with_settings(settings);
+        self.session.live_mut().reset_for_new_session();
         self.publish(&fresh);
         self.session.clone()
     }
 
+    /// Drops the acknowledged restorations from the Session they belong to. The live Session
+    /// goes through `update`; the UI may acknowledge a batch after `/clear`, in which case the
+    /// stored record of the earlier Session is rewritten without them.
     pub(crate) fn acknowledge_restorations(
         &mut self,
-        session: &mut Session,
         session_id: Uuid,
         turn_ids: &[TurnId],
     ) -> Result<(), LiveSessionError> {
-        if session.id() == session_id {
-            let mut acknowledged = session.clone();
+        if self.session.id() == session_id {
+            let mut acknowledged = self.session.clone();
             acknowledged.acknowledge_restorations(turn_ids);
-            if acknowledged != *session {
-                self.persist(&acknowledged)?;
-                *session = acknowledged;
+            if acknowledged != self.session {
+                self.update(|current| current.acknowledge_restorations(turn_ids));
             }
         } else {
-            // The UI may acknowledge a batch after a NewSession (`/clear`) command.
             let record = self.store.read(session_id)?;
             let mut acknowledged = record.session.clone();
             acknowledged.acknowledge_restorations(turn_ids);

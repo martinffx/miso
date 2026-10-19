@@ -118,7 +118,15 @@ pub(crate) struct SubagentCoordinator {
     pub delegating_session_id: Uuid,
     handle: SubagentHandle,
     task: Option<JoinHandle<()>>,
+    /// Test support: a barrier on each child's background saver, so a test can wait for a
+    /// child's record to be written before reading it.
+    #[cfg(test)]
+    flushers: ChildFlushers,
 }
+
+/// The flush barriers of every child this coordinator launched.
+#[cfg(test)]
+pub(crate) type ChildFlushers = Arc<std::sync::Mutex<Vec<crate::agent::live_session::FlushHandle>>>;
 impl SubagentCoordinator {
     pub fn new(
         config: CoordinatorConfig,
@@ -141,18 +149,38 @@ impl SubagentCoordinator {
         let (tx, rx) = mpsc::unbounded_channel();
         let (events, event_rx) = mpsc::unbounded_channel();
         let delegating_session_id = config.delegating_session_id;
-        let task = tokio::spawn(coordinate(config, Arc::new(resolve), rx, events));
+        #[cfg(test)]
+        let flushers = ChildFlushers::default();
+        let task = tokio::spawn(coordinate(
+            config,
+            Arc::new(resolve),
+            rx,
+            events,
+            #[cfg(test)]
+            flushers.clone(),
+        ));
         (
             Self {
                 delegating_session_id,
                 handle: SubagentHandle { tx },
                 task: Some(task),
+                #[cfg(test)]
+                flushers,
             },
             event_rx,
         )
     }
     pub fn handle(&self) -> SubagentHandle {
         self.handle.clone()
+    }
+
+    /// Test support: waits until every launched child's latest durable state is on disk.
+    #[cfg(test)]
+    pub(crate) async fn flush_children(&self) {
+        let handles = self.flushers.lock().unwrap().clone();
+        for handle in handles {
+            handle.flush().await;
+        }
     }
     pub async fn command(&self, id: Uuid, command: Command) -> Result<(), AgentError> {
         if !matches!(command, Command::ToolApproval { .. }) {
@@ -265,6 +293,7 @@ async fn coordinate<P, F, Fut>(
     resolve: Arc<F>,
     mut requests: mpsc::UnboundedReceiver<Request>,
     events: mpsc::UnboundedSender<ChildEvent>,
+    #[cfg(test)] flushers: ChildFlushers,
 ) where
     P: Provider + Send + Sync + 'static,
     F: Fn(String) -> Fut + Send + Sync + 'static,
@@ -355,11 +384,14 @@ async fn coordinate<P, F, Fut>(
                     let admission = config.admission.clone();
                     let shell_rules = config.shell_rules.clone();
                     let events = events.clone();
+                    #[cfg(test)]
+                    let flushers = flushers.clone();
                     tasks.spawn(async move {
                         use futures::FutureExt;
                         let result = std::panic::AssertUnwindSafe(launch(
                             session, receipt, parent, settings, store, resolve, command_rx, reply,
                             events, limits, admission, shell_rules,
+                            #[cfg(test)] flushers,
                         )).catch_unwind().await;
                         (id, result.unwrap_or_else(|_| Some(Err(AgentError::Other("child task panicked".into())))))
                     });
@@ -418,6 +450,7 @@ async fn launch<P, F, Fut>(
     limits: ToolLimits,
     admission: SharedAdmission,
     shell_rules: ShellPermissions,
+    #[cfg(test)] flushers: ChildFlushers,
 ) -> Option<Result<Session, AgentError>>
 where
     P: Provider + Send + Sync + 'static,
@@ -449,6 +482,8 @@ where
             return None;
         }
     };
+    #[cfg(test)]
+    flushers.lock().unwrap().push(runtime.flush_handle());
     let id = receipt.child_session_id;
     if reply.send(Ok(receipt)).is_err() {
         if let Err(error) = session.settle_delegation(crate::agent::types::RunOutcome::Cancelled {

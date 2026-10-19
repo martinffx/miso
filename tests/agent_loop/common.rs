@@ -2,13 +2,14 @@ use async_stream::stream as async_stream;
 use chrono::{Duration, Utc};
 use futures::StreamExt;
 use futures::stream;
-use miso::agent::live_session::{FlushHandle, LiveSession, StartupSessionMode};
+use miso::agent::live_session::{FlushHandle, LiveSession, SessionView, StartupSessionMode};
 use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::projection::{PromptProjection, PromptTurn};
 use miso::agent::protocol::{AgentError, AgentEvent, Command, DecisionRejection};
 use miso::agent::shell::ShellOutputChunk;
 use miso::agent::types::{
-    CallSettings, ItemId, Session, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
+    CallSettings, ItemId, PromptFailure, PromptKey, Session, ToolItemStatus, Turn, TurnStatus,
+    UserMessage, UserTurnStatus,
 };
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
@@ -424,6 +425,99 @@ pub(crate) fn paused_tool_session(
 /// `LiveSession` that the loop owns.
 static FLUSHERS: Mutex<Vec<(PathBuf, FlushHandle)>> = Mutex::new(Vec::new());
 
+thread_local! {
+    /// The view of the Live Session most recently started on this test's thread. Tests that wait
+    /// on published state (errors, the mode) read it without threading a view through.
+    static LAST_VIEW: std::cell::RefCell<Option<SessionView>> = const { std::cell::RefCell::new(None) };
+}
+
+fn remember_view(view: &SessionView) {
+    LAST_VIEW.with(|last| *last.borrow_mut() = Some(view.clone()));
+}
+
+/// The error the Agent had published when a wait began. The root records errors in its live
+/// state instead of sending them, so a wait fails on any error that differs from this one.
+fn error_baseline() -> Option<Arc<AgentError>> {
+    LAST_VIEW.with(|last| {
+        last.borrow()
+            .as_ref()
+            .and_then(|view| view.observe().live().error().cloned())
+    })
+}
+
+fn assert_no_new_error(baseline: &Option<Arc<AgentError>>, session: &Session) {
+    if let Some(error) = session.live().error() {
+        assert!(
+            baseline
+                .as_ref()
+                .is_some_and(|known| Arc::ptr_eq(known, error)),
+            "unexpected agent error: {error}"
+        );
+    }
+}
+
+/// The Session most recently published by the Live Session started on this thread.
+pub(crate) fn last_published() -> Session {
+    last_view().observe()
+}
+
+fn last_view() -> SessionView {
+    LAST_VIEW
+        .with(|last| last.borrow().clone())
+        .expect("a Live Session was started on this thread")
+}
+
+/// Waits until a published Session satisfies `pred` and returns it, draining the event
+/// channel meanwhile so the Agent never blocks on it.
+pub(crate) async fn wait_for_published(
+    event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
+    timeout_ms: u64,
+    pred: impl FnMut(&Session) -> bool,
+) -> Session {
+    wait_for_published_checking(event_rx, timeout_ms, pred, |_| {}).await
+}
+
+/// Like `wait_for_published`, and runs `check` on every snapshot event that arrives meanwhile,
+/// so an invariant is tested on the versions the root sends as well as the ones the view shows.
+pub(crate) async fn wait_for_published_checking(
+    event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
+    timeout_ms: u64,
+    mut pred: impl FnMut(&Session) -> bool,
+    check: impl Fn(&Session),
+) -> Session {
+    let mut view = last_view();
+    let mut found = None;
+    let deadline =
+        tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms.max(5_000));
+    {
+        let wait = view.wait_for(|session| {
+            let matched = pred(session);
+            if matched {
+                found = Some(session.clone());
+            }
+            matched
+        });
+        tokio::pin!(wait);
+        loop {
+            tokio::select! {
+                matched = &mut wait => {
+                    assert!(matched, "the Live Session ended before the expected state");
+                    break;
+                }
+                event = event_rx.recv() => {
+                    if let Some(AgentEvent::SessionSnapshot(snapshot)) = event {
+                        check(&snapshot);
+                    }
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    panic!("Timed out waiting for the expected published Session");
+                }
+            }
+        }
+    }
+    found.expect("a published Session matched")
+}
+
 fn store_key(store: &SessionStore) -> PathBuf {
     store.session_path(Uuid::nil())
 }
@@ -452,12 +546,23 @@ pub(crate) async fn flush_store(store: &SessionStore) {
     }
 }
 
+/// A root Session without turns is never left on disk: one that lost its last turn (a rejection or
+/// cancellation) has its record removed, so `--continue` cannot resume it.
+pub(crate) async fn assert_no_empty_root_written(store: &SessionStore, id: Uuid) {
+    flush_store(store).await;
+    assert!(
+        store.read(id).is_err(),
+        "a root without turns must not be on disk"
+    );
+}
+
 pub(crate) fn start_runtime(
     store: SessionStore,
     mode: StartupSessionMode,
 ) -> (LiveSession, Session) {
     let (runtime, view) = LiveSession::start(store.clone(), mode).unwrap();
     track_flush(&store, &runtime);
+    remember_view(&view);
     (runtime, view.observe())
 }
 
@@ -483,6 +588,7 @@ pub(crate) async fn wait_for_snapshot(
     timeout_ms: u64,
     predicate: impl Fn(&Session) -> bool,
 ) -> Session {
+    let baseline = error_baseline();
     let deadline =
         tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms.max(5_000));
     loop {
@@ -492,6 +598,7 @@ pub(crate) async fn wait_for_snapshot(
         }
         match tokio::time::timeout(remaining, event_rx.recv()).await {
             Ok(Some(AgentEvent::SessionSnapshot(session))) => {
+                assert_no_new_error(&baseline, &session);
                 if predicate(&session) {
                     return session;
                 }
@@ -524,6 +631,8 @@ pub(crate) struct ShellTestAgent {
     pub(crate) events: tokio::sync::mpsc::Receiver<AgentEvent>,
     pub(crate) task: tokio::task::JoinHandle<Result<(), AgentError>>,
     pub(crate) observations: ProviderObservations,
+    /// What the loop publishes.
+    pub(crate) view: SessionView,
 }
 
 impl ShellTestAgent {
@@ -557,7 +666,10 @@ impl ShellTestAgent {
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
         let (event_tx, events) = tokio::sync::mpsc::channel(64);
         let observations = ProviderObservations::default();
-        let (runtime, session) = start_runtime(store.clone(), mode);
+        let (runtime, view) = LiveSession::start(store.clone(), mode).unwrap();
+        track_flush(store, &runtime);
+        remember_view(&view);
+        let session = view.observe();
         let task = tokio::spawn(miso::agent::loop_task::agent_task_with_skills(
             command_rx,
             event_tx,
@@ -578,15 +690,18 @@ impl ShellTestAgent {
             events,
             task,
             observations,
+            view,
         }
     }
 
     pub(crate) async fn assert_no_execution(&mut self, marker: &Path) {
+        let baseline = error_baseline();
         // Observe an idle interval, rather than checking a file before a spawned task can run.
         let idle = tokio::time::timeout(std::time::Duration::from_millis(100), async {
             loop {
                 match self.events.recv().await {
                     Some(AgentEvent::SessionSnapshot(session)) => {
+                        assert_no_new_error(&baseline, &session);
                         for turn in session.turns() {
                             assert!(
                                 provider_tool_items(turn).iter().all(|tool| {
@@ -646,42 +761,21 @@ pub(crate) async fn wait_for_shell_output(
     event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
     tool_item_id: ItemId,
 ) -> Vec<ShellOutputChunk> {
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(2);
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            panic!("Timed out waiting for shell output");
-        }
-        match tokio::time::timeout(remaining, event_rx.recv()).await {
-            Ok(Some(AgentEvent::ToolProgress {
-                tool_item_id: output_item_id,
-                progress,
-            })) if output_item_id == tool_item_id => {
-                if let Some(chunks) = progress.data.as_ref().and_then(|data| data.get("chunks")) {
-                    return serde_json::from_value(chunks.clone()).unwrap();
-                }
-            }
-            Ok(Some(AgentEvent::SessionSnapshot(_)))
-            | Ok(Some(
-                AgentEvent::ModeChanged(_)
-                | AgentEvent::Question(_)
-                | AgentEvent::DecisionRejected { .. }
-                | AgentEvent::RememberRules(_)
-                | AgentEvent::ToolProgress { .. },
-            )) => {}
-            Ok(Some(
-                AgentEvent::SubmissionAccepted { .. }
-                | AgentEvent::UserTurnsRestored { .. }
-                | AgentEvent::SubmissionFailed { .. },
-            )) => {}
-            Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
-            Ok(Some(AgentEvent::SessionEvent { .. })) => {
-                panic!("unexpected scoped event from legacy runner")
-            }
-            Ok(None) => panic!("Event channel closed before expected shell output"),
-            Err(_) => panic!("Timed out waiting for shell output"),
-        }
-    }
+    let published = wait_for_published(event_rx, 2_000, |session| {
+        session
+            .live()
+            .tool_progress()
+            .get(&tool_item_id)
+            .is_some_and(|progress| {
+                progress
+                    .data
+                    .as_ref()
+                    .is_some_and(|data| data.get("chunks").is_some())
+            })
+    })
+    .await;
+    let progress = &published.live().tool_progress()[&tool_item_id];
+    serde_json::from_value(progress.data.as_ref().unwrap()["chunks"].clone()).unwrap()
 }
 
 /// A call waiting for the user's decision, as a snapshot shows it.
@@ -715,9 +809,11 @@ impl WaitingApprovals {
 pub(crate) async fn wait_for_awaiting_approvals(
     event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
 ) -> WaitingApprovals {
+    let baseline = error_baseline();
     loop {
         match tokio::time::timeout(tokio::time::Duration::from_secs(2), event_rx.recv()).await {
             Ok(Some(AgentEvent::SessionSnapshot(session))) => {
+                assert_no_new_error(&baseline, &session);
                 if let Some(waiting) = WaitingApprovals::from_session(&session) {
                     return waiting;
                 }
@@ -747,9 +843,13 @@ pub(crate) async fn wait_for_awaiting_approvals(
 pub(crate) async fn next_snapshot(
     event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
 ) -> Session {
+    let baseline = error_baseline();
     loop {
         match tokio::time::timeout(tokio::time::Duration::from_secs(2), event_rx.recv()).await {
-            Ok(Some(AgentEvent::SessionSnapshot(session))) => return session,
+            Ok(Some(AgentEvent::SessionSnapshot(session))) => {
+                assert_no_new_error(&baseline, &session);
+                return session;
+            }
             Ok(Some(
                 AgentEvent::ToolProgress { .. }
                 | AgentEvent::Question(_)
@@ -779,172 +879,159 @@ pub(crate) async fn wait_for_error(
     timeout_ms: u64,
     predicate: impl Fn(&str) -> bool,
 ) {
-    let deadline =
-        tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms.max(5_000));
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            panic!("Timed out waiting for expected agent error");
-        }
-        match tokio::time::timeout(remaining, event_rx.recv()).await {
-            Ok(Some(AgentEvent::Error(err))) => {
-                if predicate(&err.to_string()) {
-                    return;
-                }
-            }
-            Ok(Some(AgentEvent::SessionSnapshot(_))) => {}
-            Ok(Some(
-                AgentEvent::ToolProgress { .. }
-                | AgentEvent::Question(_)
-                | AgentEvent::DecisionRejected { .. }
-                | AgentEvent::RememberRules(_),
-            )) => {}
-            Ok(Some(AgentEvent::ModeChanged(_))) => {}
-            Ok(Some(
-                AgentEvent::SubmissionAccepted { .. }
-                | AgentEvent::UserTurnsRestored { .. }
-                | AgentEvent::SubmissionFailed { .. },
-            )) => {}
-            Ok(Some(AgentEvent::SessionEvent { .. })) => {
-                panic!("unexpected scoped event from legacy runner")
-            }
-            Ok(None) => panic!("Event channel closed before expected error"),
-            Err(_) => panic!("Timed out waiting for expected agent error"),
-        }
-    }
+    wait_for_published(event_rx, timeout_ms, |session| {
+        session
+            .live()
+            .error()
+            .is_some_and(|error| predicate(&error.to_string()))
+    })
+    .await;
 }
 
-/// The next rejected decision, as the correlated event the UI uses to offer the call again. A
-/// plain `Error` before it fails the test: a refused decision must never end in one.
+thread_local! {
+    /// The prompt failures already handed out on this thread, kept alive so their pointers stay
+    /// unique. The UI acts on a failure when its pointer changes; the helpers below do the same.
+    static SEEN_FAILURES: std::cell::RefCell<Vec<Arc<PromptFailure>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Waits for a published prompt failure no earlier call has returned and `pick` accepts.
+async fn next_prompt_failure<T>(
+    event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
+    pick: impl Fn(&PromptKey, &PromptFailure) -> Option<T>,
+) -> T {
+    let mut found = None;
+    wait_for_published(event_rx, 5_000, |session| {
+        SEEN_FAILURES.with(|seen| {
+            let mut seen = seen.borrow_mut();
+            for (key, failure) in session.live().prompt_failures() {
+                if seen.iter().any(|old| Arc::ptr_eq(old, failure)) {
+                    continue;
+                }
+                if let Some(value) = pick(key, failure) {
+                    seen.push(failure.clone());
+                    found = Some(value);
+                    return true;
+                }
+            }
+            false
+        })
+    })
+    .await;
+    found.expect("a prompt failure matched")
+}
+
+/// The next rejected decision, read from the published Session. A plain error does not stand in
+/// for it: a refused decision must never end in one.
 pub(crate) async fn wait_for_rejection(
     event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
 ) -> (Uuid, DecisionRejection) {
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(5);
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(remaining, event_rx.recv()).await {
-            Ok(Some(AgentEvent::DecisionRejected {
-                tool_item_id,
-                reason,
-            })) => return (tool_item_id, reason),
-            Ok(Some(AgentEvent::Error(error))) => panic!("a plain error, not a rejection: {error}"),
-            Ok(Some(_)) => {}
-            Ok(None) => panic!("event channel closed before a rejection"),
-            Err(_) => panic!("timed out waiting for a rejection"),
-        }
-    }
+    next_prompt_failure(event_rx, |key, failure| match failure {
+        PromptFailure::Decision(reason) => Some((key.tool_item_id, *reason)),
+        PromptFailure::Question(_) => None,
+    })
+    .await
 }
 
+/// The next question reply the Agent could not apply, read from the published Session.
+pub(crate) async fn next_question_failure(
+    event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
+) -> miso::agent::protocol::QuestionId {
+    next_prompt_failure(event_rx, |key, failure| match failure {
+        PromptFailure::Question(_) => Some(miso::agent::protocol::QuestionId {
+            session_id: key.session_id,
+            tool_item_id: key.tool_item_id,
+        }),
+        PromptFailure::Decision(_) => None,
+    })
+    .await
+}
+
+/// The next mode the Agent publishes, which differs from the mode published when this is called.
 pub(crate) async fn wait_for_mode_changed(
     event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
     timeout_ms: u64,
 ) -> String {
-    let deadline =
-        tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms.max(5_000));
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            panic!("Timed out waiting for mode change");
-        }
-        match tokio::time::timeout(remaining, event_rx.recv()).await {
-            Ok(Some(AgentEvent::ModeChanged(mode_id))) => return mode_id,
-            Ok(Some(AgentEvent::SessionSnapshot(_))) => {}
-            Ok(Some(
-                AgentEvent::SubmissionAccepted { .. }
-                | AgentEvent::UserTurnsRestored { .. }
-                | AgentEvent::SubmissionFailed { .. },
-            )) => {}
-            Ok(Some(
-                AgentEvent::ToolProgress { .. }
-                | AgentEvent::Question(_)
-                | AgentEvent::DecisionRejected { .. }
-                | AgentEvent::RememberRules(_),
-            )) => {}
-            Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
-            Ok(Some(AgentEvent::SessionEvent { .. })) => {
-                panic!("unexpected scoped event from legacy runner")
-            }
-            Ok(None) => panic!("Event channel closed before expected mode change"),
-            Err(_) => panic!("Timed out waiting for mode change"),
-        }
-    }
+    let before = last_view().observe().live().mode().to_owned();
+    wait_for_published(event_rx, timeout_ms, |session| {
+        let mode = session.live().mode();
+        !mode.is_empty() && mode != before
+    })
+    .await
+    .live()
+    .mode()
+    .to_owned()
 }
 
+/// Waits until the Agent records the outcome for `expected` in the published Session, and
+/// panics when that outcome is a failure. The event stream is left untouched, so the snapshots
+/// that follow the acceptance are still there for the caller to read in order.
 pub(crate) async fn wait_for_submission_accepted(
-    event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
+    _event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
     expected: Uuid,
 ) {
-    loop {
-        match tokio::time::timeout(tokio::time::Duration::from_secs(2), event_rx.recv()).await {
-            Ok(Some(AgentEvent::SubmissionAccepted { submission_id, .. }))
-                if submission_id == expected =>
-            {
-                return;
-            }
-            Ok(Some(AgentEvent::SubmissionAccepted { .. } | AgentEvent::SessionSnapshot(_))) => {}
-            Ok(Some(
-                AgentEvent::ModeChanged(_)
-                | AgentEvent::Question(_)
-                | AgentEvent::DecisionRejected { .. }
-                | AgentEvent::RememberRules(_)
-                | AgentEvent::ToolProgress { .. },
-            )) => {}
-            Ok(Some(
-                AgentEvent::UserTurnsRestored { .. } | AgentEvent::SubmissionFailed { .. },
-            )) => {
-                panic!("unexpected User Turn event before submission acceptance")
-            }
-            Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
-            Ok(Some(AgentEvent::SessionEvent { .. })) => {
-                panic!("unexpected scoped event from legacy runner")
-            }
-            Ok(None) => panic!("event channel closed before submission acceptance"),
-            Err(_) => panic!("timed out waiting for submission acceptance"),
-        }
-    }
+    let mut view = last_view();
+    let outcome = tokio::time::timeout(
+        tokio::time::Duration::from_secs(5),
+        view.wait_for(|session| {
+            session
+                .live()
+                .submission()
+                .is_some_and(|outcome| outcome.id == expected)
+        }),
+    )
+    .await
+    .expect("timed out waiting for the submission outcome");
+    assert!(
+        outcome,
+        "the Live Session ended before the submission was answered"
+    );
+    let result = view
+        .observe()
+        .live()
+        .submission()
+        .expect("outcome was awaited")
+        .result
+        .clone();
+    assert!(result.is_ok(), "submission was not accepted: {result:?}");
 }
 
+/// The first snapshot event that satisfies `predicate`, once an error has also been published
+/// (the error may come before or after it). Snapshots come from the event stream because the
+/// published Session skips intermediate versions.
 pub(crate) async fn wait_for_error_and_snapshot(
     event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
     timeout_ms: u64,
     predicate: impl Fn(&Session) -> bool,
 ) -> Session {
+    let mut view = last_view();
     let deadline =
         tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms.max(5_000));
-    let mut saw_error = false;
-    let mut matching_session = None;
+    let mut matching = None;
+    let mut errored = false;
+    let error_published = view.wait_for(|session| session.live().error().is_some());
+    tokio::pin!(error_published);
     loop {
-        if saw_error && let Some(session) = matching_session.take() {
+        if errored && let Some(session) = matching.take() {
             return session;
         }
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            panic!("Timed out waiting for error and snapshot");
-        }
-        match tokio::time::timeout(remaining, event_rx.recv()).await {
-            Ok(Some(AgentEvent::SessionSnapshot(session))) => {
-                if predicate(&session) {
-                    matching_session = Some(session);
+        tokio::select! {
+            event = event_rx.recv() => match event {
+                Some(AgentEvent::SessionSnapshot(session))
+                    if matching.is_none() && predicate(&session) =>
+                {
+                    matching = Some(session);
                 }
+                Some(_) => {}
+                None => panic!("Event channel closed before expected error and snapshot"),
+            },
+            published = &mut error_published, if !errored => {
+                assert!(published, "the Live Session ended before an error");
+                errored = true;
             }
-            Ok(Some(
-                AgentEvent::ToolProgress { .. }
-                | AgentEvent::Question(_)
-                | AgentEvent::DecisionRejected { .. }
-                | AgentEvent::RememberRules(_),
-            )) => {}
-            Ok(Some(AgentEvent::ModeChanged(_))) => {}
-            Ok(Some(
-                AgentEvent::SubmissionAccepted { .. }
-                | AgentEvent::UserTurnsRestored { .. }
-                | AgentEvent::SubmissionFailed { .. },
-            )) => {}
-            Ok(Some(AgentEvent::Error(_))) => saw_error = true,
-            Ok(Some(AgentEvent::SessionEvent { .. })) => {
-                panic!("unexpected scoped event from legacy runner")
+            () = tokio::time::sleep_until(deadline) => {
+                panic!("Timed out waiting for error and snapshot");
             }
-            Ok(None) => panic!("Event channel closed before expected error and snapshot"),
-            Err(_) => panic!("Timed out waiting for error and snapshot"),
         }
     }
 }

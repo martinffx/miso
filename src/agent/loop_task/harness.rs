@@ -89,8 +89,18 @@ impl LoopHarness {
     {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, session_view) =
+        let (mut runtime, session_view) =
             LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        // The saver never writes a root without turns, so rule changes become durable only
+        // once the Session holds one. Start from a Session that already does.
+        runtime.update(|session| {
+            let id = session
+                .create_pending_user_turn(crate::agent::types::UserMessage::new("seed"))
+                .unwrap();
+            session.mark_user_turn_ready(id).unwrap();
+            let selected = session.select_ready_user_turns();
+            session.mark_submitting_user_turns_done(&selected).unwrap();
+        });
         Self::spawn_root(
             dir,
             store,
@@ -358,6 +368,18 @@ impl LoopHarness {
         .expect("runtime reached expected event boundary")
     }
 
+    /// Waits until the published Session satisfies `pred` and returns it. Errors, the mode and
+    /// restorations are read from it, not from events.
+    pub(super) async fn session_until(
+        &mut self,
+        pred: impl FnMut(&crate::agent::types::Session) -> bool,
+    ) -> crate::agent::types::Session {
+        tokio::time::timeout(TIMEOUT, self.view.wait_for(pred))
+            .await
+            .expect("published Session reached the expected state");
+        self.view.observe()
+    }
+
     /// Waits until the loop's latest durable state is on disk. Reads of the store go through
     /// this, because the saver writes in the background.
     pub(super) async fn flush(&self) {
@@ -374,11 +396,6 @@ impl LoopHarness {
             .or_else(|_| self.store.read_child(self.root, id))
             .expect("session record")
             .session
-    }
-
-    /// On-disk path of a child record, for tests that corrupt it directly.
-    pub(super) fn child_record_path(&self, child_id: uuid::Uuid) -> std::path::PathBuf {
-        self.store.child_session_path(self.root, child_id)
     }
 
     /// Closes the event channel from the UI side, as a vanished UI would.

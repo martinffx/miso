@@ -2,7 +2,7 @@ use crate::common::*;
 use miso::agent::live_session::{LiveSession, StartupSessionMode};
 use miso::agent::loop_task::{agent_task_with_modes, agent_task_with_modes_and_shell};
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{Command, Decision, DecisionRejection};
+use miso::agent::protocol::{Command, Decision};
 use miso::agent::shell::ShellOutputChunk;
 use miso::agent::types::{CallSettings, ToolItemStatus, TurnStatus, UserMessage};
 use miso::config::ToolLimits;
@@ -360,6 +360,10 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     drop(cmd_tx);
     let _ = handle.await;
 
+    assert!(
+        session.live().tool_progress().is_empty(),
+        "progress is pruned when the tool settles"
+    );
     let tool = &provider_tool_items(&session.turns()[1])[0];
     assert_eq!(tool.status(), ToolItemStatus::Completed);
     assert_eq!(
@@ -548,93 +552,6 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
         })
         .unwrap();
     assert_eq!(projected, &data.to_string());
-}
-
-#[tokio::test]
-async fn approval_persistence_failure_blocks_execution_and_retry_executes_once() {
-    let state = tempfile::tempdir().unwrap();
-    let workspace = tempfile::tempdir().unwrap();
-    let marker = workspace.path().join("executions");
-    let store = session_store(state.path());
-    let mut agent = ShellTestAgent::start(
-        &store,
-        workspace.path(),
-        StartupSessionMode::New,
-        vec![shell_calls(&[("retry", "printf retry >> executions")])],
-    );
-    agent
-        .commands
-        .send(Command::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "run command".into(),
-        })
-        .unwrap();
-    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
-    let tool_item_id = waiting.calls[0].tool_item_id;
-    let session_id = agent.observations.session_ids.lock().unwrap()[0];
-
-    // Preserve the durable record while a regular file blocks writes to its directory.
-    let project_dir = store
-        .session_path(session_id)
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let backup = project_dir.with_extension("backup");
-    fs::rename(&project_dir, &backup).unwrap();
-    fs::write(&project_dir, "block session persistence").unwrap();
-    agent
-        .commands
-        .send(Command::ToolApproval {
-            tool_item_id,
-            decision: Decision::Approve { note: None },
-        })
-        .unwrap();
-    assert_eq!(
-        wait_for_rejection(&mut agent.events).await,
-        (tool_item_id, DecisionRejection::SaveFailed)
-    );
-    // A failed save releases nothing: the call is still waiting and never ran.
-    agent.assert_no_execution(&marker).await;
-
-    fs::remove_file(&project_dir).unwrap();
-    fs::rename(&backup, &project_dir).unwrap();
-    flush_store(&store).await;
-    assert_eq!(
-        store
-            .read(session_id)
-            .unwrap()
-            .session
-            .tool_item_status(tool_item_id),
-        Some(ToolItemStatus::AwaitingApproval)
-    );
-    agent
-        .commands
-        .send(Command::ToolApproval {
-            tool_item_id,
-            decision: Decision::Approve { note: None },
-        })
-        .unwrap();
-    wait_for_snapshot(&mut agent.events, 500, |session| {
-        session
-            .turns()
-            .get(1)
-            .map(|turn| &**turn)
-            .and_then(assistant_turn_status)
-            == Some(TurnStatus::Finalized)
-    })
-    .await;
-    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 2);
-    agent.shutdown().await;
-    assert_eq!(fs::read_to_string(marker).unwrap(), "retry");
-    flush_store(&store).await;
-    assert_eq!(
-        store
-            .read(session_id)
-            .unwrap()
-            .session
-            .tool_item_status(tool_item_id),
-        Some(ToolItemStatus::Completed)
-    );
 }
 
 #[tokio::test]
@@ -1295,6 +1212,10 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
             && session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Interrupted)
     })
     .await;
+    assert!(
+        session.live().tool_progress().is_empty(),
+        "progress is dropped when the tool is interrupted"
+    );
 
     cmd_tx
         .send(Command::ToolApproval {

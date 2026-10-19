@@ -4,16 +4,13 @@ use crate::common::*;
 use chrono::Utc;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{
-    AgentEvent, Command, Decision, QuestionEvent, QuestionId, QuestionResponse,
-};
+use miso::agent::protocol::{AgentEvent, Command, Decision, QuestionId, QuestionResponse};
 use miso::agent::question::QuestionReply;
 use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
 use miso::prompt::{PromptMode, PromptModeRegistry};
 use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
-use std::fs;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -76,22 +73,6 @@ async fn wait_for_question(events: &mut Events) -> (QuestionId, Session) {
         },
         session,
     )
-}
-
-/// Waits for the notification that a reply could not be applied.
-async fn next_question_failure(events: &mut Events) -> QuestionId {
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            match events.recv().await {
-                Some(AgentEvent::Question(QuestionEvent::Failed { id, .. })) => return id,
-                Some(AgentEvent::Error(error)) => panic!("unexpected agent error: {error}"),
-                Some(_) => {}
-                None => panic!("agent disconnected before the question failure"),
-            }
-        }
-    })
-    .await
-    .expect("question failure timed out")
 }
 
 async fn saved_status(store: &miso::session_store::SessionStore, id: QuestionId) -> ToolItemStatus {
@@ -188,6 +169,16 @@ async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
     assert_eq!(
         after_first.tool_item_status(first.tool_item_id),
         Some(ToolItemStatus::Completed)
+    );
+    // The failure recorded for `first` goes when the question settles.
+    assert!(
+        !after_first
+            .live()
+            .prompt_failures()
+            .contains_key(&miso::agent::types::PromptKey {
+                session_id: first.session_id,
+                tool_item_id: first.tool_item_id,
+            })
     );
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
     flush_store(&store).await;
@@ -298,72 +289,6 @@ async fn interrupting_withdraws_a_waiting_question_without_declining_it() {
     // A late reply cannot revive it.
     agent.commands.send(decline(id)).unwrap();
     assert_eq!(next_question_failure(&mut agent.events).await, id);
-    agent.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_failed_save_leaves_the_question_waiting_and_a_retry_settles_it() {
-    let root = tempfile::tempdir().unwrap();
-    let store = session_store(root.path());
-    let mut agent = ShellTestAgent::start(
-        &store,
-        root.path(),
-        StartupSessionMode::New,
-        vec![question_calls(1, false), done()],
-    );
-    submit(&agent, "ask");
-    let (id, _) = wait_for_question(&mut agent.events).await;
-    // Block only the session store so the answer cannot be saved.
-    let directory = store
-        .session_path(id.session_id)
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let backup = directory.with_extension("backup");
-    fs::rename(&directory, &backup).unwrap();
-    fs::write(&directory, "unavailable").unwrap();
-    agent.commands.send(decline(id)).unwrap();
-    let mut saw_error = false;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            match agent.events.recv().await.expect("agent disconnected") {
-                AgentEvent::Error(error) => {
-                    assert!(error.to_string().contains("session persistence failed"));
-                    saw_error = true;
-                }
-                AgentEvent::Question(QuestionEvent::Failed { id: failed, .. }) => {
-                    assert_eq!(failed, id);
-                    break;
-                }
-                _ => {}
-            }
-        }
-    })
-    .await
-    .unwrap();
-    assert!(saw_error);
-    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
-
-    // With the store back, the same question is still waiting and the retry settles it.
-    fs::remove_file(&directory).unwrap();
-    fs::rename(&backup, &directory).unwrap();
-    assert_eq!(saved_status(&store, id).await, ToolItemStatus::Running);
-    agent.commands.send(decline(id)).unwrap();
-    wait_for_snapshot(&mut agent.events, 5000, |s| {
-        s.turns()
-            .get(1)
-            .map(|turn| &**turn)
-            .and_then(assistant_turn_status)
-            == Some(TurnStatus::Finalized)
-    })
-    .await;
-    assert_eq!(saved_status(&store, id).await, ToolItemStatus::Completed);
-    let prompts = agent.observations.prompts.lock().unwrap().clone();
-    assert_eq!(prompts.len(), 2);
-    assert_eq!(
-        question_output(&prompts[1], "call_question_0"),
-        serde_json::json!({"outcome":"declined"})
-    );
     agent.shutdown().await;
 }
 
@@ -492,24 +417,13 @@ async fn a_provider_failure_withdraws_the_waiting_questions() {
         .map(|tool| tool.id())
         .collect();
     release.notify_one();
-    let mut failed = false;
-    let mut withdrawn = false;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !(failed && withdrawn) {
-            match agent.events.recv().await.unwrap() {
-                AgentEvent::Error(_) => failed = true,
-                AgentEvent::SessionSnapshot(session) => {
-                    withdrawn |= ids.iter().all(|id| {
-                        session.tool_item_status(*id) == Some(ToolItemStatus::Interrupted)
-                    });
-                }
-                _ => {}
-            }
-        }
+    wait_for_published(&mut agent.events, 5000, |session| {
+        session.live().error().is_some()
+            && ids
+                .iter()
+                .all(|id| session.tool_item_status(*id) == Some(ToolItemStatus::Interrupted))
     })
-    .await
-    .unwrap();
-    assert!(failed);
+    .await;
     flush_store(&store).await;
     let saved = store.read(waiting.id()).unwrap().session;
     assert!(!saved.has_open_tool_item());

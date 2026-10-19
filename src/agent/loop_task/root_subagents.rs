@@ -1,12 +1,11 @@
-use super::{
-    SessionRuleChange, apply_session_rule_change, persist_required, send_error, send_snapshot,
-};
+use super::{SessionRuleChange, apply_session_rule_change, send_error, send_snapshot};
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{AgentError, AgentEvent, Command, DecisionRejection};
 use crate::agent::shell_permissions::LoopRules;
 use crate::agent::subagents::{ChildEvent, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
 use crate::agent::types::{ItemId, Session};
+use crate::agent::types::{PromptFailure, PromptKey};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
@@ -197,6 +196,7 @@ pub(super) async fn route_command(
     subagents: Option<&mut RootSubagents>,
     root: uuid::Uuid,
     command: Command,
+    live: &mut LiveSession,
     events: &mpsc::Sender<AgentEvent>,
 ) -> Option<Command> {
     let command = match command {
@@ -223,28 +223,35 @@ pub(super) async fn route_command(
                 Err(AgentError::Other("unknown child Session".into()))
             };
             if let Err(error) = result {
-                // A refused decision is reported against its call so the UI can offer it again.
-                let event = match rejected {
-                    Some(tool_item_id) => AgentEvent::DecisionRejected {
-                        tool_item_id,
-                        reason: DecisionRejection::NotWaiting,
-                    },
-                    None => AgentEvent::Error(error),
-                };
-                let _ = events
-                    .send(AgentEvent::SessionEvent {
-                        root_session_id: root,
-                        session_id,
-                        event: Box::new(event),
-                    })
-                    .await;
+                // A refused decision is published against its call, under the child's session
+                // id, so the UI can offer it again.
+                match rejected {
+                    Some(tool_item_id) => live.update(|session| {
+                        session.live_mut().fail_prompt(
+                            PromptKey {
+                                session_id,
+                                tool_item_id,
+                            },
+                            PromptFailure::Decision(DecisionRejection::NotWaiting),
+                        );
+                    }),
+                    None => {
+                        let _ = events
+                            .send(AgentEvent::SessionEvent {
+                                root_session_id: root,
+                                session_id,
+                                event: Box::new(AgentEvent::Error(error)),
+                            })
+                            .await;
+                    }
+                }
             }
             return None;
         }
         command => command,
     };
     if matches!(command, Command::Cancel | Command::Shutdown) {
-        cancel_children(subagents, events).await;
+        cancel_children(subagents, live, events).await;
     }
     Some(command)
 }
@@ -252,12 +259,13 @@ pub(super) async fn route_command(
 /// Asks every running child to stop; a failure is reported as an error event.
 pub(super) async fn cancel_children(
     subagents: Option<&mut RootSubagents>,
+    live: &mut LiveSession,
     events: &mpsc::Sender<AgentEvent>,
 ) {
     if let Some(children) = subagents {
         children.signal.raise_cancel();
         if let Err(error) = children.owner.request_cancel_all() {
-            let _ = send_error(events, error).await;
+            let _ = send_error(live, events, error).await;
         }
     }
 }
@@ -289,7 +297,6 @@ pub(super) async fn forward_child_event(
         && *delegating_session_id == live.session().id()
         && live.update(|parent| parent.import_child_result(child))
     {
-        persist_required(live, events).await?;
         let _ = send_snapshot(live, events).await;
         wake = child.delegation().is_some_and(|metadata| {
             matches!(

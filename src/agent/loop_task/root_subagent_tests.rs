@@ -274,6 +274,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         if scenario == "switch" {
             next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.id() != root)).await;
             assert!(prompts.try_recv().is_err());
+            flush.flush().await;
             assert!(
                 store
                     .read(root)
@@ -374,6 +375,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             assert!(inputs.iter().any(|text| text.contains("human steering")));
         }
 
+        flush.flush().await;
         assert!(
             store
                 .read(root)
@@ -388,6 +390,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         drop(stream); // No first provider event: retain delivery without retrying.
         next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.has_pending_child_results() && !session.has_submitting_child_results())).await;
         assert!(prompts.try_recv().is_err());
+        flush.flush().await;
         assert!(
             store
                 .read(root)

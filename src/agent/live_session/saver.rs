@@ -21,11 +21,14 @@ pub(super) struct Saved {
     /// below it is never written, so a stale publish cannot overwrite a newer direct write.
     saved_revision: Option<u64>,
     writes: u64,
+    /// A record for the current root Session exists in the store.
+    on_disk: bool,
 }
 
 impl Saved {
     pub(super) fn reset_record(&mut self) {
         self.active_record = None;
+        self.on_disk = false;
     }
 
     /// Writes `session`'s durable snapshot, whatever was saved before.
@@ -47,6 +50,7 @@ impl Saved {
         ))?;
         self.last_saved = Some(session.clone());
         self.saved_revision = Some(published_revision);
+        self.on_disk = true;
         self.writes += 1;
         Ok(())
     }
@@ -55,9 +59,24 @@ impl Saved {
     /// logged and retried on the next change.
     pub(super) fn write_if_dirty(&mut self, session: &Session) {
         let revision = session.live().revision();
-        if session.is_root_without_turns()
-            || self.saved_revision.is_some_and(|saved| revision <= saved)
-        {
+        if self.saved_revision.is_some_and(|saved| revision <= saved) {
+            return;
+        }
+        if session.is_root_without_turns() {
+            // A root that lost its last turn (a rejected first submission) must not stay
+            // resumable as the stale record it was last saved as, so the record goes.
+            if self.on_disk {
+                match self.store.remove(session.id()) {
+                    Ok(()) => {
+                        self.on_disk = false;
+                        self.last_saved = None;
+                        self.saved_revision = Some(revision);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, session = %session.id(), "failed to remove an empty session record");
+                    }
+                }
+            }
             return;
         }
         if self
@@ -81,6 +100,7 @@ impl Saved {
     pub(super) fn mark_saved(&mut self, session: &Session) {
         self.last_saved = Some(session.clone());
         self.saved_revision = Some(session.live().revision());
+        self.on_disk = !session.is_root_without_turns();
     }
 
     #[cfg(test)]
@@ -109,6 +129,7 @@ impl Saver {
             last_saved,
             saved_revision: None,
             writes: 0,
+            on_disk: false,
         }));
         let (feed, receiver) = watch::channel(initial.clone());
         let task = tokio::runtime::Handle::try_current()

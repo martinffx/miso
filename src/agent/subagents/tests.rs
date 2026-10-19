@@ -112,6 +112,19 @@ async fn concurrent_launches_reserve_four_slots_and_reject_fifth() {
         ));
     }
 }
+/// The root must never hold a child id with no record behind it, so the first record is written
+/// and awaited before the receipt is sent. The saver alone could not do this: it writes only on
+/// a later change, so without the awaited first write there would be no record at all yet.
+#[tokio::test]
+async fn the_child_record_exists_when_the_receipt_arrives() {
+    let (_dir, owner, _events, store) = fixture(1);
+    let receipt = owner.handle().spawn(request(), context()).await.unwrap();
+    let record = store
+        .read_child(owner.delegating_session_id, receipt.child_session_id)
+        .expect("the record is on disk before the root receives the receipt");
+    assert!(!record.session.delegation().unwrap().is_settled());
+    owner.shutdown().await.unwrap();
+}
 #[tokio::test]
 async fn targeted_stop_is_idempotent_and_rejects_foreign_ids() {
     let (_dir, owner, mut events, _store) = fixture(2);

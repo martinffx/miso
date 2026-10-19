@@ -673,12 +673,10 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
     assert_eq!(prompts.lock().unwrap().len(), 1);
 }
 
-/// In delegated settlement, a loop error (here: a failed persist) must beat a
-/// recorded `provider_failure` (here: the tool-call-limit overflow), because
-/// the loop error is what's actually true about how the run ended.
-#[cfg(unix)]
+/// A tool-call-limit overflow is a recorded `provider_failure`; delegated settlement reports it
+/// as the child's outcome, and the child's record agrees.
 #[tokio::test]
-async fn loop_error_takes_precedence_over_provider_failure_in_settlement() {
+async fn tool_call_limit_overflow_settles_the_delegation_as_failed() {
     let hold = Arc::new(HoldTool::new("hold"));
     let (calls_tx, mut calls) = mpsc::unbounded_channel();
     let provider = ChannelProvider(calls_tx);
@@ -692,8 +690,6 @@ async fn loop_error_takes_precedence_over_provider_failure_in_settlement() {
         vec![hold.clone() as Arc<dyn crate::tool::Tool>],
         limits,
     );
-    let record_path = harness.child_record_path(harness.id);
-
     let call = tokio::time::timeout(std::time::Duration::from_secs(2), calls.recv())
         .await
         .unwrap()
@@ -711,12 +707,6 @@ async fn loop_error_takes_precedence_over_provider_failure_in_settlement() {
     .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
         .await
-        .unwrap();
-
-    // Symlinks are rejected by `SessionStore::write`, so any persist from here
-    // on fails until the symlink is removed below.
-    std::fs::remove_file(&record_path).unwrap();
-    std::os::unix::fs::symlink(record_path.with_file_name("nonexistent.json"), &record_path)
         .unwrap();
 
     call.send(ProviderEvent::ToolCallStarted {
@@ -737,16 +727,10 @@ async fn loop_error_takes_precedence_over_provider_failure_in_settlement() {
     })
     .unwrap();
 
-    let error = harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::Error(err) if err.to_string().starts_with("session persistence failed"))
-        })
-        .await;
-    let AgentEvent::Error(loop_error) = error else {
-        unreachable!()
-    };
-
-    std::fs::remove_file(&record_path).unwrap();
+    call.send(ProviderEvent::Done {
+        stop_reason: StopReason::EndTurn,
+    })
+    .unwrap();
     hold.release.notify_one();
 
     let final_session = harness.finish().await.unwrap();
@@ -770,12 +754,7 @@ async fn loop_error_takes_precedence_over_provider_failure_in_settlement() {
             final_session.delegation().unwrap().outcome().cloned()
         );
     };
-    assert!(
-        error.starts_with("session persistence failed"),
-        "loop error must win over the tool-call-limit provider failure, got: {error}"
-    );
-    assert_ne!(error, TOOL_CALL_LIMIT_ERROR);
-    assert_eq!(error, &loop_error.to_string());
+    assert_eq!(error, TOOL_CALL_LIMIT_ERROR);
 }
 
 #[test]

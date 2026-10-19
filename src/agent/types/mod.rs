@@ -26,7 +26,7 @@ pub use delegation::{
 pub(crate) use note::normalize_note;
 pub use note::{ApprovalNote, NoteError};
 
-pub use live::LiveState;
+pub use live::{LiveState, PromptFailure, PromptKey, SubmissionOutcome};
 pub use text::Text;
 pub(crate) use user_turn::Accumulation;
 pub use user_turn::{
@@ -744,7 +744,7 @@ impl Session {
         &self.pending_restorations
     }
 
-    pub(super) fn acknowledge_restorations(&mut self, turn_ids: &[TurnId]) {
+    pub(crate) fn acknowledge_restorations(&mut self, turn_ids: &[TurnId]) {
         self.pending_restorations
             .retain(|turn| !turn_ids.contains(&turn.turn_id));
     }

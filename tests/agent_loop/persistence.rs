@@ -8,6 +8,7 @@ use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
 use miso::prompt::PromptModeRegistry;
 use miso::provider::types::{ProviderEvent, StopReason};
+use std::fs;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -66,22 +67,21 @@ async fn resumed_startup_emits_cleaned_snapshot_before_restored_turn() {
     ));
 
     let snapshot = next_snapshot(&mut event_rx).await;
-    let restored = event_rx.recv().await.unwrap();
 
     drop(cmd_tx);
     let _ = handle.await;
 
     assert!(snapshot.turns().is_empty());
     assert_eq!(
-        restored,
-        AgentEvent::UserTurnsRestored {
-            session_id: snapshot.id(),
-            turns: vec![miso::agent::types::RestoredUserTurn {
-                turn_id,
-                items: vec!["first".to_string(), "second".to_string()]
-            }],
-            failures: vec![],
-        }
+        snapshot
+            .pending_restorations()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![miso::agent::types::RestoredUserTurn {
+            turn_id,
+            items: vec!["first".to_string(), "second".to_string()]
+        }]
     );
 }
 
@@ -625,4 +625,246 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
     flush_store(&store).await;
     let persisted = store.read(active.id()).unwrap();
     assert!(provider_tools_are_terminal(&persisted.session, 1, 8));
+}
+
+/// Runs a root loop on a script that answers once, submits "hello" and waits until the answer
+/// is finalized. Returns the commands, events, task and the Session id.
+async fn answered_session(
+    store: &miso::session_store::SessionStore,
+    script: StreamScript,
+) -> (
+    tokio::sync::mpsc::UnboundedSender<Command>,
+    tokio::sync::mpsc::Receiver<AgentEvent>,
+    tokio::task::JoinHandle<Result<(), miso::agent::protocol::AgentError>>,
+    Uuid,
+) {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(vec![script], ProviderObservations::default());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let id = session.id();
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+    cmd_tx
+        .send(Command::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "hello".into(),
+        })
+        .unwrap();
+    wait_for_snapshot(&mut event_rx, 500, |session| {
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
+    })
+    .await;
+    (cmd_tx, event_rx, handle, id)
+}
+
+fn answer_script() -> StreamScript {
+    StreamScript::Finite(vec![
+        ProviderEvent::TextDelta("answer".to_string()),
+        ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    ])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_session_during_a_save_keeps_the_old_sessions_last_turn_on_disk() {
+    // The answer was just published, so the saver may be mid-write when /clear arrives. The
+    // switch waits for that write and then writes the outgoing Session itself, so no flush is
+    // needed before reading the old record.
+    for _ in 0..10 {
+        let dir = tempfile::tempdir().unwrap();
+        let store = session_store(dir.path());
+        let (cmd_tx, mut event_rx, handle, old_id) =
+            answered_session(&store, answer_script()).await;
+        cmd_tx
+            .send(Command::SubmitComposer {
+                submission_id: Uuid::new_v4(),
+                text: "/clear".into(),
+            })
+            .unwrap();
+        wait_for_snapshot(&mut event_rx, 500, |session| session.id() != old_id).await;
+        let old = store.read(old_id).unwrap().session;
+        assert_eq!(old.turns().len(), 2);
+        assert_eq!(
+            assistant_turn_status(&old.turns()[1]),
+            Some(TurnStatus::Finalized)
+        );
+        cmd_tx.send(Command::Shutdown).unwrap();
+        handle.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn new_session_then_quit_leaves_latest_on_the_old_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (cmd_tx, mut event_rx, handle, old_id) = answered_session(&store, answer_script()).await;
+    cmd_tx
+        .send(Command::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
+    let fresh = wait_for_snapshot(&mut event_rx, 500, |session| session.id() != old_id).await;
+    cmd_tx.send(Command::Shutdown).unwrap();
+    handle.await.unwrap().unwrap();
+
+    // The empty Session that /clear started is never written, so --continue finds the old one.
+    assert!(store.read(fresh.id()).is_err());
+    let latest = store.latest().unwrap().expect("a session is stored");
+    assert_eq!(latest.id(), old_id);
+    assert_eq!(latest.session.turns().len(), 2);
+}
+
+#[tokio::test]
+async fn resuming_from_a_copy_of_the_store_taken_mid_run_interrupts_in_flight_work() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let mut agent = ShellTestAgent::start(
+        &store,
+        workspace.path(),
+        StartupSessionMode::New,
+        vec![answer_script(), shell_calls(&[("slow", "sleep 30")])],
+    );
+    let id = agent.view.observe().id();
+    let submit = |text: &str| {
+        agent
+            .commands
+            .send(Command::SubmitComposer {
+                submission_id: Uuid::new_v4(),
+                text: text.into(),
+            })
+            .unwrap()
+    };
+    submit("first");
+    wait_for_snapshot(&mut agent.events, 500, |session| {
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
+    })
+    .await;
+    submit("second");
+    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let tool_item_id = waiting.calls[0].tool_item_id;
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id,
+            decision: miso::agent::protocol::Decision::Approve { note: None },
+        })
+        .unwrap();
+    wait_for_snapshot(&mut agent.events, 500, |session| {
+        session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Running)
+    })
+    .await;
+
+    // A kill -9 leaves exactly what the saver already wrote. Copy the store as it is now and
+    // resume from the copy, so the loop's save-on-drop cannot add anything to it.
+    flush_store(&store).await;
+    let killed = tempfile::tempdir().unwrap();
+    copy_dir(state.path(), killed.path());
+    agent.task.abort();
+    let _ = agent.task.await;
+
+    let (_resumed, view) = miso::agent::live_session::LiveSession::start(
+        session_store(killed.path()),
+        StartupSessionMode::Resume(id),
+    )
+    .unwrap();
+    let resumed = view.observe();
+    assert_eq!(
+        assistant_turn_status(&resumed.turns()[1]),
+        Some(TurnStatus::Finalized)
+    );
+    assert_eq!(
+        assistant_turn_text(&resumed.turns()[1]).as_deref(),
+        Some("answer")
+    );
+    assert_eq!(
+        resumed.tool_item_status(tool_item_id),
+        Some(ToolItemStatus::Interrupted)
+    );
+    assert_eq!(
+        assistant_turn_status(&resumed.turns()[3]),
+        Some(TurnStatus::Interrupted)
+    );
+}
+
+#[tokio::test]
+async fn approving_a_shell_call_starts_it_without_waiting_for_a_save() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let marker = workspace.path().join("ran");
+    let store = session_store(state.path());
+    let mut agent = ShellTestAgent::start(
+        &store,
+        workspace.path(),
+        StartupSessionMode::New,
+        vec![shell_calls(&[("go", "touch ran")]), answer_script()],
+    );
+    agent
+        .commands
+        .send(Command::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "run it".into(),
+        })
+        .unwrap();
+    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let session_id = agent.observations.session_ids.lock().unwrap()[0];
+    flush_store(&store).await;
+
+    // Saving is impossible from here on. The call used to wait for its approval to be saved.
+    let directory = store
+        .session_path(session_id)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let backup = directory.with_extension("backup");
+    fs::rename(&directory, &backup).unwrap();
+    fs::write(&directory, "blocked").unwrap();
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id: waiting.calls[0].tool_item_id,
+            decision: miso::agent::protocol::Decision::Approve { note: None },
+        })
+        .unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while !marker.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the approved call started although nothing could be saved");
+
+    fs::remove_file(&directory).unwrap();
+    fs::rename(&backup, &directory).unwrap();
+    agent.shutdown().await;
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }

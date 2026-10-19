@@ -1,7 +1,7 @@
 use crate::common::*;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{AgentEvent, Command, Decision, DecisionRejection};
+use miso::agent::protocol::{Command, Decision, DecisionRejection};
 use miso::agent::types::{CallSettings, ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
@@ -320,22 +320,28 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
                 text: "run actions".into(),
             })
             .unwrap();
-        loop {
-            let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            if let AgentEvent::SessionSnapshot(session) = &event {
+        wait_for_published_checking(
+            &mut events,
+            5_000,
+            |session| {
                 assert!(
                     WaitingApprovals::from_session(session).is_none(),
                     "approvals offered before the last gate"
                 );
-            }
-            if matches!(event, AgentEvent::ToolProgress { progress, .. } if progress.text == "ready work started")
-            {
-                break;
-            }
-        }
+                session
+                    .live()
+                    .tool_progress()
+                    .values()
+                    .any(|progress| progress.text == "ready work started")
+            },
+            |snapshot| {
+                assert!(
+                    WaitingApprovals::from_session(snapshot).is_none(),
+                    "approvals offered before the last gate (event)"
+                );
+            },
+        )
+        .await;
         assert_eq!(*executions.lock().unwrap(), [3]);
         last_gate.notify_one();
         let waiting = wait_for_awaiting_approvals(&mut events).await;
@@ -605,26 +611,16 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
 
     // Call 0 holds the slot while call 1 waits for a decision; the two events can arrive in
     // either order.
-    let mut holding = false;
-    let mut gated = None;
-    while !(holding && gated.is_some()) {
-        let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        match event {
-            AgentEvent::ToolProgress { progress, .. } if progress.text == "holding the slot" => {
-                holding = true;
-            }
-            AgentEvent::SessionSnapshot(session) => {
-                if let Some(waiting) = WaitingApprovals::from_session(&session) {
-                    gated = Some(waiting.calls[0].tool_item_id);
-                }
-            }
-            _ => {}
-        }
-    }
-    let gated = gated.unwrap();
+    let published = wait_for_published(&mut events, 5_000, |session| {
+        WaitingApprovals::from_session(session).is_some()
+            && session
+                .live()
+                .tool_progress()
+                .values()
+                .any(|progress| progress.text == "holding the slot")
+    })
+    .await;
+    let gated = WaitingApprovals::from_session(&published).unwrap().calls[0].tool_item_id;
 
     // Approving starts the call, but the slot is taken, so it queues as Approved.
     commands

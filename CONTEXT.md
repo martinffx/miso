@@ -41,7 +41,7 @@ The ordered collection coupling each Tool Definition, input-schema validator, an
 _Avoid_: Provider-owned catalog, tool-name dispatcher.
 
 **Execution Gate**:
-The permission a Tool awaits after local validation and resolution. It opens only after required approval, scheduler admission, and the Agent's durable checkpoint.
+The permission a Tool awaits after local validation and resolution. It opens only after required approval, scheduler admission, and the Agent's start acknowledgment.
 _Avoid_: Preparation method, execution slot while waiting for approval.
 
 **Shell Tool**:

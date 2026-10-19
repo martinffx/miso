@@ -167,6 +167,15 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Removes a root Session's record. A missing record is not an error.
+    pub(crate) fn remove(&self, session_id: Uuid) -> Result<(), SessionStoreError> {
+        match std::fs::remove_file(self.session_path(session_id)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub(crate) fn checkpoint_recovery(
         &self,
         record: &SessionRecord,

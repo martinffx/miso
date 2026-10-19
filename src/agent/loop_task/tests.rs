@@ -317,15 +317,16 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             assert_eq!(stored.tool_items()[0].output(), Some("Full instructions"));
         } else {
             let restored = harness
-                .events_until(|event| matches!(event, AgentEvent::UserTurnsRestored { .. }))
+                .session_until(|session| !session.pending_restorations().is_empty())
                 .await;
-            let AgentEvent::UserTurnsRestored { turns, .. } = restored else {
-                unreachable!()
-            };
-            assert_eq!(turns[0].items, [text]);
-            let record = harness.record(harness.id).await;
-            assert!(!record.has_ready_user_turn());
-            assert!(record.turns().is_empty());
+            assert_eq!(restored.pending_restorations()[0].items, [text]);
+            // The restored text is back in the composer and the live Session has no turns. A
+            // root without turns is never left on disk, so the record the seeded turn made
+            // is removed and `--continue` cannot resume the rejected request.
+            assert!(harness.view.observe().turns().is_empty());
+            harness.flush().await;
+            assert!(harness.store.read(harness.id).is_err());
+            assert!(harness.store.latest().unwrap().is_none());
         }
     }
 }
@@ -484,93 +485,6 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
     .unwrap();
     assert_eq!(session.durable_snapshot(), before.durable_snapshot());
     assert!(rx.try_recv().is_err());
-}
-
-/// Stays a direct test: half of it (dropping the in-flight completion future
-/// mid-retry and asserting `session == before`) is unreachable through the
-/// harness, since the loop task is stuck inside `persist_completed_outcome`.
-#[tokio::test]
-async fn todo_settlement_retries_save_before_updating_live_state_and_continuation() {
-    let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
-        state.path().into(),
-        Project::from_cwd(state.path()).unwrap(),
-    );
-    let (mut runtime, session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
-    session
-        .replace_todos(
-            serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),
-        )
-        .unwrap();
-    let id = running_todo(&mut session, "failure");
-    runtime.persist(&session).unwrap();
-    let path = store.session_path(session.id());
-    let directory = path.parent().unwrap();
-    std::fs::rename(directory, directory.with_extension("backup")).unwrap();
-    std::fs::write(directory, "block persistence").unwrap();
-    let before = session.clone();
-    let (tx, mut rx) = mpsc::channel(16);
-    let mut allow = false;
-    {
-        let completion = finish_todo(
-            &mut session,
-            &mut runtime,
-            &tx,
-            &mut allow,
-            id,
-            todo_success(todo_snapshot("new", "done")),
-        );
-        tokio::pin!(completion);
-        tokio::select! {
-            result = &mut completion => panic!("save failure must stay pending: {result:?}"),
-            event = rx.recv() => assert!(matches!(event, Some(AgentEvent::Error(_)))),
-        }
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(20), &mut completion)
-                .await
-                .is_err()
-        );
-    }
-    assert_eq!(
-        runtime.session().durable_snapshot(),
-        before.durable_snapshot()
-    );
-    assert!(!allow);
-    assert!(rx.try_recv().is_err());
-
-    let completion = finish_todo(
-        &mut session,
-        &mut runtime,
-        &tx,
-        &mut allow,
-        id,
-        todo_success(todo_snapshot("new", "done")),
-    );
-    let repair = async {
-        assert!(matches!(rx.recv().await, Some(AgentEvent::Error(_))));
-        assert!(rx.try_recv().is_err(), "no snapshot before persistence");
-        std::fs::remove_file(directory).unwrap();
-        std::fs::rename(directory.with_extension("backup"), directory).unwrap();
-    };
-    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        tokio::join!(completion, repair)
-    })
-    .await
-    .unwrap();
-    result.unwrap();
-    assert!(allow);
-    assert_eq!(
-        serde_json::json!(session.todos()),
-        todo_snapshot("new", "done")["todos"]
-    );
-    runtime.flush().await;
-    assert_eq!(
-        store.read(session.id()).unwrap().session.durable_snapshot(),
-        session.durable_snapshot()
-    );
-    assert!(matches!(rx.try_recv(), Ok(AgentEvent::SessionSnapshot(saved)) if saved == session));
 }
 
 #[tokio::test]
@@ -867,13 +781,12 @@ impl Provider for HoldToolCallProvider {
 }
 
 /// User-owned variant: a `@path` mention materializes through the registered
-/// `"read"` tool, so a `HoldTool` under that name pauses the materialization
-/// read between its Running save and its Finished save. The retry of the
-/// Finished checkpoint must keep the captured result and never re-run the read.
+/// `"read"` tool, so a `HoldTool` under that name pauses the materialization read. Once released,
+/// the finished result reaches the record and the read ran exactly once.
 #[tokio::test]
-async fn completed_user_owned_outcomes_retry_checkpoint_without_losing_results() {
+async fn completed_user_owned_outcomes_are_saved_without_re_running_the_read() {
     let read = Arc::new(HoldTool::new("read"));
-    let mut harness = LoopHarness::root(
+    let harness = LoopHarness::root(
         inert_provider(),
         Arc::new(inert_provider()),
         vec![read.clone() as Arc<dyn crate::tool::Tool>],
@@ -897,54 +810,7 @@ async fn completed_user_owned_outcomes_retry_checkpoint_without_losing_results()
                 _ => None,
             })
     };
-    // A user-owned read is recorded on the turn only once it finishes, so the
-    // last durable state before the hold is the `Materializing` turn. Poll the
-    // record so the directory swap below can never race an in-flight save.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        harness.flush().await;
-        let materializing = harness.store.read(harness.id).is_ok_and(|record| {
-            matches!(record.session.turns().back().map(|turn| &**turn), Some(Turn::User(user))
-                if user.status() == UserTurnStatus::Materializing)
-        });
-        if materializing {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "Materializing turn never reached disk"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-
-    let directory = harness
-        .store
-        .session_path(harness.id)
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let backup = directory.with_extension("backup");
-    std::fs::rename(&directory, &backup).unwrap();
-    std::fs::write(&directory, "block checkpoint").unwrap();
     read.release.notify_one();
-
-    let error = harness
-        .events_until(|event| matches!(event, AgentEvent::Error(_)))
-        .await;
-    assert!(matches!(error, AgentEvent::Error(_)));
-    // Only the first failure is reported; the 1s retry stays silent.
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_millis(1100),
-            harness.events_until(|_| true)
-        )
-        .await
-        .is_err(),
-        "no repeated errors or success snapshot before commit"
-    );
-
-    std::fs::remove_file(&directory).unwrap();
-    std::fs::rename(&backup, &directory).unwrap();
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
@@ -953,24 +819,20 @@ async fn completed_user_owned_outcomes_retry_checkpoint_without_losing_results()
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "checkpoint retry never completed"
+            "completed read never reached disk"
         );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert_eq!(
-        read.executions(),
-        1,
-        "a retried checkpoint must not re-execute the read"
-    );
+    assert_eq!(read.executions(), 1, "the read must run exactly once");
 }
 
-/// Provider-owned variant of the completed-outcome retry-checkpoint scenario;
-/// the user-owned (materialization-read) counterpart is
-/// `completed_user_owned_outcomes_retry_checkpoint_without_losing_results`.
+/// Provider-owned variant of the completed-outcome scenario; the user-owned
+/// (materialization-read) counterpart is
+/// `completed_user_owned_outcomes_are_saved_without_re_running_the_read`.
 #[tokio::test]
-async fn completed_outcomes_retry_checkpoint_without_losing_results() {
+async fn completed_outcomes_are_saved_with_the_captured_result() {
     let hold = Arc::new(HoldTool::new("hold"));
-    let mut harness = LoopHarness::root(
+    let harness = LoopHarness::root(
         HoldToolCallProvider(std::sync::atomic::AtomicUsize::new(0)),
         Arc::new(inert_provider()),
         vec![hold.clone() as Arc<dyn crate::tool::Tool>],
@@ -981,67 +843,10 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
         text: "call the hold tool".into(),
     });
 
-    // `HoldTool::entered` fires only after `context.permission()` returns --
-    // by which point the Running state is already durably saved and the
-    // admission gate released (see `HoldTool`'s own doc comment). Poll the
-    // durable record too, defensively, so the directory swap below can never
-    // race an in-flight save.
     tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
         .await
         .unwrap();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        harness.flush().await;
-        let running = harness.store.read(harness.id).is_ok_and(|record| {
-            matches!(record.session.turns().back().map(|turn| &**turn), Some(Turn::Assistant(turn))
-                if turn.status() == crate::agent::types::TurnStatus::AwaitingToolResponse)
-        });
-        if running {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "Running state never reached disk"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-
-    // Break persistence, then let the tool finish: the checkpoint of its
-    // `Finished` result must now fail and retry, never losing the result and
-    // never re-executing the tool.
-    let directory = harness
-        .store
-        .session_path(harness.id)
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let backup = directory.with_extension("backup");
-    std::fs::rename(&directory, &backup).unwrap();
-    std::fs::write(&directory, "block checkpoint").unwrap();
     hold.release.notify_one();
-
-    let error = harness
-        .events_until(|event| matches!(event, AgentEvent::Error(_)))
-        .await;
-    assert!(matches!(error, AgentEvent::Error(_)));
-    // `persist_completed_outcome` reports only the first failure and then
-    // retries silently on a 1s interval -- outlast one retry to confirm this
-    // stays pending (no repeated error, no success snapshot) rather than
-    // giving up. (The store directory is a blocked regular file right now,
-    // so a `store.read` here would itself fail -- observe quiescence on the
-    // event stream instead.)
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_millis(1100),
-            harness.events_until(|_| true)
-        )
-        .await
-        .is_err(),
-        "no repeated errors or success snapshot before commit"
-    );
-
-    std::fs::remove_file(&directory).unwrap();
-    std::fs::rename(&backup, &directory).unwrap();
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
@@ -1067,17 +872,12 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "checkpoint retry never completed"
+            "completed tool never reached disk"
         );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert_eq!(
-        hold.executions(),
-        1,
-        "a retried checkpoint must not re-execute the tool"
-    );
-    // The retried checkpoint persisted the result captured before the failure,
-    // not a blank or re-derived one.
+    assert_eq!(hold.executions(), 1, "the tool must run exactly once");
+    // The saved result is the one the tool returned.
     let stored = harness.record(harness.id).await;
     let persisted_output = stored
         .turns()
@@ -1091,79 +891,6 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
             _ => None,
         });
     assert_eq!(persisted_output, Some("held"));
-}
-
-/// Stays a direct reducer test: the failure it forces (the `Started` checkpoint)
-/// precedes any externally observable pause, since `write` is not approval-gated
-/// and `Prepared`/`Started` arrive back-to-back, so the harness cannot reach it
-/// without a fault-injecting store or a production hook.
-#[tokio::test]
-async fn failed_running_checkpoint_never_releases_the_registered_execution_gate() {
-    let workspace = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
-        state.path().into(),
-        Project::from_cwd(workspace.path()).unwrap(),
-    );
-    let (mut runtime, session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
-    session.start_assistant_turn().unwrap();
-    let arguments = serde_json::json!({"path":"marker", "content":"executed"});
-    let id = session
-        .append_provider_tool_call("p", "c", "write", arguments.to_string())
-        .unwrap();
-    let registry = crate::agent::projection::test_registry_at(workspace.path());
-    let mut work = WorkState::new(Scheduler::new(), false);
-    work.scheduler.admit(ToolInvocation::registered(
-        0,
-        id,
-        registry.lookup("write", &arguments, "code").unwrap(),
-        arguments,
-    ));
-    let (tx, _rx) = mpsc::channel(64);
-    runtime.publish(&session);
-    let prepared = work.scheduler.next_event().await;
-    assert!(matches!(prepared, Some(SchedulerEvent::Prepared { .. })));
-    handle_scheduler_event(&mut runtime, &tx, &mut work, prepared, true)
-        .await
-        .unwrap();
-    let started = work.scheduler.next_event().await;
-    assert!(matches!(started, Some(SchedulerEvent::Started { .. })));
-    let directory = store
-        .session_path(session.id())
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let backup = directory.with_extension("backup");
-    std::fs::rename(&directory, &backup).unwrap();
-    std::fs::write(&directory, "block checkpoint").unwrap();
-    assert!(
-        handle_scheduler_event(&mut runtime, &tx, &mut work, started, true)
-            .await
-            .is_err()
-    );
-    work.scheduler.cancel();
-    while let Some(event) = work.scheduler.next_event().await {
-        if let SchedulerEvent::Finished { result, .. } = event {
-            assert_eq!(result.status(), crate::tool::ToolStatus::Cancelled);
-        }
-    }
-    assert!(!workspace.path().join("marker").exists());
-    // The background saver may still be mid-write (it is woken by every update). Wait it out while
-    // the directory is still blocked, so it cannot recreate the directory between the repairs.
-    runtime.flush().await;
-    drop(runtime);
-    std::fs::remove_file(&directory).unwrap();
-    std::fs::rename(&backup, &directory).unwrap();
-    assert_eq!(
-        store
-            .read(session.id())
-            .unwrap()
-            .session
-            .tool_item_status(id),
-        Some(ToolItemStatus::Pending)
-    );
 }
 
 #[tokio::test]
@@ -1287,7 +1014,7 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
 }
 
 #[tokio::test]
-async fn rejected_text_survives_receiver_closure_after_acceptance() {
+async fn rejected_text_is_kept_as_a_restoration_in_the_published_session() {
     let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
 
     let submission_id = uuid::Uuid::new_v4();
@@ -1295,28 +1022,24 @@ async fn rejected_text_survives_receiver_closure_after_acceptance() {
         submission_id,
         text: "keep @../invalid.txt".into(),
     });
-    // A turn with only an invalid reference is rejected wholesale: the durable
-    // record already reflects the rejection (turn gone, text preserved as a
-    // pending restoration) by the time `prepare_user_turn` returns, via a
-    // `persist_required` call that runs before any further event is even
-    // attempted -- so the outcome this guards is durable independent of
-    // whether a client is still listening on the event stream, which is what
-    // let the original private-helper version of this test force the
-    // channel closed right after acceptance and still find the rejection on
-    // disk.
-    let restored = harness
-        .events_until(|event| matches!(event, AgentEvent::UserTurnsRestored { .. }))
+    // A turn with only an invalid reference is rejected wholesale: the turn is gone and its
+    // text is kept as a pending restoration in the published Session. A root without turns is
+    // never written, so the restoration is not durable until the next turn is saved.
+    let published = harness
+        .session_until(|session| !session.pending_restorations().is_empty())
         .await;
-    let AgentEvent::UserTurnsRestored { turns, .. } = restored else {
-        unreachable!()
-    };
-    assert_eq!(turns[0].items, ["keep @../invalid.txt"]);
-    let stored = harness.record(harness.id).await;
-    assert!(stored.turns().is_empty());
+    assert!(published.turns().is_empty());
     assert_eq!(
-        stored.pending_restorations()[0].items,
+        published.pending_restorations()[0].items,
         ["keep @../invalid.txt"]
     );
+    harness.flush().await;
+    if let Ok(record) = harness.store.read(harness.id) {
+        assert!(
+            !record.session.turns().is_empty(),
+            "a root without turns is never written"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1328,17 +1051,15 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
         submission_id: oversized_id,
         text: "é".repeat(32_001),
     });
-    let event = harness
-        .events_until(|event| {
-            matches!(
-                event,
-                AgentEvent::SubmissionFailed { .. } | AgentEvent::SubmissionAccepted { .. }
-            )
+    let outcome = harness
+        .session_until(|session| {
+            session
+                .live()
+                .submission()
+                .is_some_and(|o| o.id == oversized_id)
         })
         .await;
-    assert!(
-        matches!(event, AgentEvent::SubmissionFailed { submission_id, .. } if submission_id == oversized_id)
-    );
+    assert!(outcome.live().submission().unwrap().result.is_err());
     harness.flush().await;
     assert!(
         harness.store.read(harness.id).is_err(),
@@ -1350,17 +1071,15 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
         submission_id: accepted_id,
         text: "é".repeat(32_000),
     });
-    let event = harness
-        .events_until(|event| {
-            matches!(
-                event,
-                AgentEvent::SubmissionFailed { .. } | AgentEvent::SubmissionAccepted { .. }
-            )
+    let outcome = harness
+        .session_until(|session| {
+            session
+                .live()
+                .submission()
+                .is_some_and(|o| o.id == accepted_id)
         })
         .await;
-    assert!(
-        matches!(event, AgentEvent::SubmissionAccepted { submission_id, .. } if submission_id == accepted_id)
-    );
+    assert!(outcome.live().submission().unwrap().result.is_ok());
     assert_eq!(
         harness.record(harness.id).await.turns().len(),
         1,
@@ -1979,6 +1698,27 @@ fn a_denial_tells_the_model_the_users_note_when_there_is_one() {
     assert_eq!(Ruling::denial_message(None), "denied by user");
 }
 
+/// The decision rejection the Agent published for one prompt, if any.
+pub(super) fn rejection_of(
+    session: &crate::agent::types::Session,
+    owner: uuid::Uuid,
+    tool_item_id: ItemId,
+) -> Option<DecisionRejection> {
+    use crate::agent::types::{PromptFailure, PromptKey};
+    match session
+        .live()
+        .prompt_failures()
+        .get(&PromptKey {
+            session_id: owner,
+            tool_item_id,
+        })
+        .map(|failure| &**failure)
+    {
+        Some(PromptFailure::Decision(reason)) => Some(*reason),
+        _ => None,
+    }
+}
+
 #[tokio::test]
 async fn a_decision_while_the_response_streams_is_rejected_as_not_waiting() {
     let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));
@@ -1995,19 +1735,14 @@ async fn a_decision_while_the_response_streams_is_rejected_as_not_waiting() {
         tool_item_id: shell_id,
         decision: Decision::Approve { note: None },
     });
-    let rejected = harness
-        .events_until(|event| {
-            assert!(!matches!(event, AgentEvent::Error(_)), "{event:?}");
-            matches!(event, AgentEvent::DecisionRejected { .. })
-        })
+    let session = harness
+        .session_until(|session| rejection_of(session, session.id(), shell_id).is_some())
         .await;
-    assert!(matches!(
-        rejected,
-        AgentEvent::DecisionRejected {
-            tool_item_id,
-            reason: DecisionRejection::NotWaiting,
-        } if tool_item_id == shell_id
-    ));
+    assert_eq!(
+        rejection_of(&session, session.id(), shell_id),
+        Some(DecisionRejection::NotWaiting)
+    );
+    assert!(session.live().error().is_none());
 }
 
 #[tokio::test]
@@ -2118,58 +1853,38 @@ async fn the_session_is_published_when_the_ui_goes_away_mid_tool() {
     );
 }
 
+/// A streamed token is one change to the Session, so it is one publish: the UI sees one new
+/// version per token and the saver is woken once.
 #[tokio::test]
-async fn a_failed_enqueue_publishes_nothing_and_spends_no_revision() {
-    let workspace = tempfile::tempdir().unwrap();
+async fn each_streamed_delta_is_published_once() {
     let state = tempfile::tempdir().unwrap();
     let store = SessionStore::new(
-        state.path().to_path_buf(),
-        Project::from_cwd(workspace.path()).unwrap(),
+        state.path().into(),
+        Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, _view) = LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
-    let project_dir = store
-        .session_path(runtime.session().id())
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    std::fs::create_dir_all(project_dir.parent().unwrap()).unwrap();
-    std::fs::write(&project_dir, "block session persistence").unwrap();
-    let (event_tx, mut event_rx) = mpsc::channel(64);
+    let (mut runtime, _view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    runtime.update(|session| {
+        let id = session
+            .create_pending_user_turn(UserMessage::new("hi"))
+            .unwrap();
+        session.mark_user_turn_ready(id).unwrap();
+        session.select_ready_user_turns();
+        session.start_assistant_turn().unwrap();
+    });
+    let (tx, _rx) = mpsc::channel(64);
+    let mut tools = shell_assembly(Vec::new(), ToolLimits::default());
     let mut work = WorkState::new(Scheduler::new(), false);
-    let registry = crate::agent::projection::test_registry_at(workspace.path());
-    let tool_limits = ToolLimits::default();
-    let prompt_modes = PromptModeRegistry::built_in();
-    let instruction_set = InstructionSet::default();
-    let skills = crate::skills::SkillCatalog::default();
-    let rules = crate::agent::shell_permissions::LoopRules::None;
-    let before = runtime.session().clone();
-
-    let result = enqueue_user_message(
-        LoopEnv {
-            catalog: None,
-            event_tx: &event_tx,
-            prompt_modes: &prompt_modes,
-            instruction_set: &instruction_set,
-            registry: &registry,
-            tool_limits: &tool_limits,
-            skills: &skills,
-            rules: &rules,
+    for event in [
+        ProviderEvent::TextDelta("a".into()),
+        ProviderEvent::ReasoningSummaryDelta {
+            provider_id: Some("r".into()),
+            delta: "b".into(),
         },
-        &mut runtime,
-        &mut work,
-        uuid::Uuid::new_v4(),
-        UserMessage::new("hello"),
-    )
-    .await;
-
-    assert!(result.is_err());
-    assert!(matches!(
-        event_rx.try_recv(),
-        Ok(AgentEvent::SubmissionFailed { .. })
-    ));
-    assert!(runtime.session().turns().is_empty());
-    assert_eq!(
-        runtime.session().live().revision(),
-        before.live().revision()
-    );
+    ] {
+        let before = runtime.session().live().revision();
+        handle_stream_event(&mut runtime, Some(event), &tx, &mut tools, &mut work)
+            .await
+            .unwrap();
+        assert_eq!(runtime.session().live().revision(), before + 1);
+    }
 }

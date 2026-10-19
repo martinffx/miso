@@ -1074,3 +1074,132 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
         &["plan system\n".to_string()]
     );
 }
+
+/// Starts a root loop in mode "code" (modes "code" and "plan" exist) and returns its handles.
+fn start_mode_loop(
+    store: miso::session_store::SessionStore,
+    startup: StartupSessionMode,
+    provider: ScriptedProvider,
+) -> (
+    tokio::sync::mpsc::UnboundedSender<Command>,
+    tokio::sync::mpsc::Receiver<AgentEvent>,
+    tokio::task::JoinHandle<Result<(), miso::agent::protocol::AgentError>>,
+) {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = tokio::sync::mpsc::channel(64);
+    let (runtime, session) = start_runtime_with_settings(store, startup, CallSettings::default());
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+        session,
+        runtime,
+        mode_registry(),
+        "code".to_string(),
+        InstructionSet::default(),
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        ToolLimits::default(),
+    ));
+    (cmd_tx, event_rx, handle)
+}
+
+#[tokio::test]
+async fn published_mode_is_never_blank_and_survives_clear_and_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let scripts = || {
+        ScriptedProvider::new(
+            vec![StreamScript::Finite(vec![ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            }])],
+            ProviderObservations::default(),
+        )
+    };
+    let (cmd_tx, mut event_rx, handle) =
+        start_mode_loop(store.clone(), StartupSessionMode::New, scripts());
+
+    // The loop publishes its starting mode, so the mode line is never blank.
+    let started = wait_for_published(&mut event_rx, 500, |session| {
+        !session.live().mode().is_empty()
+    })
+    .await;
+    assert_eq!(started.live().mode(), "code");
+
+    cmd_tx.send(Command::SetMode("plan".into())).unwrap();
+    assert_eq!(wait_for_mode_changed(&mut event_rx, 500).await, "plan");
+    cmd_tx
+        .send(Command::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "first".into(),
+        })
+        .unwrap();
+    let before = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
+
+    cmd_tx
+        .send(Command::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
+    let cleared = wait_for_published(&mut event_rx, 500, |session| {
+        session.id() != before.id() && session.turns().is_empty()
+    })
+    .await;
+    assert_eq!(cleared.live().mode(), "plan");
+
+    drop(cmd_tx);
+    let _ = handle.await;
+    flush_store(&store).await;
+
+    // A resumed loop starts in its configured mode and publishes it.
+    let (cmd_tx, mut event_rx, handle) =
+        start_mode_loop(store, StartupSessionMode::Resume(before.id()), scripts());
+    let resumed = wait_for_published(&mut event_rx, 500, |session| {
+        !session.live().mode().is_empty()
+    })
+    .await;
+    assert_eq!(resumed.id(), before.id());
+    assert_eq!(resumed.live().mode(), "code");
+    drop(cmd_tx);
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn published_error_stays_until_the_next_submit() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        }])],
+        ProviderObservations::default(),
+    );
+    let (cmd_tx, mut event_rx, handle) =
+        start_mode_loop(session_store(dir.path()), StartupSessionMode::New, provider);
+
+    cmd_tx.send(Command::SetMode("missing".into())).unwrap();
+    wait_for_error(&mut event_rx, 500, |err| {
+        err.contains("unsupported mode 'missing'")
+    })
+    .await;
+    // Other changes do not clear it.
+    cmd_tx.send(Command::SetMode("plan".into())).unwrap();
+    let still = wait_for_published(&mut event_rx, 500, |session| {
+        session.live().mode() == "plan"
+    })
+    .await;
+    assert!(still.live().error().is_some());
+
+    cmd_tx
+        .send(Command::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "first".into(),
+        })
+        .unwrap();
+    let cleared =
+        wait_for_published(&mut event_rx, 500, |session| !session.turns().is_empty()).await;
+    assert!(cleared.live().error().is_none());
+
+    drop(cmd_tx);
+    let _ = handle.await;
+}

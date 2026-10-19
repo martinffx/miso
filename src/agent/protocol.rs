@@ -2,7 +2,7 @@ use crate::agent::types::{ApprovalNote, ItemId, RestoredUserTurn, Session, TurnI
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
 
-/// Correlates a Composer submission with its durable acceptance.
+/// Correlates a Composer submission with its acceptance.
 pub type SubmissionId = Uuid;
 
 /// Identifies a questionnaire independently of the currently displayed Session.
@@ -123,8 +123,6 @@ pub enum DecisionRejection {
     AlreadyDecided,
     /// No call with that id is waiting for a decision, here or in any child.
     NotWaiting,
-    /// The decision could not be saved, so it was not applied.
-    SaveFailed,
     /// The call offers no rules to remember, or the session refused them (rule limit).
     RulesRefused,
 }
@@ -169,7 +167,7 @@ pub enum SubmissionError {
 /// How the Agent accepted a submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcceptedSubmission {
-    /// Ordinary input or a Skill request, durably stored as a User Turn.
+    /// Ordinary input or a Skill request, enqueued as a User Turn.
     UserTurn,
     /// A built-in completed without creating a User Turn.
     Builtin(Builtin),
@@ -197,12 +195,12 @@ pub enum AgentEvent {
     },
     /// The active runtime prompt Mode changed for future provider calls.
     ModeChanged(String),
-    /// The submission was accepted: input was durably stored, or a built-in ran.
+    /// The submission was accepted: input was enqueued, or a built-in ran.
     SubmissionAccepted {
         submission_id: SubmissionId,
         accepted: AcceptedSubmission,
     },
-    /// A submission could not be durably accepted.
+    /// A submission could not be accepted.
     SubmissionFailed {
         submission_id: SubmissionId,
         error: AgentError,

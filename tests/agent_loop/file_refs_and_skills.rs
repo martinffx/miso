@@ -1,7 +1,7 @@
 use crate::common::*;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{AgentEvent, Command};
+use miso::agent::protocol::Command;
 use miso::agent::types::{ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
 use miso::provider::types::{ProviderEvent, StopReason};
@@ -168,27 +168,18 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
         })
         .unwrap();
     wait_for_submission_accepted(&mut agent.events, submission_id).await;
-    let session_id = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            if let Some(AgentEvent::UserTurnsRestored {
-                session_id,
-                turns,
-                failures,
-            }) = agent.events.recv().await
-            {
-                assert_eq!(turns.len(), 1);
-                assert_eq!(turns[0].items, vec![text]);
-                assert_eq!(failures.len(), 1);
-                break session_id;
-            }
-        }
+    let restored = wait_for_published(&mut agent.events, 2000, |session| {
+        !session.pending_restorations().is_empty()
     })
-    .await
-    .unwrap();
-    flush_store(&store).await;
-    let stored = store.read(session_id).unwrap().session;
-    assert!(stored.turns().is_empty());
-    assert_eq!(stored.pending_restorations().len(), 1);
+    .await;
+    let session_id = restored.id();
+    assert_eq!(restored.pending_restorations().len(), 1);
+    assert_eq!(restored.pending_restorations()[0].items, vec![text]);
+    assert_eq!(restored.live().preparation_failures().len(), 1);
+    let published = agent.view.observe();
+    assert!(published.turns().is_empty());
+    assert_eq!(published.pending_restorations().len(), 1);
+    assert_no_empty_root_written(&store, session_id).await;
     assert!(agent.observations.prompts.lock().unwrap().is_empty());
     agent
         .commands
@@ -514,45 +505,37 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
                 text: text.clone(),
             })
             .unwrap();
-        let session_id =
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                loop {
-                    if let Some(AgentEvent::UserTurnsRestored {
-                        session_id,
-                        turns,
-                        failures,
-                    }) = agent.events.recv().await
-                    {
-                        assert_eq!(turns.len(), 1, "{scenario}");
-                        assert_eq!(
-                            turns[0].items.as_slice(),
-                            std::slice::from_ref(&text),
-                            "{scenario}"
-                        );
-                        assert!(!failures.is_empty(), "{scenario}");
-                        if scenario == "call_limit" {
-                            assert!(
-                                failures.iter().any(
-                                    |f| f.reason == PreparationFailureReason::CallLimitExceeded
-                                )
-                            );
-                        }
-                        if scenario == "output_limit" {
-                            assert!(
-                                failures.iter().any(|f| f.reason
-                                    == PreparationFailureReason::AggregateLimitExceeded)
-                            );
-                        }
-                        break session_id;
-                    }
-                }
-            })
-            .await
-            .unwrap();
-        flush_store(&store).await;
-        let stored = store.read(session_id).unwrap().session;
-        assert!(stored.turns().is_empty(), "{scenario}");
-        assert_eq!(stored.pending_restorations()[0].items, [text]);
+        let restored = wait_for_published(&mut agent.events, 5000, |session| {
+            !session.pending_restorations().is_empty()
+        })
+        .await;
+        let session_id = restored.id();
+        let failures = restored.live().preparation_failures();
+        assert_eq!(restored.pending_restorations().len(), 1, "{scenario}");
+        assert_eq!(
+            restored.pending_restorations()[0].items.as_slice(),
+            std::slice::from_ref(&text),
+            "{scenario}"
+        );
+        assert!(!failures.is_empty(), "{scenario}");
+        if scenario == "call_limit" {
+            assert!(
+                failures
+                    .iter()
+                    .any(|f| f.reason == PreparationFailureReason::CallLimitExceeded)
+            );
+        }
+        if scenario == "output_limit" {
+            assert!(
+                failures
+                    .iter()
+                    .any(|f| f.reason == PreparationFailureReason::AggregateLimitExceeded)
+            );
+        }
+        let published = agent.view.observe();
+        assert!(published.turns().is_empty(), "{scenario}");
+        assert_eq!(published.pending_restorations()[0].items, [text]);
+        assert_no_empty_root_written(&store, session_id).await;
         assert!(
             agent.observations.prompts.lock().unwrap().is_empty(),
             "{scenario}"
@@ -659,5 +642,56 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
     })
     .await;
     assert!(agent.observations.prompts.lock().unwrap()[1].iter().any(|t| matches!(t, PromptTurn::ToolOutput { output, .. } if output.contains("STEERING INSTRUCTIONS"))));
+    agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_rejected_first_submission_leaves_nothing_for_continue_to_resume() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let agent = ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
+    let session_id = agent.view.observe().id();
+    agent
+        .commands
+        .send(Command::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "look at @missing.txt".into(),
+        })
+        .unwrap();
+    // Let the saver write the Pending or Materializing turn before it is rejected.
+    flush_store(&store).await;
+    let turn_ids = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let published = agent.view.observe();
+            if !published.pending_restorations().is_empty() {
+                break published
+                    .pending_restorations()
+                    .iter()
+                    .map(|turn| turn.turn_id)
+                    .collect::<Vec<_>>();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    agent
+        .commands
+        .send(Command::AcknowledgeRestoration {
+            session_id,
+            turn_ids,
+        })
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !agent.view.observe().pending_restorations().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    flush_store(&store).await;
+    assert!(store.read(session_id).is_err());
+    assert!(store.latest().unwrap().is_none());
     agent.shutdown().await;
 }
