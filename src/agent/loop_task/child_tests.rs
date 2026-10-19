@@ -102,8 +102,6 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
             prompts: prompts.clone(),
         };
         let (_cmd, rx) = mpsc::unbounded_channel();
-        let (tx, mut events) = mpsc::channel(64);
-        let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
         let mode = PromptModeRegistry::built_in().get("code").unwrap().clone();
         let settings = crate::agent::definitions::ChildSettings {
             provider: "test".into(),
@@ -116,7 +114,6 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
             std::time::Duration::from_secs(2),
             child_task(
                 rx,
-                tx,
                 provider,
                 session,
                 runtime,
@@ -129,7 +126,6 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
         .await
         .expect("child should terminate")
         .unwrap();
-        drain.await.unwrap();
         assert_eq!(
             final_session.delegation().unwrap().outcome(),
             Some(&expected)
@@ -243,10 +239,8 @@ async fn child_tools_require_approval_then_continue_assignment() {
             text: "/clear".into(),
         })
         .unwrap();
-    let (tx, mut events) = mpsc::channel(64);
     let task = tokio::spawn(child_task(
         rx,
-        tx,
         provider,
         session,
         runtime,
@@ -255,29 +249,26 @@ async fn child_tools_require_approval_then_continue_assignment() {
         crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
         crate::agent::shell_permissions::ShellPermissions::prompt_always(),
     ));
-    let mut approved = false;
-    while let Some(event) = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+    let mut view = session_view.clone();
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            view.wait_for(|snapshot| !snapshot.awaiting_approvals().is_empty()),
+        )
         .await
         .unwrap()
-    {
-        if let AgentEvent::SessionSnapshot(snapshot) = &event
-            && !approved
-            && let waiting = snapshot.awaiting_approvals()
-            && !waiting.is_empty()
-        {
-            assert!(!dir.path().join("result").exists());
-            assert_eq!(waiting.len(), 1);
-            commands
-                .send(Command::ToolApproval {
-                    tool_item_id: waiting[0].id(),
-                    decision: Decision::Approve { note: None },
-                })
-                .unwrap();
-            approved = true;
-        }
-    }
+    );
+    let snapshot = view.observe();
+    let waiting = snapshot.awaiting_approvals();
+    assert!(!dir.path().join("result").exists());
+    assert_eq!(waiting.len(), 1);
+    commands
+        .send(Command::ToolApproval {
+            tool_item_id: waiting[0].id(),
+            decision: Decision::Approve { note: None },
+        })
+        .unwrap();
     let session = task.await.unwrap().unwrap();
-    assert!(approved);
     assert!(matches!(
         session.delegation().unwrap().outcome().cloned(),
         Some(RunOutcome::Completed { .. })
@@ -333,10 +324,8 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
         ))
         .unwrap();
     let (commands, rx) = mpsc::unbounded_channel();
-    let (tx, mut events) = mpsc::channel(64);
     let task = tokio::spawn(child_task(
         rx,
-        tx,
         provider,
         session,
         runtime,
@@ -345,27 +334,24 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
         crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
         crate::agent::shell_permissions::ShellPermissions::prompt_always(),
     ));
-    let mut denied = false;
-    while let Some(event) = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+    let mut view = session_view.clone();
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            view.wait_for(|snapshot| !snapshot.awaiting_approvals().is_empty()),
+        )
         .await
         .unwrap()
-    {
-        if let AgentEvent::SessionSnapshot(snapshot) = &event
-            && !denied
-            && let waiting = snapshot.awaiting_approvals()
-            && !waiting.is_empty()
-        {
-            commands
-                .send(Command::ToolApproval {
-                    tool_item_id: waiting[0].id(),
-                    decision: Decision::Deny { note: None },
-                })
-                .unwrap();
-            denied = true;
-        }
-    }
+    );
+    let snapshot = view.observe();
+    let waiting = snapshot.awaiting_approvals();
+    commands
+        .send(Command::ToolApproval {
+            tool_item_id: waiting[0].id(),
+            decision: Decision::Deny { note: None },
+        })
+        .unwrap();
     let session = task.await.unwrap().unwrap();
-    assert!(denied);
     assert!(matches!(
         session.delegation().unwrap().outcome().cloned(),
         Some(RunOutcome::Completed { .. })
@@ -432,11 +418,8 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
         prompts: Arc::new(Mutex::new(Vec::new())),
     };
     let (commands, rx) = mpsc::unbounded_channel();
-    let (tx, mut events) = mpsc::channel(64);
-    let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
     let task = tokio::spawn(child_task(
         rx,
-        tx,
         provider,
         session,
         runtime,
@@ -468,7 +451,6 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
         .unwrap()
         .unwrap()
         .unwrap();
-    drain.await.unwrap();
     assert_eq!(
         session.delegation().unwrap().outcome().cloned(),
         Some(RunOutcome::Cancelled {
@@ -516,20 +498,18 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
         child_session(&mut session);
         let started = Arc::new(tokio::sync::Notify::new());
         let (commands, rx) = mpsc::unbounded_channel();
-        let (tx, mut events) = mpsc::channel(64);
         let seen_text = started.clone();
-        let drain = tokio::spawn(async move {
-            while let Some(event) = events.recv().await {
-                if let AgentEvent::SessionSnapshot(session) = event
-                    && child_response(&session, false) == "partial"
-                {
-                    seen_text.notify_one();
-                }
+        let mut watch = session_view.clone();
+        tokio::spawn(async move {
+            if watch
+                .wait_for(|session| child_response(session, false) == "partial")
+                .await
+            {
+                seen_text.notify_one();
             }
         });
         let task = tokio::spawn(child_task(
             rx,
-            tx,
             WaitingProvider {
                 started: started.clone(),
                 startup,
@@ -550,7 +530,6 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
             .unwrap()
             .unwrap()
             .unwrap();
-        drain.await.unwrap();
         assert_eq!(
             final_session.delegation().unwrap().outcome().cloned(),
             Some(RunOutcome::Cancelled {
@@ -576,7 +555,6 @@ async fn recovered_child_cannot_restart() {
         })
         .unwrap();
     let (_commands, rx) = mpsc::unbounded_channel();
-    let (tx, _events) = mpsc::channel(64);
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let provider = Scripted {
         events: Mutex::new(Vec::new()),
@@ -585,7 +563,6 @@ async fn recovered_child_cannot_restart() {
     assert!(
         child_task(
             rx,
-            tx,
             provider,
             session,
             runtime,
@@ -627,13 +604,10 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
         prompts: prompts.clone(),
     };
     let (_commands, rx) = mpsc::unbounded_channel();
-    let (tx, mut events) = mpsc::channel(64);
-    let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
     let final_session = tokio::time::timeout(
         std::time::Duration::from_secs(2),
         child_task(
             rx,
-            tx,
             provider,
             session,
             runtime,
@@ -649,7 +623,6 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
     .await
     .unwrap()
     .unwrap();
-    drain.await.unwrap();
     let expected = Some(RunOutcome::Failed {
         error: "provider protocol error: provider tool call limit exceeded".into(),
         incomplete_response: "working".into(),
@@ -733,7 +706,7 @@ async fn tool_call_limit_overflow_settles_the_delegation_as_failed() {
     .unwrap();
     hold.release.notify_one();
 
-    let final_session = harness.finish().await.unwrap();
+    let final_session = harness.run_ended().await.unwrap();
     let record_outcome = harness
         .record(harness.id)
         .await
@@ -772,7 +745,7 @@ fn child_task_receives_reader_but_no_writer() {
     writer.replace(ShellRules::default().with_added(&[rule]).unwrap());
 
     // The shape `child_task` builds from the coordinator's read handle.
-    let child = LoopRules::Child(reader.clone());
+    let child = LoopRules::Child(reader.clone(), None);
     let seen = child.reader().expect("a child reads the rules");
     assert_eq!(
         seen.evaluate("make all"),

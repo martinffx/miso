@@ -1,6 +1,6 @@
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{AgentError, AgentEvent, Command};
+use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{
     AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, RunOutcome,
@@ -54,15 +54,21 @@ pub(crate) enum StopStatus {
 /// Root identity is immutable even when these messages are consumed after navigation.
 #[derive(Debug)]
 pub(crate) enum ChildEvent {
-    Event {
+    /// A child published a new version of its Session. The root swaps it into its live state.
+    Session {
         delegating_session_id: Uuid,
-        child_session_id: Uuid,
-        event: AgentEvent,
+        session: Session,
     },
     Finished {
         delegating_session_id: Uuid,
         child_session_id: Uuid,
         result: Result<Session, AgentError>,
+    },
+    /// A child asks the root to store the rules its user-approved call offered. The root is the
+    /// only session that stores rules; the UI never sees this.
+    RememberRules {
+        delegating_session_id: Uuid,
+        rules: Vec<crate::agent::shell_permissions::PermissionRule>,
     },
 }
 
@@ -467,12 +473,10 @@ where
     // already runs off the coordinator's own loop, but still shouldn't tie up a
     // tokio worker thread for disk I/O.
     let first_session = session.clone();
-    let prepared = tokio::task::spawn_blocking(move || {
-        LiveSession::start_child(store, first_session).map(|(runtime, _view)| runtime)
-    })
-    .await;
-    let mut runtime = match prepared {
-        Ok(Ok(runtime)) => runtime,
+    let prepared =
+        tokio::task::spawn_blocking(move || LiveSession::start_child(store, first_session)).await;
+    let (mut runtime, mut view) = match prepared {
+        Ok(Ok(started)) => started,
         Ok(Err(error)) => {
             let _ = reply.send(Err(AgentError::Other(error.to_string())));
             return None;
@@ -484,7 +488,6 @@ where
     };
     #[cfg(test)]
     flushers.lock().unwrap().push(runtime.flush_handle());
-    let id = receipt.child_session_id;
     if reply.send(Ok(receipt)).is_err() {
         if let Err(error) = session.settle_delegation(crate::agent::types::RunOutcome::Cancelled {
             incomplete_response: String::new(),
@@ -502,10 +505,9 @@ where
             .unwrap_or_else(|join_error| Err(AgentError::Other(join_error.to_string()))),
         );
     }
-    let (event_tx, mut event_rx) = mpsc::channel(64);
-    let task = crate::agent::loop_task::child_task(
+    let (remember_tx, mut remember_rx) = mpsc::unbounded_channel();
+    let task = crate::agent::loop_task::child_task_remembering(
         commands,
-        event_tx,
         provider,
         session,
         runtime,
@@ -513,43 +515,35 @@ where
         limits,
         admission,
         shell_rules,
+        Some(remember_tx),
     );
     tokio::pin!(task);
-    // `SessionSnapshot` carries a full cloned Session and fires on every streamed
-    // token; forwarding every one into the coordinator's unbounded channel grows
-    // it unboundedly if the root falls behind. Coalesce to the latest snapshot,
-    // flushed on this tick, while every other event (approvals, errors, the
-    // terminal Finished) still forwards immediately, unbuffered.
-    let mut snapshot_tick = tokio::time::interval(std::time::Duration::from_millis(250));
-    snapshot_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut pending_snapshot: Option<AgentEvent> = None;
+    // The child's view feeds the root: each newer version it publishes is passed on. A burst of
+    // versions between two looks collapses into the latest, because the view keeps only that.
+    let mut forwarded = None;
     let result = loop {
         tokio::select! {
             result = &mut task => break result,
-            Some(event) = event_rx.recv() => {
-                if matches!(event, AgentEvent::SessionSnapshot(_)) {
-                    pending_snapshot = Some(event);
-                } else {
-                    let _ = events.send(ChildEvent::Event { delegating_session_id: parent, child_session_id: id, event });
+            published = view.wait_for(|session| Some(session.live().revision()) != forwarded) => {
+                if !published {
+                    // The child's Live Session is gone, so its task is finishing.
+                    break (&mut task).await;
                 }
+                let session = view.observe();
+                forwarded = Some(session.live().revision());
+                let _ = events.send(ChildEvent::Session { delegating_session_id: parent, session });
             }
-            _ = snapshot_tick.tick() => {
-                if let Some(event) = pending_snapshot.take() {
-                    let _ = events.send(ChildEvent::Event { delegating_session_id: parent, child_session_id: id, event });
-                }
+            Some(rules) = remember_rx.recv() => {
+                let _ = events.send(ChildEvent::RememberRules { delegating_session_id: parent, rules });
             }
         }
     };
-    // The terminal Finished event below carries its own full Session, superseding
-    // any snapshot still pending here.
-    while let Ok(event) = event_rx.try_recv() {
-        if matches!(event, AgentEvent::SessionSnapshot(_)) {
-            continue;
-        }
-        let _ = events.send(ChildEvent::Event {
+    // The terminal Finished event carries the final Session, which supersedes any version still
+    // unforwarded here.
+    while let Ok(rules) = remember_rx.try_recv() {
+        let _ = events.send(ChildEvent::RememberRules {
             delegating_session_id: parent,
-            child_session_id: id,
-            event,
+            rules,
         });
     }
     Some(result)

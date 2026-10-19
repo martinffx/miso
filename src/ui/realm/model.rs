@@ -10,17 +10,14 @@ use std::time::{Duration, Instant};
 use crate::agent::live_session::SessionView;
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
-use crate::agent::protocol::{
-    AgentEvent, Command, Decision, DecisionRejection, FileReferenceFailureReason,
-};
+use crate::agent::protocol::{Command, Decision, DecisionRejection, FileReferenceFailureReason};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
     Item, PromptFailure, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn,
     UserTurnStatus,
 };
-use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
-use crate::ui::realm::agents::{ChildChange, InspectAction};
+use crate::ui::realm::agents::InspectAction;
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::{
@@ -65,6 +62,7 @@ use ratatui::text::Text;
 use tui_realm_textarea::TEXTAREA_CURSOR_STYLE;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::command::Cmd;
+use tuirealm::event::NoUserEvent;
 use tuirealm::listener::EventListenerCfg;
 use tuirealm::props::{AttrValue, Attribute, PropPayload, PropValue};
 use tuirealm::subscription::{EventClause, Sub, SubClause};
@@ -435,7 +433,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     app: RealmApp,
     terminal: Option<T>,
     command_sink: Option<AgentCommandSink>,
-    agent_events: Option<AgentEventSource>,
     /// The Session the Agent publishes; the root Session comes from here, never from events.
     view: Option<SessionView>,
     #[cfg(test)]
@@ -463,7 +460,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     buffered_restorations: Vec<(uuid::Uuid, Vec<RestoredUserTurn>)>,
     inserted_restorations: HashSet<(uuid::Uuid, uuid::Uuid)>,
     /// The last preparation failures shown, so a published list is acted on once.
-    handled_preparation: Option<(uuid::Uuid, u64)>,
+    handled_preparation: std::collections::HashMap<uuid::Uuid, u64>,
     /// The failure message on show, kept across Session versions until the next submit.
     failure_notice: Option<String>,
     /// The prompt failures already acted on, by prompt; see `apply_prompt_failures`.
@@ -574,7 +571,6 @@ fn live_shell_output(
 
 struct ModelOpts<T = RealmTerminal> {
     command_sink: Option<AgentCommandSink>,
-    agent_events: Option<AgentEventSource>,
     terminal: Option<T>,
     theme: UiTheme,
     selection_metadata: StartupSelectionMetadata,
@@ -585,13 +581,11 @@ struct ModelOpts<T = RealmTerminal> {
 impl ModelOpts<RealmTerminal> {
     fn runtime(
         command_sink: AgentCommandSink,
-        agent_events: AgentEventReceiver,
         theme: UiTheme,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
         Ok(Self {
             command_sink: Some(command_sink),
-            agent_events: Some(AgentEventSource::new(agent_events)),
             terminal: Some(RealmTerminal::new()?),
             theme,
             selection_metadata,
@@ -605,7 +599,6 @@ impl<T> ModelOpts<T> {
     fn test(theme: UiTheme) -> Self {
         Self {
             command_sink: None,
-            agent_events: None,
             terminal: None,
             theme,
             selection_metadata: StartupSelectionMetadata::default(),
@@ -627,27 +620,16 @@ impl<T> ModelOpts<T> {
         self.command_sink = Some(command_sink);
         self
     }
-
-    fn with_agent_events(mut self, agent_events: AgentEventSource) -> Self {
-        self.agent_events = Some(agent_events);
-        self
-    }
 }
 
 impl Model<RealmTerminal> {
     pub fn new_with_io(
         command_sink: AgentCommandSink,
-        agent_events: AgentEventReceiver,
         view: SessionView,
         theme: UiTheme,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
-        let mut model = Self::new(ModelOpts::runtime(
-            command_sink,
-            agent_events,
-            theme,
-            selection_metadata,
-        )?)?;
+        let mut model = Self::new(ModelOpts::runtime(command_sink, theme, selection_metadata)?)?;
         model.view = Some(view);
         Ok(model)
     }
@@ -673,7 +655,6 @@ impl<T: MisoTerminal> Model<T> {
                 .map_err(|err| io::Error::other(err.to_string()))?,
             terminal: opts.terminal,
             command_sink: opts.command_sink,
-            agent_events: opts.agent_events,
             view: None,
             #[cfg(test)]
             publisher: None,
@@ -693,7 +674,7 @@ impl<T: MisoTerminal> Model<T> {
             agent_disconnected: false,
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
-            handled_preparation: None,
+            handled_preparation: std::collections::HashMap::new(),
             failure_notice: None,
             handled_prompt_failures: std::collections::HashMap::new(),
             projection: RenderProjection::default(),
@@ -747,7 +728,6 @@ impl<T: MisoTerminal> Model<T> {
             app: Self::validation_app()?,
             terminal: opts.terminal,
             command_sink: opts.command_sink,
-            agent_events: opts.agent_events,
             // Attached by the first `publish`, so a Model that never publishes sees no Session.
             view: None,
             publisher: Some(test_publisher),
@@ -767,7 +747,7 @@ impl<T: MisoTerminal> Model<T> {
             agent_disconnected: false,
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
-            handled_preparation: None,
+            handled_preparation: std::collections::HashMap::new(),
             failure_notice: None,
             handled_prompt_failures: std::collections::HashMap::new(),
             projection: RenderProjection::default(),
@@ -822,7 +802,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn app_with_composer(
         composer: Composer,
-        listener_cfg: EventListenerCfg<AgentEvent>,
+        listener_cfg: EventListenerCfg<NoUserEvent>,
     ) -> ApplicationResult<RealmApp> {
         let mut app: RealmApp = Application::init(listener_cfg);
         app.mount(Id::Composer, Box::new(composer), Vec::new())?;
@@ -846,16 +826,16 @@ impl<T: MisoTerminal> Model<T> {
         Ok(app)
     }
 
-    fn global_event_subscriptions() -> Vec<Sub<Id, AgentEvent>> {
+    fn global_event_subscriptions() -> Vec<Sub<Id, NoUserEvent>> {
         vec![
             Sub::new(EventClause::Tick, SubClause::Always),
             Sub::new(EventClause::WindowResize, SubClause::Always),
         ]
     }
 
-    fn event_listener_config() -> EventListenerCfg<AgentEvent> {
-        // Agent events are drained through the model loop bridge; tui-realm owns
-        // terminal input and ticks here, without the old custom input task.
+    fn event_listener_config() -> EventListenerCfg<NoUserEvent> {
+        // The Agent is read through the `SessionView` each frame; tui-realm owns terminal
+        // input and ticks here, without the old custom input task.
         EventListenerCfg::default()
             .crossterm_input_listener(Duration::from_millis(16), 8)
             .tick_interval(Duration::from_millis(250))
@@ -1066,48 +1046,33 @@ impl<T: MisoTerminal> Model<T> {
         sent
     }
 
-    pub fn drain_agent_events(&mut self) -> usize {
-        let drain = self
-            .agent_events
-            .as_mut()
-            .map(AgentEventSource::drain_ready)
-            .unwrap_or_default();
-        let drained = drain.events.len();
-
-        // The Agent publishes before it sends, so the Session observed here is never older
-        // than any buffered event: apply it first, then dispatch the events.
+    /// Applies what the Agent published since the last frame, and notices once it is gone.
+    pub fn observe_agent(&mut self) {
         self.sync_session();
 
-        // Agent events enter through the model loop bridge for now. tui-realm
-        // user events remain the app-facing shape via UiMsg::Agent.
-        for event in drain.events {
-            self.update(UiMsg::Agent(event));
+        if self.agent_disconnected || !self.view.as_ref().is_some_and(SessionView::is_closed) {
+            return;
         }
-
-        if drain.disconnected {
-            self.agent_events = None;
-            self.agent_disconnected = true;
-            self.finish_failed_submission();
-            if let Some((id, _)) = self.question_shown {
-                self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
-            }
-            if (self.composer_text().is_empty()
-                || crate::command::registry::is_quit(&self.composer_text()))
-                && !self.question_active()
-            {
-                self.quit = true;
-            } else {
-                if !matches!(self.turn, TurnSummary::Error(_)) {
-                    self.set_turn(TurnSummary::Error(
-                        AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
-                    ));
-                }
-                // `agent_disconnected` changed even when the turn was already an error.
-                self.refresh_activity();
-            }
+        self.agent_disconnected = true;
+        self.finish_failed_submission();
+        // Unlocks the shown question: a reply sent but never answered would stay locked.
+        if let Some((id, _)) = self.question_shown {
+            self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
         }
-
-        drained
+        if (self.composer_text().is_empty()
+            || crate::command::registry::is_quit(&self.composer_text()))
+            && !self.question_active()
+        {
+            self.quit = true;
+        } else {
+            if !matches!(self.turn, TurnSummary::Error(_)) {
+                self.set_turn(TurnSummary::Error(
+                    AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
+                ));
+            }
+            // `agent_disconnected` changed even when the turn was already an error.
+            self.refresh_activity();
+        }
     }
 
     /// Applies the published Session when it is new or its revision moved. The UI draws every
@@ -1167,20 +1132,36 @@ impl<T: MisoTerminal> Model<T> {
         }
 
         // Each batch has its own epoch, so an identical batch after a resubmit is shown again
-        // and a skipped version loses nothing.
-        let failures = live.preparation_failures();
-        let batch = (session_id, live.preparation_epoch());
-        if !failures.is_empty() && self.handled_preparation != Some(batch) {
-            self.handled_preparation = Some(batch);
-            let failures: Vec<_> = failures.iter().cloned().collect();
-            self.report_preparation_failures(&failures);
+        // and a skipped version loses nothing. A child's batches are read from its nested Session.
+        for owner in std::iter::once(session).chain(live.children().iter().map(|(_, child)| child))
+        {
+            let live = owner.live();
+            let failures = live.preparation_failures();
+            if !failures.is_empty()
+                && self.handled_preparation.get(&owner.id()) != Some(&live.preparation_epoch())
+            {
+                self.handled_preparation
+                    .insert(owner.id(), live.preparation_epoch());
+                let failures: Vec<_> = failures.iter().cloned().collect();
+                self.report_preparation_failures(&failures);
+            }
         }
 
         if let Some(error) = live.error() {
             self.set_turn(TurnSummary::Error(error.to_string()));
         }
 
-        self.apply_prompt_failures(live.prompt_failures());
+        // The root's refusal of a child's approval and the child's own rejection can name the
+        // same prompt; the root's entry is the one acted on.
+        let mut failures = std::collections::HashMap::new();
+        for (key, failure) in live.prompt_failures().iter().chain(
+            live.children()
+                .iter()
+                .flat_map(|(_, child)| child.live().prompt_failures().iter()),
+        ) {
+            failures.entry(*key).or_insert(failure);
+        }
+        self.apply_prompt_failures(&failures);
 
         if let Some(outcome) = live.submission()
             && self.is_awaiting(outcome.id)
@@ -1201,7 +1182,7 @@ impl<T: MisoTerminal> Model<T> {
     /// again, or skip versions, neither repeat nor lose it.
     fn apply_prompt_failures(
         &mut self,
-        failures: &imbl::HashMap<crate::agent::types::PromptKey, Arc<PromptFailure>>,
+        failures: &std::collections::HashMap<crate::agent::types::PromptKey, &Arc<PromptFailure>>,
     ) {
         self.handled_prompt_failures
             .retain(|key, _| failures.contains_key(key));
@@ -1213,8 +1194,9 @@ impl<T: MisoTerminal> Model<T> {
             {
                 continue;
             }
-            self.handled_prompt_failures.insert(*key, failure.clone());
-            match &**failure {
+            self.handled_prompt_failures
+                .insert(*key, Arc::clone(failure));
+            match &***failure {
                 PromptFailure::Decision(reason) => {
                     self.decision_rejected(key.tool_item_id, *reason)
                 }
@@ -1330,6 +1312,7 @@ impl<T: MisoTerminal> Model<T> {
         {
             self.pending_model = None;
         }
+        self.agents.sync(session.live().children());
         self.agents.record_delivered_results(&session);
         self.latest_session = Some(session.clone());
         self.refresh_prompts();
@@ -1618,47 +1601,6 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::CycleMode => self.cycle_mode(),
             UiMsg::Redraw => self.redraw = true,
             UiMsg::Interrupt(source) => self.interrupt(source),
-            UiMsg::Agent(AgentEvent::SessionEvent {
-                root_session_id,
-                session_id,
-                event,
-            }) => {
-                self.apply_owned_event(root_session_id, session_id, *event);
-            }
-            // The root Session reaches the UI only through the `SessionView`; an event copy
-            // is older than what was published and must never replace it.
-            UiMsg::Agent(AgentEvent::SessionSnapshot(_)) => {}
-            // The root's tool progress is read from the published Session; a child's arrives
-            // wrapped in a `SessionEvent`.
-            UiMsg::Agent(AgentEvent::ToolProgress { .. }) => {}
-            UiMsg::Agent(AgentEvent::ModeChanged(mode_id)) => {
-                self.selection_metadata.current_mode = mode_id;
-                self.refresh_mode_line();
-                self.redraw = true;
-            }
-            // The root's submission outcome is read from the published Session.
-            UiMsg::Agent(
-                AgentEvent::SubmissionAccepted { .. } | AgentEvent::SubmissionFailed { .. },
-            ) => {}
-            UiMsg::Agent(AgentEvent::UserTurnsRestored {
-                session_id,
-                turns,
-                failures,
-            }) => {
-                self.buffered_restorations.push((session_id, turns));
-                self.flush_restorations();
-                self.report_preparation_failures(&failures);
-                self.redraw = true;
-            }
-            UiMsg::Agent(AgentEvent::Error(err)) => {
-                self.set_turn(TurnSummary::Error(err.to_string()));
-                self.redraw = true;
-            }
-            // The root's rejected decisions and failed question replies are read from the
-            // published Session; a child's arrive wrapped in a `SessionEvent`.
-            UiMsg::Agent(AgentEvent::DecisionRejected { .. } | AgentEvent::Question(_)) => {}
-            // The root consumes this before it reaches the UI.
-            UiMsg::Agent(AgentEvent::RememberRules(_)) => {}
             #[cfg(test)]
             UiMsg::Quit => self.quit = true,
         }
@@ -1970,47 +1912,15 @@ impl<T: MisoTerminal> Model<T> {
         self.redraw = true;
     }
 
-    fn apply_owned_event(&mut self, root: uuid::Uuid, owner: uuid::Uuid, event: AgentEvent) {
-        if self.latest_session.as_ref().map(Session::id) != Some(root) {
-            return;
-        }
-        match event {
-            AgentEvent::SessionEvent { .. } => {}
-            AgentEvent::DecisionRejected {
-                tool_item_id,
-                reason,
-            } if owner != root => {
-                self.decision_rejected(tool_item_id, reason);
-            }
-            event if owner == root => {
-                if matches!(&event, AgentEvent::SessionSnapshot(session) if session.id() != owner) {
-                    return;
-                }
-                self.update(UiMsg::Agent(event));
-            }
-            event => {
-                let is_snapshot = matches!(event, AgentEvent::SessionSnapshot(_));
-                match self.agents.apply_child(owner, event) {
-                    ChildChange::Ignored => {}
-                    ChildChange::Updated => {
-                        if is_snapshot {
-                            self.refresh_agent_picker();
-                            self.refresh_prompts();
-                        }
-                        self.redraw = true;
-                    }
-                }
-            }
-        }
-    }
-
     /// Derives what is waiting on the user from the latest root and child snapshots and shows
     /// the first prompt, unless it is the one already shown.
     fn refresh_prompts(&mut self) {
         let waiting = self
             .latest_session
             .as_ref()
-            .map(|root| waiting_sessions(root, self.agents.sessions()))
+            .map(|root| {
+                waiting_sessions(root, root.live().children().iter().map(|(_, child)| child))
+            })
             .unwrap_or_default();
         self.prompt_queue.observe(waiting);
         let head = self.prompt_queue.head();
@@ -3166,7 +3076,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.quit = true;
                 break;
             }
-            self.drain_agent_events();
+            self.observe_agent();
             self.drain_background_messages();
             let messages = self
                 .app
@@ -3670,9 +3580,26 @@ impl<T: MisoTerminal> Model<T> {
     /// Publishes `session` as the Agent would, without letting the UI observe it yet.
     fn publish_unsynced(&mut self, session: Session) {
         let publisher = self.publisher.as_mut().expect("test model has a publisher");
+        if publisher.live.session().id() != session.id() {
+            // A new Session starts without the previous one's live state, as `/clear` does.
+            publisher
+                .live
+                .update(|current| current.live_mut().reset_for_new_session());
+        }
         publisher.live.publish(&session);
         let view = publisher.view.clone();
         self.view.get_or_insert(view);
+    }
+
+    /// The Agent goes away: its Live Session is dropped, so the view reports itself closed.
+    fn disconnect_agent(&mut self) {
+        let publisher = self.publisher.take().expect("test model has a publisher");
+        self.view.get_or_insert(publisher.view.clone());
+    }
+
+    /// The root lists a new version of a child's Session in its published live state.
+    pub(crate) fn publish_child(&mut self, child: Session) {
+        self.update_published(|root| root.live_mut().put_child(child));
     }
 
     /// Changes the published Session in place, as the Agent's `LiveSession::update` does, and

@@ -82,32 +82,32 @@ fn composer_limit_covers_sanitized_paste_tabs_and_file_replacements() {
     assert_eq!(composer.cursor_index_hint, Some(31_999));
 }
 use tuirealm::component::AppComponent;
-use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+use tuirealm::event::{Key, KeyEvent, KeyModifiers, NoUserEvent};
 use tuirealm::props::Attribute;
 use tuirealm::state::StateValue;
 
-fn key(code: Key) -> Event<AgentEvent> {
+fn key(code: Key) -> Event<NoUserEvent> {
     Event::Keyboard(KeyEvent {
         code,
         modifiers: KeyModifiers::NONE,
     })
 }
 
-fn ctrl_key(code: Key) -> Event<AgentEvent> {
+fn ctrl_key(code: Key) -> Event<NoUserEvent> {
     Event::Keyboard(KeyEvent {
         code,
         modifiers: KeyModifiers::CONTROL,
     })
 }
 
-fn alt_key(code: Key) -> Event<AgentEvent> {
+fn alt_key(code: Key) -> Event<NoUserEvent> {
     Event::Keyboard(KeyEvent {
         code,
         modifiers: KeyModifiers::ALT,
     })
 }
 
-fn key_with_modifiers(code: Key, modifiers: KeyModifiers) -> Event<AgentEvent> {
+fn key_with_modifiers(code: Key, modifiers: KeyModifiers) -> Event<NoUserEvent> {
     Event::Keyboard(KeyEvent { code, modifiers })
 }
 

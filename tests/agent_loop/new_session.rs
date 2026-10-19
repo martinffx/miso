@@ -14,7 +14,6 @@ use uuid::Uuid;
 #[tokio::test]
 async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snapshot() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(
         vec![StreamScript::Hanging(vec![ProviderEvent::TextDelta(
             "partial".to_string(),
@@ -27,9 +26,7 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -38,7 +35,7 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
         })
         .unwrap();
 
-    let streaming = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let streaming = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -65,7 +62,7 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
         })
         .unwrap();
 
-    let cleared = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let cleared = wait_for_snapshot(500, |session| {
         session.turns().is_empty() && session.pending_user_turn_id().is_none()
     })
     .await;
@@ -87,7 +84,6 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
 #[tokio::test]
 async fn new_session_drains_old_tools_before_subsequent_tool_work() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let workspace = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(
         vec![
@@ -122,7 +118,6 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(agent_task_with_modes(
         cmd_rx,
-        event_tx,
         provider,
         settings,
         session,
@@ -143,7 +138,7 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
             text: "old work".into(),
         })
         .unwrap();
-    let old = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let old = wait_for_snapshot(500, |session| {
         session.turns().get(1).is_some_and(|turn| {
             provider_tool_items(turn).len() == 8
                 && provider_tool_items(turn).iter().any(|tool| {
@@ -161,7 +156,7 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
             text: "/clear".into(),
         })
         .unwrap();
-    let fresh = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let fresh = wait_for_snapshot(500, |session| {
         session.id() != old.id() && session.turns().is_empty()
     })
     .await;
@@ -172,7 +167,7 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
             text: "new work".into(),
         })
         .unwrap();
-    let completed = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let completed = wait_for_snapshot(500, |session| {
         session.id() == fresh.id()
             && session
                 .turns()

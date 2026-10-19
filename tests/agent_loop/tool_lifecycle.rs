@@ -15,7 +15,6 @@ use uuid::Uuid;
 #[tokio::test]
 async fn plain_text_turn_completes_as_user_and_assistant_turns() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
             ProviderEvent::TextDelta("hello".to_string()),
@@ -33,9 +32,7 @@ async fn plain_text_turn_completes_as_user_and_assistant_turns() {
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -44,7 +41,7 @@ async fn plain_text_turn_completes_as_user_and_assistant_turns() {
         })
         .unwrap();
 
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let session = wait_for_snapshot(500, |session| {
         session.turns().len() == 2
             && session
                 .turns()
@@ -73,7 +70,6 @@ async fn plain_text_turn_completes_as_user_and_assistant_turns() {
 #[tokio::test]
 async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
             ProviderEvent::ToolCallStarted {
@@ -100,9 +96,7 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
     let store = session_store(dir.path());
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -111,13 +105,13 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
         })
         .unwrap();
 
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let session = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
             .map(|turn| &**turn)
             .and_then(assistant_turn_status)
-            == Some(TurnStatus::AwaitingToolResponse)
+            .is_some()
             && provider_tool_items(&session.turns()[1])
                 .first()
                 .is_some_and(|tool| tool.status() == ToolItemStatus::Completed)
@@ -136,10 +130,12 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
     assert_eq!(tools[0].input(), r#"{"path":"src/lib.rs"}"#);
     assert_eq!(tools[0].status(), ToolItemStatus::Completed);
     assert!(tools[0].output().is_some());
-    assert_eq!(
+    // The settled call continues the turn at once, so the view may already show the
+    // continuation rather than the wait for the tool response.
+    assert!(matches!(
         assistant_turn_status(&session.turns()[1]),
-        Some(TurnStatus::AwaitingToolResponse)
-    );
+        Some(TurnStatus::AwaitingToolResponse | TurnStatus::Streaming | TurnStatus::Finalized)
+    ));
     flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
     assert_eq!(
@@ -151,7 +147,6 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
 #[tokio::test]
 async fn settled_provider_tool_calls_start_one_native_continuation() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![
@@ -197,9 +192,7 @@ async fn settled_provider_tool_calls_start_one_native_continuation() {
     let store = session_store(dir.path());
     let (runtime, session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -208,7 +201,7 @@ async fn settled_provider_tool_calls_start_one_native_continuation() {
         })
         .unwrap();
 
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let session = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -245,7 +238,6 @@ async fn settled_provider_tool_calls_start_one_native_continuation() {
 #[tokio::test]
 async fn approved_shell_call_executes_then_starts_native_continuation() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![
@@ -286,7 +278,6 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(agent_task_with_modes_and_shell(
         cmd_rx,
-        event_tx,
         provider,
         settings,
         session,
@@ -305,7 +296,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
             text: "run command".into(),
         })
         .unwrap();
-    let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let awaiting = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -339,14 +330,14 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
         })
         .unwrap();
 
-    let live_output = wait_for_shell_output(&mut event_rx, tool_item_id).await;
+    let live_output = wait_for_shell_output(tool_item_id).await;
     assert!(
         live_output
             .iter()
             .any(|chunk| matches!(chunk, ShellOutputChunk::Stdout(output) if output == "shell-ok"))
     );
 
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let session = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -407,7 +398,6 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
 #[tokio::test]
 async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
     let mut events = Vec::new();
     for (id, command) in [
@@ -455,7 +445,6 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(agent_task_with_modes_and_shell(
         cmd_rx,
-        event_tx,
         provider,
         settings,
         session,
@@ -473,7 +462,7 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
             text: "run commands".into(),
         })
         .unwrap();
-    let waiting = wait_for_awaiting_approvals(&mut event_rx).await;
+    let waiting = wait_for_awaiting_approvals().await;
     assert_eq!(waiting.calls.len(), 2);
     assert_eq!(
         waiting.calls[0].request.details["command"],
@@ -495,7 +484,7 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
             decision: Decision::Approve { note: None },
         })
         .unwrap();
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let session = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -560,7 +549,7 @@ async fn each_shell_decision_takes_effect_without_a_confirm_step() {
     let workspace = tempfile::tempdir().unwrap();
     let marker = workspace.path().join("executions");
     let store = session_store(state.path());
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -576,7 +565,7 @@ async fn each_shell_decision_takes_effect_without_a_confirm_step() {
             text: "run commands".into(),
         })
         .unwrap();
-    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let waiting = wait_for_awaiting_approvals().await;
     agent.assert_no_execution(&marker).await;
 
     // Approving the first call runs it at once while its sibling still waits.
@@ -587,7 +576,7 @@ async fn each_shell_decision_takes_effect_without_a_confirm_step() {
             decision: Decision::Approve { note: None },
         })
         .unwrap();
-    let midway = wait_for_snapshot(&mut agent.events, 500, |session| {
+    let midway = wait_for_snapshot(500, |session| {
         session.tool_item_status(waiting.calls[0].tool_item_id) == Some(ToolItemStatus::Completed)
     })
     .await;
@@ -606,7 +595,7 @@ async fn each_shell_decision_takes_effect_without_a_confirm_step() {
             decision: Decision::Approve { note: None },
         })
         .unwrap();
-    let session = wait_for_snapshot(&mut agent.events, 500, |session| {
+    let session = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -638,7 +627,7 @@ async fn approval_and_denial_notes_reach_the_model_and_the_turn_continues() {
     let state = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -654,7 +643,7 @@ async fn approval_and_denial_notes_reach_the_model_and_the_turn_continues() {
             text: "run commands".into(),
         })
         .unwrap();
-    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let waiting = wait_for_awaiting_approvals().await;
     agent
         .commands
         .send(Command::ToolApproval {
@@ -673,7 +662,7 @@ async fn approval_and_denial_notes_reach_the_model_and_the_turn_continues() {
             },
         })
         .unwrap();
-    let session = wait_for_snapshot(&mut agent.events, 5000, |session| {
+    let session = wait_for_snapshot(5000, |session| {
         session
             .turns()
             .get(1)
@@ -724,7 +713,7 @@ async fn shell_cancellation_revokes_the_authority_of_waiting_calls() {
     let workspace = tempfile::tempdir().unwrap();
     let marker = workspace.path().join("executions");
     let store = session_store(state.path());
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -740,9 +729,9 @@ async fn shell_cancellation_revokes_the_authority_of_waiting_calls() {
             text: "cancel commands".into(),
         })
         .unwrap();
-    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let waiting = wait_for_awaiting_approvals().await;
     agent.commands.send(Command::Cancel).unwrap();
-    let session = wait_for_snapshot(&mut agent.events, 500, |session| {
+    let session = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -835,13 +824,13 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         );
 
         flush_store(&store).await;
-        let mut agent = ShellTestAgent::start(
+        let agent = ShellTestAgent::start(
             &store,
             workspace.path(),
             StartupSessionMode::Resume(session.id()),
             vec![],
         );
-        let restored = wait_for_snapshot(&mut agent.events, 500, |session| {
+        let restored = wait_for_snapshot(500, |session| {
             session.tool_item_status(tool_item_id)
                 == Some(if status == ToolItemStatus::Running {
                     ToolItemStatus::Interrupted
@@ -893,7 +882,7 @@ async fn shell_calls_continue_once_after_denial_failure_and_gated_success_settle
     let state = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -913,7 +902,7 @@ async fn shell_calls_continue_once_after_denial_failure_and_gated_success_settle
             text: "run batch".into(),
         })
         .unwrap();
-    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let waiting = wait_for_awaiting_approvals().await;
     for (index, call) in waiting.calls.iter().enumerate() {
         agent
             .commands
@@ -927,7 +916,7 @@ async fn shell_calls_continue_once_after_denial_failure_and_gated_success_settle
             })
             .unwrap();
     }
-    wait_for_snapshot(&mut agent.events, 500, |session| {
+    wait_for_snapshot(500, |session| {
         session.tool_item_status(waiting.calls[1].tool_item_id) == Some(ToolItemStatus::Completed)
             && session.tool_item_status(waiting.calls[2].tool_item_id)
                 == Some(ToolItemStatus::Running)
@@ -945,7 +934,7 @@ async fn shell_calls_continue_once_after_denial_failure_and_gated_success_settle
     assert!(!workspace.path().join("success-marker").exists());
     assert!(!workspace.path().join("denied-marker").exists());
     fs::write(workspace.path().join("release"), "go").unwrap();
-    let session = wait_for_snapshot(&mut agent.events, 500, |session| {
+    let session = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -1002,7 +991,6 @@ async fn shell_calls_continue_once_after_denial_failure_and_gated_success_settle
 #[tokio::test]
 async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
     let workspace = tempfile::tempdir().unwrap();
     let marker = workspace.path().join("denied-marker");
@@ -1042,7 +1030,6 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(agent_task_with_modes_and_shell(
         cmd_rx,
-        event_tx,
         provider,
         settings,
         session,
@@ -1061,7 +1048,7 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
             text: "do not run command".into(),
         })
         .unwrap();
-    let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let awaiting = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -1081,12 +1068,12 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
             decision: Decision::Deny { note: None },
         })
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let _ = wait_for_snapshot(500, |session| {
         session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Denied)
     })
     .await;
 
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let session = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -1127,7 +1114,6 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
 #[tokio::test]
 async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
@@ -1155,7 +1141,6 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(agent_task_with_modes_and_shell(
         cmd_rx,
-        event_tx,
         provider,
         settings,
         session,
@@ -1174,7 +1159,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
             text: "start command".into(),
         })
         .unwrap();
-    let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let awaiting = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -1194,7 +1179,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
         })
         .unwrap();
 
-    let live_output = wait_for_shell_output(&mut event_rx, tool_item_id).await;
+    let live_output = wait_for_shell_output(tool_item_id).await;
     assert!(
         live_output
             .iter()
@@ -1202,7 +1187,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     );
     cmd_tx.send(Command::Cancel).unwrap();
 
-    let session = wait_for_snapshot(&mut event_rx, 5_000, |session| {
+    let session = wait_for_snapshot(5_000, |session| {
         session
             .turns()
             .get(1)
@@ -1261,7 +1246,6 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
 #[tokio::test]
 async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("source.txt"), "original\n").unwrap();
@@ -1326,7 +1310,6 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(agent_task_with_modes(
         cmd_rx,
-        event_tx,
         provider,
         settings,
         session,
@@ -1344,7 +1327,7 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
             text: "update files".into(),
         })
         .unwrap();
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let session = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)

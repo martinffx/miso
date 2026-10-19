@@ -20,8 +20,7 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
     fs::write(workspace.path().join("context.txt"), "original").unwrap();
     fs::write(workspace.path().join("space name.txt"), "quoted").unwrap();
     std::os::unix::fs::symlink("context.txt", workspace.path().join("alias.txt")).unwrap();
-    let mut agent =
-        ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
+    let agent = ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
     let texts = [
         "typed @context.txt pasted @./context.txt picker @\"space name.txt\" alias @alias.txt",
         "unchanged @context.txt",
@@ -45,8 +44,8 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
                 text: text.into(),
             })
             .unwrap();
-        wait_for_submission_accepted(&mut agent.events, submission_id).await;
-        let snapshot = wait_for_snapshot(&mut agent.events, 2000, |session| {
+        wait_for_submission_accepted(submission_id).await;
+        let snapshot = wait_for_snapshot(2000, |session| {
             session
                 .turns()
                 .get(index * 2 + 1)
@@ -156,8 +155,7 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     fs::write(workspace.path().join("valid.txt"), "must not leak").unwrap();
-    let mut agent =
-        ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
+    let agent = ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
     let text = "keep my text @valid.txt and @missing.txt";
     let submission_id = Uuid::new_v4();
     agent
@@ -167,11 +165,9 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
             text: text.into(),
         })
         .unwrap();
-    wait_for_submission_accepted(&mut agent.events, submission_id).await;
-    let restored = wait_for_published(&mut agent.events, 2000, |session| {
-        !session.pending_restorations().is_empty()
-    })
-    .await;
+    wait_for_submission_accepted(submission_id).await;
+    let restored =
+        wait_for_published(2000, |session| !session.pending_restorations().is_empty()).await;
     let session_id = restored.id();
     assert_eq!(restored.pending_restorations().len(), 1);
     assert_eq!(restored.pending_restorations()[0].items, vec![text]);
@@ -245,7 +241,7 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
         None,
         &limits,
     ));
-    let mut agent = ShellTestAgent::start_with_skills(
+    let agent = ShellTestAgent::start_with_skills(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -272,7 +268,7 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
                 text: review_text(&arguments),
             })
             .unwrap();
-        let snapshot = wait_for_snapshot(&mut agent.events, 5000, |s| {
+        let snapshot = wait_for_snapshot(5000, |s| {
             s.turns()
                 .get(index * 2 + 1)
                 .map(|turn| &**turn)
@@ -367,12 +363,13 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
     fs::remove_file(source).unwrap();
     fs::remove_file(workspace.path().join("context.txt")).unwrap();
     flush_store(&store).await;
-    let mut resumed = ShellTestAgent::start(
+    let resumed = ShellTestAgent::start(
         &store,
         workspace.path(),
         StartupSessionMode::Resume(session_id),
         vec![],
     );
+    let turns_before = resumed.view.observe().turns().len();
     resumed
         .commands
         .send(Command::SubmitComposer {
@@ -380,12 +377,13 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
             text: "Use stored instructions".into(),
         })
         .unwrap();
-    wait_for_snapshot(&mut resumed.events, 5000, |s| {
-        s.turns()
-            .back()
-            .map(|turn| &**turn)
-            .and_then(assistant_turn_status)
-            == Some(TurnStatus::Finalized)
+    wait_for_snapshot(5000, |s| {
+        s.turns().len() > turns_before
+            && s.turns()
+                .back()
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
     })
     .await;
     let replay = resumed.observations.prompts.lock().unwrap()[0].clone();
@@ -413,7 +411,7 @@ async fn skill_model_disabled_returns_a_durable_tool_error_and_continues() {
         None,
         &limits,
     ));
-    let mut agent = ShellTestAgent::start_with_skills(
+    let agent = ShellTestAgent::start_with_skills(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -428,7 +426,7 @@ async fn skill_model_disabled_returns_a_durable_tool_error_and_continues() {
             text: "Review".into(),
         })
         .unwrap();
-    let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
+    let finished = wait_for_snapshot(5000, |s| {
         s.turns()
             .get(1)
             .map(|turn| &**turn)
@@ -490,7 +488,7 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
             "@context.txt"
         };
         let text = review_text(arguments);
-        let mut agent = ShellTestAgent::start_with_skills(
+        let agent = ShellTestAgent::start_with_skills(
             &store,
             workspace.path(),
             StartupSessionMode::New,
@@ -505,10 +503,8 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
                 text: text.clone(),
             })
             .unwrap();
-        let restored = wait_for_published(&mut agent.events, 5000, |session| {
-            !session.pending_restorations().is_empty()
-        })
-        .await;
+        let restored =
+            wait_for_published(5000, |session| !session.pending_restorations().is_empty()).await;
         let session_id = restored.id();
         let failures = restored.live().preparation_failures();
         assert_eq!(restored.pending_restorations().len(), 1, "{scenario}");
@@ -547,7 +543,7 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
                 text: "follow-up".into(),
             })
             .unwrap();
-        wait_for_snapshot(&mut agent.events, 5000, |s| {
+        wait_for_snapshot(5000, |s| {
             s.turns()
                 .get(1)
                 .map(|turn| &**turn)
@@ -579,7 +575,7 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
         &limits,
     ));
     let release = Arc::new(Notify::new());
-    let mut agent = ShellTestAgent::start_with_skills(
+    let agent = ShellTestAgent::start_with_skills(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -600,7 +596,7 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
             text: "first".into(),
         })
         .unwrap();
-    wait_for_snapshot(&mut agent.events, 5000, |s| {
+    wait_for_snapshot(5000, |s| {
         s.turns()
             .get(1)
             .map(|turn| &**turn)
@@ -615,7 +611,7 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
             text: review_text("steering arguments"),
         })
         .unwrap();
-    let ready = wait_for_snapshot(&mut agent.events, 5000, |s| s.has_ready_user_turn()).await;
+    let ready = wait_for_snapshot(5000, |s| s.has_ready_user_turn()).await;
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
     flush_store(&store).await;
     let stored = store.read(ready.id()).unwrap().session;
@@ -633,7 +629,7 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
         "STEERING INSTRUCTIONS"
     );
     release.notify_one();
-    wait_for_snapshot(&mut agent.events, 5000, |s| {
+    wait_for_snapshot(5000, |s| {
         s.turns()
             .get(3)
             .map(|turn| &**turn)

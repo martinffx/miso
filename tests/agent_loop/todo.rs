@@ -43,10 +43,8 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
             observations.clone(),
         );
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (event_tx, mut events) = tokio::sync::mpsc::channel(64);
         let task = tokio::spawn(agent_task_with_modes_and_shell(
             command_rx,
-            event_tx,
             provider,
             CallSettings::default(),
             session,
@@ -66,7 +64,7 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
                 text: "Track progress".into(),
             })
             .unwrap();
-        let settled = wait_for_snapshot(&mut events, 2000, |session| {
+        let settled = wait_for_snapshot(2000, |session| {
             session
                 .turns()
                 .iter()
@@ -103,10 +101,7 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
                 .iter()
                 .any(|name| name == "todo")
         );
-        wait_for_snapshot(&mut events, 2000, |session| {
-            !session.has_active_assistant_turn()
-        })
-        .await;
+        wait_for_snapshot(2000, |session| !session.has_active_assistant_turn()).await;
         {
             let contexts = observations.runtime_contexts.lock().unwrap();
             assert!(contexts[0].todos.is_empty());
@@ -116,7 +111,6 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
             );
         }
         commands.send(Command::Shutdown).unwrap();
-        while events.recv().await.is_some() {}
         task.await.unwrap().unwrap();
     }
 }
@@ -154,8 +148,7 @@ async fn todo_provider_context_tracks_replacement_invalid_input_and_clearing() {
     scripts.push(StreamScript::Finite(vec![ProviderEvent::Done {
         stop_reason: StopReason::EndTurn,
     }]));
-    let mut agent =
-        ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, scripts);
+    let agent = ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, scripts);
     agent
         .commands
         .send(Command::SubmitComposer {
@@ -163,7 +156,7 @@ async fn todo_provider_context_tracks_replacement_invalid_input_and_clearing() {
             text: "Track work".into(),
         })
         .unwrap();
-    let final_session = wait_for_snapshot(&mut agent.events, 2000, |session| {
+    let final_session = wait_for_snapshot(2000, |session| {
         !session.has_active_assistant_turn()
             && session
                 .turns()

@@ -31,10 +31,9 @@ pub(super) struct LoopHarness {
     /// The loop's own session id: the root's id for `root`, the child's for `child`.
     pub(super) id: uuid::Uuid,
     /// What the loop's Live Session publishes.
-    pub(super) view: SessionView,
+    view: Option<SessionView>,
     flush: FlushHandle,
     commands: mpsc::UnboundedSender<Command>,
-    events: mpsc::Receiver<AgentEvent>,
     run: JoinHandle<Result<Session, AgentError>>,
 }
 
@@ -230,10 +229,8 @@ impl LoopHarness {
             .unwrap();
         registry.register_all(tools).unwrap();
         let (commands, input) = mpsc::unbounded_channel();
-        let (output, events) = mpsc::channel(128);
         let run = tokio::spawn(run_agent_loop(
             input,
-            output,
             provider,
             CallSettings::default(),
             session,
@@ -254,10 +251,9 @@ impl LoopHarness {
             store,
             root,
             id: root,
-            view,
+            view: Some(view),
             flush,
             commands,
-            events,
             run,
         }
     }
@@ -319,10 +315,8 @@ impl LoopHarness {
             tools: registry,
         };
         let (commands, input) = mpsc::unbounded_channel();
-        let (output, events) = mpsc::channel(128);
         let run = tokio::spawn(child_task(
             input,
-            output,
             provider,
             session,
             runtime,
@@ -336,10 +330,9 @@ impl LoopHarness {
             store,
             root: parent,
             id,
-            view: session_view,
+            view: Some(session_view),
             flush,
             commands,
-            events,
             run,
         }
     }
@@ -348,24 +341,9 @@ impl LoopHarness {
         self.commands.send(command).unwrap();
     }
 
-    pub(super) async fn events_until(
-        &mut self,
-        mut pred: impl FnMut(&AgentEvent) -> bool,
-    ) -> AgentEvent {
-        tokio::time::timeout(TIMEOUT, async {
-            loop {
-                let event = self
-                    .events
-                    .recv()
-                    .await
-                    .expect("event stream closed before expected boundary");
-                if pred(&event) {
-                    return event;
-                }
-            }
-        })
-        .await
-        .expect("runtime reached expected event boundary")
+    /// What the loop's Live Session publishes.
+    pub(super) fn view(&self) -> &SessionView {
+        self.view.as_ref().expect("the view was dropped")
     }
 
     /// Waits until the published Session satisfies `pred` and returns it. Errors, the mode and
@@ -374,10 +352,11 @@ impl LoopHarness {
         &mut self,
         pred: impl FnMut(&crate::agent::types::Session) -> bool,
     ) -> crate::agent::types::Session {
-        tokio::time::timeout(TIMEOUT, self.view.wait_for(pred))
+        let view = self.view.as_mut().expect("the view was dropped");
+        tokio::time::timeout(TIMEOUT, view.wait_for(pred))
             .await
             .expect("published Session reached the expected state");
-        self.view.observe()
+        self.view().observe()
     }
 
     /// Waits until the loop's latest durable state is on disk. Reads of the store go through
@@ -398,33 +377,17 @@ impl LoopHarness {
             .session
     }
 
-    /// Closes the event channel from the UI side, as a vanished UI would.
-    pub(super) fn drop_events(&mut self) {
-        let (_, closed) = mpsc::channel(1);
-        self.events = closed;
+    /// Drops the UI's view, as a vanished UI would.
+    pub(super) fn drop_view(&mut self) {
+        self.view = None;
     }
 
-    /// Awaits the loop's end without draining events.
+    /// Awaits the loop's end.
     pub(super) async fn run_ended(&mut self) -> Result<Session, AgentError> {
         tokio::time::timeout(TIMEOUT, &mut self.run)
             .await
             .expect("loop did not finish in time")
             .expect("loop task panicked")
-    }
-
-    /// Awaits the loop's terminal outcome, draining events concurrently so the
-    /// loop is never blocked on a full channel while the test isn't polling it.
-    pub(super) async fn finish(&mut self) -> Result<Session, AgentError> {
-        tokio::time::timeout(TIMEOUT, async {
-            loop {
-                tokio::select! {
-                    result = &mut self.run => return result.expect("loop task panicked"),
-                    event = self.events.recv() => { let _ = event; }
-                }
-            }
-        })
-        .await
-        .expect("loop did not finish in time")
     }
 }
 

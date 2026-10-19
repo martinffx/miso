@@ -237,7 +237,6 @@ fn model_with_cwd(cwd: &Path) -> Model<FakeTerminal> {
     Model::new_test(ModelOpts {
         clock: system_clock(),
         command_sink: None,
-        agent_events: None,
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
@@ -412,14 +411,6 @@ fn rendered_todos(model: &mut Model<FakeTerminal>) -> Vec<String> {
         .collect()
 }
 
-fn scoped(root: uuid::Uuid, owner: uuid::Uuid, event: AgentEvent) -> UiMsg {
-    UiMsg::Agent(AgentEvent::SessionEvent {
-        root_session_id: root,
-        session_id: owner,
-        event: Box::new(event),
-    })
-}
-
 fn send_focused_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event::Key) {
     let id = *model.app.focus().unwrap();
     let msg = model
@@ -436,7 +427,7 @@ fn send_focused_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event
 }
 
 /// Drives a `Model<FakeTerminal>` the way the real terminal and agent loop
-/// would — through `UiMsg`/`AgentEvent`, key events routed by whichever
+/// would — through `UiMsg` and the published Session, key events routed by whichever
 /// component has focus, and a live command channel — and observes it only
 /// through what a viewer or the agent loop could observe: the rendered
 /// frame, which component has focus, and commands sent. Setup that is not
@@ -451,7 +442,7 @@ struct UiHarness {
     // The most recently applied root session id, so `approval()` can decide
     // whether a batch is the root's own (sent unscoped, matching
     // `send_approval_batch` in `loop_task.rs`) or a child's (sent scoped via
-    // `SessionEvent`, matching `root_subagents.rs`) without the caller having
+    // nested in the root's live state) without the caller having
     // to repeat it on every call.
     root: Option<uuid::Uuid>,
     /// The latest snapshot sent for each session, and the snapshot as it was before waiting
@@ -539,18 +530,25 @@ impl UiHarness {
         id
     }
 
-    /// A child session snapshot, scoped to `root` the way `root_subagents.rs`
-    /// sends it.
-    fn child(&mut self, root: uuid::Uuid, session: Session) -> uuid::Uuid {
+    /// A child session as the root lists it in its published live state.
+    fn child(&mut self, _root: uuid::Uuid, session: Session) -> uuid::Uuid {
         let id = session.id();
         self.sessions.insert(id, session.clone());
-        self.send(scoped(root, id, AgentEvent::SessionSnapshot(session)));
+        self.model.publish_child(session);
         id
     }
 
+    /// The child publishes a new version of its Session, changed by `f`.
+    fn update_child(&mut self, id: uuid::Uuid, f: impl FnOnce(&mut Session)) {
+        let mut session = self.sessions[&id].clone();
+        f(&mut session);
+        let root = self.root.unwrap();
+        self.child(root, session);
+    }
+
     /// Re-sends the snapshot of session `id` with a completed response whose `items` wait for
-    /// approval, the way the owning loop would. The root is published, a child's snapshot
-    /// arrives wrapped in a `SessionEvent`.
+    /// approval, the way the owning loop would. The root is published, a child's Session is
+    /// listed in the root's live state.
     fn waiting(&mut self, id: uuid::Uuid, items: Vec<Item>) {
         let base = self
             .bases
@@ -704,17 +702,15 @@ fn tool_progress_refreshes_the_childs_viewport_block() {
     let before = harness.frame();
     assert!(!before.contains("progress marker"));
 
-    harness.send(scoped(
-        root_id,
-        child_id,
-        AgentEvent::ToolProgress {
-            tool_item_id: item,
-            progress: crate::tool::context::ToolProgress {
+    harness.update_child(child_id, |child| {
+        child.live_mut().set_tool_progress(
+            item,
+            crate::tool::context::ToolProgress {
                 text: "progress marker".into(),
                 data: None,
             },
-        },
-    ));
+        );
+    });
 
     let after = harness.frame();
     assert!(
@@ -984,17 +980,15 @@ fn child_inspector_renders_owned_live_tool_progress() {
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
 
-    harness.send(scoped(
-        root_id,
-        child_id,
-        AgentEvent::ToolProgress {
-            tool_item_id: item,
-            progress: crate::tool::context::ToolProgress {
+    harness.update_child(child_id, |child| {
+        child.live_mut().set_tool_progress(
+            item,
+            crate::tool::context::ToolProgress {
                 text: "child live output".into(),
                 data: None,
             },
-        },
-    ));
+        );
+    });
 
     // Closing the inspector shows the same live output in the compact
     // viewport block underneath the composer.
@@ -1112,11 +1106,7 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
     let root = Session::default();
     model.publish(root.clone());
     let child = viewport_child(&root, "general");
-    model.update(scoped(
-        root.id(),
-        child.id(),
-        AgentEvent::SessionSnapshot(child.clone()),
-    ));
+    model.publish_child(child.clone());
 
     // The cache's `Arc` identity is a private implementation detail with no
     // outward observable — a fresh render with identical content is
@@ -1141,11 +1131,7 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
     let mut updated = child.clone();
     updated.start_assistant_turn().unwrap();
     updated.append_response_text("distinctive marker text");
-    model.update(scoped(
-        root.id(),
-        child.id(),
-        AgentEvent::SessionSnapshot(updated),
-    ));
+    model.publish_child(updated);
 
     // The next render reflects the updated content.
     let lines = model.agent_viewport_lines(80, 10);
@@ -1182,11 +1168,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
         "Old line\nFirst finding\nSecond finding\nFinal finding",
         TurnStatus::Streaming,
     ));
-    model.update(scoped(
-        root.id(),
-        child.id(),
-        AgentEvent::SessionSnapshot(child.clone()),
-    ));
+    model.publish_child(child.clone());
     model.view().unwrap();
     let screen = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
     let dot = screen
@@ -1355,21 +1337,13 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
             None,
             "検証 Authentication and session expiry handling ".repeat(5),
         );
-        model.update(scoped(
-            root.id(),
-            child.id(),
-            AgentEvent::SessionSnapshot(child.clone()),
-        ));
+        model.publish_child(child.clone());
         child
             .settle_delegation(RunOutcome::Completed {
                 response: "done".into(),
             })
             .unwrap();
-        model.update(scoped(
-            root.id(),
-            child.id(),
-            AgentEvent::SessionSnapshot(child.clone()),
-        ));
+        model.publish_child(child.clone());
         let full_badge_background = model.agent_viewport_lines(120, 10)[0].spans[1]
             .style
             .bg
@@ -1462,17 +1436,9 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         model.publish(root.clone());
         let mut child = viewport_child(&root, "Reviewer");
         let unsettled = child.clone();
-        model.update(scoped(
-            root.id(),
-            child.id(),
-            AgentEvent::SessionSnapshot(child.clone()),
-        ));
+        model.publish_child(child.clone());
         child.settle_delegation(outcome).unwrap();
-        model.update(scoped(
-            root.id(),
-            child.id(),
-            AgentEvent::SessionSnapshot(child.clone()),
-        ));
+        model.publish_child(child.clone());
         let pending = model.agent_viewport_lines(80, 10);
         assert!(pending[0].to_string().contains(label));
         assert_eq!(pending[0].spans[0].style.fg, color);
@@ -1483,16 +1449,8 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         model.publish(root.clone());
         assert!(model.agent_viewport_lines(80, 10).is_empty());
         let stale = unsettled;
-        model.update(scoped(
-            root.id(),
-            child.id(),
-            AgentEvent::SessionSnapshot(stale),
-        ));
-        model.update(scoped(
-            root.id(),
-            child.id(),
-            AgentEvent::SessionSnapshot(child.clone()),
-        ));
+        model.publish_child(stale);
+        model.publish_child(child.clone());
         let mut compacted = root.clone();
         compacted.turns_mut_for_test().clear();
         model.publish(compacted);
@@ -1509,11 +1467,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         )
         .unwrap();
         recovered.publish(root.clone());
-        recovered.update(scoped(
-            root.id(),
-            child.id(),
-            AgentEvent::SessionSnapshot(child),
-        ));
+        recovered.publish_child(child);
         assert!(recovered.agent_viewport_lines(80, 10).is_empty());
     }
 }
@@ -1530,11 +1484,7 @@ fn viewport_shrinks_tails_before_headers_and_protects_controls_on_small_screens(
         child
             .turns_mut_for_test()
             .push(assistant_turn("one\ntwo\nthree", TurnStatus::Streaming));
-        model.update(scoped(
-            root.id(),
-            child.id(),
-            AgentEvent::SessionSnapshot(child),
-        ));
+        model.publish_child(child);
     }
     let full = model.agent_viewport_lines(80, 12);
     assert_eq!(full.len(), 12);
@@ -1599,11 +1549,7 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
         "Old line\nRead auth.rs\nRead session.rs\nChecking expiry",
         TurnStatus::Streaming,
     ));
-    model.update(scoped(
-        root.id(),
-        child.id(),
-        AgentEvent::SessionSnapshot(child.clone()),
-    ));
+    model.publish_child(child.clone());
     model.view().unwrap();
     let screen = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
     let text: String = screen.content().iter().map(|cell| cell.symbol()).collect();
@@ -1627,11 +1573,7 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
     )
     .unwrap();
     restarted.publish(root.clone());
-    restarted.update(scoped(
-        root.id(),
-        child.id(),
-        AgentEvent::SessionSnapshot(child),
-    ));
+    restarted.publish_child(child);
     assert_eq!(
         restarted.agent_viewport_lines(80, 10)[0].spans[1].style.bg,
         themed
@@ -1756,49 +1698,31 @@ fn attributed_progress_and_errors_are_isolated_and_stale_events_ignored() {
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
 
-    harness.send(scoped(
-        root_id,
-        child_id,
-        AgentEvent::Error(crate::agent::protocol::AgentError::Other(
-            "child failed".into(),
-        )),
-    ));
+    harness.update_child(child_id, |child| {
+        child
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other(
+                "child failed".into(),
+            ));
+    });
     let with_error = harness.frame();
     assert!(with_error.contains("child failed"), "{with_error}");
     assert_eq!(harness.model.turn, TurnSummary::Idle);
 
-    harness.send(scoped(
-        root_id,
-        child_id,
-        AgentEvent::ToolProgress {
-            tool_item_id: item,
-            progress: crate::tool::context::ToolProgress {
+    harness.update_child(child_id, |child| {
+        child.live_mut().set_tool_progress(
+            item,
+            crate::tool::context::ToolProgress {
                 text: "child only".into(),
                 data: None,
             },
-        },
-    ));
+        );
+    });
     let with_progress = harness.frame();
     assert!(with_progress.contains("child only"), "{with_progress}");
 
-    // A stale root/owner pair (a root_session_id that doesn't match the
-    // current root) must be ignored.
-    harness.send(scoped(
-        uuid::Uuid::new_v4(),
-        root_id,
-        AgentEvent::Error(crate::agent::protocol::AgentError::Other("stale".into())),
-    ));
-    assert_eq!(harness.model.turn, TurnSummary::Idle);
-
-    // A brand-new root session clears prior children; a snapshot scoped to
-    // the OLD root, for the same child id, must be ignored rather than
-    // resurrect it.
+    // A brand-new root session starts with no children.
     harness.root(Session::default());
-    harness.send(scoped(
-        root_id,
-        child_id,
-        AgentEvent::SessionSnapshot(child),
-    ));
     let before_reopen = harness.frame();
     harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     assert_eq!(
@@ -1819,23 +1743,19 @@ fn child_errors_clear_on_next_advancing_snapshot_for_that_child() {
 
     harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     harness.key(Key::Enter);
-    harness.send(scoped(
-        root_id,
-        child_id,
-        AgentEvent::Error(crate::agent::protocol::AgentError::Other(
-            "child failed".into(),
-        )),
-    ));
+    harness.update_child(child_id, |child| {
+        child
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other(
+                "child failed".into(),
+            ));
+    });
     let with_error = harness.frame();
     assert!(with_error.contains("child failed"), "{with_error}");
 
-    // The next advancing snapshot for the SAME child, under the SAME root,
-    // clears the stale error rather than leaving it around indefinitely.
-    harness.send(scoped(
-        root_id,
-        child_id,
-        AgentEvent::SessionSnapshot(child),
-    ));
+    // The next version of the SAME child that no longer reports the error clears it rather
+    // than leaving it around indefinitely.
+    harness.model.publish_child(child);
     let after_snapshot = harness.frame();
     assert!(!after_snapshot.contains("child failed"), "{after_snapshot}");
 }
@@ -1958,12 +1878,6 @@ fn attributed_approvals_queue_route_and_restore_focus() {
             })
         }]
     );
-    // A stale snapshot under the wrong root must be ignored.
-    harness.send(scoped(
-        uuid::Uuid::new_v4(),
-        second,
-        AgentEvent::SessionSnapshot(Session::default()),
-    ));
     harness.clear_waiting(second);
     assert_eq!(harness.focus(), Some(Id::Stream));
 }
@@ -2037,7 +1951,6 @@ fn a_child_error_offers_the_rejected_decision_again() {
     harness.root(Session::default());
     let item = uuid::Uuid::new_v4();
     let child = harness.waiting_child(vec![simple_call(item, "child call")]);
-    let root = harness.root.unwrap();
 
     // The decision is sent, so the call shows as sent until a snapshot reflects it.
     harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
@@ -2045,14 +1958,16 @@ fn a_child_error_offers_the_rejected_decision_again() {
     assert!(harness.frame().contains("Sent; waiting for the agent"));
 
     // The child rejects it (for example it could not save): the call still waits, so it returns.
-    harness.send(scoped(
-        root,
-        child,
-        AgentEvent::DecisionRejected {
-            tool_item_id: item,
-            reason: crate::agent::protocol::DecisionRejection::NotWaiting,
-        },
-    ));
+    harness.update_child(child, |session| {
+        let session_id = session.id();
+        session.live_mut().fail_prompt(
+            crate::agent::types::PromptKey {
+                session_id,
+                tool_item_id: item,
+            },
+            PromptFailure::Decision(crate::agent::protocol::DecisionRejection::NotWaiting),
+        );
+    });
     let offered_again = harness.frame();
     assert!(offered_again.contains("Approve ·"), "{offered_again}");
     assert!(offered_again.contains("child call"), "{offered_again}");
@@ -2666,7 +2581,6 @@ fn current_theme_name_tracks_configured_theme() {
     let model = Model::<RealmTerminal>::new_test(ModelOpts {
         clock: system_clock(),
         command_sink: None,
-        agent_events: None,
         terminal: None,
         theme: crate::ui::theme::dracula_theme(),
         selection_metadata: StartupSelectionMetadata {
@@ -2732,9 +2646,13 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
     assert!(model.activity_visible());
     assert_no_exception_in_status_bar(&model);
 
-    model.update(UiMsg::Agent(AgentEvent::Error(
-        crate::agent::protocol::AgentError::Other("boom".to_string()),
-    )));
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other(
+                "boom".to_string(),
+            ))
+    });
     assert_eq!(activity_text(&model), "error: boom");
     assert!(model.activity_visible());
     assert_no_exception_in_status_bar(&model);
@@ -2746,9 +2664,13 @@ fn error_text_in_the_activity_row_is_sanitized() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::Error(
-        crate::agent::protocol::AgentError::Other("bo\u{1b}[31mom".to_string()),
-    )));
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other(
+                "bo\u{1b}[31mom".to_string(),
+            ))
+    });
 
     assert_eq!(activity_text(&model), "error: boom");
 }
@@ -2758,9 +2680,13 @@ fn activity_row_hides_after_the_next_submit() {
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
-    model.update(UiMsg::Agent(AgentEvent::Error(
-        crate::agent::protocol::AgentError::Other("boom".to_string()),
-    )));
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other(
+                "boom".to_string(),
+            ))
+    });
     assert_eq!(activity_text(&model), "error: boom");
 
     model.update(UiMsg::SubmitComposer("again".to_string()));
@@ -2809,24 +2735,19 @@ fn model_dispatches_existing_agent_command_protocol() {
 }
 
 #[test]
-fn drain_agent_events_updates_model_from_session_snapshot() {
-    let (tx, rx) = tokio::sync::mpsc::channel(4);
+fn observe_agent_updates_model_from_the_published_session() {
     let mut session = Session::default();
     session
         .turns_mut_for_test()
         .push(assistant_turn("", TurnStatus::Streaming));
-    let _tx = tx;
-    let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme())
-            .with_agent_events(AgentEventSource::new(rx)),
-    )
-    .unwrap();
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
     model.publish_unsynced(session.clone());
     model.redraw = false;
 
-    let drained = model.drain_agent_events();
+    model.observe_agent();
 
-    assert_eq!(drained, 0);
     assert_eq!(model.projection.live_text.as_str(), "");
     assert_eq!(activity_text(&model), "⠋ working...");
     assert!(model.redraw);
@@ -2835,11 +2756,8 @@ fn drain_agent_events_updates_model_from_session_snapshot() {
 #[test]
 fn disconnect_after_submission_failure_keeps_draft_available() {
     let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, event_rx) = tokio::sync::mpsc::channel(4);
     let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme())
-            .with_command_sink(command_tx)
-            .with_agent_events(AgentEventSource::new(event_rx)),
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(command_tx),
     )
     .unwrap();
     model
@@ -2855,9 +2773,9 @@ fn disconnect_after_submission_failure_keeps_draft_available() {
         submission_id,
         crate::agent::protocol::AgentError::Other("disk full".into()),
     );
-    drop(event_tx);
+    model.disconnect_agent();
     drop(command_rx);
-    model.drain_agent_events();
+    model.observe_agent();
     assert!(!model.quit);
     assert_eq!(model.composer_text(), "keep me");
     assert_eq!(activity_text(&model), "error: disk full");
@@ -2872,18 +2790,14 @@ fn disconnect_after_submission_failure_keeps_draft_available() {
 }
 
 #[test]
-fn drain_agent_events_quits_when_agent_channel_disconnects() {
-    let (tx, rx) = tokio::sync::mpsc::channel(4);
-    drop(tx);
-    let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme())
-            .with_agent_events(AgentEventSource::new(rx)),
-    )
-    .unwrap();
+fn observe_agent_quits_when_the_agent_is_gone() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+    model.disconnect_agent();
 
-    let drained = model.drain_agent_events();
+    model.observe_agent();
 
-    assert_eq!(drained, 0);
     assert!(model.quit);
 }
 
@@ -4014,9 +3928,11 @@ fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
     };
     user.set_status_for_test(UserTurnStatus::Materializing);
     model.publish(session);
-    model.update(UiMsg::Agent(AgentEvent::Error(
-        crate::agent::protocol::AgentError::Other("provider".into()),
-    )));
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other("provider".into()))
+    });
     model
         .app
         .get_component_mut(&Id::Composer)
@@ -4046,9 +3962,13 @@ fn submission_waits_for_matching_acceptance() {
         panic!("expected SubmitComposer");
     };
     assert_eq!(model.composer_text(), "hello");
-    model.update(UiMsg::Agent(AgentEvent::Error(
-        crate::agent::protocol::AgentError::Other("previous provider failed".into()),
-    )));
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other(
+                "previous provider failed".into(),
+            ))
+    });
     model
         .app
         .get_component_mut(&Id::Composer)
@@ -4219,10 +4139,12 @@ fn a_ready_turn_retained_after_a_provider_failure_does_not_block_exit() {
         .create_pending_user_turn(UserMessage::new("ok"))
         .unwrap();
     session.mark_user_turn_ready(id).unwrap();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
-    model.update(UiMsg::Agent(AgentEvent::Error(
-        crate::agent::protocol::AgentError::Other("provider".into()),
-    )));
+    model.publish(session);
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other("provider".into()))
+    });
 
     model.update(ctrl_c());
 
@@ -4255,19 +4177,15 @@ fn interrupt_idle_non_empty_composer_clears_text() {
 }
 
 #[test]
-fn validation_model_can_hold_command_sink_and_agent_events_together() {
+fn validation_model_can_hold_command_sink_and_agent_view_together() {
     let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, event_rx) = tokio::sync::mpsc::channel(4);
     let mut session = Session::default();
     session
         .turns_mut_for_test()
         .push(assistant_turn("", TurnStatus::Streaming));
-    let _event_tx = event_tx;
 
     let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme())
-            .with_command_sink(command_tx)
-            .with_agent_events(AgentEventSource::new(event_rx)),
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(command_tx),
     )
     .unwrap();
     model.publish_unsynced(session);
@@ -4277,7 +4195,7 @@ fn validation_model_can_hold_command_sink_and_agent_events_together() {
         command_rx.try_recv().unwrap(),
         Command::SubmitComposer { text, .. } if text == "hello"
     ));
-    assert_eq!(model.drain_agent_events(), 0);
+    model.observe_agent();
     assert_eq!(model.turn, TurnSummary::Streaming);
 }
 
@@ -4912,7 +4830,6 @@ fn startup_selection_metadata_is_stored_in_ui_model_state() {
     let model = Model::<RealmTerminal>::new_test(ModelOpts {
         clock: system_clock(),
         command_sink: None,
-        agent_events: None,
         terminal: None,
         theme: crate::ui::theme::default_theme(),
         selection_metadata: StartupSelectionMetadata {
@@ -4947,7 +4864,6 @@ fn model_catalog_includes_the_current_configured_model() {
     let mut model = Model::new_test(ModelOpts {
         clock: system_clock(),
         command_sink: None,
-        agent_events: None,
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
@@ -5416,7 +5332,6 @@ fn file_picker_enter_with_no_match_closes_without_submit() {
     let mut model = Model::new_test(ModelOpts {
         clock: system_clock(),
         command_sink: Some(tx),
-        agent_events: None,
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
@@ -5487,7 +5402,6 @@ fn typed_and_pasted_agent_mentions_submit_the_same_unnormalized_text() {
         let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
             clock: system_clock(),
             command_sink: Some(tx),
-            agent_events: None,
             terminal: None,
             theme: crate::ui::theme::default_theme(),
             selection_metadata: StartupSelectionMetadata::default(),
@@ -5528,7 +5442,6 @@ fn typed_and_pasted_agent_mentions_select_without_launching() {
         let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
             clock: system_clock(),
             command_sink: Some(tx),
-            agent_events: None,
             terminal: None,
             theme: crate::ui::theme::default_theme(),
             selection_metadata: StartupSelectionMetadata::default(),
@@ -5556,7 +5469,6 @@ fn selecting_file_reference_replaces_active_token_without_submitting() {
     let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
         clock: system_clock(),
         command_sink: Some(tx),
-        agent_events: None,
         terminal: None,
         theme: crate::ui::theme::default_theme(),
         selection_metadata: StartupSelectionMetadata {
@@ -5926,7 +5838,7 @@ fn mode_selection_sends_set_mode_and_waits_for_acknowledgement() {
     );
     assert_eq!(model.selection_metadata.current_mode, "code");
 
-    model.update(UiMsg::Agent(AgentEvent::ModeChanged("plan".to_string())));
+    model.update_published(|session| session.live_mut().set_mode("plan"));
 
     assert_eq!(model.selection_metadata.current_mode, "plan");
 }
@@ -6390,7 +6302,6 @@ fn model_selection_sends_set_model() {
     let mut model = Model::new_test(ModelOpts {
         clock: system_clock(),
         command_sink: Some(tx),
-        agent_events: None,
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
@@ -6543,7 +6454,6 @@ fn model_picker_select_preserves_current_selection_by_default() {
     let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
         clock: system_clock(),
         command_sink: Some(tx),
-        agent_events: None,
         terminal: None,
         theme: crate::ui::theme::default_theme(),
         selection_metadata: StartupSelectionMetadata {
@@ -6590,7 +6500,6 @@ fn reopening_model_picker_before_snapshot_uses_pending_selection() {
     let mut model = Model::new_test(ModelOpts {
         clock: system_clock(),
         command_sink: Some(tx),
-        agent_events: None,
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
@@ -6640,7 +6549,6 @@ fn failed_model_send_does_not_set_pending_selection() {
     let mut model = Model::new_test(ModelOpts {
         clock: system_clock(),
         command_sink: Some(tx),
-        agent_events: None,
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
@@ -7219,7 +7127,6 @@ fn question_submission_is_correlated_locked_and_retained_on_failure() {
 
 #[test]
 fn question_disconnect_keeps_the_question_without_success_or_quit() {
-    let (events, receiver) = tokio::sync::mpsc::channel(4);
     let mut model = Model::<FakeTerminal>::new_test(
         ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
             screen_height: Some(24),
@@ -7227,12 +7134,11 @@ fn question_disconnect_keeps_the_question_without_success_or_quit() {
         }),
     )
     .unwrap();
-    model.agent_events = Some(AgentEventSource::new(receiver));
     present_question(&mut model);
     question_key(&mut model, tuirealm::event::Key::Tab);
     question_key(&mut model, tuirealm::event::Key::Char('x'));
-    drop(events);
-    model.drain_agent_events();
+    model.disconnect_agent();
+    model.observe_agent();
     assert!(!model.quit);
     assert_eq!(model.app.focus(), Some(&Id::Question));
     assert!(matches!(model.turn, TurnSummary::Error(_)));
@@ -7373,7 +7279,6 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
 #[test]
 fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
     let (commands, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let (events, receiver) = tokio::sync::mpsc::channel(4);
     let mut model = Model::<FakeTerminal>::new_test(
         ModelOpts::test(crate::ui::theme::default_theme())
             .with_terminal(FakeTerminal {
@@ -7383,13 +7288,12 @@ fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
             .with_command_sink(commands),
     )
     .unwrap();
-    model.agent_events = Some(AgentEventSource::new(receiver));
     present_question(&mut model);
     question_key(&mut model, tuirealm::event::Key::Enter);
     assert!(matches!(rx.try_recv(), Ok(Command::QuestionResponse(_))));
     drop(rx);
-    drop(events);
-    model.drain_agent_events();
+    model.disconnect_agent();
+    model.observe_agent();
     let message =
         model
             .app
@@ -8353,9 +8257,13 @@ fn turn_ending_requests_a_probe_and_shows_its_snapshot() {
     ));
     start_work(&mut model);
 
-    model.update(UiMsg::Agent(AgentEvent::Error(
-        crate::agent::protocol::AgentError::Other("boom".to_string()),
-    )));
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other(
+                "boom".to_string(),
+            ))
+    });
     deliver_background_message(&mut model);
 
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -8391,9 +8299,11 @@ fn turn_endings_while_a_probe_runs_queue_exactly_one_rerun() {
     ));
     let end_turn = |model: &mut Model<RealmTerminal>, text: &str| {
         start_work(model);
-        model.update(UiMsg::Agent(AgentEvent::Error(
-            crate::agent::protocol::AgentError::Other(text.to_string()),
-        )));
+        model.update_published(|session| {
+            session
+                .live_mut()
+                .set_error(crate::agent::protocol::AgentError::Other(text.to_string()))
+        });
     };
 
     // Three turns end before the first probe's result is processed.
@@ -8428,9 +8338,13 @@ fn the_probe_gets_the_working_directory_and_configured_timeout() {
         .with_git_probe(probe);
     start_work(&mut model);
 
-    model.update(UiMsg::Agent(AgentEvent::Error(
-        crate::agent::protocol::AgentError::Other("boom".to_string()),
-    )));
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other(
+                "boom".to_string(),
+            ))
+    });
     deliver_background_message(&mut model);
 
     assert_eq!(
@@ -8450,7 +8364,7 @@ fn mode_line_starts_with_the_current_mode() {
 fn mode_changed_updates_the_mode_line() {
     let mut model = idle_model();
 
-    model.update(UiMsg::Agent(AgentEvent::ModeChanged("plan".to_string())));
+    model.update_published(|session| session.live_mut().set_mode("plan"));
 
     assert_eq!(mode_line_text(&model), "plan mode (shift+tab to cycle)");
 }
@@ -8556,7 +8470,7 @@ fn a_mode_change_while_armed_shows_once_the_window_ends() {
     let (mut model, clock) = idle_model_with_clock();
     model.update(ctrl_c());
 
-    model.update(UiMsg::Agent(AgentEvent::ModeChanged("plan".to_string())));
+    model.update_published(|session| session.live_mut().set_mode("plan"));
     assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
 
     clock.advance(Duration::from_millis(1500));
@@ -8890,27 +8804,24 @@ fn quit_exits_locally_when_the_command_channel_is_closed() {
     assert!(model.quit);
 }
 
-fn model_with_closed_agent_events() -> (
+fn model_with_closed_agent() -> (
     Model<RealmTerminal>,
     tokio::sync::mpsc::UnboundedReceiver<Command>,
 ) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let (events_tx, events_rx) = tokio::sync::mpsc::channel(4);
-    drop(events_tx);
-    let model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme())
-            .with_command_sink(tx)
-            .with_agent_events(AgentEventSource::new(events_rx)),
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
     .unwrap();
+    model.disconnect_agent();
     (model, rx)
 }
 
 #[test]
 fn quit_exits_locally_once_the_agent_has_disconnected() {
-    let (mut model, mut rx) = model_with_closed_agent_events();
+    let (mut model, mut rx) = model_with_closed_agent();
     paste_text(&mut model, "a draft the disconnect must not discard");
-    model.drain_agent_events();
+    model.observe_agent();
     assert!(!model.quit, "a non-empty draft is kept");
 
     model.update(UiMsg::SubmitComposer("/quit".to_string()));
@@ -8921,10 +8832,10 @@ fn quit_exits_locally_once_the_agent_has_disconnected() {
 
 #[test]
 fn a_disconnect_with_quit_still_in_the_composer_exits() {
-    let (mut model, _rx) = model_with_closed_agent_events();
+    let (mut model, _rx) = model_with_closed_agent();
     paste_text(&mut model, "/quit");
 
-    model.drain_agent_events();
+    model.observe_agent();
 
     assert!(model.quit);
 }
@@ -8976,9 +8887,10 @@ fn a_paste_while_the_command_picker_is_open_does_not_change_the_draft() {
 fn a_second_esc_on_a_child_prompt_sends_no_command_and_does_not_cancel_the_root_turn() {
     let mut harness = UiHarness::new();
     harness.root(Session::default());
-    harness.model.turn = TurnSummary::Streaming;
     let item = uuid::Uuid::new_v4();
     let child = harness.waiting_child(vec![simple_call(item, "child call")]);
+    // The root's turn is in flight; listing the child does not change that.
+    harness.model.turn = TurnSummary::Streaming;
     harness.frame();
 
     harness.send(UiMsg::Interrupt(InterruptSource::Esc));
@@ -9034,9 +8946,11 @@ fn a_plain_error_leaves_a_sent_decision_sent() {
     harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
     harness.commands();
 
-    harness.send(UiMsg::Agent(AgentEvent::Error(
-        crate::agent::protocol::AgentError::Other("boom".into()),
-    )));
+    harness.model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other("boom".into()))
+    });
     assert!(harness.frame().contains("Sent; waiting for the agent"));
 }
 
@@ -9723,8 +9637,8 @@ fn a_picker_opened_by_keys_batched_behind_ctrl_o_does_not_appear_under_the_promp
 fn escape_before_the_prompt_was_drawn_is_the_composers_interrupt() {
     let mut harness = UiHarness::new();
     harness.root(Session::default());
-    harness.model.turn = TurnSummary::Streaming;
     let child = harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "child call")]);
+    harness.model.turn = TurnSummary::Streaming;
     assert_eq!(harness.focus(), Some(Id::Approval));
 
     // The child's prompt just took the keyboard and no frame has shown it: this Esc was meant
@@ -9742,38 +9656,27 @@ fn escape_before_the_prompt_was_drawn_is_the_composers_interrupt() {
     assert_eq!(harness.model.turn, TurnSummary::Interrupted);
 }
 
-fn owned(root: uuid::Uuid, owner: uuid::Uuid, event: AgentEvent) -> AgentEvent {
-    AgentEvent::SessionEvent {
-        root_session_id: root,
-        session_id: owner,
-        event: Box::new(event),
-    }
-}
-
 fn drained_model() -> (
     Model<FakeTerminal>,
     tokio::sync::mpsc::UnboundedReceiver<Command>,
-    tokio::sync::mpsc::Sender<AgentEvent>,
 ) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, event_rx) = tokio::sync::mpsc::channel(16);
     let model = Model::new_test(
         ModelOpts::test(crate::ui::theme::default_theme())
             .with_command_sink(tx)
-            .with_agent_events(AgentEventSource::new(event_rx))
             .with_terminal(FakeTerminal {
                 screen_height: Some(24),
                 ..Default::default()
             }),
     )
     .unwrap();
-    (model, rx, event_tx)
+    (model, rx)
 }
 
 #[test]
 fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer() {
     use crate::agent::protocol::{AcceptedSubmission, Builtin};
-    let (mut model, mut rx, _events) = drained_model();
+    let (mut model, mut rx) = drained_model();
     model.publish(Session::default());
     let id = submit_pasted(&mut model, &mut rx, "/clear");
 
@@ -9794,36 +9697,13 @@ fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer(
 }
 
 #[test]
-fn a_stale_event_session_never_overwrites_a_newer_published_session() {
-    let mut newer = Session::default();
-    newer
-        .create_pending_user_turn(crate::agent::types::UserMessage::new("newer"))
-        .unwrap();
-    let older = Session::default();
-    let id = newer.id();
-    let (mut model, _rx, events) = drained_model();
-    model.publish(newer);
-    let published = model.latest_session.clone();
-    let mut stale = older;
-    stale.turns_mut_for_test().clear();
-
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(stale.clone())));
-    events
-        .try_send(owned(id, id, AgentEvent::SessionSnapshot(stale)))
-        .unwrap();
-    model.drain_agent_events();
-
-    assert_eq!(model.latest_session, published);
-}
-
-#[test]
 fn a_frame_with_an_unchanged_revision_does_not_apply_the_session_again() {
-    let (mut model, _rx, _events) = drained_model();
+    let (mut model, _rx) = drained_model();
     model.publish(Session::default());
     let applied = model.snapshot_applications;
 
-    model.drain_agent_events();
-    model.drain_agent_events();
+    model.observe_agent();
+    model.observe_agent();
     assert_eq!(model.snapshot_applications, applied);
 
     model.publish(Session::default());
@@ -9846,7 +9726,7 @@ fn the_prompt_panel_stays_armed_across_frames_when_the_session_is_unchanged() {
     let applied = harness.model.snapshot_applications;
 
     for _ in 0..3 {
-        harness.model.drain_agent_events();
+        harness.model.observe_agent();
         harness.frame();
         clock.advance(Duration::from_millis(16));
     }
@@ -9858,7 +9738,7 @@ fn the_prompt_panel_stays_armed_across_frames_when_the_session_is_unchanged() {
 
 #[test]
 fn a_prompt_in_a_published_session_is_shown_without_any_event() {
-    let (mut model, _rx, _events) = drained_model();
+    let (mut model, _rx) = drained_model();
     let base = Session::default();
     model.publish(base.clone());
     assert_eq!(model.app.focus(), Some(&Id::Composer));

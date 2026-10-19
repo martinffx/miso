@@ -2,7 +2,7 @@ use crate::common::*;
 use chrono::Utc;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::loop_task::agent_task_with_modes;
-use miso::agent::protocol::{AgentEvent, Command};
+use miso::agent::protocol::Command;
 use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus, UserMessage};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
@@ -17,7 +17,6 @@ use uuid::Uuid;
 #[tokio::test]
 async fn resumed_startup_emits_initial_session_snapshot() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
@@ -29,14 +28,13 @@ async fn resumed_startup_emits_initial_session_snapshot() {
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
-        event_tx,
         provider,
         CallSettings::default(),
         session.clone(),
         runtime,
     ));
 
-    let snapshot = next_snapshot(&mut event_rx).await;
+    let snapshot = next_snapshot().await;
 
     drop(cmd_tx);
     let _ = handle.await;
@@ -47,7 +45,6 @@ async fn resumed_startup_emits_initial_session_snapshot() {
 #[tokio::test]
 async fn resumed_startup_emits_cleaned_snapshot_before_restored_turn() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
@@ -59,14 +56,13 @@ async fn resumed_startup_emits_cleaned_snapshot_before_restored_turn() {
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
-        event_tx,
         provider,
         CallSettings::default(),
         session,
         runtime,
     ));
 
-    let snapshot = next_snapshot(&mut event_rx).await;
+    let snapshot = next_snapshot().await;
 
     drop(cmd_tx);
     let _ = handle.await;
@@ -88,7 +84,6 @@ async fn resumed_startup_emits_cleaned_snapshot_before_restored_turn() {
 #[tokio::test]
 async fn resumed_session_id_is_reused_for_subsequent_provider_calls() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(vec![StreamScript::Finite(vec![])], observations.clone());
     let dir = tempfile::tempdir().unwrap();
@@ -101,21 +96,20 @@ async fn resumed_session_id_is_reused_for_subsequent_provider_calls() {
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
-        event_tx,
         provider,
         CallSettings::default(),
         session,
         runtime,
     ));
 
-    let _ = next_snapshot(&mut event_rx).await;
+    let _ = next_snapshot().await;
     cmd_tx
         .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "follow up".into(),
         })
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 3).await;
+    let _ = wait_for_snapshot(500, |session| session.turns().len() == 3).await;
 
     drop(cmd_tx);
     let _ = handle.await;
@@ -127,7 +121,6 @@ async fn resumed_session_id_is_reused_for_subsequent_provider_calls() {
 #[tokio::test]
 async fn resumed_startup_with_pending_turns_calls_provider_without_new_input() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(vec![StreamScript::Finite(vec![])], observations.clone());
     let dir = tempfile::tempdir().unwrap();
@@ -143,14 +136,13 @@ async fn resumed_startup_with_pending_turns_calls_provider_without_new_input() {
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
-        event_tx,
         provider,
         CallSettings::default(),
         session,
         runtime,
     ));
 
-    let _ = next_snapshot(&mut event_rx).await;
+    let _ = next_snapshot().await;
     tokio::task::yield_now().await;
 
     drop(cmd_tx);
@@ -162,7 +154,6 @@ async fn resumed_startup_with_pending_turns_calls_provider_without_new_input() {
 #[tokio::test]
 async fn first_user_turn_persists_before_provider_completion() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(
         vec![StreamScript::Hanging(vec![])],
         ProviderObservations::default(),
@@ -173,9 +164,7 @@ async fn first_user_turn_persists_before_provider_completion() {
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -183,7 +172,7 @@ async fn first_user_turn_persists_before_provider_completion() {
             text: "hello".into(),
         })
         .unwrap();
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let session = wait_for_snapshot(500, |session| {
         session.turns().len() == 1
             && session.submitting_user_turn_id().is_some()
             && !session.is_in_flight()
@@ -206,11 +195,14 @@ async fn first_user_turn_persists_before_provider_completion() {
 #[tokio::test]
 async fn streaming_deltas_do_not_write_on_every_token() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    // The provider holds back its second delta, so the store can be read between the two.
+    let release = Arc::new(Notify::new());
     let provider = ScriptedProvider::new(
-        vec![StreamScript::Hanging(vec![ProviderEvent::TextDelta(
-            "partial".to_string(),
-        )])],
+        vec![StreamScript::Staged(
+            vec![ProviderEvent::TextDelta("par".to_string())],
+            release.clone(),
+            vec![ProviderEvent::TextDelta("tial".to_string())],
+        )],
         ProviderObservations::default(),
     );
     let dir = tempfile::tempdir().unwrap();
@@ -219,9 +211,7 @@ async fn streaming_deltas_do_not_write_on_every_token() {
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -229,16 +219,21 @@ async fn streaming_deltas_do_not_write_on_every_token() {
             text: "hello".into(),
         })
         .unwrap();
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().len() == 1
-            && session.submitting_user_turn_id().is_some()
-            && !session.is_in_flight()
+    let session = wait_for_snapshot(500, |session| {
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_text)
+            .as_deref()
+            == Some("par")
     })
     .await;
     flush_store(&store).await;
     let first = store.read(session.id()).unwrap();
+    release.notify_one();
 
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let _ = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -261,7 +256,6 @@ async fn streaming_deltas_do_not_write_on_every_token() {
 #[tokio::test]
 async fn finalized_assistant_turn_persists() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
             ProviderEvent::TextDelta("hello".to_string()),
@@ -277,9 +271,7 @@ async fn finalized_assistant_turn_persists() {
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -287,7 +279,7 @@ async fn finalized_assistant_turn_persists() {
             text: "hello".into(),
         })
         .unwrap();
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let session = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -313,7 +305,6 @@ async fn finalized_assistant_turn_persists() {
 #[tokio::test]
 async fn shutdown_while_streaming_persists_interrupted_partial_output() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(
         vec![StreamScript::Hanging(vec![ProviderEvent::TextDelta(
             "partial".to_string(),
@@ -326,9 +317,7 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -336,7 +325,7 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
             text: "hello".into(),
         })
         .unwrap();
-    let _session = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let _session = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -348,7 +337,7 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
     .await;
     cmd_tx.send(Command::Shutdown).unwrap();
 
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let session = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -371,7 +360,6 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
 #[tokio::test]
 async fn event_receiver_closure_while_idle_exits_without_another_command() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
@@ -386,12 +374,10 @@ async fn event_receiver_closure_while_idle_exits_without_another_command() {
         StartupSessionMode::Resume(session.id()),
         settings.clone(),
     );
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
 
-    let _ = next_snapshot(&mut event_rx).await;
-    drop(event_rx);
+    let _ = next_snapshot().await;
+    drop_view();
 
     tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
         .await
@@ -404,7 +390,6 @@ async fn event_receiver_closure_while_idle_exits_without_another_command() {
 #[tokio::test]
 async fn event_receiver_closure_while_streaming_persists_interrupted_partial_output() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let release = Arc::new(Notify::new());
     let provider = GatedEventProvider {
         before_release: ProviderEvent::TextDelta("partial".to_string()),
@@ -416,9 +401,7 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
     let settings = CallSettings::default();
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -426,7 +409,7 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
             text: "hello".into(),
         })
         .unwrap();
-    let active = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let active = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -437,7 +420,7 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
     })
     .await;
 
-    drop(event_rx);
+    drop_view();
     tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
         .await
         .expect("agent should observe UI receiver closure while provider stream is stalled")
@@ -460,7 +443,6 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
 #[tokio::test]
 async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let release = Arc::new(Notify::new());
     let provider = GatedEventProvider {
         before_release: ProviderEvent::ToolCallStarted {
@@ -476,9 +458,7 @@ async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() 
     let settings = CallSettings::default();
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -486,7 +466,7 @@ async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() 
             text: "read".into(),
         })
         .unwrap();
-    let active = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let active = wait_for_snapshot(500, |session| {
         session.turns().get(1).is_some_and(|turn| {
             provider_tool_items(turn)
                 .first()
@@ -494,7 +474,7 @@ async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() 
         })
     })
     .await;
-    drop(event_rx);
+    drop_view();
     tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
         .await
         .expect("agent should observe UI receiver closure during an incomplete tool call")
@@ -514,7 +494,6 @@ async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() 
 #[tokio::test]
 async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_states() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let workspace = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Hanging(hanging_write_events(8))],
@@ -527,7 +506,6 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(agent_task_with_modes(
         cmd_rx,
-        event_tx,
         provider,
         settings,
         session,
@@ -548,7 +526,7 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
             text: "write repeatedly".into(),
         })
         .unwrap();
-    let active = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let active = wait_for_snapshot(500, |session| {
         session.turns().get(1).is_some_and(|turn| {
             provider_tool_items(turn).len() == 8
                 && provider_tool_items(turn).iter().any(|tool| {
@@ -560,7 +538,7 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
         })
     })
     .await;
-    drop(event_rx);
+    drop_view();
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
 
@@ -572,7 +550,6 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
 #[tokio::test]
 async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let workspace = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Hanging(hanging_write_events(8))],
@@ -585,7 +562,6 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(agent_task_with_modes(
         cmd_rx,
-        event_tx,
         provider,
         settings,
         session,
@@ -606,7 +582,7 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
             text: "write repeatedly".into(),
         })
         .unwrap();
-    let active = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let active = wait_for_snapshot(500, |session| {
         session.turns().get(1).is_some_and(|turn| {
             provider_tool_items(turn).len() == 8
                 && provider_tool_items(turn).iter().any(|tool| {
@@ -634,27 +610,23 @@ async fn answered_session(
     script: StreamScript,
 ) -> (
     tokio::sync::mpsc::UnboundedSender<Command>,
-    tokio::sync::mpsc::Receiver<AgentEvent>,
     tokio::task::JoinHandle<Result<(), miso::agent::protocol::AgentError>>,
     Uuid,
 ) {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(vec![script], ProviderObservations::default());
     let settings = CallSettings::default();
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let id = session.id();
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
     cmd_tx
         .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "hello".into(),
         })
         .unwrap();
-    wait_for_snapshot(&mut event_rx, 500, |session| {
+    wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -663,7 +635,7 @@ async fn answered_session(
             == Some(TurnStatus::Finalized)
     })
     .await;
-    (cmd_tx, event_rx, handle, id)
+    (cmd_tx, handle, id)
 }
 
 fn answer_script() -> StreamScript {
@@ -683,15 +655,14 @@ async fn new_session_during_a_save_keeps_the_old_sessions_last_turn_on_disk() {
     for _ in 0..10 {
         let dir = tempfile::tempdir().unwrap();
         let store = session_store(dir.path());
-        let (cmd_tx, mut event_rx, handle, old_id) =
-            answered_session(&store, answer_script()).await;
+        let (cmd_tx, handle, old_id) = answered_session(&store, answer_script()).await;
         cmd_tx
             .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
                 text: "/clear".into(),
             })
             .unwrap();
-        wait_for_snapshot(&mut event_rx, 500, |session| session.id() != old_id).await;
+        wait_for_snapshot(500, |session| session.id() != old_id).await;
         let old = store.read(old_id).unwrap().session;
         assert_eq!(old.turns().len(), 2);
         assert_eq!(
@@ -707,14 +678,14 @@ async fn new_session_during_a_save_keeps_the_old_sessions_last_turn_on_disk() {
 async fn new_session_then_quit_leaves_latest_on_the_old_session() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (cmd_tx, mut event_rx, handle, old_id) = answered_session(&store, answer_script()).await;
+    let (cmd_tx, handle, old_id) = answered_session(&store, answer_script()).await;
     cmd_tx
         .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "/clear".into(),
         })
         .unwrap();
-    let fresh = wait_for_snapshot(&mut event_rx, 500, |session| session.id() != old_id).await;
+    let fresh = wait_for_snapshot(500, |session| session.id() != old_id).await;
     cmd_tx.send(Command::Shutdown).unwrap();
     handle.await.unwrap().unwrap();
 
@@ -730,7 +701,7 @@ async fn resuming_from_a_copy_of_the_store_taken_mid_run_interrupts_in_flight_wo
     let workspace = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -747,7 +718,7 @@ async fn resuming_from_a_copy_of_the_store_taken_mid_run_interrupts_in_flight_wo
             .unwrap()
     };
     submit("first");
-    wait_for_snapshot(&mut agent.events, 500, |session| {
+    wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
@@ -757,7 +728,7 @@ async fn resuming_from_a_copy_of_the_store_taken_mid_run_interrupts_in_flight_wo
     })
     .await;
     submit("second");
-    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let waiting = wait_for_awaiting_approvals().await;
     let tool_item_id = waiting.calls[0].tool_item_id;
     agent
         .commands
@@ -766,7 +737,7 @@ async fn resuming_from_a_copy_of_the_store_taken_mid_run_interrupts_in_flight_wo
             decision: miso::agent::protocol::Decision::Approve { note: None },
         })
         .unwrap();
-    wait_for_snapshot(&mut agent.events, 500, |session| {
+    wait_for_snapshot(500, |session| {
         session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Running)
     })
     .await;
@@ -809,7 +780,7 @@ async fn approving_a_shell_call_starts_it_without_waiting_for_a_save() {
     let state = tempfile::tempdir().unwrap();
     let marker = workspace.path().join("ran");
     let store = session_store(state.path());
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -822,7 +793,7 @@ async fn approving_a_shell_call_starts_it_without_waiting_for_a_save() {
             text: "run it".into(),
         })
         .unwrap();
-    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let waiting = wait_for_awaiting_approvals().await;
     let session_id = agent.observations.session_ids.lock().unwrap()[0];
     flush_store(&store).await;
 
@@ -852,7 +823,18 @@ async fn approving_a_shell_call_starts_it_without_waiting_for_a_save() {
     .expect("the approved call started although nothing could be saved");
 
     fs::remove_file(&directory).unwrap();
-    fs::rename(&backup, &directory).unwrap();
+    // The saver retries on its own and may recreate the directory first: clear what it made
+    // and put the original back.
+    let mut restored = false;
+    for _ in 0..100 {
+        if fs::rename(&backup, &directory).is_ok() {
+            restored = true;
+            break;
+        }
+        let _ = fs::remove_dir_all(&directory);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(restored, "the session directory could not be restored");
     agent.shutdown().await;
 }
 

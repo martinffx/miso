@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::composer::{COMPOSER_TEXT_ATTR, Composer};
-use crate::agent::protocol::AgentEvent;
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::theme::UiTheme;
 use ratatui::buffer::CellWidth;
@@ -22,7 +21,7 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
+use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, NoUserEvent};
 use tuirealm::props::{AttrValue, Attribute};
 
 /// Source of the current time. `Model` hands its own to the panels, so tests move time for all of them at once.
@@ -318,8 +317,8 @@ impl Component for PromptKeys {
     }
 }
 
-impl AppComponent<crate::ui::realm::types::UiMsg, AgentEvent> for PromptKeys {
-    fn on(&mut self, event: &Event<AgentEvent>) -> Option<crate::ui::realm::types::UiMsg> {
+impl AppComponent<crate::ui::realm::types::UiMsg, NoUserEvent> for PromptKeys {
+    fn on(&mut self, event: &Event<NoUserEvent>) -> Option<crate::ui::realm::types::UiMsg> {
         event
             .as_keyboard()
             .map(|key| crate::ui::realm::types::UiMsg::PromptKey(*key))
@@ -327,7 +326,6 @@ impl AppComponent<crate::ui::realm::types::UiMsg, AgentEvent> for PromptKeys {
 }
 
 /// What an adapter hands the model after a key press.
-#[allow(clippy::large_enum_variant)] // carries a `UiMsg`, see `AgentEvent`
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PromptEvent {
     Msg(crate::ui::realm::types::UiMsg),
@@ -709,7 +707,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     }
 
     fn edit_note(&mut self, key: &KeyEvent) {
-        self.editor.on(&Event::<AgentEvent>::Keyboard(*key));
+        self.editor.on(&Event::<NoUserEvent>::Keyboard(*key));
         let note = Composer::text_from_state(self.editor.state()).unwrap_or_default();
         if let Some(draft) = self.draft_mut()
             && draft.note != note

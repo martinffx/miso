@@ -396,8 +396,10 @@ impl SessionRuleWriter {
 pub(crate) enum LoopRules {
     /// No rules: the loop prompts for every shell command (legacy entry points and tests).
     None,
-    /// A child loop: reads the rules its Delegating Session holds, never writes them.
-    Child(ShellPermissions),
+    /// A child loop: reads the rules its Delegating Session holds, never writes them. When a
+    /// user-approved call offers rules to remember, it hands them to its coordinator, which
+    /// passes them to the root. `None` drops them.
+    Child(ShellPermissions, Option<RememberSink>),
     /// The root loop: reads the rules and is the only one that writes the Session Rules.
     Root {
         reader: ShellPermissions,
@@ -409,17 +411,28 @@ impl LoopRules {
     pub(crate) fn reader(&self) -> Option<&ShellPermissions> {
         match self {
             Self::None => None,
-            Self::Child(reader) | Self::Root { reader, .. } => Some(reader),
+            Self::Child(reader, _) | Self::Root { reader, .. } => Some(reader),
         }
     }
 
     pub(crate) fn writer(&self) -> Option<&SessionRuleWriter> {
         match self {
             Self::Root { writer, .. } => Some(writer),
-            Self::None | Self::Child(_) => None,
+            Self::None | Self::Child(..) => None,
+        }
+    }
+
+    /// Where a child loop sends the rules the user chose to remember.
+    pub(crate) fn remember_sink(&self) -> Option<&RememberSink> {
+        match self {
+            Self::Child(_, sink) => sink.as_ref(),
+            Self::None | Self::Root { .. } => None,
         }
     }
 }
+
+/// A child loop's line to its coordinator for "always allow" rules. Internal: the UI never sees it.
+pub(crate) type RememberSink = tokio::sync::mpsc::UnboundedSender<Vec<PermissionRule>>;
 
 #[cfg(test)]
 mod tests {

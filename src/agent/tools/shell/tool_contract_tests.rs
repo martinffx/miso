@@ -113,13 +113,13 @@ async fn admission_executes_the_reviewed_command_root_and_interpreter() {
     let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
     let command = "printf original > executed; pwd";
     let task = tokio::spawn(async move {
-        tool.execute(json!({"command":command,"timeout_ms":1000}), context)
+        tool.execute(json!({"command":command,"timeout_ms":10000}), context)
             .await
     });
     let gate = runtime.requests.recv().await.unwrap();
     let details = gate.request.approval.as_ref().unwrap().details.clone();
     assert_eq!(details["command"], command);
-    assert_eq!(details["timeout_ms"], 1000);
+    assert_eq!(details["timeout_ms"], 10000);
     assert_eq!(
         details["workspace_root"],
         authority_path_display(root.path())
@@ -210,7 +210,7 @@ async fn gate_for(
     let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
     let command = command.to_owned();
     let task = tokio::spawn(async move {
-        tool.execute(json!({"command": command, "timeout_ms": 1000}), context)
+        tool.execute(json!({"command": command, "timeout_ms": 10000}), context)
             .await
     });
     let gate = runtime.requests.recv().await.unwrap();

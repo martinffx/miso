@@ -87,11 +87,7 @@ async fn streaming_submission_steers_in_submission_order() {
     stream
         .send(ProviderEvent::TextDelta("partial".into()))
         .unwrap();
-    harness
-        .events_until(
-            |event| matches!(event, AgentEvent::SessionSnapshot(s) if s.turns().len() == 2),
-        )
-        .await;
+    harness.session_until(|s| s.turns().len() == 2).await;
 
     let second = submit(&harness, "second");
     assert_eq!(
@@ -142,14 +138,8 @@ async fn skill_submission_persists_the_request_and_loads_the_skill() {
         answer(&mut harness, id).await,
         Ok(AcceptedSubmission::UserTurn)
     );
-    let ready = harness
-        .events_until(
-            |event| matches!(event, AgentEvent::SessionSnapshot(s) if s.has_ready_user_turn()),
-        )
-        .await;
-    let AgentEvent::SessionSnapshot(session) = ready else {
-        unreachable!()
-    };
+    let ready = harness.session_until(|s| s.has_ready_user_turn()).await;
+    let session = ready;
     let Turn::User(user) = &*session.turns()[0] else {
         panic!("user turn")
     };
@@ -250,11 +240,7 @@ async fn picker_builtin_while_streaming_does_not_interrupt_the_stream() {
     submit(&harness, "hello");
     let stream = streams.recv().await.unwrap();
     stream.send(ProviderEvent::TextDelta("one".into())).unwrap();
-    harness
-        .events_until(
-            |event| matches!(event, AgentEvent::SessionSnapshot(s) if s.turns().len() == 2),
-        )
-        .await;
+    harness.session_until(|s| s.turns().len() == 2).await;
 
     let id = submit(&harness, "/help");
     assert_eq!(
@@ -273,24 +259,18 @@ async fn picker_builtin_while_streaming_does_not_interrupt_the_stream() {
         })
         .unwrap();
     harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SessionSnapshot(s)
-                if matches!(s.turns().get(1).map(|turn| &**turn), Some(Turn::Assistant(t)) if t.response_text() == "one two"))
-        })
+        .session_until(|s| matches!(s.turns().get(1).map(|turn| &**turn), Some(Turn::Assistant(t)) if t.response_text() == "one two"))
         .await;
     assert_eq!(user_texts(&harness.record(harness.id).await), ["hello"]);
 }
 
-/// The loop wired through the production `forward_root_events`, so tests see
-/// exactly the root-scoped events the UI receives.
+/// The loop wired with the published Session the UI receives.
 struct Forwarded {
     _dir: tempfile::TempDir,
     store: crate::session_store::SessionStore,
     root: uuid::Uuid,
     commands: mpsc::UnboundedSender<Command>,
-    /// Held open so the forwarder keeps running; outcomes are read from `view`.
-    _events: mpsc::Receiver<AgentEvent>,
-    /// The root Session as the UI reads it; root snapshots no longer travel as events.
+    /// The root Session as the UI reads it.
     view: crate::agent::live_session::SessionView,
     flush: crate::agent::live_session::FlushHandle,
 }
@@ -309,16 +289,9 @@ fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded
     let session = session_view.observe();
     let root = session.id();
     let (commands, input) = mpsc::unbounded_channel();
-    let (root_tx, root_rx) = mpsc::channel(64);
-    let (output, events) = mpsc::channel(128);
     tokio::spawn(async move {
-        root_tx
-            .send(AgentEvent::SessionSnapshot(session.clone()))
-            .await
-            .unwrap();
-        let run = run_agent_loop(
+        let _ = run_agent_loop(
             input,
-            root_tx,
             provider,
             CallSettings::default(),
             session,
@@ -333,15 +306,14 @@ fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded
             None,
             Arc::default(),
             crate::agent::shell_permissions::LoopRules::None,
-        );
-        let _ = tokio::join!(run, forward_root_events(root_rx, output));
+        )
+        .await;
     });
     Forwarded {
         _dir: dir,
         store,
         root,
         commands,
-        _events: events,
         view,
         flush,
     }
@@ -488,7 +460,7 @@ async fn quit_during_the_startup_gap_persists_the_recovered_user_turn_as_ready()
         Ok(AcceptedSubmission::Builtin(Builtin::Exit))
     );
     harness.send(Command::Shutdown);
-    harness.finish().await.expect("loop exits cleanly");
+    harness.run_ended().await.expect("loop exits cleanly");
     let session = harness.record(harness.id).await;
     assert!(
         matches!(
@@ -514,7 +486,7 @@ async fn quit_and_exit_are_acknowledged_and_the_parent_shuts_the_loop_down() {
             "{text}"
         );
         harness.send(Command::Shutdown);
-        harness.finish().await.expect("loop exits cleanly");
+        harness.run_ended().await.expect("loop exits cleanly");
     }
 }
 
@@ -531,11 +503,7 @@ async fn quit_while_streaming_interrupts_persists_and_ends_the_loop() {
     stream
         .send(ProviderEvent::TextDelta("partial".into()))
         .unwrap();
-    harness
-        .events_until(
-            |event| matches!(event, AgentEvent::SessionSnapshot(s) if s.turns().len() == 2),
-        )
-        .await;
+    harness.session_until(|s| s.turns().len() == 2).await;
 
     let id = submit(&harness, "/quit");
     assert_eq!(
@@ -543,7 +511,7 @@ async fn quit_while_streaming_interrupts_persists_and_ends_the_loop() {
         Ok(AcceptedSubmission::Builtin(Builtin::Exit))
     );
     harness.send(Command::Shutdown);
-    harness.finish().await.expect("loop exits cleanly");
+    harness.run_ended().await.expect("loop exits cleanly");
     assert!(matches!(
         harness.record(harness.id).await.turns().get(1).map(|turn| &**turn),
         Some(Turn::Assistant(t)) if t.status() == crate::agent::types::TurnStatus::Interrupted

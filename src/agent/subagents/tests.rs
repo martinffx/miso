@@ -206,7 +206,7 @@ async fn cancel_all_drains_and_allows_new_work_with_original_attribution() {
     owner.shutdown().await.unwrap();
     while let Some(event) = events.recv().await {
         match event {
-            ChildEvent::Event {
+            ChildEvent::Session {
                 delegating_session_id,
                 ..
             }
@@ -214,6 +214,7 @@ async fn cancel_all_drains_and_allows_new_work_with_original_attribution() {
                 delegating_session_id,
                 ..
             } => assert_eq!(delegating_session_id, parent),
+            ChildEvent::RememberRules { .. } => {}
         }
     }
     assert!(handle.spawn(request(), context()).await.is_err());
@@ -496,11 +497,10 @@ async fn model_execution_observes_durable_startup_and_completion_releases_capaci
     owner.shutdown().await.unwrap();
 }
 #[tokio::test]
-async fn rapid_child_deltas_coalesce_into_fewer_snapshots_but_deliver_the_final_state() {
+async fn rapid_child_deltas_reach_the_root_as_fewer_versions_but_deliver_the_final_state() {
     const DELTAS: usize = 200;
-    // A real (short) pause partway through crosses at least one snapshot-tick
-    // boundary, so the test exercises the periodic flush, not just the "so fast
-    // it all lands before the first tick" case.
+    // A real (short) pause partway through lets the root look in the middle of the burst, not
+    // only before and after it.
     struct Bursty;
     impl Provider for Bursty {
         async fn stream(
@@ -541,10 +541,7 @@ async fn rapid_child_deltas_coalesce_into_fewer_snapshots_but_deliver_the_final_
             .expect("child must settle within the timeout")
             .unwrap()
         {
-            ChildEvent::Event {
-                event: AgentEvent::SessionSnapshot(session),
-                ..
-            } => {
+            ChildEvent::Session { session, .. } => {
                 snapshot_count += 1;
                 if let Some(crate::agent::types::Turn::Assistant(turn)) =
                     session.turns().back().map(|turn| &**turn)
@@ -569,17 +566,13 @@ async fn rapid_child_deltas_coalesce_into_fewer_snapshots_but_deliver_the_final_
     }
     assert!(
         snapshot_count > 0,
-        "the periodic flush must deliver at least one coalesced snapshot \
-         while the child is still working"
+        "the root must see the child's Session while the child is still working"
     );
-    // Uncoalesced, this scenario delivers well over 100 snapshots (measured:
-    // 143); coalesced, it delivers a small handful bounded by the number of
-    // ~250ms tick windows crossed (measured: 1). 20 leaves generous margin
-    // for scheduling variance while still failing hard if coalescing regresses.
+    // The view keeps only the latest version, so a burst of deltas reaches the root as fewer
+    // versions than deltas.
     assert!(
-        snapshot_count < 20,
-        "expected coalescing to reduce {DELTAS} deltas to a handful of \
-         snapshots, got {snapshot_count}"
+        snapshot_count < DELTAS,
+        "expected {DELTAS} deltas to reach the root as fewer versions, got {snapshot_count}"
     );
     let expected_final: String = (0..DELTAS).map(|i| format!("{i} ")).collect();
     assert_eq!(last_response, expected_final);

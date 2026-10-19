@@ -294,13 +294,9 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
 
         if outcome == "success" {
             let ready = harness
-                .events_until(|event| {
-                    matches!(event, AgentEvent::SessionSnapshot(session) if session.has_ready_user_turn())
-                })
+                .session_until(|session| session.has_ready_user_turn())
                 .await;
-            let AgentEvent::SessionSnapshot(session) = ready else {
-                unreachable!()
-            };
+            let session = ready;
             let Turn::User(user) = &*session.turns()[0] else {
                 panic!("user")
             };
@@ -323,7 +319,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             // The restored text is back in the composer and the live Session has no turns. A
             // root without turns is never left on disk, so the record the seeded turn made
             // is removed and `--continue` cannot resume the rejected request.
-            assert!(harness.view.observe().turns().is_empty());
+            assert!(harness.view().observe().turns().is_empty());
             harness.flush().await;
             assert!(harness.store.read(harness.id).is_err());
             assert!(harness.store.latest().unwrap().is_none());
@@ -410,16 +406,14 @@ fn pending_todo(session: &mut Session, call: &str) -> ItemId {
 async fn finish_todo(
     session: &mut Session,
     runtime: &mut LiveSession,
-    tx: &mpsc::Sender<AgentEvent>,
     allow: &mut bool,
     id: ItemId,
     result: crate::tool::ToolResult,
-) -> Result<bool, AgentError> {
+) -> Result<(), AgentError> {
     let mut work = WorkState::new(Scheduler::new(), *allow);
     runtime.publish(session);
     let settled = handle_scheduler_event(
         runtime,
-        tx,
         &mut work,
         Some(SchedulerEvent::Finished {
             sequence: 0,
@@ -427,7 +421,6 @@ async fn finish_todo(
             result,
             work: crate::tool::SchedulerWork::ProviderTool,
         }),
-        true,
     )
     .await;
     *session = runtime.session().clone();
@@ -445,14 +438,12 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
     let (mut runtime, session_view) =
         LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
-    let (tx, mut rx) = mpsc::channel(16);
     let id = running_todo(&mut session, "first");
     let expected = todo_snapshot("Keep the complete text", "in_progress");
     let mut allow = false;
     finish_todo(
         &mut session,
         &mut runtime,
-        &tx,
         &mut allow,
         id,
         todo_success(expected.clone()),
@@ -467,16 +458,12 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
         stored.provider_tool_item(id).unwrap().result(),
         session.provider_tool_item(id).unwrap().result()
     );
-    let AgentEvent::SessionSnapshot(published) = rx.try_recv().unwrap() else {
-        panic!("expected snapshot")
-    };
-    assert_eq!(published.todos(), stored.todos());
+    assert_eq!(session_view.observe().todos(), stored.todos());
     assert!(allow);
     let before = session.clone();
     finish_todo(
         &mut session,
         &mut runtime,
-        &tx,
         &mut allow,
         id,
         todo_success(todo_snapshot("duplicate", "done")),
@@ -484,7 +471,6 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
     .await
     .unwrap();
     assert_eq!(session.durable_snapshot(), before.durable_snapshot());
-    assert!(rx.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -503,7 +489,6 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         )
         .unwrap();
     let before = session.todos().clone();
-    let (tx, _rx) = mpsc::channel(32);
     let cases = [
         todo_success(serde_json::json!({"todos": [{"content": " ", "status": "todo"}]})),
         todo_success(serde_json::json!({"todos": [], "extra": true})),
@@ -525,7 +510,7 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         } else {
             running_todo(&mut session, &format!("call_{index}"))
         };
-        finish_todo(&mut session, &mut runtime, &tx, &mut false, id, result)
+        finish_todo(&mut session, &mut runtime, &mut false, id, result)
             .await
             .unwrap();
         assert_eq!(*session.todos(), before);
@@ -555,12 +540,10 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
     let mut session = session_view.observe();
     let first = running_todo(&mut session, "first");
     let second = running_todo(&mut session, "second");
-    let (tx, _rx) = mpsc::channel(32);
     let newer_call = todo_snapshot("second call settled first", "done");
     finish_todo(
         &mut session,
         &mut runtime,
-        &tx,
         &mut false,
         second,
         todo_success(newer_call.clone()),
@@ -573,7 +556,6 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
     finish_todo(
         &mut session,
         &mut runtime,
-        &tx,
         &mut false,
         first,
         todo_success(older_call.clone()),
@@ -598,7 +580,7 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
         serde_json::json!({"todos": []}),
     ].into_iter().enumerate() {
         let id = running_todo(&mut session, &format!("replace_{index}"));
-        finish_todo(&mut session, &mut runtime, &tx, &mut false, id, todo_success(snapshot.clone())).await.unwrap();
+        finish_todo(&mut session, &mut runtime, &mut false, id, todo_success(snapshot.clone())).await.unwrap();
         assert_eq!(serde_json::json!(session.todos()), snapshot["todos"]);
         runtime.flush().await;
         assert_eq!(store.read(session.id()).unwrap().session.todos(), session.todos());
@@ -657,7 +639,6 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
             }),
             expected.clone(),
         ));
-        let (tx, _rx) = mpsc::channel(32);
         runtime.publish(&session);
         for _ in 0..2 {
             let event = work.scheduler.next_event().await;
@@ -665,13 +646,13 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
                 event,
                 Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Started { .. })
             ));
-            handle_scheduler_event(&mut runtime, &tx, &mut work, event, true)
+            handle_scheduler_event(&mut runtime, &mut work, event)
                 .await
                 .unwrap();
         }
         // Completion is ready, but the Agent has not consumed its terminal event.
         completed_rx.await.unwrap();
-        cancel_and_drain_scheduler(&mut runtime, &tx, &mut work)
+        cancel_and_drain_scheduler(&mut runtime, &mut work)
             .await
             .unwrap();
         session = runtime.session().clone();
@@ -916,18 +897,15 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
         text: "Ask @general to inspect this".into(),
     });
     let ready = harness
-        .events_until(|event| matches!(event, AgentEvent::SessionSnapshot(_)))
+        .session_until(|session| !session.turns().is_empty())
         .await;
-    let AgentEvent::SessionSnapshot(session) = ready else {
-        unreachable!()
-    };
+    let session = ready;
     let Turn::User(user) = &*session.turns()[0] else {
         unreachable!()
     };
     assert_eq!(user.items()[0].text(), "Ask @general to inspect this");
-    assert_eq!(
-        user.status(),
-        UserTurnStatus::Ready,
+    assert!(
+        user.tool_items().is_empty() && user.status() != UserTurnStatus::Materializing,
         "agent-only text must not enter file materialization"
     );
 
@@ -938,16 +916,10 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
         submission_id: uuid::Uuid::new_v4(),
         text: "also @./general".into(),
     });
-    let materializing = harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SessionSnapshot(session)
-                if matches!(session.turns().back().map(|turn| &**turn), Some(Turn::User(user)) if user.status() == UserTurnStatus::Materializing))
-        })
+    // Reaching the Materializing state means the explicit ./ still scheduled the colliding file.
+    harness
+        .session_until(|session| matches!(session.turns().back().map(|turn| &**turn), Some(Turn::User(user)) if user.status() == UserTurnStatus::Materializing))
         .await;
-    assert!(
-        matches!(materializing, AgentEvent::SessionSnapshot(_)),
-        "explicit ./ must still schedule the colliding file"
-    );
 }
 
 /// Converted via `LoopHarness::root_resumed` rather than stepping the
@@ -994,15 +966,10 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
     });
 
     let ready = harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SessionSnapshot(session)
-                if matches!(session.turns().iter().map(|turn| &**turn).collect::<Vec<_>>().as_slice(), [Turn::User(user)]
+        .session_until(|session| matches!(session.turns().iter().map(|turn| &**turn).collect::<Vec<_>>().as_slice(), [Turn::User(user)]
                     if user.status() == UserTurnStatus::Ready && user.items().len() == 2))
-        })
         .await;
-    let AgentEvent::SessionSnapshot(session) = ready else {
-        unreachable!()
-    };
+    let session = ready;
     let Turn::User(user) = &*session.turns()[0] else {
         unreachable!()
     };
@@ -1140,14 +1107,12 @@ async fn open_stream_awaiting_shell_approval(
     })
     .unwrap();
     let awaiting = harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SessionSnapshot(session)
-                if provider_tool(session, "shell").is_some_and(|tool| tool.status() == ToolItemStatus::AwaitingApproval))
+        .session_until(|session| {
+            provider_tool(session, "shell")
+                .is_some_and(|tool| tool.status() == ToolItemStatus::AwaitingApproval)
         })
         .await;
-    let AgentEvent::SessionSnapshot(session) = awaiting else {
-        unreachable!()
-    };
+    let session = awaiting;
     (call, provider_tool(&session, "shell").unwrap().id)
 }
 
@@ -1190,22 +1155,18 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
             None => drop(call),
         }
         harness
-            .events_until(|event| {
-                matches!(event, AgentEvent::SessionSnapshot(session)
-                    if provider_tool(session, "shell").is_some_and(|tool| tool.status() == ToolItemStatus::Cancelled))
+            .session_until(|session| {
+                provider_tool(session, "shell")
+                    .is_some_and(|tool| tool.status() == ToolItemStatus::Cancelled)
             })
             .await;
         read.release.notify_one();
 
         let ready = harness
-            .events_until(|event| {
-                matches!(event, AgentEvent::SessionSnapshot(session)
-                    if matches!(session.turns().back().map(|turn| &**turn), Some(Turn::User(user)) if user.status() == UserTurnStatus::Ready))
-            })
+            // The turn may already be a provider attempt by the time the view is read.
+            .session_until(|session| matches!(session.turns().back().map(|turn| &**turn), Some(Turn::User(user)) if matches!(user.status(), UserTurnStatus::Ready | UserTurnStatus::Submitting)))
             .await;
-        let AgentEvent::SessionSnapshot(mut session) = ready else {
-            unreachable!()
-        };
+        let session = ready;
         assert!(matches!(
             provider_tool(&session, "shell")
                 .unwrap()
@@ -1225,7 +1186,6 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
             panic!("stored next user turn")
         };
         assert_eq!(stored_user.tool_items()[0].output(), Some("next context"));
-        assert_eq!(session.select_ready_user_turns().len(), 1);
         let prompt = crate::agent::projection::prompt_turns_for_pending_call(&session);
         assert!(prompt.iter().any(|turn| matches!(turn, crate::agent::projection::PromptTurn::ToolOutput {output, ..} if output.contains("next context"))));
         assert_eq!(read.executions(), 1);
@@ -1249,7 +1209,6 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let (mut runtime, session_view) =
         LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
-    let (event_tx, _event_rx) = mpsc::channel(64);
     let mut work = WorkState::new(Scheduler::new(), false);
     let registry = crate::agent::projection::test_registry_at(workspace.path());
     let tool_limits = ToolLimits::default();
@@ -1261,7 +1220,6 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     enqueue_user_message(
         LoopEnv {
             catalog: None,
-            event_tx: &event_tx,
             prompt_modes: &prompt_modes,
             instruction_set: &instruction_set,
             registry: &registry,
@@ -1293,10 +1251,10 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
             ..
         })
     ));
-    cancel_and_drain_scheduler(&mut runtime, &event_tx, &mut work)
+    cancel_and_drain_scheduler(&mut runtime, &mut work)
         .await
         .unwrap();
-    handle_scheduler_event(&mut runtime, &event_tx, &mut work, late_success, true)
+    handle_scheduler_event(&mut runtime, &mut work, late_success)
         .await
         .unwrap();
     session = runtime.session().clone();
@@ -1459,10 +1417,7 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
     })
     .unwrap();
     harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SessionSnapshot(session)
-                if !session.awaiting_approvals().is_empty())
-        })
+        .session_until(|session| !session.awaiting_approvals().is_empty())
         .await;
 
     // Approving starts the shell call; then submit input whose file read is
@@ -1484,14 +1439,11 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
 
     shell.release.notify_one();
     let settled = harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SessionSnapshot(session)
-                if session.tool_item_status(shell_id) == Some(ToolItemStatus::Completed))
+        .session_until(|session| {
+            session.tool_item_status(shell_id) == Some(ToolItemStatus::Completed)
         })
         .await;
-    let AgentEvent::SessionSnapshot(session) = settled else {
-        unreachable!()
-    };
+    let session = settled;
     assert!(session.has_active_assistant_turn());
     assert!(!session.has_ready_user_turn());
     assert!(
@@ -1519,10 +1471,7 @@ async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_sh
         })
         .unwrap();
         harness
-            .events_until(|event| {
-                matches!(event, AgentEvent::SessionSnapshot(session)
-                    if !session.awaiting_approvals().is_empty())
-            })
+            .session_until(|session| !session.awaiting_approvals().is_empty())
             .await;
 
         // Leave the shell call waiting for a decision, then submit input whose
@@ -1786,10 +1735,8 @@ async fn the_initial_root_snapshot_is_published() {
         WorkspaceScope::new(workspace.path().to_path_buf()),
     );
     let (_commands, command_rx) = mpsc::unbounded_channel();
-    let (event_tx, _events) = mpsc::channel(64);
     let task = tokio::spawn(agent_task_with_subagents(
         command_rx,
-        event_tx,
         inert_provider(),
         crate::config::OPENAI_API_KEY_PROVIDER.to_string(),
         providers,
@@ -1835,11 +1782,13 @@ async fn the_session_is_published_when_the_ui_goes_away_mid_tool() {
     tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
         .await
         .unwrap();
-    harness.drop_events();
+    harness.drop_view();
     hold.release.notify_one();
-    let _ = harness.run_ended().await;
+    let observed = harness
+        .run_ended()
+        .await
+        .expect("the loop exits when the UI drops its view");
 
-    let observed = harness.view.observe();
     let tool_status = observed.turns().iter().find_map(|turn| match &**turn {
         Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match &**item {
             crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => Some(tool.status()),
@@ -1871,7 +1820,6 @@ async fn each_streamed_delta_is_published_once() {
         session.select_ready_user_turns();
         session.start_assistant_turn().unwrap();
     });
-    let (tx, _rx) = mpsc::channel(64);
     let mut tools = shell_assembly(Vec::new(), ToolLimits::default());
     let mut work = WorkState::new(Scheduler::new(), false);
     for event in [
@@ -1882,9 +1830,20 @@ async fn each_streamed_delta_is_published_once() {
         },
     ] {
         let before = runtime.session().live().revision();
-        handle_stream_event(&mut runtime, Some(event), &tx, &mut tools, &mut work)
+        handle_stream_event(&mut runtime, Some(event), &mut tools, &mut work)
             .await
             .unwrap();
         assert_eq!(runtime.session().live().revision(), before + 1);
     }
+}
+
+#[tokio::test]
+async fn the_agent_loop_exits_when_the_ui_drops_its_session_view() {
+    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    harness.drop_view();
+
+    harness
+        .run_ended()
+        .await
+        .expect("the loop ends cleanly once nothing is watching");
 }

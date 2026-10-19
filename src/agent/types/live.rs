@@ -3,7 +3,7 @@
 use crate::agent::protocol::{
     AcceptedSubmission, AgentError, DecisionRejection, PreparationFailure, SubmissionId,
 };
-use crate::agent::types::ItemId;
+use crate::agent::types::{ItemId, Session};
 use crate::tool::context::ToolProgress;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -52,6 +52,9 @@ pub struct LiveState {
     /// Decisions and question replies the Agent did not apply, replaced whole per prompt. The UI
     /// acts when an entry's pointer changes; the Agent prunes it when the item stops waiting.
     prompt_failures: imbl::HashMap<PromptKey, Arc<PromptFailure>>,
+    /// The latest Session of each child, root only, in launch order (a map keyed by the random
+    /// session id would sort them arbitrarily).
+    children: imbl::Vector<(Uuid, Session)>,
 }
 
 impl LiveState {
@@ -87,6 +90,10 @@ impl LiveState {
         &self.prompt_failures
     }
 
+    pub fn children(&self) -> &imbl::Vector<(Uuid, Session)> {
+        &self.children
+    }
+
     pub(crate) fn bump_revision(&mut self) {
         self.revision += 1;
     }
@@ -117,6 +124,40 @@ impl LiveState {
         self.prompt_failures.remove(&key);
     }
 
+    /// Records the latest Session of a child: appended on first sight, so the order is the launch
+    /// order, and replaced after that. A settled child never goes back to running, so a late
+    /// version of one that has settled is dropped. A refusal of one of the child's approvals is
+    /// pruned once the child no longer lists the call as waiting.
+    pub(crate) fn put_child(&mut self, child: Session) {
+        let id = child.id();
+        let settled = |session: &Session| session.delegation().is_some_and(|d| d.is_settled());
+        match self.children.iter().position(|(known, _)| *known == id) {
+            Some(index) => {
+                if settled(&self.children[index].1) && !settled(&child) {
+                    return;
+                }
+                self.prompt_failures.retain(|key, failure| {
+                    key.session_id != id
+                        || !matches!(**failure, PromptFailure::Decision(_))
+                        || child
+                            .awaiting_approvals()
+                            .iter()
+                            .any(|tool| tool.id() == key.tool_item_id)
+                });
+                self.children[index].1 = child;
+            }
+            None => self.children.push_back((id, child)),
+        }
+    }
+
+    /// Records an error against a child the root knows; an unknown child has nowhere to show it.
+    pub(crate) fn fail_child(&mut self, id: Uuid, error: AgentError) {
+        if let Some((_, child)) = self.children.iter_mut().find(|(known, _)| *known == id) {
+            child.live_mut().set_error(error);
+            child.live_mut().bump_revision();
+        }
+    }
+
     pub(crate) fn set_submission(
         &mut self,
         id: SubmissionId,
@@ -134,6 +175,11 @@ impl LiveState {
             self.preparation_epoch += 1;
         }
         self.preparation_failures = failures.into_iter().collect();
+    }
+
+    /// Drops the last error. A child never submits, so its next provider call clears it instead.
+    pub(crate) fn clear_error(&mut self) {
+        self.error = None;
     }
 
     /// Clears what belongs to the previous submit: the error, the preparation failures and the
@@ -242,6 +288,22 @@ mod tests {
     }
 
     #[test]
+    fn clearing_the_error_keeps_the_other_outcomes() {
+        let mut live = LiveState::default();
+        live.set_error(AgentError::Other("boom".into()));
+        live.fail_prompt(
+            PromptKey {
+                session_id: Uuid::new_v4(),
+                tool_item_id: ItemId::new_v4(),
+            },
+            PromptFailure::Decision(DecisionRejection::NotWaiting),
+        );
+        live.clear_error();
+        assert!(live.error().is_none());
+        assert_eq!(live.prompt_failures().len(), 1);
+    }
+
+    #[test]
     fn a_new_session_drops_prompt_failures() {
         let mut live = LiveState::default();
         live.fail_prompt(
@@ -252,6 +314,96 @@ mod tests {
             PromptFailure::Question(AgentError::Other("x".into())),
         );
         live.reset_for_new_session();
+        assert!(live.prompt_failures().is_empty());
+    }
+
+    fn child_session(parent: &Session) -> Session {
+        use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
+        Session::delegated(
+            Default::default(),
+            DelegationMetadata::new(
+                parent.id(),
+                "spawn".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "assignment".into(),
+                },
+                "label".into(),
+            ),
+        )
+    }
+
+    #[test]
+    fn children_are_listed_in_launch_order_and_replaced_in_place() {
+        let parent = Session::default();
+        let mut live = LiveState::default();
+        let [mut first, second, third] = std::array::from_fn(|_| child_session(&parent));
+        live.put_child(first.clone());
+        live.put_child(second.clone());
+        live.put_child(third.clone());
+
+        first.live_mut().bump_revision();
+        live.put_child(first.clone());
+
+        let order: Vec<Uuid> = live.children().iter().map(|(id, _)| *id).collect();
+        assert_eq!(order, [first.id(), second.id(), third.id()]);
+        assert_eq!(live.children()[0].1.live().revision(), 1);
+    }
+
+    #[test]
+    fn a_settled_child_is_never_replaced_by_an_unsettled_version_of_itself() {
+        use crate::agent::types::RunOutcome;
+        let parent = Session::default();
+        let running = child_session(&parent);
+        let mut settled = running.clone();
+        settled
+            .settle_delegation(RunOutcome::Completed {
+                response: "done".into(),
+            })
+            .unwrap();
+        let mut live = LiveState::default();
+        live.put_child(running.clone());
+        live.put_child(settled.clone());
+
+        live.put_child(running);
+
+        assert_eq!(live.children()[0].1, settled);
+    }
+
+    #[test]
+    fn an_error_for_an_unknown_child_is_dropped_and_for_a_known_one_is_recorded() {
+        let parent = Session::default();
+        let child = child_session(&parent);
+        let mut live = LiveState::default();
+
+        live.fail_child(child.id(), AgentError::Other("early".into()));
+        assert!(live.children().is_empty());
+
+        live.put_child(child.clone());
+        live.fail_child(child.id(), AgentError::Other("boom".into()));
+        let (_, listed) = &live.children()[0];
+        assert_eq!(listed.live().error().unwrap().to_string(), "boom");
+        assert_ne!(listed.live().revision(), child.live().revision());
+    }
+
+    #[test]
+    fn a_refusal_of_a_childs_approval_is_pruned_when_the_child_stops_waiting() {
+        let parent = Session::default();
+        let child = child_session(&parent);
+        let item = ItemId::new_v4();
+        let key = PromptKey {
+            session_id: child.id(),
+            tool_item_id: item,
+        };
+        let mut live = LiveState::default();
+        live.put_child(child.clone());
+        live.fail_prompt(key, PromptFailure::Decision(DecisionRejection::NotWaiting));
+
+        // The child does not list the call as waiting, so the refusal has nothing to refer to.
+        live.put_child(child);
+
         assert!(live.prompt_failures().is_empty());
     }
 }

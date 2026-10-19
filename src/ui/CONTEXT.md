@@ -5,8 +5,8 @@ This context defines the language for terminal rendering, session projection, an
 ## Language
 
 **Session Projection**:
-The rendered view the UI derives from the Agent-owned Session.
-_Avoid_: Session itself.
+The rendered view the UI derives from the Session it reads through a Session View.
+_Avoid_: Session itself, Session View (the unrendered read access).
 
 **Viewed Agent**:
 The root or child whose Session Projection the UI currently displays. Selecting a child opens an alternate-screen inspector without changing the active runtime Session, runtime ownership, or execution.
@@ -48,9 +48,8 @@ The UI-only visual classification used to style an ItemCard, such as thinking, s
 _Avoid_: EventKind, because Event refers to a live runtime signal.
 
 **Tool Progress**:
-The bounded ephemeral update shown in a running Tool Item's card. Shell progress
+The bounded, latest-value live output of a running Tool Item, carried in the Session until the tool settles and never stored in a Session Record. Shell progress
 preserves stdout/stderr presentation; other tools have a plain text fallback.
-Updates are coalesced at the next draw and cleared on settlement or Session change.
 Stored common results render without requiring a registered implementation.
 _Avoid_: Tool result, Session output.
 
@@ -67,7 +66,7 @@ The accepted Composer submissions of the current Miso run, oldest to newest, whi
 _Avoid_: Session history, transcript, command log.
 
 **Waiting Session**:
-A Session, the root or a Subagent Run, whose snapshot shows something waiting on the user (see **Prompt** in the Agent glossary). The UI queues Waiting Sessions in the order each first had something waiting and prompts for the first. It stays first while any of its decisions or replies is on its way, so a later Session's prompt never appears under a keystroke meant for an earlier one.
+A Session, the root or a Subagent Run, whose Session shows something waiting on the user (see **Prompt** in the Agent glossary). The UI queues Waiting Sessions in the order each first had something waiting and prompts for the first. It stays first while any of its decisions or replies is on its way, so a later Session's prompt never appears under a keystroke meant for an earlier one.
 _Avoid_: Approval owner, prompt queue entry.
 
 **Permission Prompt**:
@@ -190,7 +189,7 @@ _Avoid_: Persistent settings screen, Agent control.
 - The Viewport grows to fit uncommitted Rendered Session Lines, reserving space for the Composer, Checklist, Activity Row, Status Bar, and Mode Line. At terminal height it follows the newest lines without committing the hidden lines. It shrinks as content commits or is removed, retaining a one-row minimum Stream Section.
 - Checklist view and paging are local UI state. Resume, clearing, and approval
   start the Focus View. Replacements reset paging;
-  unrelated snapshots preserve it. Neither view edits Todos or changes Composer
+  unrelated Session changes preserve it. Neither view edits Todos or changes Composer
   typing, paste, arrow-key, or Esc behavior.
 
 ## Diagram

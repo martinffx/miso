@@ -7,7 +7,7 @@ use tokio::task::JoinHandle;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::{LiveSession, LiveSessionError, SessionView, StartupSessionMode};
 use crate::agent::loop_task::agent_task_with_subagents;
-use crate::agent::protocol::{AgentError, AgentEvent, Command};
+use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::types::{CallSettings, Session};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
@@ -17,8 +17,7 @@ use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::session_store::{SessionStore, SessionStoreError};
 use crate::ui::realm::{
-    AgentCommandSink, AgentEventReceiver, ModeCatalogEntry, Model, PermissionsOverview,
-    StartupSelectionMetadata,
+    AgentCommandSink, ModeCatalogEntry, Model, PermissionsOverview, StartupSelectionMetadata,
 };
 use crate::ui::theme::UiTheme;
 
@@ -107,14 +106,12 @@ impl MisoApp {
 
     pub async fn run(self) -> io::Result<()> {
         let (agent_cmd_tx, agent_cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (agent_event_tx, agent_event_rx) = tokio::sync::mpsc::channel(64);
         let shutdown_tx = agent_cmd_tx.clone();
         let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let signals = shutdown_on_signals(shutdown_tx.clone(), quit.clone(), hard_exit)?;
 
-        let view = self.agent.view.clone();
-        let agent_handle = self.agent.spawn(agent_cmd_rx, agent_event_tx);
-        let ui_result = self.ui.run(agent_cmd_tx, agent_event_rx, view, quit).await;
+        let (view, agent_handle) = self.agent.spawn(agent_cmd_rx);
+        let ui_result = self.ui.run(agent_cmd_tx, view, quit).await;
 
         signals.abort();
         let _ = shutdown_tx.send(Command::Shutdown);
@@ -167,7 +164,6 @@ impl MisoUi {
     pub async fn run(
         self,
         command_sink: AgentCommandSink,
-        agent_events: AgentEventReceiver,
         view: SessionView,
         quit: Arc<std::sync::atomic::AtomicBool>,
     ) -> io::Result<()> {
@@ -175,8 +171,7 @@ impl MisoUi {
         let selection_metadata = self.selection_metadata;
         let catalog = self.catalog;
         tokio::task::spawn_blocking(move || {
-            let mut model =
-                Model::new_with_io(command_sink, agent_events, view, theme, selection_metadata)?;
+            let mut model = Model::new_with_io(command_sink, view, theme, selection_metadata)?;
             model.set_agent_catalog(catalog);
             model.set_external_quit(quit);
             model.run()
@@ -272,12 +267,14 @@ impl MisoAgent {
         self
     }
 
+    /// Starts the Agent loop and hands back what the UI reads. The Agent keeps no view of its
+    /// own: it exits once the UI drops this one.
     fn spawn(
         self,
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
-        event_tx: tokio::sync::mpsc::Sender<AgentEvent>,
-    ) -> JoinHandle<Result<(), AgentError>> {
-        tokio::spawn(async move {
+    ) -> (SessionView, JoinHandle<Result<(), AgentError>>) {
+        let view = self.view;
+        let handle = tokio::spawn(async move {
             let registry = crate::agent::loop_task::runtime_tools(
                 self.workspace_root,
                 self.shell,
@@ -291,7 +288,6 @@ impl MisoAgent {
                 ProviderPool::new(&self.provider_identity, provider.clone(), self.auth_path);
             agent_task_with_subagents(
                 command_rx,
-                event_tx,
                 provider,
                 self.provider_identity,
                 providers,
@@ -310,7 +306,8 @@ impl MisoAgent {
                 self.skills,
             )
             .await
-        })
+        });
+        (view, handle)
     }
 }
 
@@ -514,9 +511,7 @@ mod tests {
         .unwrap();
         let root_id = app.agent.initial_session.id();
         let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-        let view = app.agent.view.clone();
-        let task = app.agent.spawn(command_rx, event_tx);
+        let (view, task) = app.agent.spawn(command_rx);
         command_tx
             .send(Command::SubmitComposer {
                 submission_id: uuid::Uuid::new_v4(),
@@ -538,28 +533,12 @@ mod tests {
                 "app must advertise {name}"
             );
         }
-        // Child snapshots still arrive as events; the root is read from its published Session.
-        let completed_children = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
-        let events_task = tokio::spawn({
-            let completed_children = completed_children.clone();
-            async move {
-                while let Some(event) = event_rx.recv().await {
-                    if let AgentEvent::SessionEvent {
-                        session_id, event, ..
-                    } = event
-                        && let AgentEvent::SessionSnapshot(session) = *event
-                        && session_id != root_id
-                        && session.delegation().is_some_and(|d| d.is_settled())
-                    {
-                        completed_children.lock().unwrap().insert(session_id);
-                    }
-                }
-            }
-        });
+        // Everything the UI shows, children included, is read from the published Session.
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let mut view = view;
             let mut delivered = false;
             let mut question_completed = false;
+            let mut children_settled = false;
             assert!(view.wait_for(|session| {
                 // The root's question waits in its Session until it is answered:
                 // decline it as soon as it is listed, then wait for it to settle.
@@ -578,12 +557,12 @@ mod tests {
                 let continued = session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn,
                     Turn::Assistant(turn) if turn.response_text().contains("root continues")));
                 delivered |= results == 2 && continued;
-                delivered && question_completed
+                // The root lists both children, nested in its live state, once they settle.
+                children_settled |= session.live().children().iter()
+                    .filter(|(_, child)| child.delegation().is_some_and(|d| d.is_settled()))
+                    .count() == 2;
+                delivered && question_completed && children_settled
             }).await);
-            while completed_children.lock().unwrap().len() < 2 {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-            assert_eq!(completed_children.lock().unwrap().len(), 2);
         }).await.expect("app must finish both delegated assignments");
         let mut child_requests = 0;
         while let Ok(request) = requests_rx.try_recv() {
@@ -605,7 +584,6 @@ mod tests {
         assert_eq!(child_requests, 2);
         command_tx.send(Command::Shutdown).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            events_task.await.unwrap();
             task.await.unwrap().unwrap();
         })
         .await
