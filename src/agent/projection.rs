@@ -287,7 +287,7 @@ fn prompt_assistant_turns(
 
     for item in assistant.items() {
         match &**item {
-            Item::Response(chunk) => response.push_str(&chunk.text()),
+            Item::Response(chunk) => chunk.append_text_to(&mut response),
             Item::Reasoning(reasoning) => {
                 flush_text(&mut turns, &mut blocks, &mut response);
                 if reasoning.status() == crate::agent::types::ReasoningItemStatus::Completed {

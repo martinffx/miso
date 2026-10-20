@@ -250,7 +250,7 @@ pub(crate) async fn agent_task_with_subagents<P: Provider>(
     providers: ProviderPool,
     initial_settings: CallSettings,
     initial_session: Session,
-    mut live: LiveSession,
+    live: LiveSession,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
@@ -287,7 +287,6 @@ pub(crate) async fn agent_task_with_subagents<P: Provider>(
     registry
         .register_all(delegation_tools(&catalog, subagents.binding()))
         .map_err(|error| AgentError::Config(error.to_string()))?;
-    live.publish(&initial_session);
     run_agent_loop(
         command_rx,
         provider,
