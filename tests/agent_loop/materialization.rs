@@ -191,12 +191,12 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
     .await;
     let removed = failed.clone();
 
+    // The Session has no turns, so it is not written again. Until the UI acknowledges the
+    // restoration a record may remain to hold it; the acknowledgment removes it.
+    acknowledge_restorations_and_assert_no_empty_root(&cmd_tx, &removed, &store).await;
     drop(cmd_tx);
     let _ = handle.await;
 
-    // The Session now has no turns, so it is not written again; the store never holds an empty
-    // root.
-    assert_no_empty_root_written(&store, removed.id()).await;
     assert!(!removed.pending_restorations().is_empty());
     let restorations = removed.pending_restorations();
     assert_eq!(restorations.len(), 1);
@@ -514,7 +514,6 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
         StartupSessionMode::New,
         CallSettings::default(),
     );
-    let session_id = session.id();
     // Queue commands before polling the loop so cancellation wins over read starts.
     for text in ["read @context.txt", "and explain it"] {
         cmd_tx
@@ -537,13 +536,14 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
         workspace.path().to_path_buf(),
         ToolLimits::default(),
     ));
-    let restored = wait_for_published(2000, |session| !session.pending_restorations().is_empty())
-        .await
+    let restored_session =
+        wait_for_published(2000, |session| !session.pending_restorations().is_empty()).await;
+    let restored = restored_session
         .pending_restorations()
         .iter()
         .flat_map(|turn| turn.items.clone())
         .collect::<Vec<_>>();
-    assert_no_empty_root_written(&store, session_id).await;
+    acknowledge_restorations_and_assert_no_empty_root(&cmd_tx, &restored_session, &store).await;
     // Queue another read to verify the drained scheduler can be reused.
     cmd_tx
         .send(Command::SubmitComposer {

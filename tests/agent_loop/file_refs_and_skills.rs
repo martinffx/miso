@@ -168,14 +168,13 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
     wait_for_submission_accepted(submission_id).await;
     let restored =
         wait_for_published(2000, |session| !session.pending_restorations().is_empty()).await;
-    let session_id = restored.id();
     assert_eq!(restored.pending_restorations().len(), 1);
     assert_eq!(restored.pending_restorations()[0].items, vec![text]);
     assert_eq!(restored.live().preparation_failures().len(), 1);
     let published = agent.view.observe();
     assert!(published.turns().is_empty());
     assert_eq!(published.pending_restorations().len(), 1);
-    assert_no_empty_root_written(&store, session_id).await;
+    acknowledge_restorations_and_assert_no_empty_root(&agent.commands, &restored, &store).await;
     assert!(agent.observations.prompts.lock().unwrap().is_empty());
     agent
         .commands
@@ -505,7 +504,6 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
             .unwrap();
         let restored =
             wait_for_published(5000, |session| !session.pending_restorations().is_empty()).await;
-        let session_id = restored.id();
         let failures = restored.live().preparation_failures();
         assert_eq!(restored.pending_restorations().len(), 1, "{scenario}");
         assert_eq!(
@@ -531,7 +529,7 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
         let published = agent.view.observe();
         assert!(published.turns().is_empty(), "{scenario}");
         assert_eq!(published.pending_restorations()[0].items, [text]);
-        assert_no_empty_root_written(&store, session_id).await;
+        acknowledge_restorations_and_assert_no_empty_root(&agent.commands, &restored, &store).await;
         assert!(
             agent.observations.prompts.lock().unwrap().is_empty(),
             "{scenario}"

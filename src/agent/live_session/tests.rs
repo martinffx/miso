@@ -1393,3 +1393,99 @@ async fn acknowledging_a_restoration_never_writes_an_empty_root() {
     live.flush().await;
     assert!(live.store().latest().unwrap().is_none());
 }
+
+#[tokio::test]
+async fn acknowledging_a_recovered_restoration_removes_the_turnless_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    let mut session = Session::default();
+    let turn = session
+        .create_pending_user_turn(UserMessage::new("recover @missing.txt"))
+        .unwrap();
+    session.start_user_turn_materialization(turn).unwrap();
+    let record = record_for(session, Utc::now());
+    store.write(&record).unwrap();
+
+    let (mut live, view) =
+        LiveSession::start(store.clone(), StartupSessionMode::Resume(record.id())).unwrap();
+    let resumed = view.observe();
+    assert!(resumed.turns().is_empty());
+    assert!(
+        store.read(record.id()).is_ok(),
+        "recovery should leave a turnless record on disk"
+    );
+
+    live.acknowledge_restorations(record.id(), &[turn]).unwrap();
+    live.flush().await;
+    assert!(store.latest().unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_first_child_write_is_not_retried_on_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().into(), project());
+    let parent = Uuid::new_v4();
+    let child = delegated(Session::default(), parent);
+    let path = store.child_session_path(parent, child.id());
+    // A symlink at the record path makes the write fail.
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let target = dir.path().join("elsewhere");
+    std::fs::write(&target, "x").unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+
+    let result = LiveSession::start_child_with(store.clone(), child.clone(), |live, first| {
+        let written = live.persist(first);
+        // The failure was transient; a retry on drop would now succeed.
+        std::fs::remove_file(&path).unwrap();
+        written
+    });
+    assert!(result.is_err());
+    assert!(
+        store.read_child(parent, child.id()).is_err(),
+        "a spawn that failed must leave no child record"
+    );
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn a_live_only_publish_keeps_a_recovered_record_until_its_restoration_is_acknowledged() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    let mut session = Session::default();
+    let turn = session
+        .create_pending_user_turn(UserMessage::new("recover @missing.txt"))
+        .unwrap();
+    session.start_user_turn_materialization(turn).unwrap();
+    let record = record_for(session, Utc::now());
+    store.write(&record).unwrap();
+
+    let (mut live, view) =
+        LiveSession::start(store.clone(), StartupSessionMode::Resume(record.id())).unwrap();
+    let initial = view.observe();
+    live.publish(&initial);
+    live.flush().await;
+    let kept = store.read(record.id()).unwrap();
+    assert_eq!(kept.session.pending_restorations().len(), 1);
+
+    live.acknowledge_restorations(record.id(), &[turn]).unwrap();
+    live.flush().await;
+    assert!(store.read(record.id()).is_err());
+}
+
+#[tokio::test]
+async fn a_stale_snapshot_of_the_old_session_does_not_rewrite_its_record_after_clear() {
+    let (_dir, mut live, _view) = new_live();
+    let id = live.session().id();
+    live.update(|session| add_finished_user_turn(session, "kept"));
+    live.flush().await;
+    let before = live.store().read(id).unwrap();
+    // A live-only change: durable state is unchanged, so the saver skips it.
+    live.update(|session| session.live_mut().bump_revision());
+    let stale = live.session().clone();
+    live.begin_new_session(CallSettings::default());
+    live.saver.lock().write_if_dirty(&stale);
+    let after = live.store().read(id).unwrap();
+    assert_eq!(after.created_at, before.created_at);
+    assert_eq!(after.updated_at, before.updated_at);
+}

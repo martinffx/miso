@@ -317,7 +317,7 @@ pub(crate) async fn child_task<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
     provider: P,
     session: Session,
-    runtime: LiveSession,
+    live: LiveSession,
     settings: crate::agent::definitions::ChildSettings,
     limits: ToolLimits,
     admission: crate::tool::SharedAdmission,
@@ -339,7 +339,7 @@ pub(crate) async fn child_task<P: Provider>(
         provider,
         settings.call_settings,
         session,
-        runtime,
+        live,
         PromptModeRegistry::with_configured(vec![settings.mode]),
         mode_id,
         settings.instructions,
@@ -1129,7 +1129,10 @@ async fn handle_submission(
     text: &str,
 ) -> Result<SubmissionStep, AgentError> {
     let previous = live.session().live();
-    if previous.error().is_some() || !previous.preparation_failures().is_empty() {
+    if previous.error().is_some()
+        || !previous.preparation_failures().is_empty()
+        || !previous.prompt_failures().is_empty()
+    {
         live.update(|session| session.live_mut().clear_submit_outcome());
     }
     match resolve_submission(text, env.skills) {

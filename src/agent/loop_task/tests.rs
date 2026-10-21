@@ -316,10 +316,33 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
                 .session_until(|session| !session.pending_restorations().is_empty())
                 .await;
             assert_eq!(restored.pending_restorations()[0].items, [text]);
-            // The restored text is back in the composer and the live Session has no turns. A
-            // root without turns is never left on disk, so the record the seeded turn made
-            // is removed and `--continue` cannot resume the rejected request.
+            // The restored text is back in the composer and the live Session has no turns. Until
+            // the UI acknowledges the restoration, a record may remain only to hold it: either the
+            // restoration itself or the Materializing turn that resume recovers into one.
             assert!(harness.view().observe().turns().is_empty());
+            harness.flush().await;
+            if let Ok(record) = harness.store.read(harness.id) {
+                assert!(
+                    !record.session.pending_restorations().is_empty()
+                        || record.session.turns().iter().any(|turn| matches!(
+                            turn.as_user().map(|user| user.status()),
+                            Some(UserTurnStatus::Materializing)
+                        ))
+                );
+            }
+            // Once acknowledged, the root has no turns and no record, so `--continue` cannot
+            // resume the rejected request.
+            harness.send(Command::AcknowledgeRestoration {
+                session_id: harness.id,
+                turn_ids: restored
+                    .pending_restorations()
+                    .iter()
+                    .map(|turn| turn.turn_id)
+                    .collect(),
+            });
+            harness
+                .session_until(|session| session.pending_restorations().is_empty())
+                .await;
             harness.flush().await;
             assert!(harness.store.read(harness.id).is_err());
             assert!(harness.store.latest().unwrap().is_none());
@@ -1686,6 +1709,34 @@ async fn a_decision_while_the_response_streams_is_rejected_as_not_waiting() {
         rejection_of(&session, session.id(), shell_id),
         Some(DecisionRejection::NotWaiting)
     );
+    assert!(session.live().error().is_none());
+}
+
+#[tokio::test]
+async fn the_next_submission_prunes_prompt_failures_left_by_a_refused_decision() {
+    let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(calls_tx),
+        Arc::new(inert_provider()),
+        vec![shell.clone() as Arc<dyn crate::tool::Tool>],
+    );
+    let (_call, shell_id) = open_stream_awaiting_shell_approval(&mut harness, &mut calls).await;
+    harness.send(Command::ToolApproval {
+        tool_item_id: shell_id,
+        decision: Decision::Approve { note: None },
+    });
+    harness
+        .session_until(|session| !session.live().prompt_failures().is_empty())
+        .await;
+
+    harness.send(Command::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "/help".into(),
+    });
+    let session = harness
+        .session_until(|session| session.live().prompt_failures().is_empty())
+        .await;
     assert!(session.live().error().is_none());
 }
 

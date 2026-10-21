@@ -538,8 +538,50 @@ pub(crate) async fn flush_store(store: &SessionStore) {
     }
 }
 
-/// A root Session without turns is never left on disk: one that lost its last turn (a rejection or
-/// cancellation) has its record removed, so `--continue` cannot resume it.
+/// Before the UI acknowledges a rejection's restoration, a record may still exist, but only to
+/// keep that restored text.
+pub(crate) async fn assert_restoration_record_kept_if_present(store: &SessionStore, id: Uuid) {
+    flush_store(store).await;
+    if let Ok(record) = store.read(id) {
+        // Either the restoration itself or the Materializing turn that resume recovers into one.
+        let recoverable = record.session.turns().iter().any(|turn| {
+            matches!(
+                turn.as_user().map(|user| user.status()),
+                Some(UserTurnStatus::Materializing)
+            )
+        });
+        assert!(
+            !record.session.pending_restorations().is_empty() || recoverable,
+            "a record kept before acknowledgment must hold the restoration or recover into it"
+        );
+    }
+}
+
+/// Sends the acknowledgment the UI sends for `restored`'s batch, waits for the Agent to publish
+/// it, then asserts the record is gone.
+pub(crate) async fn acknowledge_restorations_and_assert_no_empty_root(
+    commands: &tokio::sync::mpsc::UnboundedSender<Command>,
+    restored: &Session,
+    store: &SessionStore,
+) {
+    assert_restoration_record_kept_if_present(store, restored.id()).await;
+    commands
+        .send(Command::AcknowledgeRestoration {
+            session_id: restored.id(),
+            turn_ids: restored
+                .pending_restorations()
+                .iter()
+                .map(|turn| turn.turn_id)
+                .collect(),
+        })
+        .unwrap();
+    wait_for_published(2000, |session| session.pending_restorations().is_empty()).await;
+    assert_no_empty_root_written(store, restored.id()).await;
+}
+
+/// A root Session without turns is never left on disk once its restoration is acknowledged: one
+/// that lost its last turn (a rejection or cancellation) has its record removed, so `--continue`
+/// cannot resume it.
 pub(crate) async fn assert_no_empty_root_written(store: &SessionStore, id: Uuid) {
     flush_store(store).await;
     assert!(

@@ -21,14 +21,16 @@ pub(super) struct Saved {
     /// below it is never written, so a stale publish cannot overwrite a newer direct write.
     saved_revision: Option<u64>,
     writes: u64,
-    /// A record for the current root Session exists in the store.
-    on_disk: bool,
 }
 
 impl Saved {
-    pub(super) fn reset_record(&mut self) {
+    /// Forgets the record of the Session being replaced. Nothing published at or below
+    /// `revision` is written afterwards, so a queued snapshot of the old Session cannot
+    /// rewrite its record.
+    pub(super) fn reset_record(&mut self, revision: u64) {
         self.active_record = None;
-        self.on_disk = false;
+        self.last_saved = None;
+        self.saved_revision = Some(revision);
     }
 
     /// Writes `session`'s durable snapshot, whatever was saved before.
@@ -50,7 +52,6 @@ impl Saved {
         ))?;
         self.last_saved = Some(session.clone());
         self.saved_revision = Some(published_revision);
-        self.on_disk = true;
         self.writes += 1;
         Ok(())
     }
@@ -64,11 +65,11 @@ impl Saved {
         }
         if session.is_root_without_turns() {
             // A root that lost its last turn (a rejected first submission) must not stay
-            // resumable as the stale record it was last saved as, so the record goes.
-            if self.on_disk {
+            // resumable as the stale record it was last saved as, so the record goes once the
+            // UI has taken its restored text. Until then the record keeps that text.
+            if self.last_saved.is_some() && session.pending_restorations().is_empty() {
                 match self.store.remove(session.id()) {
                     Ok(()) => {
-                        self.on_disk = false;
                         self.last_saved = None;
                         self.saved_revision = Some(revision);
                     }
@@ -97,10 +98,15 @@ impl Saved {
         }
     }
 
+    /// Gives up on writing anything at or below `revision`, after a failed first write.
+    pub(super) fn abandon(&mut self, revision: u64) {
+        self.saved_revision = Some(revision);
+    }
+
+    /// Records that `session` is what the store holds, even a turnless root a recovery wrote.
     pub(super) fn mark_saved(&mut self, session: &Session) {
         self.last_saved = Some(session.clone());
         self.saved_revision = Some(session.live().revision());
-        self.on_disk = !session.is_root_without_turns();
     }
 
     #[cfg(test)]
@@ -128,7 +134,6 @@ impl Saver {
             last_saved: None,
             saved_revision: None,
             writes: 0,
-            on_disk: false,
         }));
         let (feed, receiver) = watch::channel(initial.clone());
         let task = tokio::runtime::Handle::try_current()

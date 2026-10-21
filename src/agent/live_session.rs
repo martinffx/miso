@@ -120,9 +120,23 @@ impl LiveSession {
         store: SessionStore,
         session: Session,
     ) -> Result<(Self, SessionView), LiveSessionError> {
+        Self::start_child_with(store, session, Self::persist)
+    }
+
+    /// `start_child` with the first write injectable, so a test can heal a transient fault
+    /// between the failed write and the drop of the half-built Live Session.
+    fn start_child_with(
+        store: SessionStore,
+        session: Session,
+        first_write: impl FnOnce(&mut Self, &Session) -> Result<(), LiveSessionError>,
+    ) -> Result<(Self, SessionView), LiveSessionError> {
         let (mut live, view) = Self::with_session(store, None, session);
         let first = live.session.clone();
-        live.persist(&first)?;
+        if let Err(error) = first_write(&mut live, &first) {
+            // The spawn fails, so Drop must not retry the write and leave a record behind.
+            live.saver.lock().abandon(first.live().revision());
+            return Err(error);
+        }
         Ok((live, view))
     }
 
@@ -183,7 +197,7 @@ impl LiveSession {
         {
             let mut saved = self.saver.lock();
             saved.write_if_dirty(&self.session);
-            saved.reset_record();
+            saved.reset_record(self.session.live().revision());
         }
         let fresh = Session::with_settings(settings);
         self.session.live_mut().reset_for_new_session();
@@ -241,12 +255,11 @@ impl LiveSession {
 
 impl Drop for LiveSession {
     /// Stops the saver, then saves the last published Session if it differs from what is on
-    /// disk. Runs on shutdown, close and panic unwinding. A half-changed working copy is never
-    /// saved, because `update` publishes only after its closure returns.
+    /// disk. Runs on shutdown, close and panic unwinding. A panic inside an `update` closure never
+    /// publishes; a closure that returns `Err` still publishes the valid steps it already applied.
     fn drop(&mut self) {
         self.saver.abort();
-        // The published Session, not the working copy: a panic inside an `update` closure
-        // leaves the working copy half-changed.
+        // The published Session, not the working copy (see above).
         let published = self.published.borrow().clone();
         self.saver.lock().write_if_dirty(&published);
     }
@@ -266,15 +279,15 @@ fn start_from_record(
     if recovery.session != record.session {
         store.checkpoint_recovery(&record, recovery.session.clone())?;
     }
-    let (runtime, view) = LiveSession::with_session(
+    let (live, view) = LiveSession::with_session(
         store,
         Some(ActiveRecord::from_record(&record)),
         recovery.session.clone(),
     );
     // Startup state is not a change. What is on disk now is the recovered Session, so the
     // saver has nothing to write yet.
-    runtime.saver.lock().mark_saved(&recovery.session);
-    Ok((runtime, view))
+    live.saver.lock().mark_saved(&recovery.session);
+    Ok((live, view))
 }
 
 fn recover_children_in(

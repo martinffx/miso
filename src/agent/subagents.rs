@@ -475,7 +475,7 @@ where
     let first_session = session.clone();
     let prepared =
         tokio::task::spawn_blocking(move || LiveSession::start_child(store, first_session)).await;
-    let (mut runtime, mut view) = match prepared {
+    let (mut live, mut view) = match prepared {
         Ok(Ok(started)) => started,
         Ok(Err(error)) => {
             let _ = reply.send(Err(AgentError::Other(error.to_string())));
@@ -487,7 +487,7 @@ where
         }
     };
     #[cfg(test)]
-    flushers.lock().unwrap().push(runtime.flush_handle());
+    flushers.lock().unwrap().push(live.flush_handle());
     if reply.send(Ok(receipt)).is_err() {
         if let Err(error) = session.settle_delegation(crate::agent::types::RunOutcome::Cancelled {
             incomplete_response: String::new(),
@@ -496,8 +496,7 @@ where
         }
         return Some(
             tokio::task::spawn_blocking(move || {
-                runtime
-                    .persist(&session)
+                live.persist(&session)
                     .map(|_| session)
                     .map_err(|error| AgentError::Other(error.to_string()))
             })
@@ -510,7 +509,7 @@ where
         commands,
         provider,
         session,
-        runtime,
+        live,
         settings,
         limits,
         admission,
