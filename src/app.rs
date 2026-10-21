@@ -113,9 +113,8 @@ impl MisoApp {
         let (view, agent_handle) = self.agent.spawn(agent_cmd_rx);
         let ui_result = self.ui.run(agent_cmd_tx, view, quit).await;
 
-        signals.abort();
         let _ = shutdown_tx.send(Command::Shutdown);
-        match agent_handle.await {
+        match finish_agent(signals, agent_handle).await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
                 tracing::error!(error = %err, "agent task failed");
@@ -185,8 +184,8 @@ pub struct MisoAgent {
     provider: ActiveProvider,
     initial_settings: CallSettings,
     initial_session: Session,
-    session_runtime: LiveSession,
-    /// What the UI reads: the Session `session_runtime` publishes.
+    live_session: LiveSession,
+    /// What the UI reads: the Session `live_session` publishes.
     view: SessionView,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
@@ -230,9 +229,9 @@ impl MisoAgent {
         auth_path: PathBuf,
         max_children: usize,
     ) -> io::Result<Self> {
-        let (session_runtime, view) =
+        let (live_session, view) =
             LiveSession::start(session_store, startup_mode).map_err(map_live_session_error)?;
-        let mut initial_session = session_runtime.session().clone();
+        let mut initial_session = live_session.session().clone();
         initial_session.replace_settings(initial_settings.clone());
         let (shell_permissions, rule_writer) = ShellPermissions::new(
             config_shell_rules,
@@ -243,7 +242,7 @@ impl MisoAgent {
             provider,
             initial_settings,
             initial_session,
-            session_runtime,
+            live_session,
             view,
             prompt_modes,
             initial_mode_id,
@@ -293,7 +292,7 @@ impl MisoAgent {
                 providers,
                 self.initial_settings,
                 self.initial_session,
-                self.session_runtime,
+                self.live_session,
                 self.prompt_modes,
                 self.initial_mode_id,
                 self.instruction_set,
@@ -349,10 +348,51 @@ fn shutdown_on_signals(
     Ok(tokio::spawn(async {}))
 }
 
+/// Waits for the Agent to finish shutting down. The signal forwarder stays alive meanwhile, so a
+/// second SIGTERM/SIGHUP still reaches `hard_exit` while a hung Agent is awaited; tokio never
+/// restores default signal handling, so aborting the forwarder earlier would swallow it.
+async fn finish_agent<T>(
+    signals: JoinHandle<()>,
+    agent: impl std::future::Future<Output = T>,
+) -> T {
+    let result = agent.await;
+    signals.abort();
+    result
+}
+
+/// How long `hard_exit` waits for the terminal to be given back before leaving anyway.
+const HARD_EXIT_RESTORE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Leaves at once, after giving the terminal back.
 fn hard_exit() {
-    let _ = crate::ui::realm::restore_terminal_modes(true, true);
-    std::process::exit(1);
+    hard_exit_with(
+        || {
+            let _ = crate::ui::realm::restore_terminal_modes(true, true);
+        },
+        HARD_EXIT_RESTORE_TIMEOUT,
+        || std::process::exit(1),
+    );
+}
+
+/// Runs `restore` on its own thread and exits after it finishes or `timeout`, whichever comes
+/// first: restoring takes std's stdout lock, which a UI thread stuck in a write may never release.
+fn hard_exit_with(
+    restore: impl FnOnce() + Send + 'static,
+    timeout: std::time::Duration,
+    exit: impl FnOnce(),
+) {
+    let (done, finished) = std::sync::mpsc::channel();
+    // If the thread cannot be created there is nothing to wait for; exit anyway.
+    if std::thread::Builder::new()
+        .spawn(move || {
+            restore();
+            let _ = done.send(());
+        })
+        .is_ok()
+    {
+        let _ = finished.recv_timeout(timeout);
+    }
+    exit();
 }
 
 fn map_live_session_error(err: LiveSessionError) -> io::Error {
@@ -393,9 +433,71 @@ mod tests {
         )
     }
 
+    /// Signals are process-wide, so the tests that raise them must not overlap.
+    #[cfg(unix)]
+    static SIGNAL_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_second_signal_exits_hard_while_the_agent_is_still_shutting_down() {
+        let _serial = SIGNAL_TESTS.lock().await;
+        let (commands, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (hard, hard_exited) = tokio::sync::oneshot::channel();
+        let forwarder = shutdown_on_signals(commands, quit.clone(), move || {
+            let _ = hard.send(());
+        })
+        .unwrap();
+        // SAFETY: raising a signal in this process has no memory-safety preconditions.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
+            .await
+            .expect("the first signal reaches the agent");
+        assert!(quit.load(std::sync::atomic::Ordering::SeqCst));
+
+        // The UI has returned; the agent shutdown never completes.
+        let (_release, hung) = tokio::sync::oneshot::channel::<()>();
+        let waiting = tokio::spawn(finish_agent(forwarder, async move {
+            let _ = hung.await;
+        }));
+        tokio::task::yield_now().await;
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        tokio::time::timeout(std::time::Duration::from_secs(2), hard_exited)
+            .await
+            .expect("a second signal exits hard during agent shutdown")
+            .unwrap();
+        waiting.abort();
+    }
+
+    #[test]
+    fn hard_exit_leaves_within_the_timeout_when_restoring_the_terminal_blocks() {
+        let (exited, exit_seen) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        hard_exit_with(
+            || std::thread::sleep(std::time::Duration::from_secs(30)),
+            std::time::Duration::from_millis(50),
+            move || exited.send(()).unwrap(),
+        );
+        exit_seen.try_recv().expect("exit was called");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn hard_exit_restores_the_terminal_before_leaving() {
+        let (order, seen) = std::sync::mpsc::channel();
+        let restored = order.clone();
+        hard_exit_with(
+            move || restored.send("restore").unwrap(),
+            std::time::Duration::from_secs(5),
+            move || order.send("exit").unwrap(),
+        );
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["restore", "exit"]);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn signals_shut_the_agent_down_quit_the_ui_and_a_second_one_exits_hard() {
+        let _serial = SIGNAL_TESTS.lock().await;
         for signal in [libc::SIGTERM, libc::SIGHUP] {
             let (commands, mut received) = tokio::sync::mpsc::unbounded_channel();
             let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
