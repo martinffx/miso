@@ -1,0 +1,441 @@
+{
+  "feature": "provider-switching",
+  "spec": "docs/specs/2026-10-19-provider-switching/design.md",
+  "goal": "A user can switch the root Session's provider and model from the TUI with /provider, and a resumed Session keeps the Model ID it last used.",
+  "deviations_from_design": [
+    "Model ID (provider/model, parsed once into ModelId) replaces ModelSelection; the Provider Picker only filters the Model Picker",
+    "ProviderKind collapses to OpenAi and OpenRouter; openai_oauth and openai_api_key remain parse aliases; OpenAI resolves OAuth first and falls back to OPENAI_API_KEY",
+    "miso.toml, MISO_PROVIDER/MISO_MODEL and agent definitions accept both the combined Model ID and the legacy provider plus bare model",
+    "Command::SetModel(ModelId) replaces the planned SetProvider: same-provider is infallible and allowed mid-turn, cross-provider is idle-only and fallible",
+    "Every persisted root Session records its Model ID, including after a plain /model; /clear carries it forward",
+    "The Status Bar shows the full Model ID"
+  ],
+  "preserved_behavior": [
+    "Existing miso.toml files, env overrides and agent definitions resolve to the same provider and model",
+    "Old golden fixtures load and round-trip byte-identically; the format stays miso-session-v4",
+    "A same-provider /model pick is accepted mid-turn",
+    "Untagged Reasoning Items replay as today",
+    "A subagent definition that sets a provider still uses it; a bare model inherits the parent's provider",
+    "The UI never imports crate::provider (ADR-0008)",
+    "Ctrl-C and /quit exit promptly, including while a provider switch is resolving"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Model identity",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Parse a provider-qualified Model ID once",
+          "depends_on": [],
+          "inputs": [
+            "ProviderKind, SUPPORTED_PROVIDERS and models_for_provider in src/config.rs:19,181,245",
+            "is_legacy_openai_provider in src/config.rs:302,527",
+            "design.md Deviations: ModelId { provider, model } stored and shown as provider/model"
+          ],
+          "description": "Collapse ProviderKind to OpenAi and OpenRouter. Serde and Display use openai and openrouter; parse also accepts openai_oauth and openai_api_key as aliases of openai. ProviderKind::ALL replaces SUPPORTED_PROVIDERS. Delete is_legacy_openai_provider and its rename error. Add ModelId in src/config.rs with FromStr, Display and serde as a string; the first segment names the provider and the rest is the model, so openrouter/moonshotai/kimi-k3 is OpenRouter with moonshotai/kimi-k3. An unknown prefix or a bare string is a parse error. Add a legacy-pair constructor (kind, model) that accepts an already-prefixed model: openai plus openai/gpt-6.1-sol gives openai/gpt-6.1-sol, openrouter plus openai/gpt-5.5 gives openrouter/openai/gpt-5.5. models_for_provider returns ModelIds.",
+          "files": {
+            "reuse": ["src/config.rs"],
+            "create": [],
+            "modify": ["src/config.rs", "src/config/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ModelId",
+              "requirement": "A model is one provider-qualified string, parsed once at each boundary",
+              "consumers": ["Config.model", "CallSettings.model", "Session record", "Model Picker catalog", "agent definitions"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "parse of openrouter/moonshotai/kimi-k3 yields OpenRouter and moonshotai/kimi-k3",
+              "bedrock/opus-5.5 and a bare model string are rejected",
+              "Display round-trips through parse",
+              "openai_oauth and openai_api_key parse as OpenAi",
+              "legacy-pair constructor handles both prefixed cases"
+            ],
+            "acceptance": [
+              "make lint and make test pass for the touched modules",
+              "No remaining reference to the removed ProviderKind variants or SUPPORTED_PROVIDERS"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Config and agent definitions resolve to a ModelId",
+          "depends_on": ["T1"],
+          "inputs": [
+            "Config.load, parse_table and apply_env_overrides_from in src/config.rs:300-360",
+            "AgentDefinition::resolve and ChildSettings in src/agent/definitions.rs:24-113",
+            "ModelId from T1"
+          ],
+          "description": "Config holds model: ModelId; consumers of config.provider read config.model.provider(). If a provider key or MISO_PROVIDER is set, build the legacy pair; otherwise parse model. A model with no recognised prefix and no provider pairs with the default provider, which keeps today's behaviour. The default config writer emits the combined form. Agent definitions accept model as a ModelId; provider plus a bare model still works and provider without model is still an error. ChildSettings carries a ModelId.",
+          "files": {
+            "reuse": ["src/config.rs", "src/agent/definitions.rs"],
+            "create": [],
+            "modify": [
+              "src/config.rs",
+              "src/config/tests.rs",
+              "src/agent/definitions.rs",
+              "src/main.rs",
+              "src/app.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "miso.toml with a combined model and with provider plus bare model resolve to the same ModelId",
+              "MISO_PROVIDER and MISO_MODEL overrides resolve as before",
+              "agent definitions in both forms resolve; provider without model is rejected",
+              "a definition with only a bare model inherits the parent's provider"
+            ],
+            "acceptance": [
+              "An existing old-style miso.toml yields the same provider and model as before",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "OpenAI credential fallback and credential status",
+          "depends_on": ["T1"],
+          "inputs": [
+            "resolve_credentials_for_provider in src/auth.rs:376",
+            "build_provider in src/provider/factory.rs",
+            "design.md: credential_status is pure, with no network call and no OAuth refresh"
+          ],
+          "description": "For OpenAi, resolve the OAuth record when present, else OPENAI_API_KEY; when neither exists the error reads run miso auth openai or set OPENAI_API_KEY. Add CredentialStatus { Available, Missing { hint } } and a pure credential_status(kind, store, get_env) wrapping resolve_credentials_for_provider. Hints are exact strings and name the missing source. build_provider keeps matching on ResolvedAuth.",
+          "files": {
+            "reuse": ["src/auth.rs", "src/provider/factory.rs"],
+            "create": [],
+            "modify": ["src/auth.rs", "src/auth/tests.rs", "src/provider/factory.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "CredentialStatus",
+              "requirement": "US-2: show which providers are usable and why not",
+              "consumers": ["ProviderEntry in /provider (T7)", "ProviderSwitch statuses closure (T6)"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "OAuth record preferred over OPENAI_API_KEY",
+              "API-key fallback when no OAuth record exists",
+              "Missing hints for openai and openrouter with injected env and store"
+            ],
+            "acceptance": [
+              "credential_status performs no network I/O",
+              "make lint and make test pass"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Session and startup",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Session carries the Model ID; Reasoning Items are tagged",
+          "depends_on": ["T1"],
+          "inputs": [
+            "Session.settings is serde(skip) at src/agent/types/mod.rs:97-98",
+            "SessionKind::Root shell field pattern at src/agent/types/delegation.rs:47",
+            "complete_reasoning_item at src/agent/types/mod.rs:982; prompt_assistant_turns at src/agent/projection.rs:268",
+            "Golden fixtures in src/session_store/fixtures/ and src/session_store/golden_tests.rs"
+          ],
+          "description": "CallSettings.model becomes ModelId; providers send the bare model(), and openai.rs:348 keeps its tolerant strip_prefix. The active provider is session.settings().model.provider(), so projection signatures do not change. SessionKind::Root gains model: Option<ModelId> with serde(default, skip_serializing_if), written from the settings whenever a root Session is persisted; delegated sessions never carry it. ReasoningItem gains provider: Option<ProviderKind>, set in complete_reasoning_item only. prompt_assistant_turns omits Completed reasoning tagged with another provider; untagged items replay. Add one new golden fixture holding a model and a tagged Reasoning Item.",
+          "files": {
+            "reuse": ["src/agent/types/delegation.rs", "src/session_store/golden_tests.rs"],
+            "create": ["src/session_store/fixtures/root_session_with_model.json"],
+            "modify": [
+              "src/agent/types/mod.rs",
+              "src/agent/types/delegation.rs",
+              "src/agent/types/assistant_turn.rs",
+              "src/agent/types/tests.rs",
+              "src/agent/projection.rs",
+              "src/agent/projection/tests.rs",
+              "src/session_store/golden_tests.rs",
+              "src/provider/openai.rs",
+              "src/provider/openrouter.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "existing golden fixtures load and round-trip byte-identically",
+              "new fixture with a model and a tagged Reasoning Item round-trips",
+              "projection omits a foreign-tagged item, keeps a matching one, keeps an untagged one",
+              "a delegated session serializes no model"
+            ],
+            "acceptance": [
+              "Format string stays miso-session-v4",
+              "Older binaries can ignore the added fields (no deny_unknown_fields introduced)"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Restore the stored Model ID on resume",
+          "depends_on": ["T2", "T4"],
+          "inputs": [
+            "validate_startup at src/agent/session_runtime.rs:40 and its call at src/main.rs:252",
+            "resolve_startup_state at src/main.rs:77 and the call at :278",
+            "MisoAgent::new at src/app.rs:211 which overwrites settings from config at :232"
+          ],
+          "description": "main calls SessionRuntime::start before resolve_startup_state so the record is read once. A pure overlay_session_model(config, &session) applies the record's Model ID to Config. MisoAgent::new takes (SessionRuntime, Session) and stops overwriting settings from config. Delete the duplicate validate_startup pass and its error-mapping copy. When the stored provider's Credential fails to resolve, the error is prefixed with the session's Model ID so the source is clear.",
+          "files": {
+            "reuse": ["src/agent/session_runtime.rs"],
+            "create": [],
+            "modify": ["src/main.rs", "src/app.rs", "src/agent/session_runtime.rs", "tests/agent_loop/persistence.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "overlay_session_model",
+              "requirement": "US-4: a resumed Session keeps its provider and model",
+              "consumers": ["main startup", "resume and continue paths"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "overlay: a stored ID wins; an old record keeps the config; a new Session keeps the config",
+              "the credential error for a stored provider names the session's Model ID",
+              "resume after only a /model pick restores that model",
+              "/clear keeps the current provider and model"
+            ],
+            "acceptance": [
+              "The record is read once per startup",
+              "The four MisoAgent::new test call sites in app.rs compile against the new signature",
+              "make lint and make test pass"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Agent switch",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Swappable root provider behind ProviderSwitch",
+          "depends_on": ["T1", "T3", "T4"],
+          "inputs": [
+            "run_agent_loop at src/agent/loop_task.rs:665 and provider.stream at :2173",
+            "SubagentCoordinator::start_with closure seam at src/agent/subagents.rs:131",
+            "RootSubagents.provider at src/agent/loop_task/root_subagents.rs:65; LaunchGeneration at loop_task.rs:462,788-797",
+            "LoopHarness child resolver at src/agent/loop_task/harness.rs:204"
+          ],
+          "description": "run_agent_loop keeps mut provider: P and gains Option<ProviderSwitch<P>> holding a resolve closure and a statuses closure. Production passes ProviderPool::get and credential_status; legacy entry points and child_task pass None. Delete RootSubagents.provider; LaunchContext.provider comes from the Session's Model ID, and LaunchGeneration uses ModelId in place of the model string so a provider change invalidates it. The harness child resolver records the provider it was asked for. No behaviour change.",
+          "files": {
+            "reuse": ["src/agent/subagents.rs", "src/provider/factory.rs"],
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/loop_task/root_subagents.rs",
+              "src/agent/loop_task/harness.rs",
+              "src/app.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ProviderSwitch<P>",
+              "requirement": "US-1: the root loop can change provider at runtime and tests can fake the resolution",
+              "consumers": ["MisoAgent::spawn (production)", "LoopHarness root (tests)"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "the full existing agent-loop suite passes unchanged",
+              "a child launch records the provider it was asked for"
+            ],
+            "acceptance": [
+              "No RootSubagents.provider field remains",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "/provider lists providers and is refused while a turn is active",
+          "depends_on": ["T3", "T6"],
+          "inputs": [
+            "BUILTIN_COMMANDS and SlashCommandId in src/command/registry.rs",
+            "resolve_submission and builtin_for in src/agent/command/submission.rs",
+            "handle_submission and SubmissionOutcome at src/agent/loop_task.rs:1305-1350; call sites at :2197, :2432, :2615",
+            "UiPicker, Builtin and AcceptedSubmission at src/agent/protocol.rs:135,146,170"
+          ],
+          "description": "Add SlashCommandId::Provider. Add SubmissionOutcome::ChooseProvider following the NewSession pattern. Each phase passes a TurnActivity: the startup and stream phases always pass Running; the idle phase computes it from the scheduler, materialization, the active assistant turn and the call phase. Background children do not count as activity. When idle, reply UiPicker::Providers(Vec<ProviderEntry>) with current marked; without a switch, reply provider switching is unavailable. Refusal text is finish or stop the current turn first, delivered as SubmissionFailed. Drop Copy from UiPicker, Builtin and AcceptedSubmission.",
+          "files": {
+            "reuse": ["src/agent/loop_task.rs", "src/agent/command/submission.rs"],
+            "create": [],
+            "modify": [
+              "src/command/registry.rs",
+              "src/agent/command/submission.rs",
+              "src/agent/protocol.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/loop_task/submission_tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ProviderEntry",
+              "requirement": "US-2: the UI shows each provider's availability without importing crate::provider",
+              "consumers": ["UiPicker::Providers", "Provider Picker (T9)"]
+            },
+            {
+              "name": "TurnActivity",
+              "requirement": "US-3: refuse /provider and cross-provider switches while a turn is active",
+              "consumers": ["handle_submission", "cross-provider SetModel (T8)"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "idle /provider replies with entries, Missing hints and the current provider marked",
+              "refused with the exact message while streaming",
+              "refused during startup after a subagent wake",
+              "refused while an approval is pending",
+              "refused while a question is pending",
+              "refused while tools run",
+              "refused while file references resolve",
+              "accepted while only background children run"
+            ],
+            "acceptance": [
+              "No Modal opens on a refusal",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Cross-provider SetModel switches provider and model together",
+          "depends_on": ["T4", "T6"],
+          "inputs": [
+            "apply_set_model at src/agent/loop_task.rs:1746; SetModel arms at :2270, :2543, :2725",
+            "wait_for_stream_start select! pattern at loop_task.rs:2175-2190",
+            "begin_fresh_session persist-skip rule at loop_task.rs:2360 and begin_new_session at src/agent/session_runtime.rs:103",
+            "apply_session_rule_change clone-persist-swap precedent at loop_task.rs:1797-1817"
+          ],
+          "description": "Command::SetModel takes a ModelId. Same provider: today's apply_set_model, infallible and allowed in every phase. Different provider: refused with finish or stop the current turn first in the startup and stream arms and whenever the idle phase is active; when idle, resolve the provider inside a select! over command_rx and event_tx.closed() so Shutdown or Cancel aborts the switch and any other command is refused while it resolves. On success clone the Session and persist it (skipping the persist when there are no turns and no record), then swap the provider, mode settings and session settings and send a snapshot. On failure send could not switch to {provider}: credentials unavailable, log the details and change nothing. /clear keeps the Model ID via mode.settings.",
+          "files": {
+            "reuse": ["src/agent/loop_task.rs", "src/agent/session_runtime.rs"],
+            "create": ["tests/agent_loop/provider_switch.rs"],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/loop_task/root_subagent_tests.rs",
+              "tests/agent_loop.rs",
+              "tests/agent_loop/settings.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "after a switch the next stream uses the new provider and model",
+              "the snapshot and the store carry the new Model ID",
+              "a failed resolution leaves provider, model and store unchanged and reports the error",
+              "a cross-provider SetModel mid-turn is refused",
+              "Shutdown during a resolution that never completes exits promptly with the Session unchanged",
+              "a child launched after the switch uses the new provider unless its definition sets one",
+              "/clear keeps the Model ID",
+              "a switch on an empty Session with no record does not shadow --continue"
+            ],
+            "acceptance": [
+              "Same-provider SetModel behaviour is unchanged in all phases",
+              "make lint and make test pass"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "UI and docs",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "Provider Picker filters the Model Picker",
+          "depends_on": ["T7", "T8"],
+          "inputs": [
+            "ActivePicker at src/ui/realm/model.rs:406-429; PickerKind and From<UiPicker> at src/ui/realm/slash/picker.rs:2-12",
+            "open_picker at model.rs:2290 and picker_select at :2692-2718; pending_model at :476,1077; AgentEvent::Error at :1492",
+            "model_catalog at src/ui/realm/slash/catalog.rs:55; refresh_status at model.rs:922",
+            "UiHarness helpers in src/ui/realm/model/tests.rs"
+          ],
+          "description": "PickerKind::Providers carries no payload. The chain lives in ActivePicker::ProviderSwitch with ChooseProvider { state, entries } and ChooseModel { state, provider } variants, after the ActivePicker::Commands pattern, so Esc drops the whole chain. Picking a Missing entry shows {provider} has no credential: {hint} and sends nothing. Picking an Available entry lists model_catalog(provider); picking a model sends SetModel(ModelId). /model lists the provider from the snapshot's settings().model.provider(); provider_profile remains only for the banner. pending_model becomes Option<ModelId>, is set only for same-provider picks so the Status Bar does not move during a cross-provider resolve, and is cleared on a matching snapshot or on AgentEvent::Error (miso-4mp). The Status Bar shows the full Model ID.",
+          "files": {
+            "reuse": ["src/ui/realm/slash/catalog.rs", "src/ui/realm/model.rs"],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/slash/picker.rs",
+              "src/ui/realm/slash/catalog.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "the full /provider chain sends the exact SetModel(ModelId)",
+              "Esc at each step sends no command",
+              "Missing hints render in the Provider Picker and picking a Missing provider shows the error and sends nothing",
+              "status_text is unchanged after a cross-provider send and shows the new ID after the success snapshot",
+              "/model after a switched snapshot lists the new provider's models",
+              "the Status Bar reverts after an Error"
+            ],
+            "acceptance": [
+              "The UI imports nothing from crate::provider",
+              "miso-4mp is fixed and can be closed",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Document /provider, Model IDs and the glossary",
+          "depends_on": ["T9"],
+          "inputs": [
+            "docs/usage.md command table at :32 and provider section at :176-182",
+            "src/provider/CONTEXT.md Provider Profile at :7; src/ui/CONTEXT.md Model Picker at :169",
+            "design.md Terminology note: CONTEXT.md is updated during implementation"
+          ],
+          "description": "Add /provider to the usage command table and rewrite the provider section for Model IDs, the OpenAI credential fallback and the aliases. Update README.md config examples. In src/provider/CONTEXT.md make Provider Profile openai and openrouter and define Model ID once. In src/ui/CONTEXT.md add Provider Picker and update Model Picker. In src/agent/CONTEXT.md record the Reasoning Item provider tag. Record the deviations from this plan's deviations_from_design list in design.md.",
+          "files": {
+            "reuse": ["docs/usage.md", "src/provider/CONTEXT.md", "src/ui/CONTEXT.md"],
+            "create": [],
+            "modify": [
+              "docs/usage.md",
+              "README.md",
+              "src/provider/CONTEXT.md",
+              "src/ui/CONTEXT.md",
+              "src/agent/CONTEXT.md",
+              "docs/specs/2026-10-19-provider-switching/design.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "Each new term is defined once, in the CONTEXT.md of the module that owns it",
+              "No _Avoid_ term is used in new type or function names",
+              "Manual: /provider then openrouter then moonshotai/kimi-k3, send a message, quit, miso --resume shows openrouter/moonshotai/kimi-k3 and the next message goes to OpenRouter",
+              "Manual: an existing old-style miso.toml gives the same provider and model as before",
+              "make lint and make test pass"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
