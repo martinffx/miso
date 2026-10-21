@@ -100,11 +100,25 @@ struct DirectoryScan {
 pub struct SessionStore {
     root: PathBuf,
     project: Project,
+    /// Test seam: how many fsyncs `write` issued.
+    #[cfg(test)]
+    syncs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl SessionStore {
     pub fn new(root: PathBuf, project: Project) -> Self {
-        Self { root, project }
+        Self {
+            root,
+            project,
+            #[cfg(test)]
+            syncs: Default::default(),
+        }
+    }
+
+    fn sync(&self, file: &std::fs::File) -> io::Result<()> {
+        #[cfg(test)]
+        self.syncs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        file.sync_all()
     }
 
     pub fn from_config_root(config_root: PathBuf, project: Project) -> Self {
@@ -162,8 +176,18 @@ impl SessionStore {
         let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
         temporary.write_all(&json)?;
         repair_private_file(temporary.path())?;
+        let sync = needs_sync(path.exists());
+        if sync {
+            // Fails the write only here, before the rename: no record is in place yet.
+            self.sync(temporary.as_file())?;
+        }
         temporary.persist(&path).map_err(|error| error.error)?;
         repair_private_file(&path)?;
+        // The record is already in place, so a directory sync failure is only logged.
+        #[cfg(unix)]
+        if sync && let Err(error) = std::fs::File::open(parent).and_then(|dir| self.sync(&dir)) {
+            tracing::warn!(%error, "could not sync the session directory");
+        }
         Ok(())
     }
 
@@ -371,6 +395,12 @@ impl SessionStore {
     fn project_dir(&self) -> PathBuf {
         self.root.join("sessions").join(self.project.key().as_str())
     }
+}
+
+/// Only a record's first write is synced, so a new Session is never left empty or torn after a
+/// power cut. A rewrite stays unsynced: losing it leaves the older version (ADR-0011).
+fn needs_sync(record_exists: bool) -> bool {
+    !record_exists
 }
 
 #[cfg(unix)]
