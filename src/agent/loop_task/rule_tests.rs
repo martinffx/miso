@@ -1,6 +1,6 @@
 //! Shell Permission Rule handling at the loop boundary: the unscoped rule commands, the live
 //! handle's resync on session activation, and the write path.
-use super::harness::{ChannelProvider, LoopHarness};
+use super::harness::{ChannelProvider, LoopHarness, seed};
 use super::root_subagent_tests::{ChildProvider, RootProvider};
 use super::root_subagents::root_scoped_command;
 use super::tests::rejection_of;
@@ -116,12 +116,12 @@ fn root_with_rules(config: ShellRules, session: ShellRules) -> (LoopHarness, She
 fn seeded_store(stored: &[&str]) -> (tempfile::TempDir, SessionStore, uuid::Uuid) {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (mut runtime, session_view) =
+    let (_runtime, session_view) =
         LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     let stored: Vec<_> = stored.iter().map(|text| rule(text)).collect();
     session.add_shell_rules(&stored).unwrap();
-    runtime.persist(&session).unwrap();
+    seed(&store, &session);
     let id = session.id();
     (dir, store, id)
 }

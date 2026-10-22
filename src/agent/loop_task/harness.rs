@@ -19,6 +19,20 @@ use tokio::task::JoinHandle;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
+/// Seeds a record through the store, as a previous run would have left it. Unlike the saver,
+/// it writes a root with no turns too, so such a root can still be resumed.
+pub(super) fn seed(store: &SessionStore, session: &Session) {
+    let now = chrono::Utc::now();
+    store
+        .write(&crate::session_store::SessionRecord::new(
+            Some("main".to_string()),
+            now,
+            now,
+            session.clone(),
+        ))
+        .unwrap();
+}
+
 /// Drives one `run_agent_loop` (`root`) or `child_task` (`child`) instance
 /// against a private store, without repeating their setup boilerplate at
 /// every call site.
@@ -284,7 +298,7 @@ impl LoopHarness {
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut runtime, session_view) =
+        let (runtime, session_view) =
             LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         let session = session_view.observe();
         let parent = uuid::Uuid::new_v4();
@@ -303,7 +317,7 @@ impl LoopHarness {
             ),
         );
         let id = session.id();
-        runtime.persist(&session).unwrap();
+        seed(&store, &session);
         let flush = runtime.flush_handle();
         let mut registry = ToolRegistry::default();
         registry.register_all(tools).unwrap();

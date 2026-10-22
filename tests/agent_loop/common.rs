@@ -12,6 +12,7 @@ use miso::agent::types::{
     UserMessage, UserTurnStatus,
 };
 use miso::config::ToolLimits;
+use miso::identity::Same;
 use miso::instructions::InstructionSet;
 use miso::project::Project;
 use miso::prompt::{PromptMode, PromptModeRegistry};
@@ -439,12 +440,12 @@ thread_local! {
 }
 
 thread_local! {
-    /// The revision the last `next_snapshot` (or the start of the Live Session) saw.
-    static SEEN_REVISION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The Session the last `next_snapshot` (or the start of the Live Session) saw.
+    static SEEN_SESSION: std::cell::RefCell<Option<Session>> = const { std::cell::RefCell::new(None) };
 }
 
 fn remember_view(view: &SessionView) {
-    SEEN_REVISION.with(|seen| seen.set(view.observe().live().revision()));
+    SEEN_SESSION.with(|seen| *seen.borrow_mut() = Some(view.observe()));
     LAST_VIEW.with(|last| *last.borrow_mut() = Some(view.clone()));
 }
 
@@ -713,10 +714,8 @@ impl ShellTestAgent {
                         "an unauthorized call started"
                     );
                 }
-                let revision = session.live().revision();
                 assert!(
-                    view.wait_for(|next| next.live().revision() != revision)
-                        .await,
+                    view.wait_for(|next| !next.same(&session)).await,
                     "agent stopped before the negative execution check"
                 );
             }
@@ -818,13 +817,13 @@ pub(crate) async fn wait_for_awaiting_approvals() -> WaitingApprovals {
 /// this thread's Live Session started or `next_snapshot` last returned.
 pub(crate) async fn next_snapshot() -> Session {
     let baseline = error_baseline();
-    let seen = SEEN_REVISION.with(std::cell::Cell::get);
+    let seen = SEEN_SESSION.with(|seen| seen.borrow().clone());
     let session = wait_for_published(2_000, |session| {
         assert_no_new_error(&baseline, session);
-        session.live().revision() > seen
+        seen.as_ref().is_none_or(|seen| !session.same(seen))
     })
     .await;
-    SEEN_REVISION.with(|cell| cell.set(session.live().revision()));
+    SEEN_SESSION.with(|cell| *cell.borrow_mut() = Some(session.clone()));
     session
 }
 

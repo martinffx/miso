@@ -78,6 +78,13 @@ impl AssistantTurn {
         self.items.back_mut().map(Arc::make_mut)
     }
 
+    pub(super) fn tool(&self, pred: impl Fn(&ToolItem) -> bool) -> Option<&ToolItem> {
+        self.items.iter().find_map(|item| match &**item {
+            Item::Tool(tool) if pred(tool) => Some(tool),
+            Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+        })
+    }
+
     /// The first tool item matching `pred`, copied on write.
     pub(super) fn tool_mut(&mut self, pred: impl Fn(&ToolItem) -> bool) -> Option<&mut ToolItem> {
         let index = self

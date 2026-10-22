@@ -2006,7 +2006,7 @@ fn a_rejected_decision_reopens_the_prompt_exactly_once_across_many_frames() {
     harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
     assert_eq!(harness.commands().len(), 1);
     for _ in 0..5 {
-        harness.model.update_published(|_| {});
+        publish_unrelated_change(&mut harness.model);
         let frame = harness.frame();
         assert!(frame.contains("Sent; waiting"), "{frame}");
     }
@@ -9284,7 +9284,7 @@ fn a_failed_question_reply_is_shown_once_across_many_frames_and_resubmitting_add
     harness.key(tuirealm::event::Key::Enter);
     assert_eq!(harness.commands().len(), 1);
     for _ in 0..5 {
-        harness.model.update_published(|_| {});
+        publish_unrelated_change(&mut harness.model);
         let frame = harness.frame();
         assert!(frame.contains("Sent; waiting"), "{frame}");
         assert!(!frame.contains("could not save"), "{frame}");
@@ -9829,7 +9829,7 @@ fn a_published_failure_stays_shown_when_the_revision_moves() {
 
     // Unrelated publishes (progress, an acknowledgment, a model change) do not wipe it.
     model.update_published(|session| session.set_model("other".into()));
-    model.update_published(|_| {});
+    publish_unrelated_change(&mut model);
     assert_eq!(model.turn, shown);
 }
 
@@ -9877,8 +9877,22 @@ fn a_failed_submission_message_stays_shown_when_the_revision_moves() {
 /// Publishes a change that is unrelated to submissions, so the UI re-observes the Session.
 fn republish_unrelated(model: &mut Model<FakeTerminal>, times: usize) {
     for _ in 0..times {
-        model.update_published(|_| {});
+        publish_unrelated_change(model);
     }
+}
+
+/// Publishes a real change that no view of the UI shows: progress for a tool item that does
+/// not exist. `update` publishes nothing for a closure that changes nothing.
+fn publish_unrelated_change<T: MisoTerminal>(model: &mut Model<T>) {
+    model.update_published(|session| {
+        session.live_mut().set_tool_progress(
+            uuid::Uuid::new_v4(),
+            crate::tool::context::ToolProgress {
+                text: String::new(),
+                data: None,
+            },
+        )
+    });
 }
 
 #[test]

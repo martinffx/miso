@@ -1,7 +1,8 @@
-use super::harness::{ChannelProvider, HoldTool, LoopHarness};
+use super::harness::{ChannelProvider, HoldTool, LoopHarness, seed};
 use super::root_subagents::root_scoped_command;
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
+use crate::identity::Same;
 use crate::project::Project;
 use crate::session_store::SessionStore;
 use std::num::NonZeroUsize;
@@ -18,11 +19,11 @@ fn seeded_root(workspace: &std::path::Path) -> (tempfile::TempDir, SessionStore,
         state.path().to_path_buf(),
         Project::from_cwd(workspace).unwrap(),
     );
-    let (mut runtime, session_view) =
+    let (_runtime, session_view) =
         LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     let session = session_view.observe();
     let id = session.id();
-    runtime.persist(&session).unwrap();
+    seed(&store, &session);
     (state, store, id)
 }
 
@@ -244,7 +245,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             state.path().to_path_buf(),
             Project::from_cwd(workspace.path()).unwrap(),
         );
-        let (mut runtime, session_view) =
+        let (_runtime, session_view) =
             LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         let mut session = session_view.observe();
         let text = "/review plain arguments";
@@ -258,7 +259,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
         // Activation of a never-submitted request follows the same preparation path.
         session.create_pending_user_turn(message).unwrap();
         let session_id = session.id();
-        runtime.persist(&session).unwrap();
+        seed(&store, &session);
 
         let mut tools = crate::tool::file_tools(workspace.path(), &limits).unwrap();
         let hold = if outcome == "cancel" {
@@ -731,7 +732,7 @@ fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
         state.path().to_path_buf(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, session_view) =
+    let (_runtime, session_view) =
         LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     let turn_id = session
@@ -739,7 +740,7 @@ fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
         .unwrap();
     session.mark_user_turn_ready(turn_id).unwrap();
     append_pending_user_turn(None, &mut session, UserMessage::new("also @missing.txt")).unwrap();
-    runtime.persist(&session).unwrap();
+    seed(&store, &session);
 
     let (_, recovered_view) =
         LiveSession::start(store, StartupSessionMode::Resume(session.id())).unwrap();
@@ -961,14 +962,14 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
         state.path().to_path_buf(),
         Project::from_cwd(workspace.path()).unwrap(),
     );
-    let (mut runtime, session_view) =
+    let (_runtime, session_view) =
         LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     let turn_id = session
         .create_pending_user_turn(UserMessage::new("@first.txt"))
         .unwrap();
     let session_id = session.id();
-    runtime.persist(&session).unwrap();
+    seed(&store, &session);
 
     let tools = crate::tool::file_tools(workspace.path(), &ToolLimits::default()).unwrap();
     let mut harness = LoopHarness::root_resumed(
@@ -1857,7 +1858,7 @@ async fn each_streamed_delta_is_published_once() {
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, _view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let (mut runtime, view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
     runtime.update(|session| {
         let id = session
             .create_pending_user_turn(UserMessage::new("hi"))
@@ -1875,11 +1876,64 @@ async fn each_streamed_delta_is_published_once() {
             delta: "b".into(),
         },
     ] {
-        let before = runtime.session().live().revision();
+        let before = view.observe();
         handle_stream_event(&mut runtime, Some(event), &mut tools, &mut work)
             .await
             .unwrap();
-        assert_eq!(runtime.session().live().revision(), before + 1);
+        assert!(!before.same(&view.observe()), "the delta is published");
+    }
+}
+
+/// Argument and hidden-reasoning deltas that stay under the limit leave the Session untouched
+/// once the turn is accepted, so they publish nothing.
+#[tokio::test]
+async fn tool_argument_and_reasoning_text_deltas_under_the_limit_publish_nothing() {
+    let state = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(
+        state.path().into(),
+        Project::from_cwd(state.path()).unwrap(),
+    );
+    let (mut runtime, view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    runtime.update(|session| {
+        let id = session
+            .create_pending_user_turn(UserMessage::new("hi"))
+            .unwrap();
+        session.mark_user_turn_ready(id).unwrap();
+        session.select_ready_user_turns();
+        session.start_assistant_turn().unwrap();
+    });
+    let mut tools = shell_assembly(vec!["shell".into()], ToolLimits::default());
+    let mut work = WorkState::new(Scheduler::new(), false);
+    handle_stream_event(
+        &mut runtime,
+        Some(ProviderEvent::ToolCallStarted {
+            item_id: "shell-item".into(),
+            call_id: "shell-call".into(),
+            name: "shell".into(),
+        }),
+        &mut tools,
+        &mut work,
+    )
+    .await
+    .unwrap();
+    let published = view.observe();
+    for event in [
+        ProviderEvent::ToolCallArgumentsDelta {
+            item_id: "shell-item".into(),
+            delta: r#"{"command""#.into(),
+        },
+        ProviderEvent::ReasoningTextDelta {
+            provider_id: Some("r".into()),
+            delta: "thinking".into(),
+        },
+    ] {
+        handle_stream_event(&mut runtime, Some(event), &mut tools, &mut work)
+            .await
+            .unwrap();
+        assert!(
+            published.same(&view.observe()),
+            "a delta that changes nothing publishes nothing"
+        );
     }
 }
 

@@ -4,6 +4,7 @@ use crate::agent::protocol::{
     AcceptedSubmission, AgentError, DecisionRejection, PreparationFailure, SubmissionId,
 };
 use crate::agent::types::{ItemId, Session};
+use crate::identity::{Same, same_map, same_vec_by};
 use crate::tool::context::ToolProgress;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -55,6 +56,47 @@ pub struct LiveState {
     /// The latest Session of each child, root only, in launch order (a map keyed by the random
     /// session id would sort them arbitrarily).
     children: imbl::Vector<(Uuid, Session)>,
+}
+
+/// Live state is the same when every field is, except `revision`, which only counts updates and
+/// says nothing about content. The destructuring is exhaustive, so a new field must be handled.
+impl Same for LiveState {
+    fn same(&self, other: &Self) -> bool {
+        let LiveState {
+            revision: _,
+            mode,
+            submission,
+            error,
+            preparation_failures,
+            preparation_epoch,
+            tool_progress,
+            prompt_failures,
+            children,
+        } = self;
+        let LiveState {
+            revision: _,
+            mode: other_mode,
+            submission: other_submission,
+            error: other_error,
+            preparation_failures: other_preparation_failures,
+            preparation_epoch: other_preparation_epoch,
+            tool_progress: other_tool_progress,
+            prompt_failures: other_prompt_failures,
+            children: other_children,
+        } = other;
+        preparation_epoch == other_preparation_epoch
+            && mode.same(other_mode)
+            && submission.same(other_submission)
+            && error.same(other_error)
+            && same_vec_by(preparation_failures, other_preparation_failures, |a, b| {
+                a == b
+            })
+            && same_map(tool_progress, other_tool_progress)
+            && same_map(prompt_failures, other_prompt_failures)
+            && same_vec_by(children, other_children, |(id, a), (other_id, b)| {
+                id == other_id && a.same(b)
+            })
+    }
 }
 
 impl LiveState {
@@ -109,11 +151,15 @@ impl LiveState {
     }
 
     pub(crate) fn prune_tool_progress(&mut self, tool_item_id: ItemId) {
-        self.tool_progress.remove(&tool_item_id);
+        if self.tool_progress.contains_key(&tool_item_id) {
+            self.tool_progress.remove(&tool_item_id);
+        }
     }
 
     pub(crate) fn clear_tool_progress(&mut self) {
-        self.tool_progress.clear();
+        if !self.tool_progress.is_empty() {
+            self.tool_progress.clear();
+        }
     }
 
     pub(crate) fn fail_prompt(&mut self, key: PromptKey, failure: PromptFailure) {
@@ -121,7 +167,9 @@ impl LiveState {
     }
 
     pub(crate) fn prune_prompt_failure(&mut self, key: PromptKey) {
-        self.prompt_failures.remove(&key);
+        if self.prompt_failures.contains_key(&key) {
+            self.prompt_failures.remove(&key);
+        }
     }
 
     /// Records the latest Session of a child: appended on first sight, so the order is the launch
@@ -136,15 +184,28 @@ impl LiveState {
                 if settled(&self.children[index].1) && !settled(&child) {
                     return;
                 }
-                self.prompt_failures.retain(|key, failure| {
-                    key.session_id != id
-                        || !matches!(**failure, PromptFailure::Decision(_))
-                        || child
+                let stale = |key: &PromptKey, failure: &Arc<PromptFailure>| {
+                    key.session_id == id
+                        && matches!(**failure, PromptFailure::Decision(_))
+                        && !child
                             .awaiting_approvals()
                             .iter()
                             .any(|tool| tool.id() == key.tool_item_id)
-                });
-                self.children[index].1 = child;
+                };
+                if self
+                    .prompt_failures
+                    .iter()
+                    .any(|(key, failure)| stale(key, failure))
+                {
+                    self.prompt_failures
+                        .retain(|key, failure| !stale(key, failure));
+                }
+                // `same` ignores the revision, so also compare it: a child that differs only in
+                // its revision is replaced until T7 deletes revision.
+                let known = &self.children[index].1;
+                if !(known.same(&child) && known.live().revision() == child.live().revision()) {
+                    self.children[index].1 = child;
+                }
             }
             None => self.children.push_back((id, child)),
         }
@@ -152,10 +213,12 @@ impl LiveState {
 
     /// Records an error against a child the root knows; an unknown child has nowhere to show it.
     pub(crate) fn fail_child(&mut self, id: Uuid, error: AgentError) {
-        if let Some((_, child)) = self.children.iter_mut().find(|(known, _)| *known == id) {
-            child.live_mut().set_error(error);
-            child.live_mut().bump_revision();
-        }
+        let Some(index) = self.children.iter().position(|(known, _)| *known == id) else {
+            return;
+        };
+        let child = &mut self.children[index].1;
+        child.live_mut().set_error(error);
+        child.live_mut().bump_revision();
     }
 
     pub(crate) fn set_submission(
@@ -187,8 +250,12 @@ impl LiveState {
     /// has no settling to prune it, so the next submit does.
     pub(crate) fn clear_submit_outcome(&mut self) {
         self.error = None;
-        self.preparation_failures.clear();
-        self.prompt_failures.clear();
+        if !self.preparation_failures.is_empty() {
+            self.preparation_failures.clear();
+        }
+        if !self.prompt_failures.is_empty() {
+            self.prompt_failures.clear();
+        }
     }
 
     /// A fresh Session keeps the mode and the revision counter; everything else starts empty.
