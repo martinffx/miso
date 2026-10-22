@@ -422,11 +422,11 @@ enum ActivePicker {
     References(PickerState),
     Modal(PickerState),
     /// `/provider`: a Modal chain of two steps. Dropping it ends the chain.
-    ProviderSwitch(ProviderSwitch),
+    ProviderPicker(ProviderPicker),
 }
 
 /// The steps of `/provider`: choose a provider, then one of its models.
-enum ProviderSwitch {
+enum ProviderPicker {
     ChooseProvider {
         state: PickerState,
         entries: Vec<ProviderEntry>,
@@ -442,9 +442,9 @@ impl ActivePicker {
         match self {
             Self::Commands(command) => &command.state,
             Self::References(state) | Self::Modal(state) => state,
-            Self::ProviderSwitch(
-                ProviderSwitch::ChooseProvider { state, .. }
-                | ProviderSwitch::ChooseModel { state, .. },
+            Self::ProviderPicker(
+                ProviderPicker::ChooseProvider { state, .. }
+                | ProviderPicker::ChooseModel { state, .. },
             ) => state,
         }
     }
@@ -453,15 +453,15 @@ impl ActivePicker {
         match self {
             Self::Commands(command) => &mut command.state,
             Self::References(state) | Self::Modal(state) => state,
-            Self::ProviderSwitch(
-                ProviderSwitch::ChooseProvider { state, .. }
-                | ProviderSwitch::ChooseModel { state, .. },
+            Self::ProviderPicker(
+                ProviderPicker::ChooseProvider { state, .. }
+                | ProviderPicker::ChooseModel { state, .. },
             ) => state,
         }
     }
 
     fn is_modal(&self) -> bool {
-        matches!(self, Self::Modal(_) | Self::ProviderSwitch(_))
+        matches!(self, Self::Modal(_) | Self::ProviderPicker(_))
     }
 }
 
@@ -2741,7 +2741,7 @@ impl<T: MisoTerminal> Model<T> {
         if self.awaiting.is_some() {
             return;
         }
-        if matches!(self.active_picker, Some(ActivePicker::ProviderSwitch(_))) {
+        if matches!(self.active_picker, Some(ActivePicker::ProviderPicker(_))) {
             self.provider_switch_select();
             self.redraw = true;
             return;
@@ -2811,8 +2811,8 @@ impl<T: MisoTerminal> Model<T> {
             })
             .collect();
         let state = PickerState::new(PickerKind::Providers, items);
-        self.active_picker = Some(ActivePicker::ProviderSwitch(
-            ProviderSwitch::ChooseProvider { state, entries },
+        self.active_picker = Some(ActivePicker::ProviderPicker(
+            ProviderPicker::ChooseProvider { state, entries },
         ));
         self.set_composer_picker_active(PickerKind::Providers);
         self.redraw = true;
@@ -2823,17 +2823,17 @@ impl<T: MisoTerminal> Model<T> {
         let Some(item) = self.picker().and_then(PickerState::selected_item).cloned() else {
             return;
         };
-        let Some(ActivePicker::ProviderSwitch(step)) = self.active_picker.take() else {
+        let Some(ActivePicker::ProviderPicker(step)) = self.active_picker.take() else {
             return;
         };
         match step {
-            ProviderSwitch::ChooseProvider { state, entries } => {
+            ProviderPicker::ChooseProvider { state, entries } => {
                 let Some(entry) = entries
                     .iter()
                     .find(|entry| entry.provider.as_str() == item.value)
                 else {
-                    self.active_picker = Some(ActivePicker::ProviderSwitch(
-                        ProviderSwitch::ChooseProvider { state, entries },
+                    self.active_picker = Some(ActivePicker::ProviderPicker(
+                        ProviderPicker::ChooseProvider { state, entries },
                     ));
                     return;
                 };
@@ -2858,17 +2858,17 @@ impl<T: MisoTerminal> Model<T> {
                             model_catalog(provider.as_str(), &active),
                         );
                         self.active_picker =
-                            Some(ActivePicker::ProviderSwitch(ProviderSwitch::ChooseModel {
+                            Some(ActivePicker::ProviderPicker(ProviderPicker::ChooseModel {
                                 state,
                                 provider,
                             }));
                     }
                 }
             }
-            ProviderSwitch::ChooseModel { state, provider } => {
+            ProviderPicker::ChooseModel { state, provider } => {
                 let model_id = ModelId::from_legacy(provider, &item.value);
                 self.active_picker =
-                    Some(ActivePicker::ProviderSwitch(ProviderSwitch::ChooseModel {
+                    Some(ActivePicker::ProviderPicker(ProviderPicker::ChooseModel {
                         state,
                         provider,
                     }));

@@ -74,7 +74,7 @@ impl Serialize for ProviderKind {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct UnsupportedProviderError(String);
 
 impl std::fmt::Display for UnsupportedProviderError {
@@ -134,26 +134,15 @@ impl ModelId {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ModelIdError {
+    #[error("model '{0}' must be written as <provider>/<model>")]
     MissingProvider(String),
-    UnsupportedProvider(String),
+    #[error(transparent)]
+    UnsupportedProvider(#[from] UnsupportedProviderError),
+    #[error("model '{0}' has no model name")]
     EmptyModel(String),
 }
-
-impl std::fmt::Display for ModelIdError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ModelIdError::MissingProvider(raw) => {
-                write!(f, "model '{raw}' must be written as <provider>/<model>")
-            }
-            ModelIdError::UnsupportedProvider(err) => f.write_str(err),
-            ModelIdError::EmptyModel(raw) => write!(f, "model '{raw}' has no model name"),
-        }
-    }
-}
-
-impl std::error::Error for ModelIdError {}
 
 impl std::str::FromStr for ModelId {
     type Err = ModelIdError;
@@ -162,8 +151,7 @@ impl std::str::FromStr for ModelId {
         let (provider, model) = raw
             .split_once('/')
             .ok_or_else(|| ModelIdError::MissingProvider(raw.to_string()))?;
-        let provider = ProviderKind::parse(provider)
-            .map_err(|err| ModelIdError::UnsupportedProvider(err.to_string()))?;
+        let provider = ProviderKind::parse(provider)?;
         if model.trim().is_empty() {
             return Err(ModelIdError::EmptyModel(raw.to_string()));
         }
