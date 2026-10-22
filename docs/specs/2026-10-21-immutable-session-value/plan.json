@@ -106,15 +106,15 @@
               "src/agent/types/mod.rs",
               "src/agent/types/live.rs",
               "src/agent/types/assistant_turn.rs",
-              "src/agent/types/user_turn.rs",
-              "src/agent/types/tests.rs"
+              "src/agent/types/same_tests.rs"
             ],
             "delete": []
           },
           "new_abstractions": [],
           "validation": {
             "tests": [
-              "one table-driven sweep: a duplicate id, a wrong lifecycle, an already settled delegation, an absent key, a duplicate rule and an unchanged model each leave Session::same true"
+              "one table-driven sweep: a duplicate id, a wrong lifecycle, an already settled delegation, an absent key, a duplicate rule and an unchanged model each leave Session::same true",
+              "an empty text delta in append_response_text leaves the Session same and creates no empty Response item"
             ],
             "acceptance": [
               "no mutator calls Arc::make_mut or an imbl mutating call before it has decided to change something",
@@ -181,7 +181,7 @@
             "Tests to rewrite: a_failed_first_child_write_is_not_retried_on_drop, a_stale_snapshot_of_the_old_session_does_not_rewrite_its_record_after_clear, text_delta_publishes_do_not_write must stay green",
             "durable_eq (types/mod.rs ~:612-637) compares turns by Arc::ptr_eq and walks only the streaming turn"
           ],
-          "description": "Saved owns the saver's private feed receiver. write_latest(&mut self) takes no argument and writes the latest published Session when it differs durably from last_saved, so a stale value cannot be passed in. The loop, flush, Drop and begin_new_session all call it. begin_new_session sends the fresh Session to the feed while still holding the saver lock, closing the gap before publish. abandon(revision) becomes mark_saved(&first), so Drop's published Session is pointer-identical to last_saved and skips the write. Keep a private write(&first) for the child's first write. Delete saved_revision, reset_record(revision) and abandon(revision). Keep durable_eq as the dirty check, but compare kind, todos and pending_restorations with Same::same / same_vec_by (pointer first, == fallback) and keep the streaming-turn walk, so a text delta that is not yet durable does not write.",
+          "description": "Saved owns the saver's private feed receiver. write_latest(&mut self) takes no argument and writes the latest published Session when it differs durably from last_saved, so a stale value cannot be passed in. The loop, flush, Drop and begin_new_session all call it. begin_new_session sends the fresh Session to the feed while still holding the saver lock, closing the gap before publish. abandon(revision) becomes mark_saved(&first), so Drop's published Session is pointer-identical to last_saved and skips the write. Keep a private write(&first) for the child's first write. Delete saved_revision, reset_record(revision) and abandon(revision). A turnless root is never written as a new record, but write_latest may overwrite its existing record while it holds Pending Restorations (the latest-only read can skip Materializing, which would leave a stale Pending turn on disk); change the Session::is_root_without_turns doc to say 'never written as a new record'. Add the two cfg(test) hooks the tests above name. Keep durable_eq as the dirty check, but compare kind, todos and pending_restorations with Same::same / same_vec_by (pointer first, == fallback) and keep the streaming-turn walk, so a text delta that is not yet durable does not write.",
           "files": {
             "reuse": ["durable_eq and durable_snapshot in src/agent/types/mod.rs", "same_vec_by from T1"],
             "create": [],
@@ -201,7 +201,10 @@
               "40 text deltas still produce exactly one write (text_delta_publishes_do_not_write)",
               "a failed first child write is not retried on Drop (rewritten without revisions)",
               "after /clear a saver wake between the lock release and the fresh publish cannot rewrite the old record (rewritten)",
-              "begin_new_session, Drop and flush each write the latest published Session"
+              "begin_new_session, Drop and flush each write the latest published Session",
+              "a late queued write cannot replace a newer Session: a cfg(test) hook between the saver's wake and its lock lets the test publish a newer Session first",
+              "after /clear a saver write between the lock release and the fresh publish leaves the old record untouched: a cfg(test) hook in begin_new_session runs the write there",
+              "a turnless root with an existing record and Pending Restorations has that record rewritten to hold them; no record is ever created for a turnless root; the record is removed once the restorations are acknowledged"
             ],
             "acceptance": [
               "saver.rs has no revision argument or saved_revision field",
@@ -314,13 +317,14 @@
             "docs/adr/0011-session-as-persistent-shared-state.md",
             "plan ADR bullet: ADR-0012 states the rule, rejected options and consequences"
           ],
-          "description": "Rewrite the four revision mentions in the session-shared-state design to describe change detection by Session sameness. Create docs/adr/0012-change-detection-by-structural-sharing.md: the rule (copy-on-write only; a no-op mutator never calls make_mut; update publishes only when !before.same(&after); Same may say changed for equal values, never same for different ones; small imbl vectors fall back to ==; identity module at the crate root), rejected options (revision counter, Changed flag returned by mutators, dirty counter, deep ==) and consequences (every new mutator checks before it writes, a missed check costs one extra publish, same destructures structs exhaustively). Add an \"Amended by ADR-0012\" line to ADR-0011 Status. design.md cites ADR-0012. No CONTEXT.md change is needed.",
+          "description": "Rewrite the four revision mentions in the session-shared-state design to describe change detection by Session sameness. Create docs/adr/0012-change-detection-by-structural-sharing.md: the rule (copy-on-write only; a no-op mutator never calls make_mut; update publishes only when !before.same(&after); Same may say changed for equal values, never same for different ones; small imbl vectors fall back to ==; identity module at the crate root), rejected options (revision counter, Changed flag returned by mutators, dirty counter, deep ==) and consequences (every new mutator checks before it writes, a missed check costs one extra publish, same destructures structs exhaustively). Add an \"Amended by ADR-0012\" line to ADR-0011 Status. design.md cites ADR-0012. Reword the turnless-root rule to 'never written as a new record; an existing record may be overwritten to hold Pending Restorations until the UI acknowledges them' in docs/adr/0011-session-as-persistent-shared-state.md (Consequences), src/agent/CONTEXT.md (Saving bullet) and docs/specs/2026-10-18-session-shared-state/design.md (the /clear bullet and the 'No empty Sessions' bullet); ADR-0012's consequences give the reason (the saver reads only the latest Session and can skip Materializing).",
           "files": {
             "reuse": [],
             "create": ["docs/adr/0012-change-detection-by-structural-sharing.md"],
             "modify": [
               "docs/specs/2026-10-18-session-shared-state/design.md",
-              "docs/adr/0011-session-as-persistent-shared-state.md"
+              "docs/adr/0011-session-as-persistent-shared-state.md",
+              "src/agent/CONTEXT.md"
             ],
             "delete": []
           },
