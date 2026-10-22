@@ -99,7 +99,7 @@ fn provider_build_request_maps_prompt_turns() {
 #[test]
 fn provider_build_request_includes_explicit_reasoning_effort() {
     let settings = CallSettings {
-        model: "o3-mini".to_string(),
+        model: "o3-mini".to_string().into(),
         reasoning_effort: Some(Effort::High),
     };
     let request = build_request(&[], &settings, OpenAiBackend::PublicApi);
@@ -323,7 +323,7 @@ fn openai_prefixed_models_are_normalized_only_for_openai() {
     let request = build_request(
         &[],
         &CallSettings {
-            model: "openai/gpt-5.5".to_string(),
+            model: "openai/gpt-5.5".to_string().into(),
             reasoning_effort: None,
         },
         OpenAiBackend::PublicApi,
@@ -337,7 +337,7 @@ fn non_prefixed_openai_models_pass_through_unchanged() {
     let request = build_request(
         &[],
         &CallSettings {
-            model: "gpt-5.5".to_string(),
+            model: "gpt-5.5".to_string().into(),
             reasoning_effort: None,
         },
         OpenAiBackend::PublicApi,

@@ -2,7 +2,6 @@
 //! from. Session rules are editable; Config and Default rules are read-only, with the Config
 //! rules annotated by the file they came from.
 
-use crate::agent::protocol::AgentEvent;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::ui::realm::components::prompt::is_focus_prompt_key;
 use crate::ui::realm::text::{sanitize_terminal_text, wrapped_rows};
@@ -13,7 +12,7 @@ use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use serde::{Deserialize, Serialize};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, KeyModifiers};
+use tuirealm::event::{Event, Key, KeyModifiers, NoUserEvent};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -214,8 +213,8 @@ impl Component for PermissionsPanel {
     }
 }
 
-impl AppComponent<UiMsg, AgentEvent> for PermissionsPanel {
-    fn on(&mut self, event: &Event<AgentEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, NoUserEvent> for PermissionsPanel {
+    fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
         let key = event.as_keyboard()?;
 
         // Ctrl-O hands the keyboard to a prompt that is waiting; it never becomes rule text.
@@ -289,7 +288,7 @@ mod tests {
     use tuirealm::component::AppComponent;
     use tuirealm::event::KeyEvent;
 
-    fn key(code: Key) -> Event<AgentEvent> {
+    fn key(code: Key) -> Event<NoUserEvent> {
         Event::Keyboard(KeyEvent {
             code,
             modifiers: KeyModifiers::NONE,

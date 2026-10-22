@@ -121,12 +121,15 @@ fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
 }
 
 #[cfg(test)]
-fn project_assistant_blocks(items: &[Item], thinking_tick: usize) -> Vec<ProjectedAssistantBlock> {
+fn project_assistant_blocks(
+    items: &imbl::Vector<std::sync::Arc<Item>>,
+    thinking_tick: usize,
+) -> Vec<ProjectedAssistantBlock> {
     project_assistant_blocks_with_live_shell_output(items, thinking_tick, &HashMap::new())
 }
 
 pub(super) fn project_assistant_blocks_with_live_shell_output(
-    items: &[Item],
+    items: &imbl::Vector<std::sync::Arc<Item>>,
     thinking_tick: usize,
     live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
 ) -> Vec<ProjectedAssistantBlock> {
@@ -135,12 +138,12 @@ pub(super) fn project_assistant_blocks_with_live_shell_output(
     let mut state = AssistantProjectionState::default();
 
     for item in items {
-        match item {
+        match &**item {
             Item::Response(response) => {
-                if response.text().is_empty() {
+                if response.is_empty() {
                     state.empty_response_before = true;
                 } else {
-                    response_buffer.push_str(response.text());
+                    response.append_text_to(&mut response_buffer);
                     state.empty_response_before = false;
                 }
             }
@@ -185,24 +188,24 @@ fn project_assistant_item_block(
     match item {
         Item::Response(_) => None,
         Item::Reasoning(thinking) => {
-            if thinking.text().is_empty() && thinking.status() == ReasoningItemStatus::Completed {
+            if thinking.is_empty() && thinking.status() == ReasoningItemStatus::Completed {
                 return None;
             }
             let title = match thinking.status() {
-                ReasoningItemStatus::Running if thinking.text().is_empty() => {
+                ReasoningItemStatus::Running if thinking.is_empty() => {
                     crate::ui::realm::thinking_indicator::running_thinking_placeholder_title(
                         thinking_tick,
                     )
                 }
                 ReasoningItemStatus::Running => {
                     crate::ui::realm::thinking_indicator::running_thinking_title(
-                        thinking.text(),
+                        &thinking.text(),
                         thinking_tick,
                     )
                 }
                 ReasoningItemStatus::Completed => {
                     crate::ui::realm::thinking_indicator::completed_thinking_title(
-                        thinking.text(),
+                        &thinking.text(),
                         thinking.started_at(),
                         thinking.ended_at(),
                     )

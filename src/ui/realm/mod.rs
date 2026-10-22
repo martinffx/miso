@@ -1,4 +1,3 @@
-mod agent_events;
 mod agents;
 mod components;
 mod composer_history;
@@ -15,7 +14,7 @@ mod text;
 mod thinking_indicator;
 mod types;
 
-pub use agent_events::AgentEventReceiver;
 pub use model::{Model, PermissionsOverview, StartupSelectionMetadata};
 pub use slash::ModeCatalogEntry;
+pub use terminal::restore_terminal_modes;
 pub use types::AgentCommandSink;

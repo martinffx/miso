@@ -1,12 +1,12 @@
 pub mod command;
 pub mod definitions;
 pub mod file_reference;
+pub mod live_session;
 pub mod loop_task;
 pub(crate) mod materialization;
 pub mod projection;
 pub mod protocol;
 pub mod question;
-pub mod session_runtime;
 pub mod shell;
 pub(crate) mod shell_permissions;
 pub(crate) mod shell_segments;

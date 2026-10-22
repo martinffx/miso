@@ -17,14 +17,14 @@ fn startup_error(kind: std::io::ErrorKind, err: impl std::fmt::Display) -> std::
 
 fn startup_session_mode(
     command: &miso::cli::Command,
-) -> Option<miso::agent::session_runtime::StartupSessionMode> {
+) -> Option<miso::agent::live_session::StartupSessionMode> {
     match command {
-        miso::cli::Command::Run => Some(miso::agent::session_runtime::StartupSessionMode::New),
+        miso::cli::Command::Run => Some(miso::agent::live_session::StartupSessionMode::New),
         miso::cli::Command::Continue => {
-            Some(miso::agent::session_runtime::StartupSessionMode::Continue)
+            Some(miso::agent::live_session::StartupSessionMode::Continue)
         }
         miso::cli::Command::Resume(session_id) => Some(
-            miso::agent::session_runtime::StartupSessionMode::Resume(*session_id),
+            miso::agent::live_session::StartupSessionMode::Resume(*session_id),
         ),
         miso::cli::Command::AuthOpenAi | miso::cli::Command::AuthOpenRouter => None,
     }
@@ -88,7 +88,7 @@ async fn resolve_startup_state(
     let provider = miso::provider::factory::build_provider(config, &resolved_auth, auth_path)
         .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
     let initial_settings = miso::agent::types::CallSettings {
-        model: config.model.clone(),
+        model: config.model.as_str().into(),
         reasoning_effort: config.reasoning_effort,
     };
     Ok((provider, initial_settings))
@@ -249,11 +249,11 @@ fn main() -> std::io::Result<()> {
         tracing::warn!(path = %diagnostic.path.display(), message = %diagnostic.message, "skill discovery failed");
     }
     let startup_mode = startup_session_mode(&command).expect("auth commands already returned");
-    miso::agent::session_runtime::SessionRuntime::validate_startup(&session_store, startup_mode)
+    miso::agent::live_session::LiveSession::validate_startup(&session_store, startup_mode)
         .map_err(|e| {
             tracing::error!(error = %e, command = ?command, "failed to validate startup session");
             match e {
-                miso::agent::session_runtime::SessionRuntimeError::Store(err) => match err {
+                miso::agent::live_session::LiveSessionError::Store(err) => match err {
                     miso::session_store::SessionStoreError::Io(err) => err,
                     miso::session_store::SessionStoreError::NotFound { .. } => {
                         startup_error(std::io::ErrorKind::NotFound, err)
@@ -265,7 +265,7 @@ fn main() -> std::io::Result<()> {
                         startup_error(std::io::ErrorKind::InvalidData, err)
                     }
                 },
-                miso::agent::session_runtime::SessionRuntimeError::NoStoredSessionForProject {
+                miso::agent::live_session::LiveSessionError::NoStoredSessionForProject {
                     ..
                 } => startup_error(std::io::ErrorKind::NotFound, e),
             }
@@ -337,7 +337,7 @@ struct AppOpts {
     provider: miso::provider::factory::ActiveProvider,
     initial_settings: miso::agent::types::CallSettings,
     session_store: miso::session_store::SessionStore,
-    startup_mode: miso::agent::session_runtime::StartupSessionMode,
+    startup_mode: miso::agent::live_session::StartupSessionMode,
     prompt_modes: miso::prompt::PromptModeRegistry,
     instruction_set: miso::instructions::InstructionSet,
     skills: std::sync::Arc<miso::skills::SkillCatalog>,
@@ -475,7 +475,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(settings.model, "moonshotai/kimi-k2.6");
+        assert_eq!(settings.model, "moonshotai/kimi-k2.6".into());
         assert_eq!(settings.reasoning_effort, Some(Effort::High));
     }
 
@@ -546,7 +546,7 @@ mod tests {
     fn run_command_maps_to_new_startup_mode() {
         assert_eq!(
             startup_session_mode(&miso::cli::Command::Run),
-            Some(miso::agent::session_runtime::StartupSessionMode::New)
+            Some(miso::agent::live_session::StartupSessionMode::New)
         );
     }
 
@@ -554,7 +554,7 @@ mod tests {
     fn continue_command_maps_to_continue_startup_mode() {
         assert_eq!(
             startup_session_mode(&miso::cli::Command::Continue),
-            Some(miso::agent::session_runtime::StartupSessionMode::Continue)
+            Some(miso::agent::live_session::StartupSessionMode::Continue)
         );
     }
 
@@ -564,7 +564,7 @@ mod tests {
 
         assert_eq!(
             startup_session_mode(&miso::cli::Command::Resume(session_id)),
-            Some(miso::agent::session_runtime::StartupSessionMode::Resume(
+            Some(miso::agent::live_session::StartupSessionMode::Resume(
                 session_id
             ))
         );

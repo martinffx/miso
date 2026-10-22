@@ -1,4 +1,3 @@
-use crate::agent::protocol::AgentEvent;
 use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
 use crate::ui::realm::components::prompt::is_focus_prompt_key;
 use crate::ui::realm::slash::PickerKind;
@@ -12,7 +11,7 @@ use tui_realm_textarea::{
 };
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
+use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, NoUserEvent};
 use tuirealm::props::{
     AttrValue, Attribute, BorderSides, Borders, PropPayload, PropValue, QueryResult,
 };
@@ -636,8 +635,8 @@ impl Component for Composer {
     }
 }
 
-impl AppComponent<UiMsg, AgentEvent> for Composer {
-    fn on(&mut self, ev: &Event<AgentEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, NoUserEvent> for Composer {
+    fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         if self.locked {
             return ev
                 .as_keyboard()

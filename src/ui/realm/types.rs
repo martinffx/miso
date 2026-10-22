@@ -1,4 +1,4 @@
-use crate::agent::protocol::{AgentEvent, Command};
+use crate::agent::protocol::Command;
 use crate::ui::realm::file_reference::FileReference;
 use crate::ui::realm::footer::GitSnapshot;
 use crate::ui::realm::slash::PickerKind;
@@ -82,7 +82,6 @@ pub enum UiMsg {
     CycleMode,
     InspectKey(tuirealm::event::KeyEvent),
     Interrupt(InterruptSource),
-    Agent(AgentEvent),
     Tick,
     /// A background git probe finished. `None` means it failed or timed out, and the
     /// previous Git Snapshot stays on screen.
@@ -122,13 +121,12 @@ pub struct RenderProjection {
 }
 
 pub type AgentCommandSink = mpsc::UnboundedSender<Command>;
-pub type RealmApp = Application<Id, UiMsg, AgentEvent>;
+pub type RealmApp = Application<Id, UiMsg, tuirealm::event::NoUserEvent>;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::protocol::{AgentEvent, Command};
-    use crate::agent::types::Session;
+    use crate::agent::protocol::Command;
 
     #[test]
     fn only_streaming_and_awaiting_are_active() {
@@ -173,13 +171,6 @@ mod tests {
             Id::GlobalEvents,
         ];
         assert_eq!(ids.len(), 6);
-    }
-
-    #[test]
-    fn ui_messages_reuse_existing_agent_event_protocol() {
-        let event = AgentEvent::SessionSnapshot(Session::default());
-        let msg = UiMsg::Agent(event.clone());
-        assert_eq!(msg, UiMsg::Agent(event));
     }
 
     #[test]

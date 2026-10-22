@@ -1,8 +1,8 @@
 use super::harness::{HoldTool, LoopHarness};
 use super::root_subagents::CoordinatorFactory;
 use super::*;
+use crate::agent::live_session::{SessionView, StartupSessionMode};
 use crate::agent::projection::{PromptProjection, PromptTurn};
-use crate::agent::session_runtime::StartupSessionMode;
 use crate::agent::subagents::ChildEvent;
 use crate::agent::types::RunOutcome;
 use crate::project::Project;
@@ -106,20 +106,30 @@ fn terminal_child(parent: uuid::Uuid, outcome: RunOutcome) -> Session {
     )
 }
 
-async fn next_delivery_event(
-    events: &mut mpsc::UnboundedReceiver<AgentEvent>,
-    matches: impl Fn(&AgentEvent) -> bool,
-) {
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while let Some(event) = events.recv().await {
-            if matches(&event) {
-                return;
-            }
-        }
-        panic!("event stream closed before expected boundary");
-    })
+/// Waits until the root's published Session lists child `id` in its live state.
+async fn child_listed(view: &mut crate::agent::live_session::SessionView, id: uuid::Uuid) {
+    let listed = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        view.wait_for(|session| {
+            session
+                .live()
+                .children()
+                .iter()
+                .any(|(known, _)| *known == id)
+        }),
+    )
     .await
-    .expect("runtime reached expected event boundary");
+    .expect("the root lists the child");
+    assert!(listed);
+}
+
+async fn next_delivery_event(view: &mut SessionView, matches: impl FnMut(&Session) -> bool) {
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), view.wait_for(matches))
+            .await
+            .expect("runtime reached expected boundary"),
+        "the Live Session ended before the expected boundary"
+    );
 }
 
 #[tokio::test]
@@ -171,8 +181,10 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
     ] {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut runtime, session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (mut runtime, mut session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        let session = session_view.observe();
+        let flush = runtime.flush_handle();
         let root = session.id();
         runtime.persist(&session).unwrap();
         let catalog = Arc::new(AgentCatalog::default());
@@ -201,16 +213,8 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         children.replace_events(child_rx);
         let (calls, mut prompts) = mpsc::unbounded_channel();
         let (commands, input) = mpsc::unbounded_channel();
-        let (output, mut events) = mpsc::channel(128);
-        let (observed_tx, mut observed) = mpsc::unbounded_channel();
-        let drain = tokio::spawn(async move {
-            while let Some(event) = events.recv().await {
-                observed_tx.send(event).unwrap();
-            }
-        });
         let run = tokio::spawn(run_agent_loop(
             input,
-            output,
             DeliveryProvider(calls),
             CallSettings::default(),
             session,
@@ -248,7 +252,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         let child = terminal_child(root, outcome.clone());
         let child_id = child.id();
         let (mut child_runtime, _) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         child_runtime.persist(&child).unwrap();
         if scenario == "cancel" {
             commands.send(Command::Cancel).unwrap();
@@ -268,10 +272,14 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                 result: Ok(child.clone()),
             })
             .unwrap();
-        next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionEvent { session_id, event, .. } if *session_id == child_id && matches!(**event, AgentEvent::SessionSnapshot(_)))).await;
+        // A child of the Session the loop has switched away from is not listed by the new one.
+        if scenario != "switch" {
+            child_listed(&mut session_view, child_id).await;
+        }
         if scenario == "switch" {
-            next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.id() != root)).await;
+            next_delivery_event(&mut session_view, |session| session.id() != root).await;
             assert!(prompts.try_recv().is_err());
+            flush.flush().await;
             assert!(
                 store
                     .read(root)
@@ -293,7 +301,6 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             assert!(!prompt.turns().iter().any(|turn| matches!(turn, crate::agent::projection::PromptTurn::User { content } if content.contains("Inspector"))));
             commands.send(Command::Shutdown).unwrap();
             run.await.unwrap().unwrap();
-            drain.await.unwrap();
             continue;
         }
         if let Some(stream) = busy_stream {
@@ -319,7 +326,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                         text: "human steering".into(),
                     })
                     .unwrap();
-                next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionEvent { session_id, event, .. } if *session_id == second_id && matches!(**event, AgentEvent::SessionSnapshot(_)))).await;
+                child_listed(&mut session_view, second_id).await;
             }
             assert!(prompts.try_recv().is_err());
             stream
@@ -333,7 +340,10 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         }
         if scenario == "cancel" || matches!(outcome, RunOutcome::Cancelled { .. }) {
             if scenario == "busy_cancel" {
-                next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.has_pending_child_results() && !session.has_active_assistant_turn())).await;
+                next_delivery_event(&mut session_view, |session| {
+                    session.has_pending_child_results() && !session.has_active_assistant_turn()
+                })
+                .await;
             }
             assert!(prompts.try_recv().is_err());
             commands
@@ -372,6 +382,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             assert!(inputs.iter().any(|text| text.contains("human steering")));
         }
 
+        flush.flush().await;
         assert!(
             store
                 .read(root)
@@ -382,10 +393,18 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         commands
             .send(Command::SetModel("delivery-barrier".into()))
             .unwrap();
-        next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.settings().model == "delivery-barrier" && session.has_submitting_child_results())).await;
+        next_delivery_event(&mut session_view, |session| {
+            session.settings().model == "delivery-barrier".into()
+                && session.has_submitting_child_results()
+        })
+        .await;
         drop(stream); // No first provider event: retain delivery without retrying.
-        next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.has_pending_child_results() && !session.has_submitting_child_results())).await;
+        next_delivery_event(&mut session_view, |session| {
+            session.has_pending_child_results() && !session.has_submitting_child_results()
+        })
+        .await;
         assert!(prompts.try_recv().is_err());
+        flush.flush().await;
         assert!(
             store
                 .read(root)
@@ -400,7 +419,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                 result: Ok(child),
             })
             .unwrap();
-        next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionEvent { session_id, event, .. } if *session_id == child_id && matches!(**event, AgentEvent::SessionSnapshot(_)))).await;
+        child_listed(&mut session_view, child_id).await;
         assert!(prompts.try_recv().is_err());
         commands
             .send(Command::SubmitComposer {
@@ -420,12 +439,21 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                 stop_reason: StopReason::EndTurn,
             })
             .unwrap();
-        next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if !session.has_pending_child_results() && !session.has_submitting_child_results() && session.turns().iter().any(|turn| matches!(turn, Turn::DelegatedResult(_))))).await;
+        next_delivery_event(&mut session_view, |session| {
+            !session.has_pending_child_results()
+                && !session.has_submitting_child_results()
+                && session
+                    .turns()
+                    .iter()
+                    .map(|turn| &**turn)
+                    .any(|turn| matches!(turn, Turn::DelegatedResult(_)))
+        })
+        .await;
+        flush.flush().await;
         let durable = store.read(root).unwrap().session;
         assert!(!durable.has_pending_child_results() && !durable.has_submitting_child_results());
         commands.send(Command::Shutdown).unwrap();
         run.await.unwrap().unwrap();
-        drain.await.unwrap();
     }
 }
 
@@ -437,7 +465,9 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
 async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, session) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (runtime, mut session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let session = session_view.observe();
     let root = session.id();
     let factory_store = store.clone();
     let mut children = RootSubagents::new(
@@ -480,12 +510,10 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
 
     let (calls, mut prompts) = mpsc::unbounded_channel();
     let (commands, input) = mpsc::unbounded_channel();
-    let (output, mut events) = mpsc::channel(128);
-    let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
 
+    let flush = runtime.flush_handle();
     let run = tokio::spawn(run_agent_loop(
         input,
-        output,
         DeliveryProvider(calls),
         CallSettings::default(),
         session,
@@ -545,7 +573,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
     );
     let child_id = child.id();
     let (mut child_runtime, _) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     child_runtime.persist(&child).unwrap();
     child_tx
         .send(ChildEvent::Finished {
@@ -554,18 +582,22 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
             result: Ok(child),
         })
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while !store
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            session_view.wait_for(Session::has_pending_child_results),
+        )
+        .await
+        .unwrap()
+    );
+    flush.flush().await;
+    assert!(
+        store
             .read(root)
             .unwrap()
             .session
             .has_pending_child_results()
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    );
 
     // Let the tool finish: the turn becomes ready for continuation.
     release.notify_one();
@@ -622,7 +654,6 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
         .unwrap()
         .unwrap()
         .unwrap();
-    drain.await.unwrap();
 }
 
 #[tokio::test]
@@ -630,8 +661,9 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
     for action in ["cancel", "new", "shutdown", "targeted"] {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (runtime, mut session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        let session = session_view.observe();
         let root = session.id();
         let catalog = Arc::new(AgentCatalog::default());
         let limits = ToolLimits {
@@ -701,7 +733,6 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
             .register_all(delegation_tools(&catalog, children.binding()))
             .unwrap();
         let (commands, input) = mpsc::unbounded_channel();
-        let (output, mut events) = mpsc::channel(128);
         commands
             .send(Command::SetModel("launch-model".into()))
             .unwrap();
@@ -713,7 +744,6 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
             .unwrap();
         let run = tokio::spawn(run_agent_loop(
             input,
-            output,
             RootProvider(AtomicUsize::new(0), false),
             CallSettings::default(),
             session,
@@ -747,7 +777,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 .await
                 .unwrap()
                 .unwrap();
-        assert_eq!(settings.model, "launch-model");
+        assert_eq!(settings.model, "launch-model".into());
         assert!(
             !prompt
                 .tool_names()
@@ -766,33 +796,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 command: Box::new(Command::Cancel),
             })
             .unwrap();
-        let mut saw_foreign_error = false;
-        let mut saw_child = false;
-        while !saw_foreign_error || !saw_child {
-            let event = tokio::time::timeout(std::time::Duration::from_secs(3), events.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            match event {
-                AgentEvent::SessionEvent {
-                    root_session_id,
-                    session_id,
-                    event,
-                } => {
-                    assert_eq!(root_session_id, root);
-                    if session_id == child && matches!(*event, AgentEvent::SessionSnapshot(_)) {
-                        saw_child = true;
-                    }
-                    if session_id != child && matches!(*event, AgentEvent::Error(_)) {
-                        saw_foreign_error = true;
-                    }
-                }
-                AgentEvent::SessionSnapshot(ref snapshot) => {
-                    assert!(snapshot.delegation().is_none())
-                }
-                _ => {}
-            }
-        }
+        child_listed(&mut session_view, child).await;
         assert!(
             store
                 .read_child(root, child)
@@ -820,31 +824,27 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         if action != "shutdown" {
             // Synchronize through a root snapshot after cancellation/transition, then shut down.
             if action != "targeted" {
-                loop {
-                    let event =
-                        tokio::time::timeout(std::time::Duration::from_secs(3), events.recv())
-                            .await
-                            .unwrap()
-                            .unwrap();
-                    if let AgentEvent::SessionSnapshot(snapshot) = event
-                        && ((action == "cancel"
-                            && snapshot.id() == root
-                            && !snapshot.is_in_flight())
-                            || (action == "new" && snapshot.id() != root))
-                    {
-                        break;
-                    }
-                }
+                assert!(
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(3),
+                        session_view.wait_for(|snapshot| {
+                            (action == "cancel"
+                                && snapshot.id() == root
+                                && !snapshot.is_in_flight())
+                                || (action == "new" && snapshot.id() != root)
+                        }),
+                    )
+                    .await
+                    .unwrap()
+                );
             }
             commands.send(Command::Shutdown).unwrap();
         }
-        let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
         tokio::time::timeout(std::time::Duration::from_secs(3), run)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        drain.await.unwrap();
         assert!(
             matches!(
                 store
@@ -960,7 +960,9 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
 async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, session) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (runtime, mut session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let session = session_view.observe();
     let root = session.id();
     let children = RootSubagents::new(
         root,
@@ -992,11 +994,9 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
 
     let (calls, mut prompts) = mpsc::unbounded_channel();
     let (commands, input) = mpsc::unbounded_channel();
-    let (output, mut events) = mpsc::channel(128);
 
     let run = tokio::spawn(run_agent_loop(
         input,
-        output,
         DeliveryProvider(calls),
         CallSettings::default(),
         session,
@@ -1040,20 +1040,17 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     // `Command::Shutdown` is biased ahead of the active stream in the loop's
     // select!, so sending it before the deltas are actually delivered would
     // preempt them. Wait for the finalized turn with the full text first.
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        loop {
-            if let AgentEvent::SessionSnapshot(session) = events
-                .recv()
-                .await
-                .expect("event stream must not close early")
-                && let Some(Turn::Assistant(turn)) = session.turns().last()
-                && turn.status() == crate::agent::types::TurnStatus::Finalized
-                && turn.response_text() == expected
-            {
-                return;
-            }
-        }
-    })
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        session_view.wait_for(|session| {
+            matches!(
+                session.turns().back().map(|turn| &**turn),
+                Some(Turn::Assistant(turn))
+                    if turn.status() == crate::agent::types::TurnStatus::Finalized
+                        && turn.response_text() == expected
+            )
+        }),
+    )
     .await
     .expect("delta delivery must complete within the timeout");
     assert_eq!(
@@ -1125,7 +1122,9 @@ impl Provider for ObservedChild {
 async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, session) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let session = session_view.observe();
     let root = session.id();
     let catalog = Arc::new(AgentCatalog::default());
     let admission = crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap());
@@ -1176,8 +1175,6 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
         .register_all(delegation_tools(&catalog, children.binding()))
         .unwrap();
     let (commands, input) = mpsc::unbounded_channel();
-    let (output, mut events) = mpsc::channel(128);
-    let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
     commands
         .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
@@ -1186,7 +1183,6 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
         .unwrap();
     let run = tokio::spawn(run_agent_loop(
         input,
-        output,
         RootProvider(AtomicUsize::new(0), true),
         CallSettings::default(),
         session,
@@ -1219,54 +1215,77 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
         .unwrap()
         .unwrap()
         .unwrap();
-    drain.await.unwrap();
     assert!(
         cancelled.is_ok(),
         "child cancellation waited for root commit cleanup"
     );
 }
 #[tokio::test]
-async fn production_forwarder_preserves_activation_and_late_child_ownership() {
-    let first = Session::default();
-    let second = Session::default();
-    let child = uuid::Uuid::new_v4();
-    let late = AgentEvent::SessionEvent {
-        root_session_id: first.id(),
-        session_id: child,
-        event: Box::new(AgentEvent::Error(AgentError::Other("child failure".into()))),
+async fn a_late_child_version_from_a_root_the_loop_has_left_is_not_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let (mut live, _view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let first = live.session().id();
+    let late = ChildEvent::Session {
+        delegating_session_id: first,
+        session: terminal_child(
+            first,
+            RunOutcome::Completed {
+                response: "r".into(),
+            },
+        ),
     };
-    let (tx, rx) = mpsc::channel(8);
-    let (output, mut events) = mpsc::channel(8);
-    tx.send(AgentEvent::SessionSnapshot(first.clone()))
-        .await
-        .unwrap();
-    tx.send(AgentEvent::ModeChanged("code".into()))
-        .await
-        .unwrap();
-    tx.send(AgentEvent::SessionSnapshot(second.clone()))
-        .await
-        .unwrap();
-    tx.send(late.clone()).await.unwrap();
-    tx.send(AgentEvent::ModeChanged("code".into()))
-        .await
-        .unwrap();
-    drop(tx);
-    forward_root_events(rx, output).await;
-    assert_eq!(
-        events.recv().await,
-        Some(AgentEvent::SessionSnapshot(first.clone()))
+    let current = ChildEvent::Session {
+        delegating_session_id: first,
+        session: terminal_child(
+            first,
+            RunOutcome::Completed {
+                response: "r".into(),
+            },
+        ),
+    };
+    forward_child_event(current, &mut live, &LoopRules::None).unwrap();
+    assert_eq!(live.session().live().children().len(), 1);
+
+    live.begin_new_session(CallSettings::default());
+    assert!(live.session().live().children().is_empty());
+    forward_child_event(late, &mut live, &LoopRules::None).unwrap();
+
+    assert!(live.session().live().children().is_empty());
+    assert_ne!(live.session().id(), first);
+}
+
+#[tokio::test]
+async fn a_finished_child_is_listed_and_its_result_imported_exactly_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let (mut live, _view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let root = live.session().id();
+    let child = terminal_child(
+        root,
+        RunOutcome::Completed {
+            response: "answer".into(),
+        },
     );
-    assert!(
-        matches!(events.recv().await, Some(AgentEvent::SessionEvent {root_session_id, session_id, ..}) if root_session_id == first.id() && session_id == first.id())
-    );
-    assert_eq!(
-        events.recv().await,
-        Some(AgentEvent::SessionSnapshot(second.clone()))
-    );
-    assert_eq!(events.recv().await, Some(late));
-    assert!(
-        matches!(events.recv().await, Some(AgentEvent::SessionEvent {root_session_id, session_id, ..}) if root_session_id == second.id() && session_id == second.id())
-    );
+    let finished = || ChildEvent::Finished {
+        delegating_session_id: root,
+        child_session_id: child.id(),
+        result: Ok(child.clone()),
+    };
+
+    let first = forward_child_event(finished(), &mut live, &LoopRules::None).unwrap();
+    let again = forward_child_event(finished(), &mut live, &LoopRules::None).unwrap();
+
+    assert!(first, "the first delivery wakes the root");
+    assert!(!again, "a repeated delivery does not");
+    let delivered = live
+        .session()
+        .turns()
+        .iter()
+        .filter(|turn| matches!(&***turn, Turn::DelegatedResult(_)))
+        .count();
+    assert_eq!(delivered, 1);
+    assert_eq!(live.session().live().children().len(), 1);
 }
 
 /// The root's first call always spawns a child and (for the `idle` case)
@@ -1436,12 +1455,9 @@ async fn new_session_signals_drains_persists_then_drains_children() {
                     .send(ProviderEvent::TextDelta("still working".into()))
                     .unwrap();
                 harness
-                    .events_until(|event| {
-                        matches!(event, AgentEvent::SessionSnapshot(session)
-                            if session.id() == root
-                            && matches!(session.turns().last(), Some(Turn::Assistant(turn))
+                    .session_until(|session| session.id() == root
+                            && matches!(session.turns().back().map(|turn| &**turn), Some(Turn::Assistant(turn))
                                 if turn.status() == crate::agent::types::TurnStatus::Streaming))
-                    })
                     .await;
             }
             _ => unreachable!(),
@@ -1471,7 +1487,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             let interrupted = matches!(
-                harness.record(root).turns().last(),
+                harness.record(root).await.turns().back().map(|turn| &**turn),
                 Some(Turn::Assistant(turn))
                     if turn.status() == crate::agent::types::TurnStatus::Interrupted
             );
@@ -1487,6 +1503,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         assert!(
             harness
                 .record(child)
+                .await
                 .delegation()
                 .unwrap()
                 .outcome()
@@ -1496,24 +1513,23 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         );
 
         if case == "idle" {
-            let root_hold_status =
-                harness
-                    .record(root)
-                    .turns()
-                    .iter()
-                    .find_map(|turn| match turn {
-                        Turn::Assistant(assistant) => {
-                            assistant.items().iter().find_map(|item| match item {
-                                crate::agent::types::Item::Tool(tool)
-                                    if tool.name() == "root_hold" =>
-                                {
-                                    Some(tool.status())
-                                }
-                                _ => None,
-                            })
-                        }
-                        _ => None,
-                    });
+            let root_hold_status = harness
+                .record(root)
+                .await
+                .turns()
+                .iter()
+                .map(|turn| &**turn)
+                .find_map(|turn| match turn {
+                    Turn::Assistant(assistant) => {
+                        assistant.items().iter().find_map(|item| match &**item {
+                            crate::agent::types::Item::Tool(tool) if tool.name() == "root_hold" => {
+                                Some(tool.status())
+                            }
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                });
             assert_eq!(
                 root_hold_status,
                 Some(crate::agent::types::ToolItemStatus::Completed),
@@ -1523,19 +1539,13 @@ async fn new_session_signals_drains_persists_then_drains_children() {
 
         child_hold.release.notify_one();
 
-        let new_session = harness
-            .events_until(|event| {
-                matches!(event, AgentEvent::SessionSnapshot(session) if session.id() != root)
-            })
-            .await;
-        assert!(
-            matches!(new_session, AgentEvent::SessionSnapshot(session) if session.turns().is_empty()),
-            "{case}"
-        );
+        let new_session = harness.session_until(|session| session.id() != root).await;
+        assert!(new_session.turns().is_empty(), "{case}");
         assert!(
             matches!(
                 harness
                     .record(child)
+                    .await
                     .delegation()
                     .unwrap()
                     .outcome()
@@ -1546,7 +1556,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         );
 
         harness.send(Command::Shutdown);
-        harness.finish().await.unwrap();
+        harness.run_ended().await.unwrap();
     }
 }
 
@@ -1554,7 +1564,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
 async fn delegated_session_refuses_a_subagent_coordinator() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, _) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (runtime, _) = LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     let child = terminal_child(
         uuid::Uuid::new_v4(),
         RunOutcome::Completed {
@@ -1581,10 +1591,8 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
         }),
     );
     let (_commands, input) = mpsc::unbounded_channel();
-    let (output, _events) = mpsc::channel(8);
     let result = run_agent_loop(
         input,
-        output,
         RootProvider(AtomicUsize::new(0), false),
         CallSettings::default(),
         child,

@@ -336,7 +336,7 @@ fn shared_request_builder_keeps_empty_reasoning_summary_field() {
 #[test]
 fn shared_request_builder_includes_explicit_reasoning_effort() {
     let settings = CallSettings {
-        model: "o3-mini".to_string(),
+        model: "o3-mini".to_string().into(),
         reasoning_effort: Some(Effort::High),
     };
     let request = build_request(&projection("", Vec::new()), &settings, test_policy());
@@ -356,7 +356,7 @@ fn shared_request_builder_includes_reasoning_continuity_for_known_reasoning_mode
     let request = build_request(
         &projection("", Vec::new()),
         &CallSettings {
-            model: "openai/gpt-5.5".to_string(),
+            model: "openai/gpt-5.5".to_string().into(),
             reasoning_effort: None,
         },
         test_policy(),
@@ -377,7 +377,7 @@ fn shared_request_builder_treats_gpt_6_as_a_reasoning_model() {
     let request = build_request(
         &projection("", Vec::new()),
         &CallSettings {
-            model: "openai/gpt-6.1-sol".to_string(),
+            model: "openai/gpt-6.1-sol".to_string().into(),
             reasoning_effort: None,
         },
         test_policy(),
@@ -398,7 +398,7 @@ fn shared_request_builder_does_not_auto_enable_reasoning_when_policy_disables_it
     let request = build_request(
         &projection("", Vec::new()),
         &CallSettings {
-            model: "orca/example".to_string(),
+            model: "orca/example".to_string().into(),
             reasoning_effort: None,
         },
         ResponsesBackendPolicy {
@@ -439,7 +439,7 @@ fn shared_client_build_request_uses_backend_policy() {
     let request = client.build_request(
         &projection("", Vec::new()),
         &CallSettings {
-            model: "openai/gpt-5.5".to_string(),
+            model: "openai/gpt-5.5".to_string().into(),
             reasoning_effort: None,
         },
     );

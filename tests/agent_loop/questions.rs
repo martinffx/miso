@@ -2,24 +2,19 @@
 //! user's reply settles it, and every assertion here reads commands in and snapshots out.
 use crate::common::*;
 use chrono::Utc;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{
-    AgentEvent, Command, Decision, QuestionEvent, QuestionId, QuestionResponse,
-};
+use miso::agent::protocol::{Command, Decision, QuestionId, QuestionResponse};
 use miso::agent::question::QuestionReply;
-use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
 use miso::prompt::{PromptMode, PromptModeRegistry};
 use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
-use std::fs;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use tokio::sync::Notify;
 use uuid::Uuid;
-
-type Events = tokio::sync::mpsc::Receiver<AgentEvent>;
 
 fn question_calls(count: usize, hanging: bool) -> StreamScript {
     let mut events = Vec::new();
@@ -65,36 +60,36 @@ fn decline(id: QuestionId) -> Command {
     })
 }
 
-/// Waits for a snapshot whose completed response holds a question waiting for the user.
-async fn wait_for_question(events: &mut Events) -> (QuestionId, Session) {
-    let session = wait_for_snapshot(events, 5000, |s| !s.asked_questions().is_empty()).await;
-    let (tool_item_id, _) = session.asked_questions().into_iter().next().unwrap();
-    (
-        QuestionId {
-            session_id: session.id(),
-            tool_item_id,
-        },
-        session,
-    )
+thread_local! {
+    /// The questions `wait_for_question` already handed out, so the next call waits for a new
+    /// one rather than seeing the answered question again in a version published before the
+    /// answer was applied.
+    static OFFERED: std::cell::RefCell<std::collections::HashSet<QuestionId>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
-/// Waits for the notification that a reply could not be applied.
-async fn next_question_failure(events: &mut Events) -> QuestionId {
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            match events.recv().await {
-                Some(AgentEvent::Question(QuestionEvent::Failed { id, .. })) => return id,
-                Some(AgentEvent::Error(error)) => panic!("unexpected agent error: {error}"),
-                Some(_) => {}
-                None => panic!("agent disconnected before the question failure"),
-            }
-        }
+/// Waits for a published Session whose first waiting question no earlier call returned.
+async fn wait_for_question() -> (QuestionId, Session) {
+    let head = |s: &Session| {
+        s.asked_questions()
+            .into_iter()
+            .next()
+            .map(|(tool_item_id, _)| QuestionId {
+                session_id: s.id(),
+                tool_item_id,
+            })
+    };
+    let session = wait_for_snapshot(5000, |s| {
+        head(s).is_some_and(|id| !OFFERED.with(|offered| offered.borrow().contains(&id)))
     })
-    .await
-    .expect("question failure timed out")
+    .await;
+    let id = head(&session).unwrap();
+    OFFERED.with(|offered| offered.borrow_mut().insert(id));
+    (id, session)
 }
 
-fn saved_status(store: &miso::session_store::SessionStore, id: QuestionId) -> ToolItemStatus {
+async fn saved_status(store: &miso::session_store::SessionStore, id: QuestionId) -> ToolItemStatus {
+    flush_store(store).await;
     store
         .read(id.session_id)
         .unwrap()
@@ -122,7 +117,7 @@ fn question_output(prompt: &[PromptTurn], call_id: &str) -> serde_json::Value {
 async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::New,
@@ -137,7 +132,7 @@ async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
         ],
     );
     submit(&agent, "ask");
-    let (first, waiting) = wait_for_question(&mut agent.events).await;
+    let (first, waiting) = wait_for_question().await;
     // Both calls wait in the session; the user is offered them one at a time, in call order.
     let tools = provider_tool_items(&waiting.turns()[1]);
     assert_eq!(tools[0].id(), first.tool_item_id);
@@ -177,18 +172,29 @@ async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
             .commands
             .send(Command::QuestionResponse(response))
             .unwrap();
-        assert_eq!(next_question_failure(&mut agent.events).await, id);
+        assert_eq!(next_question_failure().await, id);
     }
 
     // Declining the first settles only it; the second is offered next.
     agent.commands.send(decline(first)).unwrap();
-    let (second, after_first) = wait_for_question(&mut agent.events).await;
+    let (second, after_first) = wait_for_question().await;
     assert_ne!(second, first);
     assert_eq!(
         after_first.tool_item_status(first.tool_item_id),
         Some(ToolItemStatus::Completed)
     );
+    // The failure recorded for `first` goes when the question settles.
+    assert!(
+        !after_first
+            .live()
+            .prompt_failures()
+            .contains_key(&miso::agent::types::PromptKey {
+                session_id: first.session_id,
+                tool_item_id: first.tool_item_id,
+            })
+    );
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
+    flush_store(&store).await;
     let saved = store.read(first.session_id).unwrap().session;
     assert_eq!(
         saved
@@ -215,8 +221,12 @@ async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
             .unwrap(),
         }))
         .unwrap();
-    wait_for_snapshot(&mut agent.events, 5000, |s| {
-        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    wait_for_snapshot(5000, |s| {
+        s.turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
     let prompts = agent.observations.prompts.lock().unwrap().clone();
@@ -238,7 +248,7 @@ async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
 async fn a_reply_while_the_response_is_still_streaming_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::New,
@@ -246,9 +256,10 @@ async fn a_reply_while_the_response_is_still_streaming_is_refused() {
     );
     submit(&agent, "ask");
     // The call is recorded as waiting, but nothing is offered until the response is complete.
-    let session = wait_for_snapshot(&mut agent.events, 5000, |s| {
+    let session = wait_for_snapshot(5000, |s| {
         s.turns()
             .iter()
+            .map(|turn| &**turn)
             .flat_map(provider_tool_items)
             .any(|tool| tool.name() == "question" && tool.status() == ToolItemStatus::Running)
     })
@@ -259,7 +270,7 @@ async fn a_reply_while_the_response_is_still_streaming_is_refused() {
         tool_item_id: provider_tool_items(&session.turns()[1])[0].id(),
     };
     agent.commands.send(decline(id)).unwrap();
-    assert_eq!(next_question_failure(&mut agent.events).await, id);
+    assert_eq!(next_question_failure().await, id);
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
     agent.shutdown().await;
 }
@@ -268,16 +279,16 @@ async fn a_reply_while_the_response_is_still_streaming_is_refused() {
 async fn interrupting_withdraws_a_waiting_question_without_declining_it() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::New,
         vec![question_calls(2, false)],
     );
     submit(&agent, "ask");
-    let (id, _) = wait_for_question(&mut agent.events).await;
+    let (id, _) = wait_for_question().await;
     agent.commands.send(Command::Cancel).unwrap();
-    let stopped = wait_for_snapshot(&mut agent.events, 5000, |s| {
+    let stopped = wait_for_snapshot(5000, |s| {
         !s.has_open_tool_item() && s.asked_questions().is_empty()
     })
     .await;
@@ -285,74 +296,12 @@ async fn interrupting_withdraws_a_waiting_question_without_declining_it() {
         stopped.tool_item_status(id.tool_item_id),
         Some(ToolItemStatus::Interrupted)
     );
-    assert_eq!(saved_status(&store, id), ToolItemStatus::Interrupted);
+    assert_eq!(saved_status(&store, id).await, ToolItemStatus::Interrupted);
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
 
     // A late reply cannot revive it.
     agent.commands.send(decline(id)).unwrap();
-    assert_eq!(next_question_failure(&mut agent.events).await, id);
-    agent.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_failed_save_leaves_the_question_waiting_and_a_retry_settles_it() {
-    let root = tempfile::tempdir().unwrap();
-    let store = session_store(root.path());
-    let mut agent = ShellTestAgent::start(
-        &store,
-        root.path(),
-        StartupSessionMode::New,
-        vec![question_calls(1, false), done()],
-    );
-    submit(&agent, "ask");
-    let (id, _) = wait_for_question(&mut agent.events).await;
-    // Block only the session store so the answer cannot be saved.
-    let directory = store
-        .session_path(id.session_id)
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let backup = directory.with_extension("backup");
-    fs::rename(&directory, &backup).unwrap();
-    fs::write(&directory, "unavailable").unwrap();
-    agent.commands.send(decline(id)).unwrap();
-    let mut saw_error = false;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            match agent.events.recv().await.expect("agent disconnected") {
-                AgentEvent::Error(error) => {
-                    assert!(error.to_string().contains("session persistence failed"));
-                    saw_error = true;
-                }
-                AgentEvent::Question(QuestionEvent::Failed { id: failed, .. }) => {
-                    assert_eq!(failed, id);
-                    break;
-                }
-                _ => {}
-            }
-        }
-    })
-    .await
-    .unwrap();
-    assert!(saw_error);
-    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
-
-    // With the store back, the same question is still waiting and the retry settles it.
-    fs::remove_file(&directory).unwrap();
-    fs::rename(&backup, &directory).unwrap();
-    assert_eq!(saved_status(&store, id), ToolItemStatus::Running);
-    agent.commands.send(decline(id)).unwrap();
-    wait_for_snapshot(&mut agent.events, 5000, |s| {
-        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
-    })
-    .await;
-    assert_eq!(saved_status(&store, id), ToolItemStatus::Completed);
-    let prompts = agent.observations.prompts.lock().unwrap().clone();
-    assert_eq!(prompts.len(), 2);
-    assert_eq!(
-        question_output(&prompts[1], "call_question_0"),
-        serde_json::json!({"outcome":"declined"})
-    );
+    assert_eq!(next_question_failure().await, id);
     agent.shutdown().await;
 }
 
@@ -361,7 +310,7 @@ async fn questions_progress_with_one_slot_and_exhausted_capacity() {
     for concurrent_tools in [1, 2] {
         let root = tempfile::tempdir().unwrap();
         let store = session_store(root.path());
-        let mut agent = ShellTestAgent::start_with_limits(
+        let agent = ShellTestAgent::start_with_limits(
             &store,
             root.path(),
             StartupSessionMode::New,
@@ -374,14 +323,13 @@ async fn questions_progress_with_one_slot_and_exhausted_capacity() {
         submit(&agent, "ask");
         // A waiting question never holds a tool slot, so all three are answerable in turn.
         for _ in 0..3 {
-            let (id, _) = wait_for_question(&mut agent.events).await;
+            let (id, _) = wait_for_question().await;
             assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
             agent.commands.send(decline(id)).unwrap();
         }
-        wait_for_snapshot(&mut agent.events, 5000, |s| {
-            !s.is_in_flight() && s.turns().len() == 2
-        })
-        .await;
+        wait_for_snapshot(5000, |s| !s.is_in_flight() && s.turns().len() == 2).await;
+        // The settled questions continue the turn with a second provider call.
+        wait_for_prompt_count(&agent.observations, 2).await;
         assert_eq!(agent.observations.prompts.lock().unwrap().len(), 2);
         agent.shutdown().await;
     }
@@ -395,46 +343,51 @@ async fn a_new_session_withdraws_the_question_and_rejects_late_replies() {
     store
         .write(&stored_record(replacement.clone(), Utc::now()))
         .unwrap();
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::New,
         vec![question_calls(2, false)],
     );
     submit(&agent, "ask");
-    let (id, _) = wait_for_question(&mut agent.events).await;
+    let (id, _) = wait_for_question().await;
     submit(&agent, "/clear");
-    wait_for_snapshot(&mut agent.events, 5000, |s| s.id() != id.session_id).await;
+    wait_for_snapshot(5000, |s| s.id() != id.session_id).await;
     agent.commands.send(decline(id)).unwrap();
-    assert_eq!(next_question_failure(&mut agent.events).await, id);
-    assert_eq!(saved_status(&store, id), ToolItemStatus::Interrupted);
+    assert_eq!(next_question_failure().await, id);
+    assert_eq!(saved_status(&store, id).await, ToolItemStatus::Interrupted);
+    flush_store(&store).await;
     assert_eq!(store.read(replacement.id()).unwrap().session, replacement);
     agent.shutdown().await;
 }
 
 #[tokio::test]
 async fn shutdown_and_channel_closure_release_waiting_questions() {
-    for closure in ["shutdown", "commands", "events"] {
+    for closure in ["shutdown", "commands", "view"] {
         let root = tempfile::tempdir().unwrap();
         let store = session_store(root.path());
-        let mut agent = ShellTestAgent::start(
+        let agent = ShellTestAgent::start(
             &store,
             root.path(),
             StartupSessionMode::New,
             vec![question_calls(2, false)],
         );
         submit(&agent, "ask");
-        let (id, _) = wait_for_question(&mut agent.events).await;
+        let (id, _) = wait_for_question().await;
         match closure {
             "shutdown" => agent.commands.send(Command::Shutdown).unwrap(),
             "commands" => drop(agent.commands),
-            _ => agent.events.close(),
+            _ => {
+                drop_view();
+                drop(agent.view);
+            }
         }
         tokio::time::timeout(std::time::Duration::from_secs(5), agent.task)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
+        flush_store(&store).await;
         let saved = store.read(id.session_id).unwrap().session;
         assert_eq!(
             saved.tool_item_status(id.tool_item_id),
@@ -453,7 +406,7 @@ async fn a_provider_failure_withdraws_the_waiting_questions() {
     let StreamScript::Hanging(events) = question_calls(2, true) else {
         unreachable!()
     };
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::New,
@@ -464,9 +417,10 @@ async fn a_provider_failure_withdraws_the_waiting_questions() {
         )],
     );
     submit(&agent, "ask");
-    let waiting = wait_for_snapshot(&mut agent.events, 5000, |s| {
+    let waiting = wait_for_snapshot(5000, |s| {
         s.turns()
             .iter()
+            .map(|turn| &**turn)
             .flat_map(provider_tool_items)
             .filter(|tool| tool.name() == "question" && tool.status() == ToolItemStatus::Running)
             .count()
@@ -478,24 +432,14 @@ async fn a_provider_failure_withdraws_the_waiting_questions() {
         .map(|tool| tool.id())
         .collect();
     release.notify_one();
-    let mut failed = false;
-    let mut withdrawn = false;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !(failed && withdrawn) {
-            match agent.events.recv().await.unwrap() {
-                AgentEvent::Error(_) => failed = true,
-                AgentEvent::SessionSnapshot(session) => {
-                    withdrawn |= ids.iter().all(|id| {
-                        session.tool_item_status(*id) == Some(ToolItemStatus::Interrupted)
-                    });
-                }
-                _ => {}
-            }
-        }
+    wait_for_published(5000, |session| {
+        session.live().error().is_some()
+            && ids
+                .iter()
+                .all(|id| session.tool_item_status(*id) == Some(ToolItemStatus::Interrupted))
     })
-    .await
-    .unwrap();
-    assert!(failed);
+    .await;
+    flush_store(&store).await;
     let saved = store.read(waiting.id()).unwrap().session;
     assert!(!saved.has_open_tool_item());
     agent.shutdown().await;
@@ -505,7 +449,7 @@ async fn a_provider_failure_withdraws_the_waiting_questions() {
 async fn question_respects_common_argument_limits() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
-    let mut agent = ShellTestAgent::start_with_limits(
+    let agent = ShellTestAgent::start_with_limits(
         &store,
         root.path(),
         StartupSessionMode::New,
@@ -516,10 +460,11 @@ async fn question_respects_common_argument_limits() {
         },
     );
     submit(&agent, "ask");
-    let snapshot = wait_for_snapshot(&mut agent.events, 5000, |session| {
+    let snapshot = wait_for_snapshot(5000, |session| {
         session
             .turns()
             .iter()
+            .map(|turn| &**turn)
             .flat_map(provider_tool_items)
             .any(|tool| tool.name() == "question" && tool.status() == ToolItemStatus::Failed)
     })
@@ -527,6 +472,7 @@ async fn question_respects_common_argument_limits() {
     let tool = snapshot
         .turns()
         .iter()
+        .map(|turn| &**turn)
         .flat_map(provider_tool_items)
         .find(|tool| tool.name() == "question")
         .unwrap();
@@ -560,15 +506,19 @@ async fn a_malformed_question_call_fails_and_is_never_asked() {
         r#"{"questions":42}"#,
         "not json",
     ] {
-        let mut agent = ShellTestAgent::start(
+        let agent = ShellTestAgent::start(
             &store,
             root.path(),
             StartupSessionMode::New,
             vec![StreamScript::Finite(call(arguments)), done()],
         );
         submit(&agent, "ask");
-        let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
-            s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        let finished = wait_for_snapshot(5000, |s| {
+            s.turns()
+                .get(1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
         })
         .await;
         let tool = &provider_tool_items(&finished.turns()[1])[0];
@@ -588,11 +538,9 @@ async fn question_supports_injected_custom_registry_in_custom_mode() {
     let mut registry = miso::tool::ToolRegistry::default();
     registry.register(Arc::new(QuestionTool::new())).unwrap();
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut events) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
     let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
         command_rx,
-        event_tx,
         ScriptedProvider::new(vec![question_calls(1, false), done()], observations.clone()),
         CallSettings::default(),
         session,
@@ -611,13 +559,13 @@ async fn question_supports_injected_custom_registry_in_custom_mode() {
             text: "ask".into(),
         })
         .unwrap();
-    let (id, _) = wait_for_question(&mut events).await;
+    let (id, _) = wait_for_question().await;
     assert_eq!(
         observations.tool_names.lock().unwrap().as_slice(),
         &[vec!["question"]]
     );
     commands.send(decline(id)).unwrap();
-    wait_for_snapshot(&mut events, 5000, |s| {
+    wait_for_snapshot(5000, |s| {
         s.tool_item_status(id.tool_item_id) == Some(ToolItemStatus::Completed)
     })
     .await;
@@ -657,7 +605,7 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
                 "later":{"kind":"none"}
             }})
         };
-        let mut agent = ShellTestAgent::start(
+        let agent = ShellTestAgent::start(
             &store,
             root.path(),
             StartupSessionMode::New,
@@ -685,7 +633,7 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
             ],
         );
         submit(&agent, "ask");
-        let (id, _) = wait_for_question(&mut agent.events).await;
+        let (id, _) = wait_for_question().await;
         agent
             .commands
             .send(Command::QuestionResponse(QuestionResponse {
@@ -693,14 +641,19 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
                 reply: serde_json::from_value(reply).unwrap(),
             }))
             .unwrap();
-        let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
-            s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        let finished = wait_for_snapshot(5000, |s| {
+            s.turns()
+                .get(1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
         })
         .await;
         assert_eq!(finished.turns().len(), 2);
         let prompts = agent.observations.prompts.lock().unwrap().clone();
         assert_eq!(prompts.len(), 2);
         assert_eq!(question_output(&prompts[1], "question_call"), expected);
+        flush_store(&store).await;
         let saved = store.read(id.session_id).unwrap().session;
         let output = saved
             .provider_tool_item(id.tool_item_id)
@@ -714,14 +667,13 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
         agent.shutdown().await;
 
         // A later run replays the stored result with no `question` tool registered.
+        flush_store(&store).await;
         let (runtime, recovered) =
             start_runtime(store.clone(), StartupSessionMode::Resume(id.session_id));
         let observations = ProviderObservations::default();
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (event_tx, mut events) = tokio::sync::mpsc::channel(64);
         let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
             command_rx,
-            event_tx,
             ScriptedProvider::new(vec![done()], observations.clone()),
             CallSettings::default(),
             recovered,
@@ -738,15 +690,18 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
                 text: "continue".into(),
             })
             .unwrap();
-        wait_for_snapshot(&mut events, 5000, |s| {
-            s.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        wait_for_snapshot(5000, |s| {
+            s.turns()
+                .get(3)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
         })
         .await;
         assert!(observations.tool_names.lock().unwrap()[0].is_empty());
         let replay = observations.prompts.lock().unwrap()[0].clone();
         assert_eq!(question_output(&replay, "question_call"), expected);
         commands.send(Command::Shutdown).unwrap();
-        while events.recv().await.is_some() {}
         task.await.unwrap().unwrap();
     }
 }
@@ -755,45 +710,46 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
 async fn crash_recovery_withdraws_a_waiting_question_without_reopening_it() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::New,
         vec![question_calls(1, false)],
     );
     submit(&agent, "ask");
-    let (id, _) = wait_for_question(&mut agent.events).await;
-    assert_eq!(saved_status(&store, id), ToolItemStatus::Running);
+    let (id, _) = wait_for_question().await;
+    assert_eq!(saved_status(&store, id).await, ToolItemStatus::Running);
     agent.task.abort();
     assert!(agent.task.await.unwrap_err().is_cancelled());
 
-    let mut resumed = ShellTestAgent::start(
+    flush_store(&store).await;
+    let resumed = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::Resume(id.session_id),
         vec![],
     );
-    let recovered = wait_for_snapshot(&mut resumed.events, 5000, |s| {
+    let recovered = wait_for_snapshot(5000, |s| {
         s.tool_item_status(id.tool_item_id) == Some(ToolItemStatus::Interrupted)
     })
     .await;
     assert!(!recovered.has_open_tool_item());
     assert!(recovered.asked_questions().is_empty());
-    assert_eq!(store.read(id.session_id).unwrap().session, recovered);
-    resumed.commands.send(Command::Shutdown).unwrap();
-    while let Some(event) =
-        tokio::time::timeout(std::time::Duration::from_secs(5), resumed.events.recv())
-            .await
+    flush_store(&store).await;
+    assert_eq!(
+        store
+            .read(id.session_id)
             .unwrap()
-    {
-        if let AgentEvent::SessionSnapshot(session) = event {
-            assert!(
-                session.asked_questions().is_empty(),
-                "reopened a recovered question"
-            );
-        }
-    }
+            .session
+            .durable_snapshot(),
+        recovered.durable_snapshot()
+    );
+    resumed.commands.send(Command::Shutdown).unwrap();
     resumed.task.await.unwrap().unwrap();
+    assert!(
+        resumed.view.observe().asked_questions().is_empty(),
+        "reopened a recovered question"
+    );
     assert!(resumed.observations.prompts.lock().unwrap().is_empty());
 }
 
@@ -809,7 +765,7 @@ async fn questions_wait_behind_approvals_and_do_not_block_running_shell() {
     };
     script.pop();
     script.extend(shell);
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::New,
@@ -817,7 +773,7 @@ async fn questions_wait_behind_approvals_and_do_not_block_running_shell() {
     );
     submit(&agent, "ask and run");
     // The shell call needs a decision first; the questions are not offered until it is made.
-    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let waiting = wait_for_awaiting_approvals().await;
     let shell_id = waiting.calls[0].tool_item_id;
     agent
         .commands
@@ -826,7 +782,7 @@ async fn questions_wait_behind_approvals_and_do_not_block_running_shell() {
             decision: Decision::Approve { note: None },
         })
         .unwrap();
-    let snapshot = wait_for_snapshot(&mut agent.events, 5000, |s| {
+    let snapshot = wait_for_snapshot(5000, |s| {
         s.tool_item_status(shell_id) == Some(ToolItemStatus::Completed)
     })
     .await;
@@ -843,16 +799,21 @@ async fn questions_wait_behind_approvals_and_do_not_block_running_shell() {
         session_id: snapshot.id(),
         tool_item_id,
     };
+    OFFERED.with(|offered| offered.borrow_mut().insert(current));
     for index in 0..2 {
         agent.commands.send(decline(current)).unwrap();
         if index == 0 {
-            let (next, _) = wait_for_question(&mut agent.events).await;
+            let (next, _) = wait_for_question().await;
             assert_ne!(next, current);
             current = next;
         }
     }
-    let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
-        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    let finished = wait_for_snapshot(5000, |s| {
+        s.turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
     assert_eq!(finished.turns().len(), 2);
@@ -865,14 +826,14 @@ async fn a_reply_and_a_cancellation_in_either_order_leave_nothing_waiting() {
     for cancel_first in [true, false] {
         let root = tempfile::tempdir().unwrap();
         let store = session_store(root.path());
-        let mut agent = ShellTestAgent::start(
+        let agent = ShellTestAgent::start(
             &store,
             root.path(),
             StartupSessionMode::New,
             vec![question_calls(2, false)],
         );
         submit(&agent, "ask");
-        let (id, _) = wait_for_question(&mut agent.events).await;
+        let (id, _) = wait_for_question().await;
         let reply = decline(id);
         let commands = if cancel_first {
             [Command::Cancel, reply]
@@ -882,10 +843,8 @@ async fn a_reply_and_a_cancellation_in_either_order_leave_nothing_waiting() {
         for command in commands {
             agent.commands.send(command).unwrap();
         }
-        let stopped = wait_for_snapshot(&mut agent.events, 5000, |s| {
-            !s.is_in_flight() && !s.has_open_tool_item()
-        })
-        .await;
+        let stopped =
+            wait_for_snapshot(5000, |s| !s.is_in_flight() && !s.has_open_tool_item()).await;
         assert!(
             provider_tool_items(&stopped.turns()[1])
                 .iter()
@@ -905,7 +864,7 @@ async fn a_reply_and_a_cancellation_in_either_order_leave_nothing_waiting() {
 async fn an_overflowed_response_with_only_a_question_is_interrupted() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
-    let mut agent = ShellTestAgent::start_with_limits(
+    let agent = ShellTestAgent::start_with_limits(
         &store,
         root.path(),
         StartupSessionMode::New,
@@ -917,21 +876,15 @@ async fn an_overflowed_response_with_only_a_question_is_interrupted() {
     );
     submit(&agent, "ask");
     // The call over the limit is reported as an error; the question that fit is withdrawn.
-    let stopped = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            match agent.events.recv().await.unwrap() {
-                AgentEvent::SessionSnapshot(session)
-                    if session.turns().get(1).and_then(assistant_turn_status)
-                        == Some(TurnStatus::Interrupted) =>
-                {
-                    break session;
-                }
-                _ => {}
-            }
-        }
+    let stopped = wait_for_published(5_000, |session| {
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
     })
-    .await
-    .unwrap();
+    .await;
     // The question that fit was withdrawn rather than offered, and the turn ended.
     assert!(stopped.asked_questions().is_empty());
     assert!(!stopped.has_open_tool_item());
@@ -954,14 +907,14 @@ async fn a_question_is_answerable_while_an_approval_still_waits() {
     };
     script.pop();
     script.extend(shell);
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::New,
         vec![StreamScript::Finite(script), done()],
     );
     submit(&agent, "ask and run");
-    let snapshot = wait_for_snapshot(&mut agent.events, 5000, |s| {
+    let snapshot = wait_for_snapshot(5000, |s| {
         !s.awaiting_approvals().is_empty() && !s.asked_questions().is_empty()
     })
     .await;
@@ -977,10 +930,7 @@ async fn a_question_is_answerable_while_an_approval_still_waits() {
             tool_item_id: shell_id,
         }))
         .unwrap();
-    assert_eq!(
-        next_question_failure(&mut agent.events).await.tool_item_id,
-        shell_id
-    );
+    assert_eq!(next_question_failure().await.tool_item_id, shell_id);
 
     // The question settles although the shell call still waits, and the turn does not continue.
     agent
@@ -990,7 +940,7 @@ async fn a_question_is_answerable_while_an_approval_still_waits() {
             tool_item_id: question_id,
         }))
         .unwrap();
-    let settled = wait_for_snapshot(&mut agent.events, 5000, |s| {
+    let settled = wait_for_snapshot(5000, |s| {
         s.tool_item_status(question_id) == Some(ToolItemStatus::Completed)
     })
     .await;

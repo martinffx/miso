@@ -1,7 +1,7 @@
 use crate::common::*;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{AgentEvent, Command, Decision, DecisionRejection};
-use miso::agent::session_runtime::StartupSessionMode;
+use miso::agent::protocol::{Command, Decision, DecisionRejection};
 use miso::agent::types::{CallSettings, ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
@@ -85,10 +85,8 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
         observations.clone(),
     );
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut events) = tokio::sync::mpsc::channel(64);
     let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
         command_rx,
-        event_tx,
         provider,
         CallSettings::default(),
         session,
@@ -105,20 +103,18 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
             text: "lookup".into(),
         })
         .unwrap();
-    wait_for_snapshot(&mut events, 2000, |session| {
+    wait_for_snapshot(2000, |session| {
         session
             .turns()
             .iter()
+            .map(|turn| &**turn)
             .flat_map(provider_tool_items)
             .any(|tool| {
                 tool.name() == "runtime_lookup" && tool.status() == ToolItemStatus::Completed
             })
     })
     .await;
-    wait_for_snapshot(&mut events, 2000, |session| {
-        !session.has_active_assistant_turn()
-    })
-    .await;
+    wait_for_snapshot(2000, |session| !session.has_active_assistant_turn()).await;
     let continuation = observations.prompts.lock().unwrap()[1].clone();
     assert!(continuation.iter().any(|turn| matches!(turn,
         PromptTurn::ToolOutput { call_id, output } if call_id == "runtime_call" && output.contains("runtime result")
@@ -129,22 +125,26 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
         ["runtime_lookup"]
     );
     commands.send(Command::Shutdown).unwrap();
-    while events.recv().await.is_some() {}
     task.await.unwrap().unwrap();
+    flush_store(&store).await;
     let stored = store.read(session_id).unwrap().session;
     assert_eq!(
-        stored.turns().iter().flat_map(provider_tool_items).count(),
+        stored
+            .turns()
+            .iter()
+            .map(|turn| &**turn)
+            .flat_map(provider_tool_items)
+            .count(),
         1
     );
+    flush_store(&store).await;
     let (runtime, recovered) = start_runtime(store, StartupSessionMode::Resume(session_id));
     assert_eq!(recovered.turns(), stored.turns());
     let replay = ProviderObservations::default();
     let provider = ScriptedProvider::new(vec![StreamScript::Hanging(vec![])], replay.clone());
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut events) = tokio::sync::mpsc::channel(64);
     let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
         command_rx,
-        event_tx,
         provider,
         CallSettings::default(),
         recovered,
@@ -180,7 +180,6 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
     }
     assert_eq!(executions.load(std::sync::atomic::Ordering::SeqCst), 1);
     commands.send(Command::Shutdown).unwrap();
-    while events.recv().await.is_some() {}
     task.await.unwrap().unwrap();
 }
 
@@ -289,10 +288,8 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
             observations.clone(),
         );
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (event_tx, mut events) = tokio::sync::mpsc::channel(64);
         let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
             command_rx,
-            event_tx,
             provider,
             CallSettings::default(),
             session,
@@ -312,25 +309,21 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
                 text: "run actions".into(),
             })
             .unwrap();
-        loop {
-            let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            if let AgentEvent::SessionSnapshot(session) = &event {
-                assert!(
-                    WaitingApprovals::from_session(session).is_none(),
-                    "approvals offered before the last gate"
-                );
-            }
-            if matches!(event, AgentEvent::ToolProgress { progress, .. } if progress.text == "ready work started")
-            {
-                break;
-            }
-        }
+        wait_for_published(5_000, |session| {
+            assert!(
+                WaitingApprovals::from_session(session).is_none(),
+                "approvals offered before the last gate"
+            );
+            session
+                .live()
+                .tool_progress()
+                .values()
+                .any(|progress| progress.text == "ready work started")
+        })
+        .await;
         assert_eq!(*executions.lock().unwrap(), [3]);
         last_gate.notify_one();
-        let waiting = wait_for_awaiting_approvals(&mut events).await;
+        let waiting = wait_for_awaiting_approvals().await;
         assert_eq!(waiting.calls.len(), 3);
         for (index, call) in waiting.calls.iter().enumerate() {
             assert_eq!(call.request.details["index"], index);
@@ -347,7 +340,7 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
         }
         // Each decision took effect on its own: denied calls are settled, approved ones are
         // queued behind the running call (one slot), so nothing else has executed yet.
-        wait_for_snapshot(&mut events, 5000, |session| {
+        wait_for_snapshot(5000, |session| {
             waiting.calls.iter().enumerate().all(|(index, call)| {
                 let status = session.tool_item_status(call.tool_item_id);
                 if !deny_all && index != 1 {
@@ -360,11 +353,24 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
         .await;
         assert_eq!(*executions.lock().unwrap(), [3]);
         finish_ready.notify_one();
-        let finished = wait_for_snapshot(&mut events, 5000, |session| {
-            session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        let finished = wait_for_snapshot(5000, |session| {
+            session
+                .turns()
+                .get(1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
         })
         .await;
-        assert_eq!(store.read(finished.id()).unwrap().session, finished);
+        flush_store(&store).await;
+        assert_eq!(
+            store
+                .read(finished.id())
+                .unwrap()
+                .session
+                .durable_snapshot(),
+            finished.durable_snapshot()
+        );
         let tools = provider_tool_items(&finished.turns()[1]);
         assert_eq!(tools[1].status(), ToolItemStatus::Denied);
         assert_eq!(
@@ -380,7 +386,6 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
         |turn| !matches!(turn, PromptTurn::ToolOutput { output, .. } if output.contains("ui-only"))
     ));
         commands.send(Command::Shutdown).unwrap();
-        while events.recv().await.is_some() {}
         task.await.unwrap().unwrap();
     }
 }
@@ -391,7 +396,7 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("context.txt"), "before").unwrap();
     let store = session_store(state.path());
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -420,7 +425,7 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
             text: "change @context.txt".into(),
         })
         .unwrap();
-    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let waiting = wait_for_awaiting_approvals().await;
     agent
         .commands
         .send(Command::ToolApproval {
@@ -428,11 +433,16 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
             decision: Decision::Approve { note: None },
         })
         .unwrap();
-    let first = wait_for_snapshot(&mut agent.events, 5000, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    let first = wait_for_snapshot(5000, |session| {
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
-    let Turn::User(user) = &first.turns()[0] else {
+    let Turn::User(user) = &*first.turns()[0] else {
         panic!("expected user");
     };
     let before = user.tool_items()[0].result().unwrap().output().unwrap();
@@ -450,18 +460,27 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
             text: "read again @context.txt".into(),
         })
         .unwrap();
-    let second = wait_for_snapshot(&mut agent.events, 5000, |session| {
-        session.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    let second = wait_for_snapshot(5000, |session| {
+        session
+            .turns()
+            .get(3)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
-    let Turn::User(user) = &second.turns()[2] else {
+    let Turn::User(user) = &*second.turns()[2] else {
         panic!("expected user");
     };
     assert_eq!(
         user.tool_items()[0].result().unwrap().output().unwrap(),
         after
     );
-    assert_eq!(store.read(second.id()).unwrap().session, second);
+    flush_store(&store).await;
+    assert_eq!(
+        store.read(second.id()).unwrap().session.durable_snapshot(),
+        second.durable_snapshot()
+    );
     agent.shutdown().await;
 }
 
@@ -544,10 +563,8 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
         ProviderObservations::default(),
     );
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut events) = tokio::sync::mpsc::channel(64);
     let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
         command_rx,
-        event_tx,
         provider,
         CallSettings::default(),
         session,
@@ -570,26 +587,16 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
 
     // Call 0 holds the slot while call 1 waits for a decision; the two events can arrive in
     // either order.
-    let mut holding = false;
-    let mut gated = None;
-    while !(holding && gated.is_some()) {
-        let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        match event {
-            AgentEvent::ToolProgress { progress, .. } if progress.text == "holding the slot" => {
-                holding = true;
-            }
-            AgentEvent::SessionSnapshot(session) => {
-                if let Some(waiting) = WaitingApprovals::from_session(&session) {
-                    gated = Some(waiting.calls[0].tool_item_id);
-                }
-            }
-            _ => {}
-        }
-    }
-    let gated = gated.unwrap();
+    let published = wait_for_published(5_000, |session| {
+        WaitingApprovals::from_session(session).is_some()
+            && session
+                .live()
+                .tool_progress()
+                .values()
+                .any(|progress| progress.text == "holding the slot")
+    })
+    .await;
+    let gated = WaitingApprovals::from_session(&published).unwrap().calls[0].tool_item_id;
 
     // Approving starts the call, but the slot is taken, so it queues as Approved.
     commands
@@ -598,7 +605,7 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
             decision: Decision::Approve { note: None },
         })
         .unwrap();
-    wait_for_snapshot(&mut events, 5000, |session| {
+    wait_for_snapshot(5000, |session| {
         session.tool_item_status(gated) == Some(ToolItemStatus::Approved)
     })
     .await;
@@ -606,13 +613,12 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
 
     // Cancelling frees the slot. The queued call must not start into it.
     commands.send(Command::Cancel).unwrap();
-    let settled = wait_for_snapshot(&mut events, 5000, |session| {
+    let settled = wait_for_snapshot(5000, |session| {
         session.tool_item_status(gated) == Some(ToolItemStatus::Cancelled)
             && !session.has_open_tool_item()
     })
     .await;
     commands.send(Command::Shutdown).unwrap();
-    while events.recv().await.is_some() {}
     task.await.unwrap().unwrap();
 
     assert_eq!(
@@ -620,6 +626,7 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
         [0],
         "the cancelled call ran after the slot freed"
     );
+    flush_store(&store).await;
     assert_eq!(
         store
             .read(settled.id())
@@ -635,7 +642,7 @@ async fn a_refused_decision_is_correlated_to_its_call_not_reported_as_a_plain_er
     let state = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let mut agent = ShellTestAgent::start(
+    let agent = ShellTestAgent::start(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -648,7 +655,7 @@ async fn a_refused_decision_is_correlated_to_its_call_not_reported_as_a_plain_er
             text: "run it".into(),
         })
         .unwrap();
-    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let waiting = wait_for_awaiting_approvals().await;
     let call = waiting.calls[0].tool_item_id;
 
     // A call nobody asked about is not waiting.
@@ -661,7 +668,7 @@ async fn a_refused_decision_is_correlated_to_its_call_not_reported_as_a_plain_er
         })
         .unwrap();
     assert_eq!(
-        wait_for_rejection(&mut agent.events).await,
+        wait_for_rejection().await,
         (unknown, DecisionRejection::NotWaiting)
     );
 
@@ -681,7 +688,7 @@ async fn a_refused_decision_is_correlated_to_its_call_not_reported_as_a_plain_er
         })
         .unwrap();
     assert_eq!(
-        wait_for_rejection(&mut agent.events).await,
+        wait_for_rejection().await,
         (call, DecisionRejection::AlreadyDecided)
     );
     agent.shutdown().await;

@@ -1,7 +1,7 @@
 use crate::common::*;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{AgentEvent, Command};
-use miso::agent::session_runtime::StartupSessionMode;
+use miso::agent::protocol::Command;
 use miso::agent::types::{ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
 use miso::provider::types::{ProviderEvent, StopReason};
@@ -20,8 +20,7 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
     fs::write(workspace.path().join("context.txt"), "original").unwrap();
     fs::write(workspace.path().join("space name.txt"), "quoted").unwrap();
     std::os::unix::fs::symlink("context.txt", workspace.path().join("alias.txt")).unwrap();
-    let mut agent =
-        ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
+    let agent = ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
     let texts = [
         "typed @context.txt pasted @./context.txt picker @\"space name.txt\" alias @alias.txt",
         "unchanged @context.txt",
@@ -45,17 +44,18 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
                 text: text.into(),
             })
             .unwrap();
-        wait_for_submission_accepted(&mut agent.events, submission_id).await;
-        let snapshot = wait_for_snapshot(&mut agent.events, 2000, |session| {
+        wait_for_submission_accepted(submission_id).await;
+        let snapshot = wait_for_snapshot(2000, |session| {
             session
                 .turns()
                 .get(index * 2 + 1)
+                .map(|turn| &**turn)
                 .and_then(assistant_turn_status)
                 == Some(TurnStatus::Finalized)
         })
         .await;
         session_id = snapshot.id();
-        let Turn::User(user) = &snapshot.turns()[index * 2] else {
+        let Turn::User(user) = &*snapshot.turns()[index * 2] else {
             panic!("expected user")
         };
         assert_eq!(user.text(), text);
@@ -126,6 +126,7 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
     agent.shutdown().await;
     fs::remove_file(workspace.path().join("context.txt")).unwrap();
     fs::remove_file(workspace.path().join("space name.txt")).unwrap();
+    flush_store(&store).await;
     let resumed = ShellTestAgent::start(
         &store,
         workspace.path(),
@@ -154,8 +155,7 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     fs::write(workspace.path().join("valid.txt"), "must not leak").unwrap();
-    let mut agent =
-        ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
+    let agent = ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
     let text = "keep my text @valid.txt and @missing.txt";
     let submission_id = Uuid::new_v4();
     agent
@@ -165,27 +165,16 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
             text: text.into(),
         })
         .unwrap();
-    wait_for_submission_accepted(&mut agent.events, submission_id).await;
-    let session_id = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            if let Some(AgentEvent::UserTurnsRestored {
-                session_id,
-                turns,
-                failures,
-            }) = agent.events.recv().await
-            {
-                assert_eq!(turns.len(), 1);
-                assert_eq!(turns[0].items, vec![text]);
-                assert_eq!(failures.len(), 1);
-                break session_id;
-            }
-        }
-    })
-    .await
-    .unwrap();
-    let stored = store.read(session_id).unwrap().session;
-    assert!(stored.turns().is_empty());
-    assert_eq!(stored.pending_restorations().len(), 1);
+    wait_for_submission_accepted(submission_id).await;
+    let restored =
+        wait_for_published(2000, |session| !session.pending_restorations().is_empty()).await;
+    assert_eq!(restored.pending_restorations().len(), 1);
+    assert_eq!(restored.pending_restorations()[0].items, vec![text]);
+    assert_eq!(restored.live().preparation_failures().len(), 1);
+    let published = agent.view.observe();
+    assert!(published.turns().is_empty());
+    assert_eq!(published.pending_restorations().len(), 1);
+    acknowledge_restorations_and_assert_no_empty_root(&agent.commands, &restored, &store).await;
     assert!(agent.observations.prompts.lock().unwrap().is_empty());
     agent
         .commands
@@ -251,7 +240,7 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
         None,
         &limits,
     ));
-    let mut agent = ShellTestAgent::start_with_skills(
+    let agent = ShellTestAgent::start_with_skills(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -278,14 +267,18 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
                 text: review_text(&arguments),
             })
             .unwrap();
-        let snapshot = wait_for_snapshot(&mut agent.events, 5000, |s| {
-            s.turns().get(index * 2 + 1).and_then(assistant_turn_status)
+        let snapshot = wait_for_snapshot(5000, |s| {
+            s.turns()
+                .get(index * 2 + 1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
                 == Some(TurnStatus::Finalized)
         })
         .await;
         session_id = snapshot.id();
+        flush_store(&store).await;
         let stored = store.read(session_id).unwrap().session;
-        let Turn::User(user) = &stored.turns()[index * 2] else {
+        let Turn::User(user) = &*stored.turns()[index * 2] else {
             panic!("expected user turn")
         };
         assert_eq!(user.text(), format!("/review {arguments}"));
@@ -310,6 +303,7 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
                 .unwrap()
         );
     }
+    flush_store(&store).await;
     let stored = store.read(session_id).unwrap().session;
     assert_eq!(
         provider_tool_items(&stored.turns()[1])[0]
@@ -367,12 +361,14 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
     agent.shutdown().await;
     fs::remove_file(source).unwrap();
     fs::remove_file(workspace.path().join("context.txt")).unwrap();
-    let mut resumed = ShellTestAgent::start(
+    flush_store(&store).await;
+    let resumed = ShellTestAgent::start(
         &store,
         workspace.path(),
         StartupSessionMode::Resume(session_id),
         vec![],
     );
+    let turns_before = resumed.view.observe().turns().len();
     resumed
         .commands
         .send(Command::SubmitComposer {
@@ -380,8 +376,13 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
             text: "Use stored instructions".into(),
         })
         .unwrap();
-    wait_for_snapshot(&mut resumed.events, 5000, |s| {
-        s.turns().last().and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    wait_for_snapshot(5000, |s| {
+        s.turns().len() > turns_before
+            && s.turns()
+                .back()
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
     })
     .await;
     let replay = resumed.observations.prompts.lock().unwrap()[0].clone();
@@ -409,7 +410,7 @@ async fn skill_model_disabled_returns_a_durable_tool_error_and_continues() {
         None,
         &limits,
     ));
-    let mut agent = ShellTestAgent::start_with_skills(
+    let agent = ShellTestAgent::start_with_skills(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -424,10 +425,15 @@ async fn skill_model_disabled_returns_a_durable_tool_error_and_continues() {
             text: "Review".into(),
         })
         .unwrap();
-    let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
-        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    let finished = wait_for_snapshot(5000, |s| {
+        s.turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
+    flush_store(&store).await;
     let stored = store.read(finished.id()).unwrap().session;
     let tool = provider_tool_items(&stored.turns()[1])[0];
     assert_eq!(tool.status(), ToolItemStatus::Failed);
@@ -481,7 +487,7 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
             "@context.txt"
         };
         let text = review_text(arguments);
-        let mut agent = ShellTestAgent::start_with_skills(
+        let agent = ShellTestAgent::start_with_skills(
             &store,
             workspace.path(),
             StartupSessionMode::New,
@@ -496,44 +502,34 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
                 text: text.clone(),
             })
             .unwrap();
-        let session_id =
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                loop {
-                    if let Some(AgentEvent::UserTurnsRestored {
-                        session_id,
-                        turns,
-                        failures,
-                    }) = agent.events.recv().await
-                    {
-                        assert_eq!(turns.len(), 1, "{scenario}");
-                        assert_eq!(
-                            turns[0].items.as_slice(),
-                            std::slice::from_ref(&text),
-                            "{scenario}"
-                        );
-                        assert!(!failures.is_empty(), "{scenario}");
-                        if scenario == "call_limit" {
-                            assert!(
-                                failures.iter().any(
-                                    |f| f.reason == PreparationFailureReason::CallLimitExceeded
-                                )
-                            );
-                        }
-                        if scenario == "output_limit" {
-                            assert!(
-                                failures.iter().any(|f| f.reason
-                                    == PreparationFailureReason::AggregateLimitExceeded)
-                            );
-                        }
-                        break session_id;
-                    }
-                }
-            })
-            .await
-            .unwrap();
-        let stored = store.read(session_id).unwrap().session;
-        assert!(stored.turns().is_empty(), "{scenario}");
-        assert_eq!(stored.pending_restorations()[0].items, [text]);
+        let restored =
+            wait_for_published(5000, |session| !session.pending_restorations().is_empty()).await;
+        let failures = restored.live().preparation_failures();
+        assert_eq!(restored.pending_restorations().len(), 1, "{scenario}");
+        assert_eq!(
+            restored.pending_restorations()[0].items.as_slice(),
+            std::slice::from_ref(&text),
+            "{scenario}"
+        );
+        assert!(!failures.is_empty(), "{scenario}");
+        if scenario == "call_limit" {
+            assert!(
+                failures
+                    .iter()
+                    .any(|f| f.reason == PreparationFailureReason::CallLimitExceeded)
+            );
+        }
+        if scenario == "output_limit" {
+            assert!(
+                failures
+                    .iter()
+                    .any(|f| f.reason == PreparationFailureReason::AggregateLimitExceeded)
+            );
+        }
+        let published = agent.view.observe();
+        assert!(published.turns().is_empty(), "{scenario}");
+        assert_eq!(published.pending_restorations()[0].items, [text]);
+        acknowledge_restorations_and_assert_no_empty_root(&agent.commands, &restored, &store).await;
         assert!(
             agent.observations.prompts.lock().unwrap().is_empty(),
             "{scenario}"
@@ -545,8 +541,12 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
                 text: "follow-up".into(),
             })
             .unwrap();
-        wait_for_snapshot(&mut agent.events, 5000, |s| {
-            s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        wait_for_snapshot(5000, |s| {
+            s.turns()
+                .get(1)
+                .map(|turn| &**turn)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
         })
         .await;
         assert_eq!(
@@ -573,7 +573,7 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
         &limits,
     ));
     let release = Arc::new(Notify::new());
-    let mut agent = ShellTestAgent::start_with_skills(
+    let agent = ShellTestAgent::start_with_skills(
         &store,
         workspace.path(),
         StartupSessionMode::New,
@@ -594,8 +594,12 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
             text: "first".into(),
         })
         .unwrap();
-    wait_for_snapshot(&mut agent.events, 5000, |s| {
-        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
+    wait_for_snapshot(5000, |s| {
+        s.turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Streaming)
     })
     .await;
     agent
@@ -605,11 +609,12 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
             text: review_text("steering arguments"),
         })
         .unwrap();
-    let ready = wait_for_snapshot(&mut agent.events, 5000, |s| s.has_ready_user_turn()).await;
+    let ready = wait_for_snapshot(5000, |s| s.has_ready_user_turn()).await;
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
+    flush_store(&store).await;
     let stored = store.read(ready.id()).unwrap().session;
     // Streaming text is transient, so its Assistant Turn is absent from storage.
-    let Some(Turn::User(user)) = stored.turns().last() else {
+    let Some(Turn::User(user)) = stored.turns().back().map(|turn| &**turn) else {
         panic!("expected steering user turn")
     };
     assert_eq!(
@@ -622,10 +627,65 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
         "STEERING INSTRUCTIONS"
     );
     release.notify_one();
-    wait_for_snapshot(&mut agent.events, 5000, |s| {
-        s.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    wait_for_snapshot(5000, |s| {
+        s.turns()
+            .get(3)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Finalized)
     })
     .await;
     assert!(agent.observations.prompts.lock().unwrap()[1].iter().any(|t| matches!(t, PromptTurn::ToolOutput { output, .. } if output.contains("STEERING INSTRUCTIONS"))));
+    agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_rejected_first_submission_leaves_nothing_for_continue_to_resume() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let agent = ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
+    let session_id = agent.view.observe().id();
+    agent
+        .commands
+        .send(Command::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "look at @missing.txt".into(),
+        })
+        .unwrap();
+    // Let the saver write the Pending or Materializing turn before it is rejected.
+    flush_store(&store).await;
+    let turn_ids = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let published = agent.view.observe();
+            if !published.pending_restorations().is_empty() {
+                break published
+                    .pending_restorations()
+                    .iter()
+                    .map(|turn| turn.turn_id)
+                    .collect::<Vec<_>>();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    agent
+        .commands
+        .send(Command::AcknowledgeRestoration {
+            session_id,
+            turn_ids,
+        })
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !agent.view.observe().pending_restorations().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    flush_store(&store).await;
+    assert!(store.read(session_id).is_err());
+    assert!(store.latest().unwrap().is_none());
     agent.shutdown().await;
 }

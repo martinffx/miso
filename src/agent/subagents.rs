@@ -1,6 +1,6 @@
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::protocol::{AgentError, AgentEvent, Command};
-use crate::agent::session_runtime::{SessionRuntime, StartupSessionMode};
+use crate::agent::live_session::LiveSession;
+use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{
     AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, RunOutcome,
@@ -54,15 +54,21 @@ pub(crate) enum StopStatus {
 /// Root identity is immutable even when these messages are consumed after navigation.
 #[derive(Debug)]
 pub(crate) enum ChildEvent {
-    Event {
+    /// A child published a new version of its Session. The root swaps it into its live state.
+    Session {
         delegating_session_id: Uuid,
-        child_session_id: Uuid,
-        event: AgentEvent,
+        session: Session,
     },
     Finished {
         delegating_session_id: Uuid,
         child_session_id: Uuid,
         result: Result<Session, AgentError>,
+    },
+    /// A child asks the root to store the rules its user-approved call offered. The root is the
+    /// only session that stores rules; the UI never sees this.
+    RememberRules {
+        delegating_session_id: Uuid,
+        rules: Vec<crate::agent::shell_permissions::PermissionRule>,
     },
 }
 
@@ -118,7 +124,15 @@ pub(crate) struct SubagentCoordinator {
     pub delegating_session_id: Uuid,
     handle: SubagentHandle,
     task: Option<JoinHandle<()>>,
+    /// Test support: a barrier on each child's background saver, so a test can wait for a
+    /// child's record to be written before reading it.
+    #[cfg(test)]
+    flushers: ChildFlushers,
 }
+
+/// The flush barriers of every child this coordinator launched.
+#[cfg(test)]
+pub(crate) type ChildFlushers = Arc<std::sync::Mutex<Vec<crate::agent::live_session::FlushHandle>>>;
 impl SubagentCoordinator {
     pub fn new(
         config: CoordinatorConfig,
@@ -141,18 +155,38 @@ impl SubagentCoordinator {
         let (tx, rx) = mpsc::unbounded_channel();
         let (events, event_rx) = mpsc::unbounded_channel();
         let delegating_session_id = config.delegating_session_id;
-        let task = tokio::spawn(coordinate(config, Arc::new(resolve), rx, events));
+        #[cfg(test)]
+        let flushers = ChildFlushers::default();
+        let task = tokio::spawn(coordinate(
+            config,
+            Arc::new(resolve),
+            rx,
+            events,
+            #[cfg(test)]
+            flushers.clone(),
+        ));
         (
             Self {
                 delegating_session_id,
                 handle: SubagentHandle { tx },
                 task: Some(task),
+                #[cfg(test)]
+                flushers,
             },
             event_rx,
         )
     }
     pub fn handle(&self) -> SubagentHandle {
         self.handle.clone()
+    }
+
+    /// Test support: waits until every launched child's latest durable state is on disk.
+    #[cfg(test)]
+    pub(crate) async fn flush_children(&self) {
+        let handles = self.flushers.lock().unwrap().clone();
+        for handle in handles {
+            handle.flush().await;
+        }
     }
     pub async fn command(&self, id: Uuid, command: Command) -> Result<(), AgentError> {
         if !matches!(command, Command::ToolApproval { .. }) {
@@ -265,6 +299,7 @@ async fn coordinate<P, F, Fut>(
     resolve: Arc<F>,
     mut requests: mpsc::UnboundedReceiver<Request>,
     events: mpsc::UnboundedSender<ChildEvent>,
+    #[cfg(test)] flushers: ChildFlushers,
 ) where
     P: Provider + Send + Sync + 'static,
     F: Fn(String) -> Fut + Send + Sync + 'static,
@@ -355,11 +390,14 @@ async fn coordinate<P, F, Fut>(
                     let admission = config.admission.clone();
                     let shell_rules = config.shell_rules.clone();
                     let events = events.clone();
+                    #[cfg(test)]
+                    let flushers = flushers.clone();
                     tasks.spawn(async move {
                         use futures::FutureExt;
                         let result = std::panic::AssertUnwindSafe(launch(
                             session, receipt, parent, settings, store, resolve, command_rx, reply,
                             events, limits, admission, shell_rules,
+                            #[cfg(test)] flushers,
                         )).catch_unwind().await;
                         (id, result.unwrap_or_else(|_| Some(Err(AgentError::Other("child task panicked".into())))))
                     });
@@ -418,6 +456,7 @@ async fn launch<P, F, Fut>(
     limits: ToolLimits,
     admission: SharedAdmission,
     shell_rules: ShellPermissions,
+    #[cfg(test)] flushers: ChildFlushers,
 ) -> Option<Result<Session, AgentError>>
 where
     P: Provider + Send + Sync + 'static,
@@ -433,16 +472,11 @@ where
     // Session creation and the first persist are blocking std::fs calls; this task
     // already runs off the coordinator's own loop, but still shouldn't tie up a
     // tokio worker thread for disk I/O.
-    let persisted_session = session.clone();
-    let prepared = tokio::task::spawn_blocking(move || {
-        SessionRuntime::start(store, StartupSessionMode::New).and_then(|(mut runtime, _)| {
-            runtime.persist(&persisted_session)?;
-            Ok(runtime)
-        })
-    })
-    .await;
-    let mut runtime = match prepared {
-        Ok(Ok(runtime)) => runtime,
+    let first_session = session.clone();
+    let prepared =
+        tokio::task::spawn_blocking(move || LiveSession::start_child(store, first_session)).await;
+    let (mut live, mut view) = match prepared {
+        Ok(Ok(started)) => started,
         Ok(Err(error)) => {
             let _ = reply.send(Err(AgentError::Other(error.to_string())));
             return None;
@@ -452,7 +486,8 @@ where
             return None;
         }
     };
-    let id = receipt.child_session_id;
+    #[cfg(test)]
+    flushers.lock().unwrap().push(live.flush_handle());
     if reply.send(Ok(receipt)).is_err() {
         if let Err(error) = session.settle_delegation(crate::agent::types::RunOutcome::Cancelled {
             incomplete_response: String::new(),
@@ -461,8 +496,7 @@ where
         }
         return Some(
             tokio::task::spawn_blocking(move || {
-                runtime
-                    .persist(&session)
+                live.persist(&session)
                     .map(|_| session)
                     .map_err(|error| AgentError::Other(error.to_string()))
             })
@@ -470,54 +504,45 @@ where
             .unwrap_or_else(|join_error| Err(AgentError::Other(join_error.to_string()))),
         );
     }
-    let (event_tx, mut event_rx) = mpsc::channel(64);
+    let (remember_tx, mut remember_rx) = mpsc::unbounded_channel();
     let task = crate::agent::loop_task::child_task(
         commands,
-        event_tx,
         provider,
         session,
-        runtime,
+        live,
         settings,
         limits,
         admission,
         shell_rules,
+        Some(remember_tx),
     );
     tokio::pin!(task);
-    // `SessionSnapshot` carries a full cloned Session and fires on every streamed
-    // token; forwarding every one into the coordinator's unbounded channel grows
-    // it unboundedly if the root falls behind. Coalesce to the latest snapshot,
-    // flushed on this tick, while every other event (approvals, errors, the
-    // terminal Finished) still forwards immediately, unbuffered.
-    let mut snapshot_tick = tokio::time::interval(std::time::Duration::from_millis(250));
-    snapshot_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut pending_snapshot: Option<AgentEvent> = None;
+    // The child's view feeds the root: each newer version it publishes is passed on. A burst of
+    // versions between two looks collapses into the latest, because the view keeps only that.
+    let mut forwarded = None;
     let result = loop {
         tokio::select! {
             result = &mut task => break result,
-            Some(event) = event_rx.recv() => {
-                if matches!(event, AgentEvent::SessionSnapshot(_)) {
-                    pending_snapshot = Some(event);
-                } else {
-                    let _ = events.send(ChildEvent::Event { delegating_session_id: parent, child_session_id: id, event });
+            published = view.wait_for(|session| Some(session.live().revision()) != forwarded) => {
+                if !published {
+                    // The child's Live Session is gone, so its task is finishing.
+                    break (&mut task).await;
                 }
+                let session = view.observe();
+                forwarded = Some(session.live().revision());
+                let _ = events.send(ChildEvent::Session { delegating_session_id: parent, session });
             }
-            _ = snapshot_tick.tick() => {
-                if let Some(event) = pending_snapshot.take() {
-                    let _ = events.send(ChildEvent::Event { delegating_session_id: parent, child_session_id: id, event });
-                }
+            Some(rules) = remember_rx.recv() => {
+                let _ = events.send(ChildEvent::RememberRules { delegating_session_id: parent, rules });
             }
         }
     };
-    // The terminal Finished event below carries its own full Session, superseding
-    // any snapshot still pending here.
-    while let Ok(event) = event_rx.try_recv() {
-        if matches!(event, AgentEvent::SessionSnapshot(_)) {
-            continue;
-        }
-        let _ = events.send(ChildEvent::Event {
+    // The terminal Finished event carries the final Session, which supersedes any version still
+    // unforwarded here.
+    while let Ok(rules) = remember_rx.try_recv() {
+        let _ = events.send(ChildEvent::RememberRules {
             delegating_session_id: parent,
-            child_session_id: id,
-            event,
+            rules,
         });
     }
     Some(result)

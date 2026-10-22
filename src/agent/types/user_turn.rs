@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use thiserror::Error;
 
 use super::TurnId;
@@ -61,9 +62,9 @@ pub struct UserTurn {
     pub(super) id: TurnId,
     pub(super) started_at: DateTime<Utc>,
     pub(super) ended_at: DateTime<Utc>,
-    pub(super) items: Vec<UserItem>,
+    pub(super) items: imbl::Vector<Arc<UserItem>>,
     #[serde(default)]
-    pub(super) tool_items: Vec<ToolItem>,
+    pub(super) tool_items: imbl::Vector<Arc<ToolItem>>,
     pub(super) status: UserTurnStatus,
 }
 
@@ -94,11 +95,11 @@ impl UserTurn {
         self.status
     }
 
-    pub fn tool_items(&self) -> &[ToolItem] {
+    pub fn tool_items(&self) -> &imbl::Vector<Arc<ToolItem>> {
         &self.tool_items
     }
 
-    pub fn items(&self) -> &[UserItem] {
+    pub fn items(&self) -> &imbl::Vector<Arc<UserItem>> {
         &self.items
     }
 }
@@ -126,21 +127,23 @@ impl UserTurn {
             ended_at: at,
             items: texts
                 .iter()
-                .map(|text| UserItem {
-                    text: (*text).to_string(),
-                    skill_request: None,
+                .map(|text| {
+                    Arc::new(UserItem {
+                        text: (*text).to_string(),
+                        skill_request: None,
+                    })
                 })
                 .collect(),
-            tool_items: Vec::new(),
+            tool_items: imbl::Vector::new(),
             status,
         }
     }
 
-    pub(crate) fn items_mut_for_test(&mut self) -> &mut Vec<UserItem> {
+    pub(crate) fn items_mut_for_test(&mut self) -> &mut imbl::Vector<Arc<UserItem>> {
         &mut self.items
     }
 
-    pub(crate) fn tool_items_mut_for_test(&mut self) -> &mut Vec<ToolItem> {
+    pub(crate) fn tool_items_mut_for_test(&mut self) -> &mut imbl::Vector<Arc<ToolItem>> {
         &mut self.tool_items
     }
 
@@ -151,29 +154,29 @@ impl UserTurn {
     /// Attaches `request` to every item already on the turn.
     pub(crate) fn with_skill_request(mut self, request: SkillRequest) -> Self {
         for item in &mut self.items {
-            item.skill_request = Some(request.clone());
+            Arc::make_mut(item).skill_request = Some(request.clone());
         }
         self
     }
 
     pub(crate) fn with_tool_item(mut self, tool_item: ToolItem) -> Self {
-        self.tool_items.push(tool_item);
+        self.tool_items.push_back(Arc::new(tool_item));
         self
     }
 
     /// Appends a copy of the first item (skill request included).
     pub(crate) fn with_first_item_repeated(mut self) -> Self {
         let first = self.items[0].clone();
-        self.items.push(first);
+        self.items.push_back(first);
         self
     }
 
     /// Appends a plain item, as a later `append_to_user_turn` would.
     pub(crate) fn with_item(mut self, text: &str) -> Self {
-        self.items.push(UserItem {
+        self.items.push_back(Arc::new(UserItem {
             text: text.to_string(),
             skill_request: None,
-        });
+        }));
         self
     }
 }

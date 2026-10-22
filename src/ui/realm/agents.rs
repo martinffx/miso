@@ -3,8 +3,9 @@
 //! visibility, launch order, and the "drill into one agent" inspector.
 //!
 //! This module owns the *state* ([`AgentViews`]) and the pure decisions
-//! derived from it: [`AgentViews::apply_child`] folds an owned agent event
-//! into that state and reports what changed; [`AgentViews::inspect_key`]
+//! derived from it: [`AgentViews::sync`] reads the children nested in the
+//! published root Session and keeps the state that belongs to the UI
+//! (launch order, visibility, phase); [`AgentViews::inspect_key`]
 //! turns a keypress into an [`InspectAction`] without sending anything;
 //! [`AgentViews::inspector_frame`] and [`AgentViews::viewport_lines`] compute
 //! what to draw. `Model` (`model.rs`) keeps every side effect that follows:
@@ -17,7 +18,7 @@
 //! that replaces the old `pending_agent_results` set and the per-frame scan
 //! of the root session's turns that used to decide whether a settled
 //! child's result had already landed there: the phase now advances through
-//! explicit transitions in [`AgentViews::apply_child`] and
+//! explicit transitions in [`AgentViews::sync`] and
 //! [`AgentViews::record_delivered_results`] instead of being recomputed on
 //! every render.
 
@@ -27,7 +28,6 @@ use std::sync::Arc;
 
 use super::slash::PickerItem;
 use super::text::sanitize_terminal_text;
-use crate::agent::protocol::AgentEvent;
 use crate::agent::types::{
     AgentColor, Item, RunOutcome, Session, SessionKind, ToolItemStatus, Turn,
 };
@@ -59,13 +59,13 @@ struct ChildRenderCache {
 /// session's turns for a matching `Turn::DelegatedResult`.
 ///
 /// Transitions only ever move forward:
-/// - `Running` → `AwaitingDelivery`: that child's own `SessionSnapshot`
-///   first shows its delegation outcome set, in [`AgentViews::apply_child`].
-/// - `AwaitingDelivery` → `Delivered`: the *root's* own `SessionSnapshot` is
+/// - `Running` → `AwaitingDelivery`: that child's own Session
+///   first shows its delegation outcome set, in [`AgentViews::sync`].
+/// - `AwaitingDelivery` → `Delivered`: the *root's* own Session is
 ///   applied and its turns now contain a `Turn::DelegatedResult` for that
 ///   child, in [`AgentViews::record_delivered_results`]. On the rare race
 ///   where the root's turn is observed before the child's own settling
-///   snapshot, a child can jump straight from `Running` to `Delivered` —
+///   version, a child can jump straight from `Running` to `Delivered` —
 ///   still only ever forward, never skipping back.
 ///
 /// A `Delivered` child is still fully known (it stays in the picker and can
@@ -82,15 +82,9 @@ enum ChildPhase {
 /// session id in [`AgentViews::children`].
 #[derive(Debug)]
 struct ChildView {
+    /// The child's latest Session as the root lists it. Its live state carries the tool progress
+    /// and the error shown for the child.
     session: Session,
-    progress: HashMap<uuid::Uuid, crate::tool::context::ToolProgress>,
-    /// Set by an `AgentEvent::Error` for this child; cleared on the next
-    /// `SessionSnapshot`. An error that arrives for a child with no
-    /// `ChildView` yet (no snapshot has ever been seen for it) is dropped
-    /// in `apply_child` instead of creating a placeholder entry for it — it
-    /// could never be surfaced anyway, since both the picker and the
-    /// inspector key off a known session.
-    error: Option<String>,
     /// Assigned once, the first time this child is seen, so agents display
     /// in launch order rather than by their (effectively random) UUID.
     launch_seq: u64,
@@ -98,7 +92,7 @@ struct ChildView {
     phase: ChildPhase,
     /// The outcome the root recorded in its `DelegatedResult` attribution for
     /// this child. Takes precedence over the outcome in the child's own
-    /// snapshot (see [`ChildView::outcome`]) so the view's cached `session` is
+    /// Session (see [`ChildView::outcome`]) so the view's cached `session` is
     /// never rewritten.
     delivered_outcome: Option<RunOutcome>,
     // RefCell: `viewport_lines` is called from both `&mut self`
@@ -106,28 +100,30 @@ struct ChildView {
     // called from both `&self` and `&mut self` paths) contexts; a cache
     // write must work from either.
     render_cache: RefCell<Option<ChildRenderCache>>,
+    /// Turns of this child already projected, replayed while their `Arc` is unchanged.
+    turn_cache: RefCell<super::projection::TurnRenderCache>,
 }
 
 impl ChildView {
+    /// The live output of the child's running tools, read from its Session. A tool that is no
+    /// longer running has none to show.
+    fn progress(&self) -> HashMap<uuid::Uuid, Vec<crate::agent::shell::ShellOutputChunk>> {
+        self.session
+            .live()
+            .tool_progress()
+            .iter()
+            .filter(|(id, _)| tool_is_running(&self.session, **id))
+            .map(|(id, progress)| (*id, progress_chunks(progress)))
+            .collect()
+    }
+
     /// The outcome to display: the root's delivered attribution if recorded,
-    /// otherwise whatever the child's own latest snapshot shows.
+    /// otherwise whatever the child's own latest Session shows.
     fn outcome(&self) -> Option<&RunOutcome> {
         self.delivered_outcome
             .as_ref()
             .or_else(|| self.session.delegation().and_then(|d| d.outcome()))
     }
-}
-
-/// What changed as a result of [`AgentViews::apply_child`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ChildChange {
-    /// The event didn't apply: a stale snapshot the current session has
-    /// already moved past, a `ToolProgress` for a tool that isn't running
-    /// any more, an `Error` for a child with no known session yet, or an
-    /// event type this module doesn't track.
-    Ignored,
-    /// The child's rendered state changed.
-    Updated,
 }
 
 /// What a keypress should do while the inspector is open.
@@ -175,84 +171,61 @@ impl AgentViews {
         was_inspecting
     }
 
-    /// Folds an agent event owned by `owner` (a child session id) into that
-    /// child's state. See [`ChildChange`].
-    pub(super) fn apply_child(&mut self, owner: uuid::Uuid, event: AgentEvent) -> ChildChange {
-        match event {
-            AgentEvent::SessionSnapshot(session) if session.id() == owner => {
-                // A child view only ever holds a delegated session: a snapshot
-                // without delegation metadata isn't a child's, so it's dropped
-                // here rather than trusted (and re-checked) by every reader.
-                if session.delegation().is_none() {
-                    return ChildChange::Ignored;
-                }
-                let existing = self.children.get(&owner);
-                let stale = existing.is_some_and(|view| view.outcome().is_some())
-                    && session.delegation().is_some_and(|d| !d.is_settled());
-                if stale {
-                    return ChildChange::Ignored;
-                }
-                let settled = session.delegation().is_some_and(|d| d.is_settled());
-                let mut progress = existing
-                    .map(|view| view.progress.clone())
-                    .unwrap_or_default();
-                progress.retain(|item, _| tool_is_running(&session, *item));
-                let launch_seq = existing.map_or_else(
-                    || {
-                        let sequence = self.next_launch_seq;
-                        self.next_launch_seq += 1;
-                        sequence
-                    },
-                    |view| view.launch_seq,
-                );
-                let hidden = existing.is_some_and(|view| view.hidden);
-                // A child never regresses in phase. A brand-new child whose
-                // very first snapshot already carries an outcome (no prior
-                // `Running` observation) is treated the same as production
-                // always has: it was never marked pending, so it never
-                // shows in the live viewport — the `Delivered` phase, which
-                // also isn't shown there, reproduces that exactly.
-                let phase = match existing.map(|view| view.phase) {
-                    Some(ChildPhase::Running) if settled => ChildPhase::AwaitingDelivery,
-                    Some(phase) => phase,
-                    None if settled => ChildPhase::Delivered,
-                    None => ChildPhase::Running,
-                };
-                self.children.insert(
-                    owner,
-                    ChildView {
-                        session,
-                        progress,
-                        error: None,
-                        launch_seq,
-                        hidden,
-                        phase,
-                        delivered_outcome: None,
-                        render_cache: RefCell::new(None),
-                    },
-                );
-                ChildChange::Updated
+    /// Reads the children nested in the root Session, in launch order, and reports whether any
+    /// child's state changed. A known child whose Session is unchanged keeps its caches; the UI
+    /// keeps its own launch sequence, visibility and phase.
+    pub(super) fn sync(&mut self, listed: &imbl::Vector<(uuid::Uuid, Session)>) -> bool {
+        let mut changed = false;
+        for (owner, session) in listed {
+            // A child view only ever holds a delegated session: one without delegation metadata
+            // isn't a child's, so it's dropped here rather than trusted by every reader.
+            if session.delegation().is_none() || session.id() != *owner {
+                continue;
             }
-            AgentEvent::ToolProgress {
-                tool_item_id,
-                progress,
-            } => match self.children.get_mut(&owner) {
-                Some(view) if tool_is_running(&view.session, tool_item_id) => {
-                    view.progress.insert(tool_item_id, progress);
-                    *view.render_cache.get_mut() = None;
-                    ChildChange::Updated
-                }
-                _ => ChildChange::Ignored,
-            },
-            AgentEvent::Error(error) => match self.children.get_mut(&owner) {
-                Some(view) => {
-                    view.error = Some(error.to_string());
-                    ChildChange::Updated
-                }
-                None => ChildChange::Ignored,
-            },
-            _ => ChildChange::Ignored,
+            let existing = self.children.get(owner);
+            if existing.is_some_and(|view| view.session == *session) {
+                continue;
+            }
+            let settled = session.delegation().is_some_and(|d| d.is_settled());
+            let launch_seq = existing.map_or_else(
+                || {
+                    let sequence = self.next_launch_seq;
+                    self.next_launch_seq += 1;
+                    sequence
+                },
+                |view| view.launch_seq,
+            );
+            let hidden = existing.is_some_and(|view| view.hidden);
+            let delivered_outcome = existing.and_then(|view| view.delivered_outcome.clone());
+            // A child never regresses in phase. A brand-new child whose
+            // very first Session already carries an outcome (no prior
+            // `Running` observation) is treated the same as production
+            // always has: it was never marked pending, so it never
+            // shows in the live viewport — the `Delivered` phase, which
+            // also isn't shown there, reproduces that exactly.
+            let phase = match existing.map(|view| view.phase) {
+                Some(ChildPhase::Running) if settled => ChildPhase::AwaitingDelivery,
+                Some(phase) => phase,
+                None if settled => ChildPhase::Delivered,
+                None => ChildPhase::Running,
+            };
+            self.children.insert(
+                *owner,
+                ChildView {
+                    session: session.clone(),
+                    launch_seq,
+                    hidden,
+                    phase,
+                    delivered_outcome,
+                    render_cache: RefCell::new(None),
+                    turn_cache: existing.map_or_else(RefCell::default, |view| {
+                        RefCell::new(std::mem::take(&mut *view.turn_cache.borrow_mut()))
+                    }),
+                },
+            );
+            changed = true;
         }
+        changed
     }
 
     /// Reconciles child state against a durable `DelegatedResult` turn on
@@ -262,7 +235,7 @@ impl AgentViews {
     /// turn.
     pub(super) fn record_delivered_results(&mut self, root: &Session) {
         for turn in root.turns() {
-            if let Turn::DelegatedResult(delegated) = turn {
+            if let Turn::DelegatedResult(delegated) = &**turn {
                 let result = delegated.attribution();
                 if let Some(view) = self.children.get_mut(&result.child_session_id) {
                     view.phase = ChildPhase::Delivered;
@@ -270,11 +243,6 @@ impl AgentViews {
                 }
             }
         }
-    }
-
-    /// Every child's latest snapshot, in launch order.
-    pub(super) fn sessions(&self) -> impl Iterator<Item = &Session> {
-        self.in_launch_order().into_iter().map(|view| &view.session)
     }
 
     /// The children ordered by launch, with the session id breaking ties.
@@ -387,26 +355,23 @@ impl AgentViews {
     ) -> Option<(Line<'static>, Vec<Line<'static>>)> {
         let session_id = self.inspector.as_ref()?.session_id;
         let child = self.children.get(&session_id);
-        let progress: HashMap<uuid::Uuid, Vec<crate::agent::shell::ShellOutputChunk>> = child
-            .map(|view| &view.progress)
-            .into_iter()
-            .flatten()
-            .map(|(id, progress)| (*id, progress_chunks(progress)))
-            .collect();
+        let progress = child.map(|view| view.progress()).unwrap_or_default();
         let mut lines = child
             .map(|view| {
-                super::projection::render_session_lines_with_live_shell_output(
+                super::projection::render_session_cached(
                     &view.session,
                     theme,
                     width,
                     tick,
                     &progress,
+                    true,
+                    &mut view.turn_cache.borrow_mut(),
                 )
                 .lines
             })
             .unwrap_or_default();
-        if let Some(error) = child.and_then(|view| view.error.as_deref()) {
-            lines.push(Line::from(sanitize_terminal_text(error)));
+        if let Some(error) = child.and_then(|view| view.session.live().error()) {
+            lines.push(Line::from(sanitize_terminal_text(&error.to_string())));
         }
         let title = child
             .and_then(|view| Some((view, view.session.delegation()?)))
@@ -501,15 +466,10 @@ impl AgentViews {
         let mut blocks = Vec::new();
         for view in children.into_iter().take(visible) {
             let session = &view.session;
-            // `apply_child` only admits delegated sessions, so this always matches.
+            // `sync` only admits delegated sessions, so this always matches.
             let SessionKind::Delegated(d) = session.kind() else {
                 continue;
             };
-            let progress = view
-                .progress
-                .iter()
-                .map(|(id, progress)| (*id, progress_chunks(progress)))
-                .collect();
             let content: Vec<Line<'static>> = if let Some(outcome) = view.outcome() {
                 super::projection::split_and_wrap_lines(
                     outcome.response(),
@@ -536,14 +496,16 @@ impl AgentViews {
                 let lines = match cached {
                     Some(lines) => lines,
                     None => {
+                        let progress = view.progress();
                         let rendered = Arc::new(
-                            super::projection::render_session_content(
+                            super::projection::render_session_cached(
                                 session,
                                 theme,
                                 render_width,
                                 child_tick,
                                 &progress,
                                 false,
+                                &mut view.turn_cache.borrow_mut(),
                             )
                             .lines,
                         );
@@ -611,8 +573,8 @@ impl AgentViews {
 
 fn tool_is_running(session: &Session, item_id: uuid::Uuid) -> bool {
     session.turns().iter().any(|turn| {
-        matches!(turn,
-            Turn::Assistant(assistant) if assistant.items().iter().any(|item| matches!(item,
+        matches!(&**turn,
+            Turn::Assistant(assistant) if assistant.items().iter().any(|item| matches!(&**item,
                 Item::Tool(tool) if tool.id() == item_id && tool.status() == ToolItemStatus::Running
             ))
         )
@@ -843,7 +805,7 @@ mod tests {
     }
 
     /// A clone of `session` with its delegation outcome replaced, keeping
-    /// the same session id — the shape a later `SessionSnapshot` for the
+    /// the same session id — the shape a later published version of the
     /// same child actually arrives in (never a fresh, differently-id'd
     /// `Session`).
     fn with_outcome(session: &Session, outcome: Option<RunOutcome>) -> Session {
@@ -882,27 +844,35 @@ mod tests {
             .join("\n")
     }
 
-    // -- apply_child --------------------------------------------------
+    /// Plays the root: lists `child` in its live state as the Agent publishes it, then has the
+    /// views read the listing. Reports whether the views changed.
+    fn publish(views: &mut AgentViews, root: &mut Session, child: Session) -> bool {
+        root.live_mut().put_child(child);
+        views.sync(root.live().children())
+    }
+
+    // -- sync --------------------------------------------------
 
     #[test]
-    fn apply_child_first_snapshot_updates_without_settling() {
-        let root = Session::new();
+    fn sync_first_snapshot_updates_without_settling() {
+        let mut root = Session::new();
         let child = child_with_outcome(&root, "general", None);
         let mut views = AgentViews::default();
 
-        let change = views.apply_child(child.id(), AgentEvent::SessionSnapshot(child));
+        let change = publish(&mut views, &mut root, child);
 
-        assert_eq!(change, ChildChange::Updated);
+        assert!(change);
     }
 
     #[test]
-    fn apply_child_ignores_a_snapshot_without_delegation_and_viewport_stays_renderable() {
+    fn sync_ignores_a_session_without_delegation_and_viewport_stays_renderable() {
         let mut views = AgentViews::default();
+        let mut root = Session::new();
         let not_a_child = Session::new();
 
-        let change = views.apply_child(not_a_child.id(), AgentEvent::SessionSnapshot(not_a_child));
+        let change = publish(&mut views, &mut root, not_a_child);
 
-        assert_eq!(change, ChildChange::Ignored);
+        assert!(!change);
         assert!(!views.has_children());
         assert!(
             views
@@ -912,12 +882,11 @@ mod tests {
     }
 
     #[test]
-    fn apply_child_settling_snapshot_moves_the_child_to_awaiting_delivery() {
-        let root = Session::new();
+    fn sync_settling_snapshot_moves_the_child_to_awaiting_delivery() {
+        let mut root = Session::new();
         let running = child_with_outcome(&root, "general", None);
-        let id = running.id();
         let mut views = AgentViews::default();
-        views.apply_child(id, AgentEvent::SessionSnapshot(running.clone()));
+        publish(&mut views, &mut root, running.clone());
 
         let settled = with_outcome(
             &running,
@@ -925,9 +894,9 @@ mod tests {
                 response: "done".into(),
             }),
         );
-        let change = views.apply_child(id, AgentEvent::SessionSnapshot(settled));
+        let change = publish(&mut views, &mut root, settled);
 
-        assert_eq!(change, ChildChange::Updated);
+        assert!(change);
         assert!(
             viewport_text(&views, &UiTheme::default()).contains("general"),
             "a settled-but-undelivered child must still show"
@@ -935,8 +904,8 @@ mod tests {
     }
 
     #[test]
-    fn apply_child_stale_snapshot_after_settlement_is_ignored() {
-        let root = Session::new();
+    fn sync_stale_snapshot_after_settlement_is_ignored() {
+        let mut root = Session::new();
         let settled = child_with_outcome(
             &root,
             "general",
@@ -944,30 +913,38 @@ mod tests {
                 response: "done".into(),
             }),
         );
-        let id = settled.id();
         let stale = with_outcome(&settled, None);
         let mut views = AgentViews::default();
-        views.apply_child(id, AgentEvent::SessionSnapshot(settled));
+        publish(&mut views, &mut root, settled);
 
-        let change = views.apply_child(id, AgentEvent::SessionSnapshot(stale));
+        let change = publish(&mut views, &mut root, stale);
 
-        assert_eq!(change, ChildChange::Ignored);
+        assert!(!change);
     }
 
     #[test]
-    fn apply_child_snapshot_with_mismatched_session_id_is_ignored() {
+    fn sync_session_listed_under_another_id_is_ignored() {
         let root = Session::new();
         let child = child_with_outcome(&root, "general", None);
         let mut views = AgentViews::default();
+        let listed: imbl::Vector<_> = [(uuid::Uuid::new_v4(), child)].into_iter().collect();
 
-        let change = views.apply_child(uuid::Uuid::new_v4(), AgentEvent::SessionSnapshot(child));
+        let change = views.sync(&listed);
 
-        assert_eq!(change, ChildChange::Ignored);
+        assert!(!change);
+        assert!(!views.has_children());
+    }
+
+    fn progress_of(text: &str) -> crate::tool::context::ToolProgress {
+        crate::tool::context::ToolProgress {
+            text: text.into(),
+            data: None,
+        }
     }
 
     #[test]
-    fn apply_child_tool_progress_for_a_running_tool_updates_without_settling() {
-        let root = Session::new();
+    fn sync_tool_progress_for_a_running_tool_updates_without_settling() {
+        let mut root = Session::new();
         let item_id = uuid::Uuid::new_v4();
         let mut child = child_with_outcome(&root, "general", None);
         child
@@ -975,84 +952,71 @@ mod tests {
             .push(assistant_turn_with_tool(item_id, ToolItemStatus::Running));
         let id = child.id();
         let mut views = AgentViews::default();
-        views.apply_child(id, AgentEvent::SessionSnapshot(child));
+        publish(&mut views, &mut root, child.clone());
 
-        let change = views.apply_child(
-            id,
-            AgentEvent::ToolProgress {
-                tool_item_id: item_id,
-                progress: crate::tool::context::ToolProgress {
-                    text: "output".into(),
-                    data: None,
-                },
-            },
-        );
+        child
+            .live_mut()
+            .set_tool_progress(item_id, progress_of("output"));
+        let change = publish(&mut views, &mut root, child);
 
-        assert_eq!(change, ChildChange::Updated);
+        assert!(change);
+        let shown = views.children[&id].progress();
+        assert_eq!(shown.len(), 1);
+        assert!(shown.contains_key(&item_id));
     }
 
     #[test]
-    fn apply_child_tool_progress_for_a_tool_that_is_not_running_is_ignored() {
-        let root = Session::new();
+    fn sync_tool_progress_for_a_tool_that_is_not_running_is_ignored() {
+        let mut root = Session::new();
         let item_id = uuid::Uuid::new_v4();
-        let child = child_with_outcome(&root, "general", None);
+        let mut child = child_with_outcome(&root, "general", None);
+        child
+            .live_mut()
+            .set_tool_progress(item_id, progress_of("output"));
         let id = child.id();
         let mut views = AgentViews::default();
-        views.apply_child(id, AgentEvent::SessionSnapshot(child));
 
-        let change = views.apply_child(
-            id,
-            AgentEvent::ToolProgress {
-                tool_item_id: item_id,
-                progress: crate::tool::context::ToolProgress {
-                    text: "output".into(),
-                    data: None,
-                },
-            },
-        );
+        publish(&mut views, &mut root, child);
 
-        assert_eq!(change, ChildChange::Ignored);
+        assert!(views.children[&id].progress().is_empty());
     }
 
     #[test]
-    fn apply_child_error_updates_without_settling() {
-        let root = Session::new();
-        let child = child_with_outcome(&root, "general", None);
+    fn sync_error_updates_without_settling() {
+        let mut root = Session::new();
+        let mut child = child_with_outcome(&root, "general", None);
         let id = child.id();
         let mut views = AgentViews::default();
-        views.apply_child(id, AgentEvent::SessionSnapshot(child));
+        publish(&mut views, &mut root, child.clone());
 
-        let change = views.apply_child(id, AgentEvent::Error(AgentError::Other("boom".into())));
+        child.live_mut().set_error(AgentError::Other("boom".into()));
+        let change = publish(&mut views, &mut root, child);
 
-        assert_eq!(change, ChildChange::Updated);
+        assert!(change);
+        assert!(views.children[&id].outcome().is_none());
     }
 
     #[test]
-    fn apply_child_error_before_any_snapshot_is_dropped() {
-        // Accepted behavior (miso-0ff.11 / epic plan T3+T4): an error that
-        // arrives for a child the UI has never seen a `SessionSnapshot`
-        // for is dropped rather than stored. It was already undisplayable
-        // in production (neither the picker nor the inspector can reach a
-        // child with no known session), so this makes that a real,
-        // asserted decision instead of an incidental gap.
+    fn sync_with_no_children_listed_tracks_none() {
+        // An error for a child the root never listed has nowhere to show: neither the picker nor
+        // the inspector can reach a child with no known session.
         let mut views = AgentViews::default();
-        let id = uuid::Uuid::new_v4();
 
-        let change = views.apply_child(id, AgentEvent::Error(AgentError::Other("boom".into())));
+        let change = views.sync(&imbl::Vector::new());
 
-        assert_eq!(change, ChildChange::Ignored);
+        assert!(!change);
         assert!(!views.has_children());
         assert!(views.picker_items().is_empty());
     }
 
     #[test]
-    fn apply_child_ignores_unrelated_event_types() {
+    fn sync_an_unchanged_listing_reports_no_change() {
+        let mut root = Session::new();
+        let child = child_with_outcome(&root, "general", None);
         let mut views = AgentViews::default();
+        assert!(publish(&mut views, &mut root, child.clone()));
 
-        let change =
-            views.apply_child(uuid::Uuid::new_v4(), AgentEvent::ModeChanged("plan".into()));
-
-        assert_eq!(change, ChildChange::Ignored);
+        assert!(!publish(&mut views, &mut root, child));
     }
 
     // -- ChildPhase transitions -------------------------------------------
@@ -1066,13 +1030,12 @@ mod tests {
 
     #[test]
     fn child_phase_advances_running_to_awaiting_delivery_to_delivered() {
-        let root = Session::new();
+        let mut root = Session::new();
         let running = child_with_outcome(&root, "general", None);
-        let id = running.id();
         let mut views = AgentViews::default();
 
         // Running: still executing, so it's visible in the live viewport.
-        views.apply_child(id, AgentEvent::SessionSnapshot(running.clone()));
+        publish(&mut views, &mut root, running.clone());
         assert!(viewport_text(&views, &UiTheme::default()).contains("general"));
 
         // Running -> AwaitingDelivery: the child's own snapshot settles,
@@ -1083,8 +1046,8 @@ mod tests {
                 response: "done".into(),
             }),
         );
-        let change = views.apply_child(id, AgentEvent::SessionSnapshot(settled.clone()));
-        assert_eq!(change, ChildChange::Updated);
+        let change = publish(&mut views, &mut root, settled.clone());
+        assert!(change);
         assert!(
             viewport_text(&views, &UiTheme::default()).contains("general"),
             "a settled-but-undelivered child must still show"
@@ -1109,27 +1072,28 @@ mod tests {
 
     #[test]
     fn child_phase_never_regresses_on_a_repeated_delivered_snapshot() {
-        let root = Session::new();
+        let mut root = Session::new();
         let running = child_with_outcome(&root, "general", None);
-        let id = running.id();
         let mut views = AgentViews::default();
-        views.apply_child(id, AgentEvent::SessionSnapshot(running.clone()));
+        publish(&mut views, &mut root, running.clone());
         let settled = with_outcome(
             &running,
             Some(RunOutcome::Completed {
                 response: "done".into(),
             }),
         );
-        views.apply_child(id, AgentEvent::SessionSnapshot(settled.clone()));
+        publish(&mut views, &mut root, settled.clone());
         let mut delivered_root = root.clone();
         assert!(delivered_root.import_child_result(&settled));
         views.record_delivered_results(&delivered_root);
         assert!(!viewport_text(&views, &UiTheme::default()).contains("general"));
 
-        // A resend of the same settled snapshot must not move the child
-        // back to `AwaitingDelivery` (and so back into the live viewport).
-        let change = views.apply_child(id, AgentEvent::SessionSnapshot(settled));
-        assert_eq!(change, ChildChange::Updated);
+        // A later version of the same settled child must not move it back to
+        // `AwaitingDelivery` (and so back into the live viewport).
+        let mut resent = settled;
+        resent.live_mut().bump_revision();
+        let change = publish(&mut views, &mut root, resent);
+        assert!(change);
         assert!(
             !viewport_text(&views, &UiTheme::default()).contains("general"),
             "a delivered child must not reappear on a repeated settled snapshot"
@@ -1138,15 +1102,14 @@ mod tests {
 
     #[test]
     fn child_phase_can_jump_straight_to_delivered_on_a_root_first_race() {
-        // The root's own `SessionSnapshot` can, in principle, already show
+        // The root's published Session can, in principle, already show
         // the `DelegatedResult` turn before that child's own settling
-        // snapshot is processed. The phase must still only move forward:
+        // version is processed. The phase must still only move forward:
         // straight from `Running` to `Delivered`, never backward.
-        let root = Session::new();
+        let mut root = Session::new();
         let running = child_with_outcome(&root, "general", None);
-        let id = running.id();
         let mut views = AgentViews::default();
-        views.apply_child(id, AgentEvent::SessionSnapshot(running.clone()));
+        publish(&mut views, &mut root, running.clone());
         assert!(viewport_text(&views, &UiTheme::default()).contains("general"));
 
         let settled = with_outcome(
@@ -1217,12 +1180,12 @@ mod tests {
 
     #[test]
     fn inspect_key_right_cycles_to_the_next_sibling_by_launch_order() {
-        let root = Session::new();
+        let mut root = Session::new();
         let first = child_with_outcome(&root, "first-agent", None);
         let second = child_with_outcome(&root, "second-agent", None);
         let mut views = AgentViews::default();
-        views.apply_child(first.id(), AgentEvent::SessionSnapshot(first.clone()));
-        views.apply_child(second.id(), AgentEvent::SessionSnapshot(second.clone()));
+        publish(&mut views, &mut root, first.clone());
+        publish(&mut views, &mut root, second.clone());
         views.open_inspector(first.id());
 
         let action = views.inspect_key(key_event(Key::Right));
@@ -1249,12 +1212,13 @@ mod tests {
 
     #[test]
     fn inspector_frame_surfaces_a_stored_error_for_a_known_child() {
-        let root = Session::new();
-        let child = child_with_outcome(&root, "general", None);
+        let mut root = Session::new();
+        let mut child = child_with_outcome(&root, "general", None);
         let id = child.id();
         let mut views = AgentViews::default();
-        views.apply_child(id, AgentEvent::SessionSnapshot(child));
-        views.apply_child(id, AgentEvent::Error(AgentError::Other("boom".into())));
+        publish(&mut views, &mut root, child.clone());
+        child.live_mut().set_error(AgentError::Other("boom".into()));
+        publish(&mut views, &mut root, child);
 
         let error_line = open_inspector_error(&mut views, id);
 
@@ -1268,14 +1232,14 @@ mod tests {
 
     #[test]
     fn picker_items_orders_by_launch_and_reports_hidden_visible_status() {
-        let root = Session::new();
+        let mut root = Session::new();
         let first = child_with_outcome(&root, "first-agent", None);
         let second = child_with_outcome(&root, "second-agent", None);
         let mut views = AgentViews::default();
         // Apply out of launch order to prove `picker_items` sorts by
         // assignment order rather than by insertion/iteration order.
-        views.apply_child(second.id(), AgentEvent::SessionSnapshot(second.clone()));
-        views.apply_child(first.id(), AgentEvent::SessionSnapshot(first.clone()));
+        publish(&mut views, &mut root, second.clone());
+        publish(&mut views, &mut root, first.clone());
 
         let items = views.picker_items();
 
@@ -1295,11 +1259,10 @@ mod tests {
 
     #[test]
     fn picker_items_report_outcome_status_once_settled() {
-        let root = Session::new();
+        let mut root = Session::new();
         let child = child_with_outcome(&root, "general", None);
-        let id = child.id();
         let mut views = AgentViews::default();
-        views.apply_child(id, AgentEvent::SessionSnapshot(child.clone()));
+        publish(&mut views, &mut root, child.clone());
         let settled = with_outcome(
             &child,
             Some(RunOutcome::Failed {
@@ -1307,7 +1270,7 @@ mod tests {
                 incomplete_response: "partial".into(),
             }),
         );
-        views.apply_child(id, AgentEvent::SessionSnapshot(settled));
+        publish(&mut views, &mut root, settled);
 
         let items = views.picker_items();
 
@@ -1320,16 +1283,16 @@ mod tests {
 
     #[test]
     fn launch_seq_reflects_insertion_order_and_stays_stable_across_updates() {
-        let root = Session::new();
+        let mut root = Session::new();
         let first = child_with_outcome(&root, "first-agent", None);
         let second = child_with_outcome(&root, "second-agent", None);
         let mut views = AgentViews::default();
-        views.apply_child(first.id(), AgentEvent::SessionSnapshot(first.clone()));
-        views.apply_child(second.id(), AgentEvent::SessionSnapshot(second.clone()));
+        publish(&mut views, &mut root, first.clone());
+        publish(&mut views, &mut root, second.clone());
 
         // Re-applying a snapshot for `first` (already tracked) must not
         // reassign its launch order to a later sequence number.
-        views.apply_child(first.id(), AgentEvent::SessionSnapshot(first.clone()));
+        publish(&mut views, &mut root, first.clone());
 
         let items = views.picker_items();
         assert_eq!(
@@ -1344,8 +1307,8 @@ mod tests {
     // -- render cache -------------------------------------------------------
 
     #[test]
-    fn render_cache_is_invalidated_by_a_new_snapshot_and_by_tool_progress() {
-        let root = Session::new();
+    fn render_cache_is_invalidated_by_a_new_session_version_and_by_tool_progress() {
+        let mut root = Session::new();
         let item_id = uuid::Uuid::new_v4();
         let mut child = child_with_outcome(&root, "general", None);
         child
@@ -1353,7 +1316,7 @@ mod tests {
             .push(assistant_turn_with_tool(item_id, ToolItemStatus::Running));
         let id = child.id();
         let mut views = AgentViews::default();
-        views.apply_child(id, AgentEvent::SessionSnapshot(child.clone()));
+        publish(&mut views, &mut root, child.clone());
         // Populate the cache.
         let _ = views.viewport_lines(&UiTheme::default(), 0, 80, 10);
         assert!(
@@ -1367,17 +1330,11 @@ mod tests {
             "viewport_lines should have populated the cache"
         );
 
-        // A `ToolProgress` event invalidates it.
-        views.apply_child(
-            id,
-            AgentEvent::ToolProgress {
-                tool_item_id: item_id,
-                progress: crate::tool::context::ToolProgress {
-                    text: "output".into(),
-                    data: None,
-                },
-            },
-        );
+        // New tool progress in the child's Session invalidates it.
+        child
+            .live_mut()
+            .set_tool_progress(item_id, progress_of("output"));
+        publish(&mut views, &mut root, child.clone());
         assert!(
             views
                 .children
@@ -1400,7 +1357,8 @@ mod tests {
                 .borrow()
                 .is_some()
         );
-        views.apply_child(id, AgentEvent::SessionSnapshot(child));
+        child.live_mut().bump_revision();
+        publish(&mut views, &mut root, child);
         assert!(
             views
                 .children
@@ -1409,7 +1367,7 @@ mod tests {
                 .render_cache
                 .borrow()
                 .is_none(),
-            "a new SessionSnapshot must invalidate the cached render"
+            "a new Session version must invalidate the cached render"
         );
     }
 
@@ -1426,16 +1384,16 @@ mod tests {
 
     #[test]
     fn viewport_lines_orders_running_children_by_launch_and_skips_hidden() {
-        let root = Session::new();
+        let mut root = Session::new();
         let theme = UiTheme::default();
         let first = child_with_outcome(&root, "first-agent", None);
         let second = child_with_outcome(&root, "second-agent", None);
         let hidden = child_with_outcome(&root, "hidden-agent", None);
         let mut views = AgentViews::default();
         // `second` is applied first, so it launches first and must render first.
-        views.apply_child(second.id(), AgentEvent::SessionSnapshot(second.clone()));
-        views.apply_child(first.id(), AgentEvent::SessionSnapshot(first.clone()));
-        views.apply_child(hidden.id(), AgentEvent::SessionSnapshot(hidden.clone()));
+        publish(&mut views, &mut root, second.clone());
+        publish(&mut views, &mut root, first.clone());
+        publish(&mut views, &mut root, hidden.clone());
         assert!(views.toggle_hidden(hidden.id()));
 
         let text = viewport_text(&views, &theme);
@@ -1454,20 +1412,19 @@ mod tests {
 
     #[test]
     fn record_delivered_results_lets_a_settled_childs_result_drop_from_the_viewport() {
-        let root = Session::new();
+        let mut root = Session::new();
         let theme = UiTheme::default();
         let child = child_with_outcome(&root, "general", None);
-        let id = child.id();
         let mut views = AgentViews::default();
-        views.apply_child(id, AgentEvent::SessionSnapshot(child.clone()));
+        publish(&mut views, &mut root, child.clone());
         let settled = with_outcome(
             &child,
             Some(RunOutcome::Completed {
                 response: "done".into(),
             }),
         );
-        let change = views.apply_child(id, AgentEvent::SessionSnapshot(settled.clone()));
-        assert_eq!(change, ChildChange::Updated);
+        let change = publish(&mut views, &mut root, settled.clone());
+        assert!(change);
 
         let before = viewport_text(&views, &theme);
         assert!(
@@ -1490,10 +1447,10 @@ mod tests {
 
     #[test]
     fn clear_resets_child_state_and_reports_whether_the_inspector_was_open() {
-        let root = Session::new();
+        let mut root = Session::new();
         let child = child_with_outcome(&root, "general", None);
         let mut views = AgentViews::default();
-        views.apply_child(child.id(), AgentEvent::SessionSnapshot(child.clone()));
+        publish(&mut views, &mut root, child.clone());
         views.open_inspector(child.id());
 
         assert!(views.clear());
@@ -1512,17 +1469,16 @@ mod tests {
 
     #[test]
     fn clear_resets_launch_order_for_the_next_session() {
-        let root = Session::new();
+        let mut root = Session::new();
         let first = child_with_outcome(&root, "first-agent", None);
         let mut views = AgentViews::default();
-        views.apply_child(first.id(), AgentEvent::SessionSnapshot(first));
+        publish(&mut views, &mut root, first);
         views.clear();
 
+        // A fresh root lists no children of the old one.
+        let mut root = Session::new();
         let after_clear = child_with_outcome(&root, "after-clear", None);
-        views.apply_child(
-            after_clear.id(),
-            AgentEvent::SessionSnapshot(after_clear.clone()),
-        );
+        publish(&mut views, &mut root, after_clear.clone());
 
         assert_eq!(
             views.children.get(&after_clear.id()).unwrap().launch_seq,
@@ -1533,7 +1489,7 @@ mod tests {
 
     #[test]
     fn toggle_hidden_only_affects_a_still_running_child() {
-        let root = Session::new();
+        let mut root = Session::new();
         let running = child_with_outcome(&root, "general", None);
         let settled = child_with_outcome(
             &root,
@@ -1543,8 +1499,8 @@ mod tests {
             }),
         );
         let mut views = AgentViews::default();
-        views.apply_child(running.id(), AgentEvent::SessionSnapshot(running.clone()));
-        views.apply_child(settled.id(), AgentEvent::SessionSnapshot(settled.clone()));
+        publish(&mut views, &mut root, running.clone());
+        publish(&mut views, &mut root, settled.clone());
 
         assert!(views.toggle_hidden(running.id()));
         assert!(!views.toggle_hidden(settled.id()));
@@ -1553,13 +1509,13 @@ mod tests {
 
     #[test]
     fn session_label_reads_the_current_delegation_label() {
-        let root = Session::new();
+        let mut root = Session::new();
         let child = child_with_outcome(&root, "general", None);
         let mut views = AgentViews::default();
 
         assert_eq!(views.session_label(child.id()), None);
 
-        views.apply_child(child.id(), AgentEvent::SessionSnapshot(child.clone()));
+        publish(&mut views, &mut root, child.clone());
 
         assert_eq!(views.session_label(child.id()), Some("general label"));
     }

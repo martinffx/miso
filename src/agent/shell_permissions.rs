@@ -119,7 +119,7 @@ pub enum ShellRulesError {
 /// than making the whole file unreadable.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(into = "Vec<PermissionRule>")]
-pub struct ShellRules(Vec<PermissionRule>);
+pub struct ShellRules(imbl::Vector<PermissionRule>);
 
 impl<'de> Deserialize<'de> for ShellRules {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -142,22 +142,17 @@ impl TryFrom<Vec<PermissionRule>> for ShellRules {
                 count: unique.len(),
             });
         }
-        Ok(Self(unique))
+        Ok(Self(unique.into_iter().collect()))
     }
 }
 
 impl From<ShellRules> for Vec<PermissionRule> {
     fn from(rules: ShellRules) -> Self {
-        rules.0
+        rules.0.into_iter().collect()
     }
 }
 
 impl ShellRules {
-    /// The empty set, usable in a `static`.
-    pub(crate) const fn none() -> Self {
-        Self(Vec::new())
-    }
-
     /// The valid, distinct rules among `stored`, up to the bound. Everything else is dropped with
     /// a warning naming the rule, so a typo narrows permissions visibly in `miso.log` instead of
     /// stopping miso. Callers run after tracing starts (the app wiring, not config parsing).
@@ -176,10 +171,12 @@ impl ShellRules {
                 }
             }
         }
-        Self(rules)
+        Self(rules.into_iter().collect())
     }
 
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, PermissionRule> {
+    pub(crate) fn iter(
+        &self,
+    ) -> imbl::vector::Iter<'_, PermissionRule, imbl::shared_ptr::DefaultSharedPtr> {
         self.0.iter()
     }
 
@@ -190,7 +187,7 @@ impl ShellRules {
     /// This set plus `rules`, skipping ones already present; refused if the result would exceed
     /// the bound.
     pub(crate) fn with_added(&self, rules: &[PermissionRule]) -> Result<Self, ShellRulesError> {
-        let mut combined = self.0.clone();
+        let mut combined: Vec<PermissionRule> = self.0.iter().cloned().collect();
         combined.extend_from_slice(rules);
         Self::try_from(combined)
     }
@@ -204,7 +201,7 @@ impl ShellRules {
             .cloned()
             .collect();
         // A subset of a valid set is already unique and within the bound.
-        (remaining.len() != self.0.len()).then_some(Self(remaining))
+        (remaining.len() != self.0.len()).then_some(Self(remaining.into_iter().collect()))
     }
 }
 
@@ -399,8 +396,10 @@ impl SessionRuleWriter {
 pub(crate) enum LoopRules {
     /// No rules: the loop prompts for every shell command (legacy entry points and tests).
     None,
-    /// A child loop: reads the rules its Delegating Session holds, never writes them.
-    Child(ShellPermissions),
+    /// A child loop: reads the rules its Delegating Session holds, never writes them. When a
+    /// user-approved call offers rules to remember, it hands them to its coordinator, which
+    /// passes them to the root. `None` drops them.
+    Child(ShellPermissions, Option<RememberSink>),
     /// The root loop: reads the rules and is the only one that writes the Session Rules.
     Root {
         reader: ShellPermissions,
@@ -412,17 +411,28 @@ impl LoopRules {
     pub(crate) fn reader(&self) -> Option<&ShellPermissions> {
         match self {
             Self::None => None,
-            Self::Child(reader) | Self::Root { reader, .. } => Some(reader),
+            Self::Child(reader, _) | Self::Root { reader, .. } => Some(reader),
         }
     }
 
     pub(crate) fn writer(&self) -> Option<&SessionRuleWriter> {
         match self {
             Self::Root { writer, .. } => Some(writer),
-            Self::None | Self::Child(_) => None,
+            Self::None | Self::Child(..) => None,
+        }
+    }
+
+    /// Where a child loop sends the rules the user chose to remember.
+    pub(crate) fn remember_sink(&self) -> Option<&RememberSink> {
+        match self {
+            Self::Child(_, sink) => sink.as_ref(),
+            Self::None | Self::Root { .. } => None,
         }
     }
 }
+
+/// A child loop's line to its coordinator for "always allow" rules. Internal: the UI never sees it.
+pub(crate) type RememberSink = tokio::sync::mpsc::UnboundedSender<Vec<PermissionRule>>;
 
 #[cfg(test)]
 mod tests {

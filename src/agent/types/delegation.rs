@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::TurnId;
@@ -48,7 +49,7 @@ pub(crate) enum SessionKind {
         #[serde(default, skip_serializing_if = "ShellRules::is_empty")]
         shell: ShellRules,
     },
-    Delegated(Box<DelegationMetadata>),
+    Delegated(Arc<DelegationMetadata>),
 }
 
 impl SessionKind {

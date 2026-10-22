@@ -4,12 +4,12 @@ use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{
-    AcceptedSubmission, AgentError, AgentEvent, Builtin, Command, Decision, DecisionRejection,
-    QuestionEvent, QuestionResponse, SubmissionId,
+    AcceptedSubmission, AgentError, Builtin, Command, Decision, DecisionRejection,
+    QuestionResponse, SubmissionId,
 };
 mod root_subagents;
 mod scheduler_reducer;
-use crate::agent::session_runtime::SessionRuntime;
+use crate::agent::live_session::LiveSession;
 use crate::agent::shell::resolved_shell;
 use crate::agent::shell_permissions::{
     LoopRules, PermissionRule, SessionRuleWriter, ShellPermissions, Verdict,
@@ -17,8 +17,8 @@ use crate::agent::shell_permissions::{
 use crate::agent::subagents::{ChildEvent, CoordinatorConfig, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::{
-    ApprovalNote, Approver, CallSettings, ItemId, Session, SessionKind, ToolItemStatus, Turn,
-    UserMessage, UserTurnStatus,
+    ApprovalNote, Approver, CallSettings, ItemId, PromptFailure, PromptKey, Session, SessionKind,
+    ToolItemStatus, Turn, UserMessage, UserTurnStatus,
 };
 use crate::agent::workspace_scope::ReadRoot;
 use crate::config::ToolLimits;
@@ -32,8 +32,8 @@ use crate::tool::SchedulerEvent;
 use crate::tool::{Scheduler, ToolInvocation, ToolRegistry};
 use futures::StreamExt;
 use root_subagents::{
-    ChildSignal, RootSubagents, drain_children, events_send_child_snapshot, forward_child_event,
-    route_command, signal_child_cancellation,
+    ChildSignal, RootSubagents, drain_children, forward_child_event, route_command,
+    signal_child_cancellation,
 };
 use scheduler_reducer::{
     apply_materialization_outcome, cancel_and_drain_provider_tools, cancel_and_drain_scheduler,
@@ -57,11 +57,10 @@ const TOOL_CALL_LIMIT_ERROR: &str = "provider protocol error: provider tool call
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_task_with_modes<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
     initial_settings: CallSettings,
     initial_session: Session,
-    session_runtime: SessionRuntime,
+    live: LiveSession,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
@@ -70,11 +69,10 @@ pub async fn agent_task_with_modes<P: Provider>(
 ) -> Result<(), AgentError> {
     agent_task_with_modes_and_shell(
         command_rx,
-        event_tx,
         provider,
         initial_settings,
         initial_session,
-        session_runtime,
+        live,
         prompt_modes,
         initial_mode_id,
         instruction_set,
@@ -88,11 +86,10 @@ pub async fn agent_task_with_modes<P: Provider>(
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_task_with_modes_and_shell<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
     initial_settings: CallSettings,
     initial_session: Session,
-    session_runtime: SessionRuntime,
+    live: LiveSession,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
@@ -102,11 +99,10 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
 ) -> Result<(), AgentError> {
     agent_task_with_skills(
         command_rx,
-        event_tx,
         provider,
         initial_settings,
         initial_session,
-        session_runtime,
+        live,
         prompt_modes,
         initial_mode_id,
         instruction_set,
@@ -121,11 +117,10 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_task_with_skills<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
     initial_settings: CallSettings,
     initial_session: Session,
-    session_runtime: SessionRuntime,
+    live: LiveSession,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
@@ -144,11 +139,10 @@ pub async fn agent_task_with_skills<P: Provider>(
     )?;
     run_agent_loop(
         command_rx,
-        event_tx,
         provider,
         initial_settings,
         initial_session,
-        session_runtime,
+        live,
         prompt_modes,
         initial_mode_id,
         instruction_set,
@@ -216,11 +210,10 @@ pub(crate) fn runtime_tools(
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_task_with_modes_and_tools<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
     initial_settings: CallSettings,
     initial_session: Session,
-    session_runtime: SessionRuntime,
+    live: LiveSession,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
@@ -229,11 +222,10 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
 ) -> Result<(), AgentError> {
     run_agent_loop(
         command_rx,
-        event_tx,
         provider,
         initial_settings,
         initial_session,
-        session_runtime,
+        live,
         prompt_modes,
         initial_mode_id,
         instruction_set,
@@ -253,13 +245,12 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn agent_task_with_subagents<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
     provider_identity: String,
     providers: ProviderPool,
     initial_settings: CallSettings,
     initial_session: Session,
-    session_runtime: SessionRuntime,
+    live: LiveSession,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
@@ -273,7 +264,7 @@ pub(crate) async fn agent_task_with_subagents<P: Provider>(
 ) -> Result<(), AgentError> {
     let admission = crate::tool::SharedAdmission::new(tool_limits.concurrent_tools);
     let child_shell_rules = shell_permissions.clone();
-    let store = session_runtime.store().clone();
+    let store = live.store().clone();
     let child_catalog = catalog.clone();
     let child_limits = tool_limits.clone();
     let child_admission = admission.clone();
@@ -296,18 +287,12 @@ pub(crate) async fn agent_task_with_subagents<P: Provider>(
     registry
         .register_all(delegation_tools(&catalog, subagents.binding()))
         .map_err(|error| AgentError::Config(error.to_string()))?;
-    let (root_tx, root_rx) = mpsc::channel(64);
-    root_tx
-        .send(AgentEvent::SessionSnapshot(initial_session.clone()))
-        .await
-        .map_err(|_| AgentError::Other("root event channel closed".into()))?;
-    let run = run_agent_loop(
+    run_agent_loop(
         command_rx,
-        root_tx,
         provider,
         initial_settings,
         initial_session,
-        session_runtime,
+        live,
         prompt_modes,
         initial_mode_id,
         instruction_set,
@@ -321,55 +306,23 @@ pub(crate) async fn agent_task_with_subagents<P: Provider>(
             reader: shell_permissions,
             writer: rule_writer,
         },
-    );
-    let (result, ()) = tokio::join!(run, forward_root_events(root_rx, event_tx));
-    result.map(|_| ())
+    )
+    .await
+    .map(|_| ())
 }
 
-async fn forward_root_events(
-    mut input: mpsc::Receiver<AgentEvent>,
-    output: mpsc::Sender<AgentEvent>,
-) {
-    let mut root = None;
-    loop {
-        let event = tokio::select! {
-            _ = output.closed() => break,
-            event = input.recv() => match event { Some(event) => event, None => break },
-        };
-        let event = match event {
-            AgentEvent::SessionEvent { .. } => event,
-            AgentEvent::SessionSnapshot(ref session) if root != Some(session.id()) => {
-                root = Some(session.id());
-                // A raw root snapshot is the UI's explicit activation boundary.
-                event
-            }
-            event => match root {
-                Some(id) => AgentEvent::SessionEvent {
-                    root_session_id: id,
-                    session_id: id,
-                    event: Box::new(event),
-                },
-                None => event,
-            },
-        };
-        if output.send(event).await.is_err() {
-            break;
-        }
-    }
-}
-
-/// Run one fresh delegated assignment, returning only after its terminal outcome is durable.
+/// Run one fresh delegated assignment, returning only after its terminal outcome is applied to its Session. The child's record is saved by its Live Session, last when that is dropped.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn child_task<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
     session: Session,
-    runtime: SessionRuntime,
+    live: LiveSession,
     settings: crate::agent::definitions::ChildSettings,
     limits: ToolLimits,
     admission: crate::tool::SharedAdmission,
     shell_rules: ShellPermissions,
+    remember: Option<crate::agent::shell_permissions::RememberSink>,
 ) -> Result<Session, AgentError> {
     if session
         .delegation()
@@ -383,11 +336,10 @@ pub(crate) async fn child_task<P: Provider>(
     let mode_id = settings.mode.id().to_string();
     run_agent_loop(
         command_rx,
-        event_tx,
         provider,
         settings.call_settings,
         session,
-        runtime,
+        live,
         PromptModeRegistry::with_configured(vec![settings.mode]),
         mode_id,
         settings.instructions,
@@ -397,7 +349,7 @@ pub(crate) async fn child_task<P: Provider>(
         None,
         None,
         Arc::default(),
-        LoopRules::Child(shell_rules),
+        LoopRules::Child(shell_rules, remember),
     )
     .await
 }
@@ -459,7 +411,7 @@ struct ChildRun {
 /// during the loop. Rebuilding and refreshing on every stream/child event,
 /// rather than only when one of these changes, cloned the tool registry,
 /// prompt mode and instruction set on every token for no reason.
-type LaunchGeneration = (uuid::Uuid, String, String, usize);
+type LaunchGeneration = (uuid::Uuid, Arc<str>, String, usize);
 
 /// Whether the child launch context needs rebuilding and refreshing: true the
 /// first time (`previous` is `None`) and whenever any generation input
@@ -618,7 +570,6 @@ impl CallState {
 #[derive(Clone, Copy)]
 struct LoopEnv<'a> {
     catalog: Option<&'a AgentCatalog>,
-    event_tx: &'a mpsc::Sender<AgentEvent>,
     prompt_modes: &'a PromptModeRegistry,
     instruction_set: &'a InstructionSet,
     registry: &'a ToolRegistry,
@@ -643,18 +594,16 @@ struct LoopState {
     mode: ModeState,
 }
 
-/// Forwards a child event to the parent's event channel and, if the child
+/// Applies a child event to the root's Live Session and, if the child
 /// completed or failed, raises the coordinator's Wake signal (a pending Cancel
 /// still wins). Shared by every `select!` arm that awaits `next_event()`.
-async fn forward_and_wake(
+fn forward_and_wake(
     role: &mut LoopRole,
     event: ChildEvent,
-    events: &mpsc::Sender<AgentEvent>,
-    session: &mut Session,
-    runtime: &mut SessionRuntime,
+    live: &mut LiveSession,
     rules: &LoopRules,
 ) -> Result<(), AgentError> {
-    let wake = forward_child_event(event, events, session, runtime, rules).await?;
+    let wake = forward_child_event(event, live, rules)?;
     if wake && let Some(children) = role.root_subagents_mut() {
         children.raise_wake();
     }
@@ -664,11 +613,10 @@ async fn forward_and_wake(
 #[allow(clippy::too_many_arguments)]
 async fn run_agent_loop<P: Provider>(
     mut command_rx: mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
     initial_settings: CallSettings,
     initial_session: Session,
-    mut session_runtime: SessionRuntime,
+    mut live: LiveSession,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
@@ -682,12 +630,11 @@ async fn run_agent_loop<P: Provider>(
     rules: LoopRules,
 ) -> Result<Session, AgentError> {
     let catalog = agent_catalog.as_deref();
-    let mut owned_session = initial_session;
-    let session = &mut owned_session;
+    live.publish(&initial_session);
     // Built once from the session's own kind: a delegated child never receives
     // a `RootSubagents`, so `subagents` only makes sense in the `Root` role;
     // handing one to a delegated session is rejected here, not dropped.
-    let mut role = match session.kind() {
+    let mut role = match live.session().kind() {
         SessionKind::Root { .. } => LoopRole::Root(subagents),
         SessionKind::Delegated(_) if subagents.is_some() => {
             return Err(AgentError::Config(
@@ -708,10 +655,13 @@ async fn run_agent_loop<P: Provider>(
         || Scheduler::with_limits(tool_limits.concurrent_tools, &tool_limits),
         |admission| Scheduler::with_shared_admission_and_limits(admission, &tool_limits),
     );
-    session.replace_settings(initial_settings.clone());
-    activate_session_rules(&rules, session);
+    live.update(|session| {
+        session.replace_settings(initial_settings.clone());
+        session.live_mut().set_mode(&initial_mode_id);
+    });
+    activate_session_rules(&rules, live.session());
     let mut state = LoopState {
-        work: WorkState::new(scheduler, has_user_turn_provider_start(session)),
+        work: WorkState::new(scheduler, has_user_turn_provider_start(live.session())),
         call: CallState::new(),
         mode: ModeState {
             settings: initial_settings,
@@ -720,7 +670,6 @@ async fn run_agent_loop<P: Provider>(
     };
     let env = LoopEnv {
         catalog,
-        event_tx: &event_tx,
         prompt_modes: &prompt_modes,
         instruction_set: &instruction_set,
         registry: &registry,
@@ -730,38 +679,7 @@ async fn run_agent_loop<P: Provider>(
     };
 
     let result: Result<(), AgentError> = async {
-    if (!session.turns().is_empty() || !session.pending_restorations().is_empty())
-        && !send_snapshot(&event_tx, session).await
-    {
-        shutdown_active_work(
-            session,
-            &mut session_runtime,
-            &event_tx,
-            &mut state.work,
-        )
-        .await?;
-        return Ok(());
-    }
-    if !send_restored_user_turns(&event_tx, session).await {
-        return Ok(());
-    }
-    if !prepare_activated_session(
-        env,
-        session,
-        &mut session_runtime,
-        &mut state.work,
-    )
-    .await?
-    {
-        shutdown_active_work(
-            session,
-            &mut session_runtime,
-            &event_tx,
-            &mut state.work,
-        )
-        .await?;
-        return Ok(());
-    }
+    prepare_activated_session(env, &mut live, &mut state.work).await?;
 
     let mut had_awaiting = false;
     let mut rule_watch = RuleWatch::new(env.rules.reader());
@@ -771,9 +689,7 @@ async fn run_agent_loop<P: Provider>(
             Some(ChildSignal::Cancel) => {
                 drain_children(
                     role.root_subagents_mut(),
-                    session,
-                    &mut session_runtime,
-                    &event_tx,
+                    &mut live,
                     env.rules,
                 )
                 .await?;
@@ -786,7 +702,7 @@ async fn run_agent_loop<P: Provider>(
         if let Some(children) = role.root_subagents_mut() {
             let call_ids_len = state.call.tools().map_or(0, |calls| calls.call_ids.len());
             let generation = (
-                session.id(),
+                live.session().id(),
                 state.mode.settings.model.clone(),
                 state.mode.active_id.clone(),
                 call_ids_len,
@@ -809,50 +725,31 @@ async fn run_agent_loop<P: Provider>(
                             .collect()
                     })
                     .unwrap_or_default();
-                children.refresh(session, context, tool_call_ids).await?;
+                children.refresh(live.session(), context, tool_call_ids).await?;
                 last_launch_generation = Some(generation);
             }
         }
         if matches!(role, LoopRole::Child(_)) && !state.call.is_streaming() && state.work.scheduler.is_idle()
-            && !session.has_active_assistant_turn() && !state.work.allow_startup_call {
+            && !live.session().has_active_assistant_turn() && !state.work.allow_startup_call {
             break;
         }
-        let awaiting = !session.awaiting_approvals().is_empty();
+        let awaiting = !live.session().awaiting_approvals().is_empty();
         if awaiting && !had_awaiting {
             // Approvals cannot be decided while the response streams, so a rule added meanwhile
             // has not reached these calls yet. Apply the current rules as the calls first appear.
-            if !recheck_waiting_approvals(
-                session,
-                &mut session_runtime,
-                &event_tx,
-                &mut state.call,
-                &mut state.work,
-                env.rules,
-            )
-            .await
-            {
-                shutdown_active_work(
-                    session,
-                    &mut session_runtime,
-                    &event_tx,
-                    &mut state.work,
-                )
-                .await?;
-                return Ok(());
-            }
+            recheck_waiting_approvals(&mut live, &mut state.call, &mut state.work, env.rules);
         }
         had_awaiting = awaiting;
         if state.work.allow_startup_call
             && !state.call.is_streaming()
-            && !session.is_in_flight()
-            && can_start_provider_call(session)
+            && !live.session().is_in_flight()
+            && can_start_provider_call(live.session())
         {
             match wait_for_stream_start(
                 &mut role,
                 env,
                 &provider,
-                session,
-                &mut session_runtime,
+                &mut live,
                 &mut command_rx,
                 &mut state,
             )
@@ -866,6 +763,9 @@ async fn run_agent_loop<P: Provider>(
                     if !continuation_start {
                         state.call.calls_this_turn = 0;
                     }
+                    if matches!(role, LoopRole::Child(_)) {
+                        live.update(|session| session.live_mut().clear_error());
+                    }
                     let tools = ToolCallAssembly::new(
                         registry.clone(),
                         tool_names,
@@ -877,9 +777,7 @@ async fn run_agent_loop<P: Provider>(
                 StartupAction::Aborted => {}
                 StartupAction::Shutdown => {
                     shutdown_active_work(
-                        session,
-                        &mut session_runtime,
-                        &event_tx,
+                        &mut live,
                         &mut state.work,
                     )
                     .await?;
@@ -893,11 +791,9 @@ async fn run_agent_loop<P: Provider>(
             if !state.work.scheduler.is_idle() {
                 tokio::select! {
                     biased;
-                    _ = event_tx.closed() => {
+                    () = live.closed() => {
                         shutdown_active_work(
-                            session,
-                            &mut session_runtime,
-                            &event_tx,
+                            &mut live,
                             &mut state.work,
                         ).await?;
                         return Ok(());
@@ -905,9 +801,7 @@ async fn run_agent_loop<P: Provider>(
                     cmd = command_rx.recv() => {
                         let Some(cmd) = cmd else {
                             shutdown_active_work(
-                                session,
-                                &mut session_runtime,
-                                &event_tx,
+                                &mut live,
                                 &mut state.work,
                             ).await?;
                             return Ok(());
@@ -915,17 +809,14 @@ async fn run_agent_loop<P: Provider>(
                         match process_idle_command(
                 &mut role,
                 env,
-                session,
-                &mut session_runtime,
+                &mut live,
                 cmd,
                 &mut state,
                         ).await? {
                             IdleAction::Continue => {}
                             IdleAction::Shutdown => {
                                 shutdown_active_work(
-                                    session,
-                                    &mut session_runtime,
-                                    &event_tx,
+                                    &mut live,
                                     &mut state.work,
                                 ).await?;
                                 break;
@@ -937,62 +828,28 @@ async fn run_agent_loop<P: Provider>(
                     }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime, env.rules).await?;
+                    forward_and_wake(&mut role, event, &mut live, env.rules)?;
                 }
                 continue;
             }
 
                     rules_changed = rule_watch.changed(), if rule_watch.is_active() => {
-                        if rules_changed
-                            && !recheck_waiting_approvals(
-                                session,
-                                &mut session_runtime,
-                                &event_tx,
+                        if rules_changed {
+                            recheck_waiting_approvals(
+                                &mut live,
                                 &mut state.call,
                                 &mut state.work,
                                 env.rules,
-                            ).await
-                        {
-                            shutdown_active_work(
-                                session,
-                                &mut session_runtime,
-                                &event_tx,
-                                &mut state.work,
-                            ).await?;
-                            return Ok(());
+                            );
                         }
                     }
                     scheduler_event = state.work.scheduler.next_event() => {
-                        if !handle_scheduler_event(
-                            session,
-                            &mut session_runtime,
-                            &event_tx,
-                            &mut state.work,
-                            scheduler_event,
-                            true,
-                        ).await? {
-                            cancel_and_drain_scheduler(
-                                session,
-                                &mut session_runtime,
-                                &event_tx,
-                                &mut state.work,
-                            ).await?;
-                            shutdown_without_stream(
-                                session,
-                                &mut session_runtime,
-                                &event_tx,
-                            ).await?;
-                            return Ok(());
-                        }
+                        handle_scheduler_event(&mut live, &mut state.work, scheduler_event)?;
                         // Keyed to the scheduler being idle, not to `has_open_tool_item`: the
                         // scheduler reducer settles calls without access to the call state, so
                         // this is where the deferred interrupt runs after a scheduler result.
                         if state.call.interrupt_pending() && state.work.scheduler.is_idle() {
-                            interrupt_deferred(session, &mut state.work, &mut state.call);
-                            persist_required(&mut session_runtime, session, &event_tx).await?;
-                            if !send_snapshot(&event_tx, session).await {
-                                return Ok(());
-                            }
+                            live.update(|session| interrupt_deferred(session, &mut state.work, &mut state.call));
                         }
                     }
                 }
@@ -1000,18 +857,16 @@ async fn run_agent_loop<P: Provider>(
             }
             let cmd = tokio::select! {
                 biased;
-                _ = event_tx.closed() => {
+                () = live.closed() => {
                     shutdown_active_work(
-                        session,
-                        &mut session_runtime,
-                        &event_tx,
+                        &mut live,
                         &mut state.work,
                     ).await?;
                     return Ok(());
                 }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime, env.rules).await?;
+                    forward_and_wake(&mut role, event, &mut live, env.rules)?;
                 }
                 continue;
             }
@@ -1021,9 +876,7 @@ async fn run_agent_loop<P: Provider>(
                 Some(cmd) => cmd,
                 None => {
                     shutdown_active_work(
-                        session,
-                        &mut session_runtime,
-                        &event_tx,
+                        &mut live,
                         &mut state.work,
                     )
                     .await?;
@@ -1033,8 +886,7 @@ async fn run_agent_loop<P: Provider>(
             match process_idle_command(
                 &mut role,
                 env,
-                session,
-                &mut session_runtime,
+                &mut live,
                 cmd,
                 &mut state,
             )
@@ -1043,9 +895,7 @@ async fn run_agent_loop<P: Provider>(
                 IdleAction::Continue => {}
                 IdleAction::Shutdown => {
                     shutdown_active_work(
-                        session,
-                        &mut session_runtime,
-                        &event_tx,
+                        &mut live,
                         &mut state.work,
                     )
                     .await?;
@@ -1060,25 +910,22 @@ async fn run_agent_loop<P: Provider>(
 
         tokio::select! {
             biased;
-            _ = event_tx.closed() => {
+            () = live.closed() => {
                 shutdown_active_work(
-                    session,
-                    &mut session_runtime,
-                    &event_tx,
+                    &mut live,
                     &mut state.work,
                 ).await?;
                 return Ok(());
             }
             cmd = command_rx.recv() => {
                 if cmd.as_ref().is_some_and(|command| matches!(command, Command::Cancel)
-                    || matches!(command, Command::SessionCommand { session_id, command } if *session_id == session.id() && matches!(**command, Command::Cancel))) {
+                    || matches!(command, Command::SessionCommand { session_id, command } if *session_id == live.session().id() && matches!(**command, Command::Cancel))) {
                     state.call.cancel_stream();
                 }
                 match process_stream_command(
                     &mut role,
                     env,
-                    session,
-                    &mut session_runtime,
+                    &mut live,
                     cmd,
                     &mut state,
                 ).await? {
@@ -1086,16 +933,11 @@ async fn run_agent_loop<P: Provider>(
                     StreamCommandAction::DropStream => {
                         state.call.drop_all();
                     }
-                    StreamCommandAction::Shutdown { emit_snapshot } => {
+                    StreamCommandAction::Shutdown => {
                         shutdown_active_work(
-                            session,
-                            &mut session_runtime,
-                            &event_tx,
+                            &mut live,
                             &mut state.work,
                         ).await?;
-                        if emit_snapshot {
-                            let _ = send_snapshot(&event_tx, session).await;
-                        }
                         return Ok(());
                     },
                 }
@@ -1108,7 +950,7 @@ async fn run_agent_loop<P: Provider>(
                         _ => {},
                     }
                 }
-                let action = handle_stream_event(session, &mut session_runtime, maybe_event, &event_tx, tools, &mut state.work).await?;
+                let action = handle_stream_event(&mut live, maybe_event, tools, &mut state.work).await?;
                 if let LoopRole::Child(child_run) = &mut role
                     && tools.overflowed()
                     && child_run.provider_failure.is_none()
@@ -1122,41 +964,17 @@ async fn run_agent_loop<P: Provider>(
                     } => {
                         state.call.end_stream(interrupt_after_tools_settle);
                     }
-                    StreamEventAction::Shutdown => {
-                        shutdown_active_work(
-                            session,
-                            &mut session_runtime,
-                            &event_tx,
-                            &mut state.work,
-                        ).await?;
-                        break;
-                    },
                 }
             }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime, env.rules).await?;
+                    forward_and_wake(&mut role, event, &mut live, env.rules)?;
                 }
                 continue;
             }
 
             scheduler_event = state.work.scheduler.next_event(), if !state.work.scheduler.is_idle() => {
-                if !handle_scheduler_event(
-                    session,
-                    &mut session_runtime,
-                    &event_tx,
-                    &mut state.work,
-                    scheduler_event,
-                    true,
-                ).await? {
-                    shutdown_active_work(
-                        session,
-                        &mut session_runtime,
-                        &event_tx,
-                        &mut state.work,
-                    ).await?;
-                    return Ok(());
-                }
+                handle_scheduler_event(&mut live, &mut state.work, scheduler_event)?;
             }
         }
     }
@@ -1168,9 +986,7 @@ async fn run_agent_loop<P: Provider>(
     // the loop's own outcome is what the caller (and delegated-settlement below) needs.
     let drain_result = drain_children(
         role.root_subagents_mut(),
-        session,
-        &mut session_runtime,
-        &event_tx,
+        &mut live,
         &rules,
     )
     .await;
@@ -1186,24 +1002,21 @@ async fn run_agent_loop<P: Provider>(
     if let LoopRole::Child(child_run) = &role {
         // Even error exits must allow already-committing tools to finish before settlement.
         let drained = cancel_and_drain_scheduler(
-            session,
-            &mut session_runtime,
-            &event_tx,
+            &mut live,
             &mut state.work,
         )
         .await;
-        let completed = session
-            .turns()
+        let completed = live.session().turns()
             .iter()
             .rev()
-            .find_map(|turn| match turn {
+            .find_map(|turn| match &**turn {
                 Turn::Assistant(turn) => {
                     Some(turn.status() == crate::agent::types::TurnStatus::Finalized)
                 }
                 _ => None,
             })
             .unwrap_or(false);
-        let response = child_response(session, completed);
+        let response = child_response(live.session(), completed);
         let failure = result.as_ref().err().or(drained.as_ref().err());
         let outcome = settle_outcome(
             failure,
@@ -1211,17 +1024,16 @@ async fn run_agent_loop<P: Provider>(
             completed,
             response,
         );
-        session.interrupt_assistant_turn();
-        session
-            .settle_delegation(outcome)
-            .map_err(|error| AgentError::Other(error.to_string()))?;
-        persist_required(&mut session_runtime, session, &event_tx).await?;
-        let _ = send_snapshot(&event_tx, session).await;
+        live.update(|session| {
+            session.interrupt_assistant_turn();
+            session.settle_delegation(outcome)
+        })
+        .map_err(|error| AgentError::Other(error.to_string()))?;
         return Ok(());
     }
     result.and(cleanup)
     }.await;
-    finished.map(|_| owned_session)
+    finished.map(|_| live.session().clone())
 }
 
 /// Precedence for a delegated child's settled outcome, pure and independent
@@ -1261,7 +1073,7 @@ fn settle_outcome(
 /// selects between the settled outcome's final answer and a raw in-progress
 /// snapshot (used only to observe partial streamed text before settlement).
 fn child_response(session: &Session, completed: bool) -> String {
-    let Some(last) = session.turns().iter().rev().find_map(|turn| match turn {
+    let Some(last) = session.turns().iter().rev().find_map(|turn| match &**turn {
         Turn::Assistant(turn) => Some(turn),
         _ => None,
     }) else {
@@ -1280,11 +1092,12 @@ fn final_child_answer(turn: &crate::agent::types::AssistantTurn) -> String {
     let after_last_tool = turn
         .items()
         .iter()
-        .rposition(|item| matches!(item, crate::agent::types::Item::Tool(_)))
+        .rposition(|item| matches!(&**item, crate::agent::types::Item::Tool(_)))
         .map(|index| {
-            turn.items()[index + 1..]
+            turn.items()
                 .iter()
-                .filter_map(|item| match item {
+                .skip(index + 1)
+                .filter_map(|item| match &**item {
                     crate::agent::types::Item::Response(response) => Some(response.text()),
                     _ => None,
                 })
@@ -1297,67 +1110,57 @@ fn final_child_answer(turn: &crate::agent::types::AssistantTurn) -> String {
 }
 
 /// What the calling phase does after one raw submission was handled.
-enum SubmissionOutcome {
+enum SubmissionStep {
     /// Accepted or rejected, including relayed pickers and `/quit`; the phase carries on.
     Handled,
-    /// The UI event channel closed; the phase should shut down.
-    Closed,
     /// `/clear`: the phase replaces the Session, then acknowledges the submission.
     NewSession,
 }
 
 /// Resolves one raw Composer submission exactly once. Failures never mutate the
-/// Session; ordinary input and Skill requests take the durable enqueue path.
+/// Session; ordinary input and Skill requests are enqueued as a User Turn.
 /// Pickers and `/quit` are acknowledged here: the UI exits on the `/quit`
 /// acknowledgement and the parent then sends `Command::Shutdown`.
 async fn handle_submission(
     env: LoopEnv<'_>,
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
+    live: &mut LiveSession,
     work: &mut WorkState,
     submission_id: SubmissionId,
     text: &str,
-) -> Result<SubmissionOutcome, AgentError> {
-    let open = match resolve_submission(text, env.skills) {
-        Err(error) => env
-            .event_tx
-            .send(AgentEvent::SubmissionFailed {
-                submission_id,
-                error: error.into(),
-            })
-            .await
-            .is_ok(),
+) -> Result<SubmissionStep, AgentError> {
+    let previous = live.session().live();
+    if previous.error().is_some()
+        || !previous.preparation_failures().is_empty()
+        || !previous.prompt_failures().is_empty()
+    {
+        live.update(|session| session.live_mut().clear_submit_outcome());
+    }
+    match resolve_submission(text, env.skills) {
+        Err(error) => record_submission(live, submission_id, Err(error.into())),
         Ok(ResolvedSubmission::UserInput(message)) => {
-            enqueue_user_message(env, session, session_runtime, work, submission_id, message)
-                .await?
+            enqueue_user_message(env, live, work, submission_id, message).await?;
         }
         Ok(ResolvedSubmission::Builtin(Builtin::NewSession)) => {
-            return Ok(SubmissionOutcome::NewSession);
+            return Ok(SubmissionStep::NewSession);
         }
         Ok(ResolvedSubmission::Builtin(command)) => {
-            send_builtin_accepted(env.event_tx, submission_id, command).await
+            record_submission(
+                live,
+                submission_id,
+                Ok(AcceptedSubmission::Builtin(command)),
+            );
         }
-    };
-    Ok(if open {
-        SubmissionOutcome::Handled
-    } else {
-        SubmissionOutcome::Closed
-    })
+    }
+    Ok(SubmissionStep::Handled)
 }
 
-/// Sends a built-in's acceptance. Returns false when the UI event channel is closed.
-async fn send_builtin_accepted(
-    event_tx: &mpsc::Sender<AgentEvent>,
+/// Records the answer to a submission where the UI reads it.
+fn record_submission(
+    live: &mut LiveSession,
     submission_id: SubmissionId,
-    command: Builtin,
-) -> bool {
-    event_tx
-        .send(AgentEvent::SubmissionAccepted {
-            submission_id,
-            accepted: AcceptedSubmission::Builtin(command),
-        })
-        .await
-        .is_ok()
+    result: Result<AcceptedSubmission, AgentError>,
+) {
+    live.update(|session| session.live_mut().set_submission(submission_id, result));
 }
 
 /// How `decide_tool_calls` settles the calls it is given.
@@ -1385,20 +1188,18 @@ impl Ruling {
     }
 }
 
-/// Tells the UI that its decision for `tool_item_id` was not applied. Returns false once the
-/// event channel is closed.
-async fn reject_decision(
-    event_tx: &mpsc::Sender<AgentEvent>,
-    tool_item_id: ItemId,
-    reason: DecisionRejection,
-) -> bool {
-    event_tx
-        .send(AgentEvent::DecisionRejected {
-            tool_item_id,
-            reason,
-        })
-        .await
-        .is_ok()
+/// Tells the UI that its decision for `tool_item_id` was not applied, in the live state of the
+/// Session that owns the call (a child's reaches the UI nested in the root's).
+fn reject_decision(live: &mut LiveSession, tool_item_id: ItemId, reason: DecisionRejection) {
+    let key = PromptKey {
+        session_id: live.session().id(),
+        tool_item_id,
+    };
+    live.update(|session| {
+        session
+            .live_mut()
+            .fail_prompt(key, PromptFailure::Decision(reason));
+    });
 }
 
 impl From<Decision> for Ruling {
@@ -1411,45 +1212,32 @@ impl From<Decision> for Ruling {
     }
 }
 
-/// Approves or denies waiting tool calls in one prepared clone: persist, commit, release each
-/// decision to the scheduler (an approved call starts at once, a denied one never runs), then
-/// snapshot. A manual decision for a call that is not waiting, or one that cannot be saved, is
-/// reported as `DecisionRejected` and leaves the Session untouched and nothing released; a
-/// permission rule's decision is silently skipped. Returns false once the event channel is
-/// closed.
-#[allow(clippy::too_many_arguments)]
-async fn decide_tool_calls(
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
+/// Approves or denies waiting tool calls in one prepared clone: commit it, release each
+/// decision to the scheduler (an approved call starts at once, a denied one never runs). Nothing
+/// waits for a save. A manual decision for a call that is not waiting is recorded as a prompt
+/// failure and leaves the Session untouched and nothing released; a permission rule's decision
+/// is silently skipped.
+fn decide_tool_calls(
+    live: &mut LiveSession,
     call: &mut CallState,
     work: &mut WorkState,
     ids: &[ItemId],
     ruling: &Ruling,
     rules: &LoopRules,
-) -> bool {
+) {
     let mut waiting = Vec::new();
     for &id in ids {
-        match session.tool_item_status(id) {
+        match live.session().tool_item_status(id) {
             Some(ToolItemStatus::AwaitingApproval) => waiting.push(id),
             _ if !ruling.is_manual() => {}
-            None => {
-                if !reject_decision(event_tx, id, DecisionRejection::NotWaiting).await {
-                    return false;
-                }
-            }
-            Some(_) => {
-                if !reject_decision(event_tx, id, DecisionRejection::AlreadyDecided).await {
-                    return false;
-                }
-            }
+            None => reject_decision(live, id, DecisionRejection::NotWaiting),
+            Some(_) => reject_decision(live, id, DecisionRejection::AlreadyDecided),
         }
     }
     if waiting.is_empty() {
-        return true;
+        return;
     }
-    let mut prepared_session = session.clone();
-    let mut prepared_runtime = session_runtime.clone();
+    let mut prepared_session = live.session().clone();
     let mut remembered = Vec::new();
     for &tool_item_id in &waiting {
         let result = match ruling {
@@ -1466,7 +1254,7 @@ async fn decide_tool_calls(
             Ruling::Remember(note) => {
                 // The rules are the call's own offer, so they cannot name a different command
                 // than the one the user is looking at. Only the root stores rules: a child asks
-                // it to, once its own approval is saved.
+                // it to, once its own approval is applied.
                 let offer = prepared_session
                     .provider_tool_item(tool_item_id)
                     .and_then(|tool| tool.approval())
@@ -1476,15 +1264,11 @@ async fn decide_tool_calls(
                 let stored = if matches!(prepared_session.kind(), SessionKind::Root { .. }) {
                     rules.writer().is_some() && prepared_session.add_shell_rules(&offer).is_ok()
                 } else {
-                    true
+                    // A child with no one to tell cannot get its rules stored.
+                    rules.remember_sink().is_some()
                 };
                 if offer.is_empty() || !stored {
-                    return reject_decision(
-                        event_tx,
-                        tool_item_id,
-                        DecisionRejection::RulesRefused,
-                    )
-                    .await;
+                    return reject_decision(live, tool_item_id, DecisionRejection::RulesRefused);
                 }
                 remembered.extend(offer);
                 prepared_session
@@ -1493,107 +1277,93 @@ async fn decide_tool_calls(
         };
         if let Err(err) = result {
             return if ruling.is_manual() {
-                reject_decision(event_tx, tool_item_id, DecisionRejection::NotWaiting).await
+                reject_decision(live, tool_item_id, DecisionRejection::NotWaiting)
             } else {
-                send_error(event_tx, map_tool_item_update_error(err)).await
+                send_error(live, map_tool_item_update_error(err))
             };
         }
     }
-    if let Err(err) = prepared_runtime.persist(&prepared_session) {
-        let reason = AgentError::Other(format!("session persistence failed: {err}"));
-        return if ruling.is_manual() {
-            let mut open = true;
-            for &id in &waiting {
-                open &= reject_decision(event_tx, id, DecisionRejection::SaveFailed).await;
-            }
-            open
-        } else {
-            send_error(event_tx, reason).await
-        };
-    }
-    *session = prepared_session;
-    *session_runtime = prepared_runtime;
+    let owner = live.session().id();
+    live.update(|session| {
+        *session = prepared_session;
+        for &tool_item_id in &waiting {
+            session.live_mut().prune_prompt_failure(PromptKey {
+                session_id: owner,
+                tool_item_id,
+            });
+        }
+    });
     if matches!(ruling, Ruling::Remember(_))
         && let Some(writer) = rules.writer()
     {
-        writer.replace(session.shell_rules().clone());
+        writer.replace(live.session().shell_rules().clone());
     }
     let approved = !matches!(ruling, Ruling::Deny(_));
     for &tool_item_id in &waiting {
         work.scheduler.release_approval(tool_item_id, approved);
     }
-    if after_settle(session, work, call) {
-        persist_boundary(session_runtime, session, event_tx).await;
-    }
+    live.update(|session| after_settle(session, work, call));
     if !remembered.is_empty()
-        && !matches!(session.kind(), SessionKind::Root { .. })
-        && event_tx
-            .send(AgentEvent::RememberRules(remembered))
-            .await
-            .is_err()
+        && let Some(sink) = rules.remember_sink()
     {
-        return false;
+        // The coordinator is gone only when this child is being torn down.
+        let _ = sink.send(remembered);
     }
-    send_snapshot(event_tx, session).await
 }
 
-async fn send_question_failed(
-    event_tx: &mpsc::Sender<AgentEvent>,
+/// Tells the UI that its reply to question `id` was not applied, in the Session's live state.
+fn send_question_failed(
+    live: &mut LiveSession,
     id: crate::agent::protocol::QuestionId,
     message: impl Into<String>,
-) -> bool {
-    event_tx
-        .send(AgentEvent::Question(QuestionEvent::Failed {
-            id,
-            error: AgentError::Other(message.into()),
-        }))
-        .await
-        .is_ok()
+) {
+    let error = AgentError::Other(message.into());
+    let key = PromptKey {
+        session_id: id.session_id,
+        tool_item_id: id.tool_item_id,
+    };
+    live.update(|session| {
+        session
+            .live_mut()
+            .fail_prompt(key, PromptFailure::Question(error));
+    });
 }
 
-/// Settles the waiting question from the user's reply: validate, persist, commit, continue, then
-/// snapshot. A reply for a question that is not waiting, or one that fails validation or cannot
-/// be saved, reports `QuestionEvent::Failed` and leaves the question waiting. Returns false once
-/// the event channel is closed.
-async fn answer_question(
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
+/// Settles the waiting question from the user's reply: validate, commit, continue. A reply for a
+/// question that is not waiting, or one that fails validation, is recorded as a prompt failure
+/// and leaves the question waiting.
+fn answer_question(
+    live: &mut LiveSession,
     call: &mut CallState,
     work: &mut WorkState,
     response: QuestionResponse,
-) -> bool {
+) {
     let QuestionResponse { id, reply } = response;
-    let waiting = (id.session_id == session.id())
-        .then(|| session.asked_questions())
+    let waiting = (id.session_id == live.session().id())
+        .then(|| live.session().asked_questions())
         .and_then(|asked| asked.into_iter().find(|(item, _)| *item == id.tool_item_id));
     let Some((_, request)) = waiting else {
-        return send_question_failed(event_tx, id, "that question is not waiting").await;
+        return send_question_failed(live, id, "that question is not waiting");
     };
     let result = match request.normalize(reply) {
         Ok(result) => result,
-        Err(error) => return send_question_failed(event_tx, id, error.to_string()).await,
+        Err(error) => return send_question_failed(live, id, error.to_string()),
     };
-    let mut prepared_session = session.clone();
-    let mut prepared_runtime = session_runtime.clone();
+    let mut prepared_session = live.session().clone();
     if prepared_session
         .settle_provider_tool(id.tool_item_id, result.into_tool_result())
         .is_err()
     {
-        return send_question_failed(event_tx, id, "that question is not waiting").await;
+        return send_question_failed(live, id, "that question is not waiting");
     }
-    if persist_required(&mut prepared_runtime, &prepared_session, event_tx)
-        .await
-        .is_err()
-    {
-        return send_question_failed(event_tx, id, "the answer could not be saved").await;
-    }
-    *session = prepared_session;
-    *session_runtime = prepared_runtime;
-    if after_settle(session, work, call) {
-        persist_boundary(session_runtime, session, event_tx).await;
-    }
-    send_snapshot(event_tx, session).await
+    live.update(|session| {
+        *session = prepared_session;
+        session.live_mut().prune_prompt_failure(PromptKey {
+            session_id: id.session_id,
+            tool_item_id: id.tool_item_id,
+        });
+    });
+    live.update(|session| after_settle(session, work, call));
 }
 
 /// What the loop does once the calls of a response have all settled.
@@ -1643,17 +1413,15 @@ fn interrupt_deferred(session: &mut Session, work: &mut WorkState, call: &mut Ca
 /// Reopens the loop after a call settled by a decision or an answer: runs a deferred interrupt,
 /// or continues the turn (see `settle_turn`). Returns whether the Session changed and needs
 /// saving.
-fn after_settle(session: &mut Session, work: &mut WorkState, call: &mut CallState) -> bool {
+fn after_settle(session: &mut Session, work: &mut WorkState, call: &mut CallState) {
     if session.has_open_tool_item() {
-        return false;
+        return;
     }
     if call.interrupt_pending() {
         interrupt_deferred(session, work, call);
-        return true;
+        return;
     }
-    let settled = settle_turn(session);
-    work.allow_startup_call |= settled.allows_startup_call();
-    settled == Settled::Interrupted
+    work.allow_startup_call |= settle_turn(session).allows_startup_call();
 }
 
 /// Wakes when the shell rules this loop reads change. A closed `watch` channel (the writer is
@@ -1696,19 +1464,17 @@ impl RuleWatch {
 
 /// Approves this loop's own waiting shell calls that the current rules now permit, which also
 /// starts them. Does nothing while the response still streams (no call is waiting then).
-/// Returns false once the event channel is closed.
-async fn recheck_waiting_approvals(
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
+fn recheck_waiting_approvals(
+    live: &mut LiveSession,
     call: &mut CallState,
     work: &mut WorkState,
     rules: &LoopRules,
-) -> bool {
+) {
     let Some(reader) = rules.reader() else {
-        return true;
+        return;
     };
-    let now_permitted: Vec<ItemId> = session
+    let now_permitted: Vec<ItemId> = live
+        .session()
         .awaiting_approvals()
         .into_iter()
         .filter(|tool| {
@@ -1719,19 +1485,16 @@ async fn recheck_waiting_approvals(
         .map(|tool| tool.id())
         .collect();
     if now_permitted.is_empty() {
-        return true;
+        return;
     }
     decide_tool_calls(
-        session,
-        session_runtime,
-        event_tx,
+        live,
         call,
         work,
         &now_permitted,
         &Ruling::Approve(Approver::Auto),
         rules,
-    )
-    .await
+    );
 }
 
 /// Makes the live rule handle reflect `session`'s stored shell rules. Only the root loop holds a
@@ -1742,32 +1505,22 @@ fn activate_session_rules(rules: &LoopRules, session: &Session) {
     }
 }
 
-/// Switches the model for future provider calls. Returns false once the event channel is closed.
-async fn apply_set_model(
-    model: String,
-    mode: &mut ModeState,
-    session: &mut Session,
-    event_tx: &mpsc::Sender<AgentEvent>,
-) -> bool {
-    mode.settings.model = model.clone();
-    session.set_model(model);
-    send_snapshot(event_tx, session).await
+/// Switches the model for future provider calls.
+fn apply_set_model(model: String, mode: &mut ModeState, live: &mut LiveSession) {
+    mode.settings.model = model.as_str().into();
+    live.update(|session| session.set_model(model));
 }
 
 /// Switches the prompt mode for future provider calls; an unknown mode is reported as an error.
-/// Returns false once the event channel is closed.
-async fn apply_set_mode(
+fn apply_set_mode(
     mode_id: String,
     mode: &mut ModeState,
     prompt_modes: &PromptModeRegistry,
-    session: &Session,
-    event_tx: &mpsc::Sender<AgentEvent>,
-) -> bool {
+    live: &mut LiveSession,
+) {
     match set_active_mode(prompt_modes, &mut mode.active_id, mode_id) {
-        Ok(mode_id) => {
-            send_mode_changed(event_tx, mode_id).await && send_snapshot(event_tx, session).await
-        }
-        Err(err) => send_error(event_tx, err).await,
+        Ok(mode_id) => publish_mode(live, mode_id),
+        Err(err) => send_error(live, err),
     }
 }
 
@@ -1776,47 +1529,32 @@ enum SessionRuleChange {
     Remove(PermissionRule),
 }
 
-/// Applies a shell rule change to the root Session: clone, transition, persist, then swap and
-/// publish, the same order as a tool approval. A refused change or a failed persist reports an
-/// error and leaves both the Session and the live rules as they were. Returns false once the
-/// event channel is closed.
-async fn apply_session_rule_change(
-    rules: &LoopRules,
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
-    change: SessionRuleChange,
-) -> bool {
+/// Applies a shell rule change to the root Session: clone, transition, then swap and publish,
+/// the same order as a tool approval. A refused change reports an error and leaves both the
+/// Session and the live rules as they were.
+fn apply_session_rule_change(rules: &LoopRules, live: &mut LiveSession, change: SessionRuleChange) {
     let Some(writer) = rules.writer() else {
         return send_error(
-            event_tx,
+            live,
             AgentError::Other("shell permission rules are not available here".to_string()),
-        )
-        .await;
+        );
     };
-    let mut prepared = session.clone();
+    let mut prepared = live.session().clone();
     let changed = match change {
         SessionRuleChange::Add(added) => prepared
             .add_shell_rules(&added)
-            .map(|()| prepared.shell_rules() != session.shell_rules()),
+            .map(|()| prepared.shell_rules() != live.session().shell_rules()),
         SessionRuleChange::Remove(rule) => prepared.remove_shell_rule(&rule),
     };
     match changed {
-        Err(error) => return send_error(event_tx, AgentError::Other(error.to_string())).await,
-        Ok(false) => return true,
+        Err(error) => {
+            return send_error(live, AgentError::Other(error.to_string()));
+        }
+        Ok(false) => return,
         Ok(true) => {}
     }
-    let mut prepared_runtime = session_runtime.clone();
-    if persist_required(&mut prepared_runtime, &prepared, event_tx)
-        .await
-        .is_err()
-    {
-        return true;
-    }
-    *session = prepared;
-    *session_runtime = prepared_runtime;
-    writer.replace(session.shell_rules().clone());
-    send_snapshot(event_tx, session).await
+    live.update(|session| *session = prepared);
+    writer.replace(live.session().shell_rules().clone());
 }
 
 fn child_command_allowed(session: &Session, command: &Command) -> bool {
@@ -1844,52 +1582,34 @@ enum StartupAction {
 // input while preparation runs. Ready snapshots from earlier submissions stay closed.
 async fn prepare_activated_session(
     env: LoopEnv<'_>,
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
+    live: &mut LiveSession,
     work: &mut WorkState,
-) -> Result<bool, AgentError> {
-    let LoopEnv {
-        catalog, event_tx, ..
-    } = env;
-    if matches!(session.kind(), SessionKind::Root { .. }) && !session.turns().is_empty() {
-        for record in session_runtime
+) -> Result<(), AgentError> {
+    let LoopEnv { catalog, .. } = env;
+    if matches!(live.session().kind(), SessionKind::Root { .. })
+        && !live.session().turns().is_empty()
+    {
+        for record in live
             .store()
-            .children(session.id())
+            .children(live.session().id())
             .map_err(|error| AgentError::Other(error.to_string()))?
         {
-            if !events_send_child_snapshot(event_tx, session.id(), record.session).await {
-                return Ok(false);
-            }
+            live.update(|session| session.live_mut().put_child(record.session));
         }
     }
-    work.allow_startup_call = has_user_turn_provider_start(session);
-    let Some(turn_id) = session.pending_user_turn_id() else {
-        return Ok(true);
+    work.allow_startup_call = has_user_turn_provider_start(live.session());
+    let Some(turn_id) = live.session().pending_user_turn_id() else {
+        return Ok(());
     };
-    session.reopen_accumulation(turn_id);
-    let needs_preparation = session.turns().iter().any(|turn| match turn {
+    live.update(|session| session.reopen_accumulation(turn_id));
+    let needs_preparation = live.session().turns().iter().any(|turn| match &**turn {
         Turn::User(user) if user.id() == turn_id => user.items().iter().any(|item| {
             item.skill_request().is_some()
                 || !parse_file_references_with_catalog(item.text(), catalog).is_empty()
         }),
         _ => false,
     });
-    let rejection = prepare_user_turn(
-        env,
-        session,
-        session_runtime,
-        work,
-        turn_id,
-        needs_preparation,
-    )
-    .await?;
-    if !send_snapshot(event_tx, session).await {
-        return Ok(false);
-    }
-    if let Some(event) = rejection {
-        return Ok(event_tx.send(event).await.is_ok());
-    }
-    Ok(true)
+    prepare_user_turn(env, live, work, turn_id, needs_preparation)
 }
 
 fn append_pending_user_turn(
@@ -1900,7 +1620,7 @@ fn append_pending_user_turn(
     let turn_id = if let Some(turn_id) = session.open_accumulation_turn_id() {
         let invalidates_ready = (message.skill_request.is_some() || !parse_file_references_with_catalog(&message.content, catalog).is_empty())
             && session.turns().iter().any(|turn| {
-                matches!(turn, Turn::User(user) if user.id() == turn_id && user.status() == UserTurnStatus::Ready)
+                matches!(&**turn, Turn::User(user) if user.id() == turn_id && user.status() == UserTurnStatus::Ready)
             });
         session
             .append_to_user_turn(turn_id, message)
@@ -1921,52 +1641,32 @@ fn append_pending_user_turn(
 
 async fn enqueue_user_message(
     env: LoopEnv<'_>,
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
+    live: &mut LiveSession,
     work: &mut WorkState,
     submission_id: SubmissionId,
     message: UserMessage,
-) -> Result<bool, AgentError> {
-    let LoopEnv {
-        catalog, event_tx, ..
-    } = env;
+) -> Result<(), AgentError> {
+    let LoopEnv { catalog, .. } = env;
     if !crate::input_limits::input_fits(&message.content) {
-        return Ok(event_tx
-            .send(AgentEvent::SubmissionFailed {
-                submission_id,
-                error: AgentError::Other(crate::input_limits::INPUT_LIMIT_ERROR.into()),
-            })
-            .await
-            .is_ok());
-    }
-    let previous = session.clone();
-    let turn_id = append_pending_user_turn(catalog, session, message)?;
-    if let Err(error) = session_runtime.persist(session) {
-        *session = previous;
-        let error = AgentError::Other(format!("session persistence failed: {error}"));
-        let _ = event_tx
-            .send(AgentEvent::SubmissionFailed {
-                submission_id,
-                error: error.clone(),
-            })
-            .await;
-        return Err(error);
-    }
-    if event_tx
-        .send(AgentEvent::SubmissionAccepted {
+        record_submission(
+            live,
             submission_id,
-            accepted: AcceptedSubmission::UserTurn,
-        })
-        .await
-        .is_err()
-    {
-        return Ok(false);
+            Err(AgentError::Other(
+                crate::input_limits::INPUT_LIMIT_ERROR.into(),
+            )),
+        );
+        return Ok(());
     }
+    let mut candidate = live.session().clone();
+    let turn_id = append_pending_user_turn(catalog, &mut candidate, message)?;
+    live.update(|session| *session = candidate);
+    record_submission(live, submission_id, Ok(AcceptedSubmission::UserTurn));
 
-    let needs_preparation = session
+    let needs_preparation = live
+        .session()
         .turns()
         .iter()
-        .find_map(|turn| match turn {
+        .find_map(|turn| match &**turn {
             Turn::User(user) if user.id() == turn_id => {
                 Some(user.items().last().is_some_and(|item| {
                     item.skill_request().is_some()
@@ -1978,45 +1678,27 @@ async fn enqueue_user_message(
             }
         })
         .ok_or_else(|| AgentError::Other("enqueued user turn is missing".to_string()))?;
-    let rejection = prepare_user_turn(
-        env,
-        session,
-        session_runtime,
-        work,
-        turn_id,
-        needs_preparation,
-    )
-    .await?;
-    if !send_snapshot(event_tx, session).await {
-        return Ok(false);
-    }
-    if let Some(event) = rejection
-        && event_tx.send(event).await.is_err()
-    {
-        return Ok(false);
-    }
-    Ok(true)
+    prepare_user_turn(env, live, work, turn_id, needs_preparation)
 }
 
-async fn prepare_user_turn(
+fn prepare_user_turn(
     env: LoopEnv<'_>,
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
+    live: &mut LiveSession,
     work: &mut WorkState,
     turn_id: crate::agent::types::TurnId,
     needs_preparation: bool,
-) -> Result<Option<AgentEvent>, AgentError> {
+) -> Result<(), AgentError> {
     let LoopEnv {
         catalog,
-        event_tx,
         registry,
         tool_limits,
         ..
     } = env;
-    let status = session
+    let status = live
+        .session()
         .turns()
         .iter()
-        .find_map(|turn| match turn {
+        .find_map(|turn| match &**turn {
             Turn::User(user) if user.id() == turn_id => Some(user.status()),
             Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
                 None
@@ -2025,13 +1707,11 @@ async fn prepare_user_turn(
         .ok_or_else(|| AgentError::Other("preparing user turn is missing".to_string()))?;
     if !needs_preparation {
         if status == UserTurnStatus::Pending {
-            session
-                .mark_user_turn_ready(turn_id)
+            live.update(|session| session.mark_user_turn_ready(turn_id))
                 .map_err(map_user_turn_update_error)?;
         }
-        persist_required(session_runtime, session, event_tx).await?;
-        work.allow_startup_call = has_user_turn_provider_start(session);
-        return Ok(None);
+        work.allow_startup_call = has_user_turn_provider_start(live.session());
+        return Ok(());
     }
     if work
         .materialization
@@ -2040,10 +1720,11 @@ async fn prepare_user_turn(
     {
         work.materialization = Some(MaterializationCoordinator::new(turn_id));
     }
-    let turn = session
+    let turn = live
+        .session()
         .turns()
         .iter()
-        .find_map(|turn| match turn {
+        .find_map(|turn| match &**turn {
             Turn::User(user) if user.id() == turn_id => Some(user),
             Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
                 None
@@ -2058,56 +1739,53 @@ async fn prepare_user_turn(
     for invocation in update.invocations {
         work.scheduler.admit_user_materialization(invocation);
     }
-    let rejection = match update.outcome {
+    match update.outcome {
         Some(MaterializationOutcome::Ready(snapshots)) if snapshots.is_empty() => {
             if matches!(
                 status,
                 UserTurnStatus::Pending | UserTurnStatus::Materializing
             ) {
-                session
-                    .mark_user_turn_ready(turn_id)
+                live.update(|session| session.mark_user_turn_ready(turn_id))
                     .map_err(map_user_turn_update_error)?;
             }
-            None
         }
         Some(MaterializationOutcome::Ready(snapshots)) => {
             if matches!(status, UserTurnStatus::Pending | UserTurnStatus::Ready) {
-                session
-                    .start_user_turn_materialization(turn_id)
+                live.update(|session| session.start_user_turn_materialization(turn_id))
                     .map_err(map_user_turn_update_error)?;
             }
-            apply_materialization_outcome(
-                session,
-                &mut work.materialization,
-                turn_id,
-                MaterializationOutcome::Ready(snapshots),
-            )?
+            live.update(|session| {
+                apply_materialization_outcome(
+                    session,
+                    &mut work.materialization,
+                    turn_id,
+                    MaterializationOutcome::Ready(snapshots),
+                )
+            })?;
         }
         Some(MaterializationOutcome::Rejected(failures)) => {
             if matches!(status, UserTurnStatus::Pending | UserTurnStatus::Ready) {
-                session
-                    .start_user_turn_materialization(turn_id)
+                live.update(|session| session.start_user_turn_materialization(turn_id))
                     .map_err(map_user_turn_update_error)?;
             }
-            apply_materialization_outcome(
-                session,
-                &mut work.materialization,
-                turn_id,
-                MaterializationOutcome::Rejected(failures),
-            )?
+            live.update(|session| {
+                apply_materialization_outcome(
+                    session,
+                    &mut work.materialization,
+                    turn_id,
+                    MaterializationOutcome::Rejected(failures),
+                )
+            })?;
         }
         Some(MaterializationOutcome::Cancelled) | None => {
             if matches!(status, UserTurnStatus::Pending | UserTurnStatus::Ready) {
-                session
-                    .start_user_turn_materialization(turn_id)
+                live.update(|session| session.start_user_turn_materialization(turn_id))
                     .map_err(map_user_turn_update_error)?;
             }
-            None
         }
-    };
-    persist_required(session_runtime, session, event_tx).await?;
-    work.allow_startup_call = has_user_turn_provider_start(session);
-    Ok(rejection)
+    }
+    work.allow_startup_call = has_user_turn_provider_start(live.session());
+    Ok(())
 }
 
 fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError> {
@@ -2116,18 +1794,15 @@ fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError>
         .map_err(map_user_turn_update_error)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn wait_for_stream_start<P: Provider>(
     role: &mut LoopRole,
     env: LoopEnv<'_>,
     provider: &P,
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
+    live: &mut LiveSession,
     command_rx: &mut mpsc::UnboundedReceiver<Command>,
     state: &mut LoopState,
 ) -> Result<StartupAction, AgentError> {
     let LoopEnv {
-        event_tx,
         prompt_modes,
         instruction_set,
         registry,
@@ -2135,14 +1810,10 @@ async fn wait_for_stream_start<P: Provider>(
         ..
     } = env;
     let LoopState { work, mode, .. } = state;
-    let continuation_start = session.has_assistant_continuation_ready();
+    let continuation_start = live.session().has_assistant_continuation_ready();
 
-    if !continuation_start && !session.has_submitting_user_turn() {
-        session.select_ready_user_turns();
-        persist_required(session_runtime, session, event_tx).await?;
-        if !send_snapshot(event_tx, session).await {
-            return Ok(StartupAction::Shutdown);
-        }
+    if !continuation_start && !live.session().has_submitting_user_turn() {
+        live.update(|session| session.select_ready_user_turns());
     }
     // A continuation reopens the earlier turn awaiting a tool response and streams
     // the model's reaction into it. Selecting a pending child result here would let
@@ -2150,14 +1821,10 @@ async fn wait_for_stream_start<P: Provider>(
     // alone (a pending Wake stays set): `can_start_provider_call` still starts a
     // fresh call for it once the continuation's turn finalizes.
     if !continuation_start {
-        session.select_child_results(session.has_submitting_user_turn());
+        live.update(|session| session.select_child_results(session.has_submitting_user_turn()));
         if let Some(children) = role.root_subagents_mut() {
             children.clear_wake();
         }
-    }
-    persist_required(session_runtime, session, event_tx).await?;
-    if !send_snapshot(event_tx, session).await {
-        return Ok(StartupAction::Shutdown);
     }
     let startup_mode = prompt_modes
         .get(&mode.active_id)
@@ -2165,129 +1832,103 @@ async fn wait_for_stream_start<P: Provider>(
     let startup_prompt = prompt_projection_with_limits(
         startup_mode,
         instruction_set,
-        session,
+        live.session(),
         registry,
         tool_limits,
     );
     let startup_settings = mode.settings.clone();
-    let mut startup = Box::pin(provider.stream(session.id(), &startup_prompt, &startup_settings));
+    let mut startup =
+        Box::pin(provider.stream(live.session().id(), &startup_prompt, &startup_settings));
 
     loop {
         tokio::select! {
             biased;
-            _ = event_tx.closed() => return Ok(StartupAction::Shutdown),
+            () = live.closed() => return Ok(StartupAction::Shutdown),
             cmd = command_rx.recv() => {
                 let cmd = match cmd {
-                    Some(command) => match route_command(role.root_subagents_mut(), session.id(), command, event_tx).await {
+                    Some(command) => match route_command(role.root_subagents_mut(), live.session().id(), command, live).await {
                         Some(command) => Some(command), None => continue,
                     },
                     None => None,
                 };
-                if cmd.as_ref().is_some_and(|cmd| !child_command_allowed(session, cmd)) {
+                if cmd.as_ref().is_some_and(|cmd| !child_command_allowed(live.session(), cmd)) {
                     continue;
                 }
                 match cmd {
                     Some(Command::SessionCommand { .. }) => continue,
                     Some(Command::QuestionResponse(response)) => {
-                        if !send_question_failed(event_tx, response.id, "that question is not waiting").await {
-                            return Ok(StartupAction::Shutdown);
-                        }
+                        send_question_failed(live, response.id, "that question is not waiting");
                     }
                     Some(Command::SubmitComposer { submission_id, text }) => {
-                        match handle_submission(env, session, session_runtime, work, submission_id, &text).await? {
-                            SubmissionOutcome::Handled => {}
-                            SubmissionOutcome::Closed => return Ok(StartupAction::Shutdown),
-                            SubmissionOutcome::NewSession => {
+                        match handle_submission(env, live, work, submission_id, &text).await? {
+                            SubmissionStep::Handled => {}
+                            SubmissionStep::NewSession => {
                                 drop(startup);
                                 let fresh = FreshSession {
                                     requester: submission_id,
                                     recovery: FreshSessionRecovery::StartupGap { continuation_start },
                                 };
-                                let open = begin_fresh_session(
-                                    role, session, session_runtime, event_tx, work, mode, env.rules, fresh,
-                                ).await?;
-                                return Ok(if open { StartupAction::Aborted } else { StartupAction::Shutdown });
+                                begin_fresh_session(role, live, work, mode, env.rules, fresh).await?;
+                                return Ok(StartupAction::Aborted);
                             }
                         }
                     }
                     Some(Command::AcknowledgeRestoration { session_id, turn_ids }) => {
-                        acknowledge_restorations(session, session_runtime, event_tx, session_id, &turn_ids).await;
+                        acknowledge_restorations(live, session_id, &turn_ids);
                     }
                     Some(Command::ToolApproval { tool_item_id, .. }) => {
-                        if !reject_decision(event_tx, tool_item_id, DecisionRejection::NotWaiting).await {
-                            return Ok(StartupAction::Shutdown);
-                        }
+                        reject_decision(live, tool_item_id, DecisionRejection::NotWaiting);
                     }
                     Some(Command::ToolResponse { .. }) => {
-                        if !send_error(
-                            event_tx,
+                        send_error(
+                            live,
                             AgentError::Other(
                                 "tool responses require a paused assistant turn".to_string(),
                             ),
-                        )
-                        .await
-                        {
-                            return Ok(StartupAction::Shutdown);
-                        }
+                        );
                     }
                     Some(Command::Cancel) => {
-                        session.revert_child_results();
+                        live.update(|session| session.revert_child_results());
                         drop(startup);
-                        restore_cancelled_materialization(session, session_runtime, event_tx, &mut work.materialization).await?;
+                        restore_cancelled_materialization(live, &mut work.materialization)?;
                         cancel_and_drain_scheduler(
-                            session,
-                            session_runtime,
-                            event_tx,
+                            live,
                             work,
                         )
                         .await?;
                         if continuation_start {
-                            session.interrupt_assistant_turn();
-                            work.allow_startup_call = session.has_ready_user_turn();
+                            live.update(|session| session.interrupt_assistant_turn());
+                            work.allow_startup_call = live.session().has_ready_user_turn();
                         } else {
-                            if session.has_submitting_user_turn() {
-                                revert_submitting_user_turns(session)?;
+                            if live.session().has_submitting_user_turn() {
+                                live.update(revert_submitting_user_turns)?;
                             }
                             work.allow_startup_call = false;
-                        }
-                        persist_boundary(session_runtime, session, event_tx).await;
-                        if !send_snapshot(event_tx, session).await {
-                            return Ok(StartupAction::Shutdown);
                         }
                         return Ok(StartupAction::Aborted);
                     }
                     Some(Command::Shutdown) => return Ok(StartupAction::Shutdown),
                     Some(Command::AddSessionShellRules(added)) => {
-                        if !apply_session_rule_change(env.rules, session, session_runtime, event_tx, SessionRuleChange::Add(added)).await {
-                            return Ok(StartupAction::Shutdown);
-                        }
+                        apply_session_rule_change(env.rules, live, SessionRuleChange::Add(added));
                     }
                     Some(Command::RemoveSessionShellRule(rule)) => {
-                        if !apply_session_rule_change(env.rules, session, session_runtime, event_tx, SessionRuleChange::Remove(rule)).await {
-                            return Ok(StartupAction::Shutdown);
-                        }
+                        apply_session_rule_change(env.rules, live, SessionRuleChange::Remove(rule));
                     }
-                    Some(Command::SetModel(model)) => {
-                        if !apply_set_model(model, mode, session, event_tx).await {
-                            return Ok(StartupAction::Shutdown);
-                        }
-                    }
+                    Some(Command::SetModel(model)) => apply_set_model(model, mode, live),
                     Some(Command::SetMode(mode_id)) => {
-                        if !apply_set_mode(mode_id, mode, prompt_modes, session, event_tx).await {
-                            return Ok(StartupAction::Shutdown);
-                        }
+                        apply_set_mode(mode_id, mode, prompt_modes, live);
                     }
                     None => return Ok(StartupAction::Shutdown),
                 }
             }
             child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(role, event, event_tx, session, session_runtime, env.rules).await?;
+                    forward_and_wake(role, event, live, env.rules)?;
                 }
             }
             stream = &mut startup => {
                 if continuation_start {
-                    let _ = session.resume_assistant_continuation();
+                    let _ = live.update(|session| session.resume_assistant_continuation());
                 }
                 return Ok(StartupAction::Started {
                     stream,
@@ -2296,11 +1937,7 @@ async fn wait_for_stream_start<P: Provider>(
                 });
             }
             scheduler_event = work.scheduler.next_event(), if !work.scheduler.is_idle() => {
-                if !handle_scheduler_event(
-                    session, session_runtime, event_tx, work, scheduler_event, true,
-                ).await? {
-                    return Ok(StartupAction::Shutdown);
-                }
+                handle_scheduler_event(live, work, scheduler_event)?;
             }
         }
     }
@@ -2322,57 +1959,47 @@ struct FreshSession {
     recovery: FreshSessionRecovery,
 }
 
-/// Replaces the Session for `/clear`: cancels and drains work, recovers and persists the
-/// old Session, then starts the new one and acknowledges the requester under the new root.
-/// Returns false when the UI event channel closed and the phase should shut down.
-#[allow(clippy::too_many_arguments)]
+/// Replaces the Session for `/clear`: cancels and drains work, recovers the old Session (its
+/// final state is saved as the switch happens), then starts the new one and acknowledges the requester under the new root.
 async fn begin_fresh_session(
     role: &mut LoopRole,
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    live: &mut LiveSession,
     work: &mut WorkState,
     mode: &ModeState,
     rules: &LoopRules,
     fresh: FreshSession,
-) -> Result<bool, AgentError> {
+) -> Result<(), AgentError> {
     let FreshSession {
         requester,
         recovery,
     } = fresh;
-    session.revert_child_results();
+    live.update(|session| session.revert_child_results());
     signal_child_cancellation(role.root_subagents_mut())?;
-    cancel_and_drain_scheduler(session, session_runtime, event_tx, work).await?;
-    let persist_always = matches!(recovery, FreshSessionRecovery::Stream);
+    cancel_and_drain_scheduler(live, work).await?;
     match recovery {
         FreshSessionRecovery::StartupGap {
             continuation_start: false,
-        } => recover_startup_gap_user_turn(session)?,
+        } => live.update(recover_startup_gap_user_turn)?,
         FreshSessionRecovery::Stream
-            if session.has_submitting_user_turn() && !session.has_active_assistant_turn() =>
+            if live.session().has_submitting_user_turn()
+                && !live.session().has_active_assistant_turn() =>
         {
-            recover_startup_gap_user_turn(session)?
+            live.update(recover_startup_gap_user_turn)?
         }
         FreshSessionRecovery::StartupGap { .. }
         | FreshSessionRecovery::Idle
-        | FreshSessionRecovery::Stream => session.interrupt_assistant_turn(),
+        | FreshSessionRecovery::Stream => live.update(|session| session.interrupt_assistant_turn()),
     }
-    if persist_always || !session.turns().is_empty() {
-        persist_required(session_runtime, session, event_tx).await?;
-    }
-    drain_children(
-        role.root_subagents_mut(),
-        session,
-        session_runtime,
-        event_tx,
-        rules,
-    )
-    .await?;
-    *session = session_runtime.begin_new_session(mode.settings.clone());
-    activate_session_rules(rules, session);
+    drain_children(role.root_subagents_mut(), live, rules).await?;
+    live.begin_new_session(mode.settings.clone());
+    activate_session_rules(rules, live.session());
     work.allow_startup_call = false;
-    Ok(send_snapshot(event_tx, session).await
-        && send_builtin_accepted(event_tx, requester, Builtin::NewSession).await)
+    record_submission(
+        live,
+        requester,
+        Ok(AcceptedSubmission::Builtin(Builtin::NewSession)),
+    );
+    Ok(())
 }
 
 enum IdleAction {
@@ -2380,81 +2007,47 @@ enum IdleAction {
     Shutdown,
 }
 
-/// Keep serving commands while the event channel is open.
-fn idle_action(channel_open: bool) -> IdleAction {
-    if channel_open {
-        IdleAction::Continue
-    } else {
-        IdleAction::Shutdown
-    }
-}
-
 async fn process_idle_command(
     role: &mut LoopRole,
     env: LoopEnv<'_>,
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
+    live: &mut LiveSession,
     cmd: Command,
     state: &mut LoopState,
 ) -> Result<IdleAction, AgentError> {
-    let LoopEnv {
-        event_tx,
-        prompt_modes,
-        ..
-    } = env;
+    let LoopEnv { prompt_modes, .. } = env;
     let LoopState { work, call, mode } = state;
-    let Some(cmd) = route_command(role.root_subagents_mut(), session.id(), cmd, event_tx).await
+    let Some(cmd) = route_command(role.root_subagents_mut(), live.session().id(), cmd, live).await
     else {
         return Ok(IdleAction::Continue);
     };
-    if !child_command_allowed(session, &cmd) {
+    if !child_command_allowed(live.session(), &cmd) {
         return Ok(IdleAction::Continue);
     }
     match cmd {
         Command::SessionCommand { .. } => Ok(IdleAction::Continue),
         Command::QuestionResponse(response) => {
-            let kept_open =
-                answer_question(session, session_runtime, event_tx, call, work, response).await;
-            Ok(idle_action(kept_open))
+            answer_question(live, call, work, response);
+            Ok(IdleAction::Continue)
         }
         Command::AcknowledgeRestoration {
             session_id,
             turn_ids,
         } => {
-            acknowledge_restorations(session, session_runtime, event_tx, session_id, &turn_ids)
-                .await;
+            acknowledge_restorations(live, session_id, &turn_ids);
             Ok(IdleAction::Continue)
         }
         Command::SubmitComposer {
             submission_id,
             text,
         } => {
-            match handle_submission(env, session, session_runtime, work, submission_id, &text)
-                .await?
-            {
-                SubmissionOutcome::Handled => {}
-                SubmissionOutcome::Closed => return Ok(IdleAction::Shutdown),
-                SubmissionOutcome::NewSession => {
+            match handle_submission(env, live, work, submission_id, &text).await? {
+                SubmissionStep::Handled => {}
+                SubmissionStep::NewSession => {
                     let fresh = FreshSession {
                         requester: submission_id,
                         recovery: FreshSessionRecovery::Idle,
                     };
-                    let open = begin_fresh_session(
-                        role,
-                        session,
-                        session_runtime,
-                        event_tx,
-                        work,
-                        mode,
-                        env.rules,
-                        fresh,
-                    )
-                    .await?;
-                    return Ok(if open {
-                        IdleAction::Continue
-                    } else {
-                        IdleAction::Shutdown
-                    });
+                    begin_fresh_session(role, live, work, mode, env.rules, fresh).await?;
                 }
             }
             Ok(IdleAction::Continue)
@@ -2463,126 +2056,87 @@ async fn process_idle_command(
             tool_item_id,
             response,
         } => {
-            if let Err(err) = session.complete_tool_item(tool_item_id, response) {
-                if !send_error(event_tx, map_tool_item_update_error(err)).await {
-                    return Ok(IdleAction::Shutdown);
-                }
+            if let Err(err) =
+                live.update(|session| session.complete_tool_item(tool_item_id, response))
+            {
+                send_error(live, map_tool_item_update_error(err));
                 return Ok(IdleAction::Continue);
             }
 
-            work.allow_startup_call |= settle_turn(session).allows_startup_call();
+            work.allow_startup_call |= live.update(settle_turn).allows_startup_call();
 
-            persist_boundary(session_runtime, session, event_tx).await;
-            if !send_snapshot(event_tx, session).await {
-                return Ok(IdleAction::Shutdown);
-            }
             Ok(IdleAction::Continue)
         }
         Command::ToolApproval {
             tool_item_id,
             decision,
         } => {
-            let kept_open = decide_tool_calls(
-                session,
-                session_runtime,
-                event_tx,
+            decide_tool_calls(
+                live,
                 call,
                 work,
                 &[tool_item_id],
                 &decision.into(),
                 env.rules,
-            )
-            .await;
-            Ok(if kept_open {
-                IdleAction::Continue
-            } else {
-                IdleAction::Shutdown
-            })
+            );
+            Ok(IdleAction::Continue)
         }
         Command::Cancel => {
-            session.revert_child_results();
-            let had_materialization = restore_cancelled_materialization(
-                session,
-                session_runtime,
-                event_tx,
-                &mut work.materialization,
-            )
-            .await?;
-            if session.has_active_assistant_turn() || had_materialization {
-                cancel_and_drain_scheduler(session, session_runtime, event_tx, work).await?;
-                session.interrupt_assistant_turn();
-                work.allow_startup_call = session.has_ready_user_turn();
-                persist_boundary(session_runtime, session, event_tx).await;
-                if !send_snapshot(event_tx, session).await {
-                    return Ok(IdleAction::Shutdown);
-                }
+            live.update(|session| session.revert_child_results());
+            let had_materialization =
+                restore_cancelled_materialization(live, &mut work.materialization)?;
+            if live.session().has_active_assistant_turn() || had_materialization {
+                cancel_and_drain_scheduler(live, work).await?;
+                live.update(|session| session.interrupt_assistant_turn());
+                work.allow_startup_call = live.session().has_ready_user_turn();
             }
             Ok(IdleAction::Continue)
         }
         Command::Shutdown => Ok(IdleAction::Shutdown),
-        Command::AddSessionShellRules(added) => Ok(idle_action(
-            apply_session_rule_change(
-                env.rules,
-                session,
-                session_runtime,
-                event_tx,
-                SessionRuleChange::Add(added),
-            )
-            .await,
-        )),
-        Command::RemoveSessionShellRule(rule) => Ok(idle_action(
-            apply_session_rule_change(
-                env.rules,
-                session,
-                session_runtime,
-                event_tx,
-                SessionRuleChange::Remove(rule),
-            )
-            .await,
-        )),
-        Command::SetModel(model) => Ok(idle_action(
-            apply_set_model(model, mode, session, event_tx).await,
-        )),
-        Command::SetMode(mode_id) => Ok(idle_action(
-            apply_set_mode(mode_id, mode, prompt_modes, session, event_tx).await,
-        )),
+        Command::AddSessionShellRules(added) => {
+            apply_session_rule_change(env.rules, live, SessionRuleChange::Add(added));
+            Ok(IdleAction::Continue)
+        }
+        Command::RemoveSessionShellRule(rule) => {
+            apply_session_rule_change(env.rules, live, SessionRuleChange::Remove(rule));
+            Ok(IdleAction::Continue)
+        }
+        Command::SetModel(model) => {
+            apply_set_model(model, mode, live);
+            Ok(IdleAction::Continue)
+        }
+        Command::SetMode(mode_id) => {
+            apply_set_mode(mode_id, mode, prompt_modes, live);
+            Ok(IdleAction::Continue)
+        }
     }
 }
 
 enum StreamCommandAction {
     Continue,
     DropStream,
-    Shutdown { emit_snapshot: bool },
-}
-
-/// Keep streaming while the event channel is open; a closed channel has no one to snapshot to.
-fn stream_action(channel_open: bool) -> StreamCommandAction {
-    if channel_open {
-        StreamCommandAction::Continue
-    } else {
-        StreamCommandAction::Shutdown {
-            emit_snapshot: false,
-        }
-    }
+    Shutdown,
 }
 
 async fn process_stream_command(
     role: &mut LoopRole,
     env: LoopEnv<'_>,
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
+    live: &mut LiveSession,
     cmd: Option<Command>,
     state: &mut LoopState,
 ) -> Result<StreamCommandAction, AgentError> {
-    let LoopEnv {
-        event_tx,
-        prompt_modes,
-        ..
-    } = env;
+    let LoopEnv { prompt_modes, .. } = env;
     let LoopState { work, mode, .. } = state;
     let cmd = match cmd {
         Some(command) => {
-            match route_command(role.root_subagents_mut(), session.id(), command, event_tx).await {
+            match route_command(
+                role.root_subagents_mut(),
+                live.session().id(),
+                command,
+                live,
+            )
+            .await
+            {
                 Some(command) => Some(command),
                 None => return Ok(StreamCommandAction::Continue),
             }
@@ -2591,7 +2145,7 @@ async fn process_stream_command(
     };
     if cmd
         .as_ref()
-        .is_some_and(|cmd| !child_command_allowed(session, cmd))
+        .is_some_and(|cmd| !child_command_allowed(live.session(), cmd))
     {
         return Ok(StreamCommandAction::Continue);
     }
@@ -2601,136 +2155,74 @@ async fn process_stream_command(
             session_id,
             turn_ids,
         }) => {
-            acknowledge_restorations(session, session_runtime, event_tx, session_id, &turn_ids)
-                .await;
+            acknowledge_restorations(live, session_id, &turn_ids);
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::SubmitComposer {
             submission_id,
             text,
         }) => {
-            let closed = Ok(StreamCommandAction::Shutdown {
-                emit_snapshot: false,
-            });
-            match handle_submission(env, session, session_runtime, work, submission_id, &text)
-                .await?
-            {
-                SubmissionOutcome::Handled => {}
-                SubmissionOutcome::Closed => return closed,
-                SubmissionOutcome::NewSession => {
+            match handle_submission(env, live, work, submission_id, &text).await? {
+                SubmissionStep::Handled => {}
+                SubmissionStep::NewSession => {
                     let fresh = FreshSession {
                         requester: submission_id,
                         recovery: FreshSessionRecovery::Stream,
                     };
-                    let open = begin_fresh_session(
-                        role,
-                        session,
-                        session_runtime,
-                        event_tx,
-                        work,
-                        mode,
-                        env.rules,
-                        fresh,
-                    )
-                    .await?;
-                    return Ok(if open {
-                        StreamCommandAction::DropStream
-                    } else {
-                        StreamCommandAction::Shutdown {
-                            emit_snapshot: false,
-                        }
-                    });
+                    begin_fresh_session(role, live, work, mode, env.rules, fresh).await?;
+                    return Ok(StreamCommandAction::DropStream);
                 }
             }
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::QuestionResponse(response)) => {
             // A question is only offered once the response is complete.
-            if !send_question_failed(event_tx, response.id, "that question is not waiting").await {
-                return Ok(StreamCommandAction::Shutdown {
-                    emit_snapshot: false,
-                });
-            }
+            send_question_failed(live, response.id, "that question is not waiting");
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::ToolApproval { tool_item_id, .. }) => {
-            if !reject_decision(event_tx, tool_item_id, DecisionRejection::NotWaiting).await {
-                return Ok(StreamCommandAction::Shutdown {
-                    emit_snapshot: false,
-                });
-            }
+            reject_decision(live, tool_item_id, DecisionRejection::NotWaiting);
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::ToolResponse { .. }) => {
-            if !send_error(
-                event_tx,
+            send_error(
+                live,
                 AgentError::Other("tool responses require a paused assistant turn".to_string()),
-            )
-            .await
-            {
-                return Ok(StreamCommandAction::Shutdown {
-                    emit_snapshot: false,
-                });
-            }
+            );
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::Cancel) => {
-            session.revert_child_results();
-            restore_cancelled_materialization(
-                session,
-                session_runtime,
-                event_tx,
-                &mut work.materialization,
-            )
-            .await?;
-            cancel_and_drain_scheduler(session, session_runtime, event_tx, work).await?;
-            if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-                recover_startup_gap_user_turn(session)?;
+            live.update(|session| session.revert_child_results());
+            restore_cancelled_materialization(live, &mut work.materialization)?;
+            cancel_and_drain_scheduler(live, work).await?;
+            if live.session().has_submitting_user_turn()
+                && !live.session().has_active_assistant_turn()
+            {
+                live.update(recover_startup_gap_user_turn)?;
                 work.allow_startup_call = false;
             } else {
-                session.interrupt_assistant_turn();
-                work.allow_startup_call = session.has_ready_user_turn();
-            }
-            persist_boundary(session_runtime, session, event_tx).await;
-            if !send_snapshot(event_tx, session).await {
-                return Ok(StreamCommandAction::Shutdown {
-                    emit_snapshot: false,
-                });
+                live.update(|session| session.interrupt_assistant_turn());
+                work.allow_startup_call = live.session().has_ready_user_turn();
             }
             Ok(StreamCommandAction::DropStream)
         }
-        Some(Command::Shutdown) => Ok(StreamCommandAction::Shutdown {
-            emit_snapshot: true,
-        }),
-        Some(Command::AddSessionShellRules(added)) => Ok(stream_action(
-            apply_session_rule_change(
-                env.rules,
-                session,
-                session_runtime,
-                event_tx,
-                SessionRuleChange::Add(added),
-            )
-            .await,
-        )),
-        Some(Command::RemoveSessionShellRule(rule)) => Ok(stream_action(
-            apply_session_rule_change(
-                env.rules,
-                session,
-                session_runtime,
-                event_tx,
-                SessionRuleChange::Remove(rule),
-            )
-            .await,
-        )),
-        Some(Command::SetModel(model)) => Ok(stream_action(
-            apply_set_model(model, mode, session, event_tx).await,
-        )),
-        Some(Command::SetMode(mode_id)) => Ok(stream_action(
-            apply_set_mode(mode_id, mode, prompt_modes, session, event_tx).await,
-        )),
-        None => Ok(StreamCommandAction::Shutdown {
-            emit_snapshot: true,
-        }),
+        Some(Command::Shutdown) | None => Ok(StreamCommandAction::Shutdown),
+        Some(Command::AddSessionShellRules(added)) => {
+            apply_session_rule_change(env.rules, live, SessionRuleChange::Add(added));
+            Ok(StreamCommandAction::Continue)
+        }
+        Some(Command::RemoveSessionShellRule(rule)) => {
+            apply_session_rule_change(env.rules, live, SessionRuleChange::Remove(rule));
+            Ok(StreamCommandAction::Continue)
+        }
+        Some(Command::SetModel(model)) => {
+            apply_set_model(model, mode, live);
+            Ok(StreamCommandAction::Continue)
+        }
+        Some(Command::SetMode(mode_id)) => {
+            apply_set_mode(mode_id, mode, prompt_modes, live);
+            Ok(StreamCommandAction::Continue)
+        }
     }
 }
 
@@ -2785,96 +2277,85 @@ enum StreamEventAction {
     DropStream {
         interrupt_after_tools_settle: bool,
     },
-    Shutdown,
 }
 
-async fn restore_cancelled_materialization(
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
+fn restore_cancelled_materialization(
+    live: &mut LiveSession,
     materialization: &mut Option<MaterializationCoordinator>,
 ) -> Result<bool, AgentError> {
     let Some(coordinator) = materialization.take() else {
         return Ok(false);
     };
     let turn_id = coordinator.turn_id();
-    if !session.turns().iter().any(|turn| {
-        matches!(turn, Turn::User(user)
+    if !live.session().turns().iter().any(|turn| {
+        matches!(&**turn, Turn::User(user)
         if user.id() == turn_id && user.status() == UserTurnStatus::Materializing)
     }) {
         return Ok(false);
     }
-    session
-        .reject_user_turn(turn_id)
+    live.update(|session| session.reject_user_turn(turn_id))
         .map_err(map_user_turn_update_error)?;
-    persist_required(session_runtime, session, event_tx).await?;
-    if send_snapshot(event_tx, session).await {
-        let _ = send_restored_user_turns(event_tx, session).await;
-    }
     Ok(true)
 }
 
 async fn handle_stream_event(
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
+    live: &mut LiveSession,
     maybe_event: Option<ProviderEvent>,
-    event_tx: &mpsc::Sender<AgentEvent>,
     tool_calls: &mut ToolCallAssembly,
     work: &mut WorkState,
 ) -> Result<StreamEventAction, AgentError> {
-    if session.has_submitting_child_results()
+    if live.session().has_submitting_child_results()
         && matches!(&maybe_event, Some(event) if !matches!(event, ProviderEvent::Error(_)))
     {
-        accept_submitting_turn_on_first_provider_event(session)?;
-        persist_required(session_runtime, session, event_tx).await?;
+        live.update(accept_submitting_turn_on_first_provider_event)?;
     }
-    let rejected_children = session.has_submitting_child_results()
+    let rejected_children = live.session().has_submitting_child_results()
         && matches!(&maybe_event, None | Some(ProviderEvent::Error(_)));
     if rejected_children {
-        session.revert_child_results();
+        live.update(|session| session.revert_child_results());
     }
     let mut interrupt_after_tools_settle = false;
     match maybe_event {
         Some(ProviderEvent::TextDelta(delta)) => {
-            accept_submitting_turn_on_first_provider_event(session)?;
-            session.append_response_text(&delta);
-            if !send_snapshot(event_tx, session).await {
-                return Ok(StreamEventAction::Shutdown);
-            }
+            live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                session.append_response_text(&delta);
+                Ok::<(), AgentError>(())
+            })?;
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningSummaryDelta { provider_id, delta }) => {
-            accept_submitting_turn_on_first_provider_event(session)?;
-            session.append_reasoning_summary_delta(provider_id, &delta);
-            if !send_snapshot(event_tx, session).await {
-                return Ok(StreamEventAction::Shutdown);
-            }
+            live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                session.append_reasoning_summary_delta(provider_id, &delta);
+                Ok::<(), AgentError>(())
+            })?;
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningStarted { provider_id }) => {
-            accept_submitting_turn_on_first_provider_event(session)?;
-            session.start_reasoning_item(provider_id);
-            if !send_snapshot(event_tx, session).await {
-                return Ok(StreamEventAction::Shutdown);
-            }
+            live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                session.start_reasoning_item(provider_id);
+                Ok::<(), AgentError>(())
+            })?;
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningDone(reasoning)) => {
-            accept_submitting_turn_on_first_provider_event(session)?;
-            session.complete_reasoning_item(
-                reasoning.provider_id,
-                reasoning.summaries,
-                reasoning.content,
-                reasoning.encrypted_content,
-            );
-            if !send_snapshot(event_tx, session).await {
-                return Ok(StreamEventAction::Shutdown);
-            }
+            live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                session.complete_reasoning_item(
+                    reasoning.provider_id,
+                    reasoning.summaries,
+                    reasoning.content,
+                    reasoning.encrypted_content,
+                );
+                Ok::<(), AgentError>(())
+            })?;
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningTextDelta { .. }) => {
             // Provider-only event support is intentionally ahead of Agent persistence and rendering.
-            accept_submitting_turn_on_first_provider_event(session)?;
+            live.update(accept_submitting_turn_on_first_provider_event)?;
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallStarted {
@@ -2882,152 +2363,115 @@ async fn handle_stream_event(
             call_id,
             name,
         }) => {
-            accept_submitting_turn_on_first_provider_event(session)?;
-            if let Err(error) = tool_calls.start(session, item_id, call_id, name)
-                && !send_error(event_tx, AgentError::Other(error)).await
-            {
-                return Ok(StreamEventAction::Shutdown);
-            }
-            persist_boundary(session_runtime, session, event_tx).await;
-            let _ = tool_calls.take_terminal_update();
-            if !send_snapshot(event_tx, session).await {
-                return Ok(StreamEventAction::Shutdown);
+            let assembled = live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                Ok::<_, AgentError>(tool_calls.start(session, item_id, call_id, name))
+            })?;
+            if let Err(error) = assembled {
+                send_error(live, AgentError::Other(error));
             }
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallArgumentsDelta { item_id, delta }) => {
-            accept_submitting_turn_on_first_provider_event(session)?;
-            if let Err(error) = tool_calls.append_delta(session, &item_id, delta)
-                && !send_error(event_tx, AgentError::Other(error)).await
-            {
-                return Ok(StreamEventAction::Shutdown);
+            let assembled = live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                Ok::<_, AgentError>(tool_calls.append_delta(session, &item_id, delta))
+            })?;
+            if let Err(error) = assembled {
+                send_error(live, AgentError::Other(error));
             }
             for invocation in tool_calls.take_admissible() {
                 work.scheduler.admit(invocation);
-            }
-            if tool_calls.take_terminal_update() {
-                persist_boundary(session_runtime, session, event_tx).await;
-                if !send_snapshot(event_tx, session).await {
-                    return Ok(StreamEventAction::Shutdown);
-                }
             }
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallArgumentsDone { item_id, arguments }) => {
-            accept_submitting_turn_on_first_provider_event(session)?;
-            match tool_calls.complete(session, &item_id, arguments) {
-                Ok(()) => {
-                    persist_required(session_runtime, session, event_tx).await?;
-                }
-                Err(error) => {
-                    if !send_error(event_tx, AgentError::Other(error)).await {
-                        return Ok(StreamEventAction::Shutdown);
-                    }
-                }
+            let assembled = live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                Ok::<_, AgentError>(tool_calls.complete(session, &item_id, arguments))
+            })?;
+            if let Err(error) = assembled {
+                send_error(live, AgentError::Other(error));
             }
             for invocation in tool_calls.take_admissible() {
                 work.scheduler.admit(invocation);
-            }
-            let _ = tool_calls.take_terminal_update();
-            if !send_snapshot(event_tx, session).await {
-                return Ok(StreamEventAction::Shutdown);
             }
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::Done { stop_reason }) => {
-            accept_submitting_turn_on_first_provider_event(session)?;
             let had_tool_calls = tool_calls.has_calls();
             let overflowed = tool_calls.overflowed();
-            tool_calls.fail_incomplete(session);
+            live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                tool_calls.fail_incomplete(session);
+                Ok::<(), AgentError>(())
+            })?;
             for invocation in tool_calls.take_admissible() {
                 work.scheduler.admit(invocation);
             }
             if overflowed {
-                let _ = session.await_tool_response();
+                let _ = live.update(|session| session.await_tool_response());
                 // The turn ends once its executable calls settle; a question that is still
                 // waiting is withdrawn rather than offered.
-                session.withdraw_asked_questions();
-                if session.has_open_tool_item() {
+                live.update(|session| session.withdraw_asked_questions());
+                if live.session().has_open_tool_item() {
                     interrupt_after_tools_settle = true;
                     work.allow_startup_call = false;
                 } else {
-                    session.interrupt_assistant_turn();
-                    work.allow_startup_call = session.has_ready_user_turn();
+                    live.update(|session| session.interrupt_assistant_turn());
+                    work.allow_startup_call = live.session().has_ready_user_turn();
                 }
-            } else if session.has_open_tool_item() || had_tool_calls {
-                let _ = session.await_tool_response();
-                work.allow_startup_call |= settle_turn(session).allows_startup_call();
+            } else if live.session().has_open_tool_item() || had_tool_calls {
+                let _ = live.update(|session| session.await_tool_response());
+                work.allow_startup_call |= live.update(settle_turn).allows_startup_call();
             } else {
-                session
-                    .finalize_assistant_turn()
+                live.update(|session| session.finalize_assistant_turn())
                     .map_err(map_assistant_turn_update_error)?;
-                work.allow_startup_call = session.has_ready_user_turn();
+                work.allow_startup_call = live.session().has_ready_user_turn();
             }
-            persist_boundary(session_runtime, session, event_tx).await;
             let _ = stop_reason;
-            if !send_snapshot(event_tx, session).await {
-                return Ok(StreamEventAction::Shutdown);
-            }
             Ok(StreamEventAction::DropStream {
                 interrupt_after_tools_settle,
             })
         }
         Some(ProviderEvent::Error(err)) => {
-            tool_calls.fail_incomplete(session);
-            if (session.has_submitting_user_turn() || rejected_children) && !session.is_in_flight()
+            live.update(|session| tool_calls.fail_incomplete(session));
+            if (live.session().has_submitting_user_turn() || rejected_children)
+                && !live.session().is_in_flight()
             {
-                if session.has_submitting_user_turn() {
-                    revert_submitting_user_turns(session)?;
+                if live.session().has_submitting_user_turn() {
+                    live.update(revert_submitting_user_turns)?;
                 }
                 work.allow_startup_call = false;
-                persist_required(session_runtime, session, event_tx).await?;
-                if !send_snapshot(event_tx, session).await {
-                    return Ok(StreamEventAction::Shutdown);
-                }
-                if !send_error(event_tx, AgentError::Provider(err)).await {
-                    return Ok(StreamEventAction::Shutdown);
-                }
+                send_error(live, AgentError::Provider(err));
                 return Ok(StreamEventAction::DropStream {
                     interrupt_after_tools_settle: false,
                 });
             }
-            cancel_and_drain_provider_tools(session, session_runtime, event_tx, work).await?;
-            session.interrupt_assistant_turn();
-            work.allow_startup_call = session.has_ready_user_turn();
-            persist_boundary(session_runtime, session, event_tx).await;
-            if !send_snapshot(event_tx, session).await {
-                return Ok(StreamEventAction::Shutdown);
-            }
-            if !send_error(event_tx, AgentError::Provider(err)).await {
-                return Ok(StreamEventAction::Shutdown);
-            }
+            cancel_and_drain_provider_tools(live, work).await?;
+            live.update(|session| session.interrupt_assistant_turn());
+            work.allow_startup_call = live.session().has_ready_user_turn();
+            send_error(live, AgentError::Provider(err));
             Ok(StreamEventAction::DropStream {
                 interrupt_after_tools_settle: false,
             })
         }
         None => {
-            tool_calls.fail_incomplete(session);
-            if (session.has_submitting_user_turn() || rejected_children) && !session.is_in_flight()
+            live.update(|session| tool_calls.fail_incomplete(session));
+            if (live.session().has_submitting_user_turn() || rejected_children)
+                && !live.session().is_in_flight()
             {
-                if session.has_submitting_user_turn() {
-                    revert_submitting_user_turns(session)?;
+                if live.session().has_submitting_user_turn() {
+                    live.update(revert_submitting_user_turns)?;
                 }
                 work.allow_startup_call = false;
-                persist_required(session_runtime, session, event_tx).await?;
-                if !send_snapshot(event_tx, session).await {
-                    return Ok(StreamEventAction::Shutdown);
-                }
                 return Ok(StreamEventAction::DropStream {
                     interrupt_after_tools_settle: false,
                 });
             }
-            cancel_and_drain_provider_tools(session, session_runtime, event_tx, work).await?;
-            session.interrupt_assistant_turn();
-            work.allow_startup_call = session.has_ready_user_turn();
-            persist_boundary(session_runtime, session, event_tx).await;
-            if !send_snapshot(event_tx, session).await {
-                return Ok(StreamEventAction::Shutdown);
-            }
+            cancel_and_drain_provider_tools(live, work).await?;
+            live.update(|session| session.interrupt_assistant_turn());
+            work.allow_startup_call = live.session().has_ready_user_turn();
             Ok(StreamEventAction::DropStream {
                 interrupt_after_tools_settle: false,
             })
@@ -3046,7 +2490,6 @@ struct ToolCallAssembly {
     completed: HashSet<String>,
     sequences: HashMap<String, usize>,
     ready: Vec<ToolInvocation>,
-    terminal_update: bool,
     overflowed: bool,
 }
 
@@ -3068,7 +2511,6 @@ impl ToolCallAssembly {
             completed: HashSet::new(),
             sequences: HashMap::new(),
             ready: Vec::new(),
-            terminal_update: false,
             overflowed: false,
         }
     }
@@ -3087,7 +2529,6 @@ impl ToolCallAssembly {
             false,
         );
         let _ = session.settle_provider_tool(id, result);
-        self.terminal_update = true;
     }
     fn start(
         &mut self,
@@ -3217,7 +2658,6 @@ impl ToolCallAssembly {
             recorded.map_err(|_| {
                 format!("provider protocol error: invalid question call '{item_id}'")
             })?;
-            self.terminal_update = true;
             return Ok(());
         }
         let result = serde_json::from_str(&arguments)
@@ -3241,16 +2681,12 @@ impl ToolCallAssembly {
                     id,
                     crate::tool::ToolResult::from_execution(Err(error), false),
                 );
-                self.terminal_update = true;
             }
         }
         Ok(())
     }
     fn take_admissible(&mut self) -> Vec<ToolInvocation> {
         std::mem::take(&mut self.ready)
-    }
-    fn take_terminal_update(&mut self) -> bool {
-        std::mem::take(&mut self.terminal_update)
     }
     fn fail_incomplete(&mut self, session: &mut Session) {
         for (provider_id, id) in self.item_ids.clone() {
@@ -3321,145 +2757,42 @@ fn recover_startup_gap_user_turn(session: &mut Session) -> Result<(), AgentError
 }
 
 async fn shutdown_active_work(
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    live: &mut LiveSession,
     work: &mut WorkState,
 ) -> Result<(), AgentError> {
-    session.revert_child_results();
-    cancel_and_drain_scheduler(session, session_runtime, event_tx, work).await?;
-    if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-        recover_startup_gap_user_turn(session)?;
+    live.update(|session| session.revert_child_results());
+    cancel_and_drain_scheduler(live, work).await?;
+    if live.session().has_submitting_user_turn() && !live.session().has_active_assistant_turn() {
+        live.update(recover_startup_gap_user_turn)?;
     } else {
-        session.interrupt_assistant_turn();
-    }
-    shutdown_without_stream(session, session_runtime, event_tx).await
-}
-
-async fn shutdown_without_stream(
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
-) -> Result<(), AgentError> {
-    if !session.turns().is_empty() {
-        persist_required(session_runtime, session, event_tx).await?;
+        live.update(|session| session.interrupt_assistant_turn());
     }
     Ok(())
 }
 
-/// Send a session snapshot to the UI.
-/// Returns false if the event channel is closed (time to shut down).
-async fn send_snapshot(event_tx: &mpsc::Sender<AgentEvent>, session: &Session) -> bool {
-    event_tx
-        .send(AgentEvent::SessionSnapshot(session.clone()))
-        .await
-        .is_ok()
-}
-
-fn restoration_event(
-    session: &Session,
-    failures: Vec<crate::agent::protocol::FileReferenceFailure>,
-) -> AgentEvent {
-    AgentEvent::UserTurnsRestored {
-        session_id: session.id(),
-        turns: session.pending_restorations().to_vec(),
-        failures,
-    }
-}
-
-async fn send_restored_user_turns(event_tx: &mpsc::Sender<AgentEvent>, session: &Session) -> bool {
-    session.pending_restorations().is_empty()
-        || event_tx
-            .send(restoration_event(session, Vec::new()))
-            .await
-            .is_ok()
-}
-
-async fn acknowledge_restorations(
-    session: &mut Session,
-    runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
+fn acknowledge_restorations(
+    live: &mut LiveSession,
     session_id: uuid::Uuid,
     turn_ids: &[crate::agent::types::TurnId],
 ) {
-    if let Err(err) = runtime.acknowledge_restorations(session, session_id, turn_ids) {
-        // Keep the durable copy for redelivery if acknowledgment cannot be committed.
-        let _ = send_error(
-            event_tx,
+    let acknowledged = live.acknowledge_restorations(session_id, turn_ids);
+    if let Err(err) = acknowledged {
+        // The stored copy keeps the restoration for redelivery if the acknowledgment cannot be written.
+        send_error(
+            live,
             AgentError::Other(format!("restoration acknowledgment failed: {err}")),
-        )
-        .await;
+        );
     }
 }
 
-async fn send_mode_changed(event_tx: &mpsc::Sender<AgentEvent>, mode_id: String) -> bool {
-    event_tx
-        .send(AgentEvent::ModeChanged(mode_id))
-        .await
-        .is_ok()
+/// Records the active mode where the UI reads it.
+fn publish_mode(live: &mut LiveSession, mode_id: String) {
+    live.update(|session| session.live_mut().set_mode(&mode_id));
 }
 
-async fn send_error(event_tx: &mpsc::Sender<AgentEvent>, err: AgentError) -> bool {
-    event_tx.send(AgentEvent::Error(err)).await.is_ok()
-}
-
-async fn persist_boundary(
-    session_runtime: &mut SessionRuntime,
-    session: &Session,
-    event_tx: &mpsc::Sender<AgentEvent>,
-) {
-    if let Err(err) = session_runtime.persist(session) {
-        let _ = send_error(
-            event_tx,
-            AgentError::Other(format!("session persistence failed: {err}")),
-        )
-        .await;
-    }
-}
-
-// The completed outcome already lives in `session`. Keep this handler pending so
-// neither provider continuation nor another execution gate can pass a failed save.
-async fn persist_completed_outcome(
-    session_runtime: &mut SessionRuntime,
-    session: &Session,
-    event_tx: &mpsc::Sender<AgentEvent>,
-) -> Result<(), AgentError> {
-    let mut reported = false;
-    loop {
-        match session_runtime.persist(session) {
-            Ok(()) => return Ok(()),
-            Err(error) => {
-                let retryable = matches!(
-                    &error,
-                    crate::agent::session_runtime::SessionRuntimeError::Store(
-                        crate::session_store::SessionStoreError::Io(_)
-                    )
-                );
-                let error = AgentError::Other(format!("session persistence failed: {error}"));
-                if !reported {
-                    let _ = send_error(event_tx, error.clone()).await;
-                    reported = true;
-                }
-                if !retryable {
-                    return Err(error);
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            }
-        }
-    }
-}
-
-async fn persist_required(
-    session_runtime: &mut SessionRuntime,
-    session: &Session,
-    event_tx: &mpsc::Sender<AgentEvent>,
-) -> Result<(), AgentError> {
-    if let Err(err) = session_runtime.persist(session) {
-        let err = AgentError::Other(format!("session persistence failed: {err}"));
-        let _ = send_error(event_tx, err.clone()).await;
-        return Err(err);
-    }
-    Ok(())
+/// Records an error in the Session's live state, where the UI (root) or the root (child) reads it.
+fn send_error(live: &mut LiveSession, err: AgentError) {
+    live.update(|session| session.live_mut().set_error(err));
 }
 
 #[cfg(test)]

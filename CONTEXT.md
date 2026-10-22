@@ -21,8 +21,16 @@ The assistant runtime that owns the active Session and advances it in response t
 _Avoid_: Bot, model, LLM when referring to the whole workflow; UI, product.
 
 **Session**:
-A durable conversation context owned by the Agent that the user can later continue or resume.
-_Avoid_: Transcript, chat log when the resumable scope matters; in-memory state only.
+A conversation context, owned and written only by the Agent and read by the UI, that the user can later continue or resume. Only its durable part goes into a Session Record.
+_Avoid_: Transcript, chat log when the resumable scope matters.
+
+**Live Session**:
+The single writable instance of a Session during a run, held by the Agent loop that owns it. Every change to it is published to the UI and saved to the Session Store in the background.
+_Avoid_: Session runtime, session service.
+
+**Session View**:
+Read-only access to the latest published Session, held by the UI.
+_Avoid_: Session Projection, which is the rendered form.
 
 **Project**:
 The session-storage scope for one workspace, resolved from the repository identity shared by linked worktrees, or from the current working directory when no repository exists.
@@ -41,7 +49,7 @@ The ordered collection coupling each Tool Definition, input-schema validator, an
 _Avoid_: Provider-owned catalog, tool-name dispatcher.
 
 **Execution Gate**:
-The permission a Tool awaits after local validation and resolution. It opens only after required approval, scheduler admission, and the Agent's durable checkpoint.
+The permission a Tool awaits after local validation and resolution. It opens only after required approval, scheduler admission, and the Agent's start acknowledgment.
 _Avoid_: Preparation method, execution slot while waiting for approval.
 
 **Shell Tool**:
@@ -179,7 +187,7 @@ sequenceDiagram
 
 Developer: "If the user resumes work tomorrow, do we reopen the same app state?"
 
-Domain expert: "No. `MisoApp` is the runtime coordinator for one run. The durable thing is the `Session`, which the `Agent` continues and the `UI` renders."
+Domain expert: "No. `MisoApp` is the runtime coordinator for one run. The resumable thing is the `Session`: the `Agent` writes it through its `Live Session`, the `UI` reads it through a `Session View`, and its durable part is what the `Session Store` keeps."
 
 Developer: "When a new user message arrives, do we rebuild the whole prompt?"
 

@@ -1,7 +1,7 @@
 use super::harness::{ChannelProvider, HoldTool, LoopHarness};
 use super::root_subagents::root_scoped_command;
 use super::*;
-use crate::agent::session_runtime::StartupSessionMode;
+use crate::agent::live_session::StartupSessionMode;
 use crate::project::Project;
 use crate::session_store::SessionStore;
 use std::num::NonZeroUsize;
@@ -18,8 +18,9 @@ fn seeded_root(workspace: &std::path::Path) -> (tempfile::TempDir, SessionStore,
         state.path().to_path_buf(),
         Project::from_cwd(workspace).unwrap(),
     );
-    let (mut runtime, session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let session = session_view.observe();
     let id = session.id();
     runtime.persist(&session).unwrap();
     (state, store, id)
@@ -243,8 +244,9 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             state.path().to_path_buf(),
             Project::from_cwd(workspace.path()).unwrap(),
         );
-        let (mut runtime, mut session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (mut runtime, session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        let mut session = session_view.observe();
         let text = "/review plain arguments";
         let message = UserMessage::with_skill(
             text,
@@ -292,14 +294,10 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
 
         if outcome == "success" {
             let ready = harness
-                .events_until(|event| {
-                    matches!(event, AgentEvent::SessionSnapshot(session) if session.has_ready_user_turn())
-                })
+                .session_until(|session| session.has_ready_user_turn())
                 .await;
-            let AgentEvent::SessionSnapshot(session) = ready else {
-                unreachable!()
-            };
-            let Turn::User(user) = &session.turns()[0] else {
+            let session = ready;
+            let Turn::User(user) = &*session.turns()[0] else {
                 panic!("user")
             };
             assert_eq!(user.tool_items()[0].name(), "skill");
@@ -308,22 +306,46 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             // stored record already holds the materialized skill result. (Its
             // turn status may have moved on to a provider attempt by now, so
             // only the persisted result is asserted.)
-            let record = harness.record(harness.id);
-            let Turn::User(stored) = &record.turns()[0] else {
+            let record = harness.record(harness.id).await;
+            let Turn::User(stored) = &*record.turns()[0] else {
                 panic!("stored user turn")
             };
             assert_eq!(stored.tool_items()[0].output(), Some("Full instructions"));
         } else {
             let restored = harness
-                .events_until(|event| matches!(event, AgentEvent::UserTurnsRestored { .. }))
+                .session_until(|session| !session.pending_restorations().is_empty())
                 .await;
-            let AgentEvent::UserTurnsRestored { turns, .. } = restored else {
-                unreachable!()
-            };
-            assert_eq!(turns[0].items, [text]);
-            let record = harness.record(harness.id);
-            assert!(!record.has_ready_user_turn());
-            assert!(record.turns().is_empty());
+            assert_eq!(restored.pending_restorations()[0].items, [text]);
+            // The restored text is back in the composer and the live Session has no turns. Until
+            // the UI acknowledges the restoration, a record may remain only to hold it: either the
+            // restoration itself or the Materializing turn that resume recovers into one.
+            assert!(harness.view().observe().turns().is_empty());
+            harness.flush().await;
+            if let Ok(record) = harness.store.read(harness.id) {
+                assert!(
+                    !record.session.pending_restorations().is_empty()
+                        || record.session.turns().iter().any(|turn| matches!(
+                            turn.as_user().map(|user| user.status()),
+                            Some(UserTurnStatus::Materializing)
+                        ))
+                );
+            }
+            // Once acknowledged, the root has no turns and no record, so `--continue` cannot
+            // resume the rejected request.
+            harness.send(Command::AcknowledgeRestoration {
+                session_id: harness.id,
+                turn_ids: restored
+                    .pending_restorations()
+                    .iter()
+                    .map(|turn| turn.turn_id)
+                    .collect(),
+            });
+            harness
+                .session_until(|session| session.pending_restorations().is_empty())
+                .await;
+            harness.flush().await;
+            assert!(harness.store.read(harness.id).is_err());
+            assert!(harness.store.latest().unwrap().is_none());
         }
     }
 }
@@ -406,17 +428,15 @@ fn pending_todo(session: &mut Session, call: &str) -> ItemId {
 
 async fn finish_todo(
     session: &mut Session,
-    runtime: &mut SessionRuntime,
-    tx: &mpsc::Sender<AgentEvent>,
+    runtime: &mut LiveSession,
     allow: &mut bool,
     id: ItemId,
     result: crate::tool::ToolResult,
-) -> Result<bool, AgentError> {
+) -> Result<(), AgentError> {
     let mut work = WorkState::new(Scheduler::new(), *allow);
+    runtime.publish(session);
     let settled = handle_scheduler_event(
-        session,
         runtime,
-        tx,
         &mut work,
         Some(SchedulerEvent::Finished {
             sequence: 0,
@@ -424,9 +444,8 @@ async fn finish_todo(
             result,
             work: crate::tool::SchedulerWork::ProviderTool,
         }),
-        true,
-    )
-    .await;
+    );
+    *session = runtime.session().clone();
     *allow = work.allow_startup_call;
     settled
 }
@@ -438,16 +457,15 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    let (tx, mut rx) = mpsc::channel(16);
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     let id = running_todo(&mut session, "first");
     let expected = todo_snapshot("Keep the complete text", "in_progress");
     let mut allow = false;
     finish_todo(
         &mut session,
         &mut runtime,
-        &tx,
         &mut allow,
         id,
         todo_success(expected.clone()),
@@ -455,109 +473,26 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
     .await
     .unwrap();
     assert_eq!(serde_json::json!(session.todos()), expected["todos"]);
+    runtime.flush().await;
     let stored = store.read(session.id()).unwrap().session;
     assert_eq!(stored.todos(), session.todos());
     assert_eq!(
         stored.provider_tool_item(id).unwrap().result(),
         session.provider_tool_item(id).unwrap().result()
     );
-    let AgentEvent::SessionSnapshot(published) = rx.try_recv().unwrap() else {
-        panic!("expected snapshot")
-    };
-    assert_eq!(published.todos(), stored.todos());
+    assert_eq!(session_view.observe().todos(), stored.todos());
     assert!(allow);
     let before = session.clone();
     finish_todo(
         &mut session,
         &mut runtime,
-        &tx,
         &mut allow,
         id,
         todo_success(todo_snapshot("duplicate", "done")),
     )
     .await
     .unwrap();
-    assert_eq!(session, before);
-    assert!(rx.try_recv().is_err());
-}
-
-/// Stays a direct test: half of it (dropping the in-flight completion future
-/// mid-retry and asserting `session == before`) is unreachable through the
-/// harness, since the loop task is stuck inside `persist_completed_outcome`.
-#[tokio::test]
-async fn todo_settlement_retries_save_before_updating_live_state_and_continuation() {
-    let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
-        state.path().into(),
-        Project::from_cwd(state.path()).unwrap(),
-    );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    session
-        .replace_todos(
-            serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),
-        )
-        .unwrap();
-    let id = running_todo(&mut session, "failure");
-    runtime.persist(&session).unwrap();
-    let path = store.session_path(session.id());
-    let directory = path.parent().unwrap();
-    std::fs::rename(directory, directory.with_extension("backup")).unwrap();
-    std::fs::write(directory, "block persistence").unwrap();
-    let before = session.clone();
-    let (tx, mut rx) = mpsc::channel(16);
-    let mut allow = false;
-    {
-        let completion = finish_todo(
-            &mut session,
-            &mut runtime,
-            &tx,
-            &mut allow,
-            id,
-            todo_success(todo_snapshot("new", "done")),
-        );
-        tokio::pin!(completion);
-        tokio::select! {
-            result = &mut completion => panic!("save failure must stay pending: {result:?}"),
-            event = rx.recv() => assert!(matches!(event, Some(AgentEvent::Error(_)))),
-        }
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(20), &mut completion)
-                .await
-                .is_err()
-        );
-    }
-    assert_eq!(session, before);
-    assert!(!allow);
-    assert!(rx.try_recv().is_err());
-
-    let completion = finish_todo(
-        &mut session,
-        &mut runtime,
-        &tx,
-        &mut allow,
-        id,
-        todo_success(todo_snapshot("new", "done")),
-    );
-    let repair = async {
-        assert!(matches!(rx.recv().await, Some(AgentEvent::Error(_))));
-        assert!(rx.try_recv().is_err(), "no snapshot before persistence");
-        std::fs::remove_file(directory).unwrap();
-        std::fs::rename(directory.with_extension("backup"), directory).unwrap();
-    };
-    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        tokio::join!(completion, repair)
-    })
-    .await
-    .unwrap();
-    result.unwrap();
-    assert!(allow);
-    assert_eq!(
-        serde_json::json!(session.todos()),
-        todo_snapshot("new", "done")["todos"]
-    );
-    assert_eq!(store.read(session.id()).unwrap().session, session);
-    assert!(matches!(rx.try_recv(), Ok(AgentEvent::SessionSnapshot(saved)) if saved == session));
+    assert_eq!(session.durable_snapshot(), before.durable_snapshot());
 }
 
 #[tokio::test]
@@ -568,14 +503,14 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, mut session) = SessionRuntime::start(store, StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     session
         .replace_todos(
             serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),
         )
         .unwrap();
-    let before = session.todos().to_vec();
-    let (tx, _rx) = mpsc::channel(32);
+    let before = session.todos().clone();
     let cases = [
         todo_success(serde_json::json!({"todos": [{"content": " ", "status": "todo"}]})),
         todo_success(serde_json::json!({"todos": [], "extra": true})),
@@ -597,10 +532,10 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         } else {
             running_todo(&mut session, &format!("call_{index}"))
         };
-        finish_todo(&mut session, &mut runtime, &tx, &mut false, id, result)
+        finish_todo(&mut session, &mut runtime, &mut false, id, result)
             .await
             .unwrap();
-        assert_eq!(session.todos(), before);
+        assert_eq!(*session.todos(), before);
         if index < 3 {
             assert_eq!(
                 session
@@ -622,16 +557,15 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     let first = running_todo(&mut session, "first");
     let second = running_todo(&mut session, "second");
-    let (tx, _rx) = mpsc::channel(32);
     let newer_call = todo_snapshot("second call settled first", "done");
     finish_todo(
         &mut session,
         &mut runtime,
-        &tx,
         &mut false,
         second,
         todo_success(newer_call.clone()),
@@ -644,7 +578,6 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
     finish_todo(
         &mut session,
         &mut runtime,
-        &tx,
         &mut false,
         first,
         todo_success(older_call.clone()),
@@ -669,8 +602,9 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
         serde_json::json!({"todos": []}),
     ].into_iter().enumerate() {
         let id = running_todo(&mut session, &format!("replace_{index}"));
-        finish_todo(&mut session, &mut runtime, &tx, &mut false, id, todo_success(snapshot.clone())).await.unwrap();
+        finish_todo(&mut session, &mut runtime, &mut false, id, todo_success(snapshot.clone())).await.unwrap();
         assert_eq!(serde_json::json!(session.todos()), snapshot["todos"]);
+        runtime.flush().await;
         assert_eq!(store.read(session.id()).unwrap().session.todos(), session.todos());
     }
 }
@@ -709,8 +643,9 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
             state.path().into(),
             Project::from_cwd(state.path()).unwrap(),
         );
-        let (mut runtime, mut session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (mut runtime, session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        let mut session = session_view.observe();
         let original_id = session.id();
         // The scheduler must perform the pending -> running transition itself.
         let id = pending_todo(&mut session, "drained");
@@ -726,28 +661,28 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
             }),
             expected.clone(),
         ));
-        let (tx, _rx) = mpsc::channel(32);
+        runtime.publish(&session);
         for _ in 0..2 {
             let event = work.scheduler.next_event().await;
             assert!(matches!(
                 event,
                 Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Started { .. })
             ));
-            handle_scheduler_event(&mut session, &mut runtime, &tx, &mut work, event, true)
-                .await
-                .unwrap();
+            handle_scheduler_event(&mut runtime, &mut work, event).unwrap();
         }
         // Completion is ready, but the Agent has not consumed its terminal event.
         completed_rx.await.unwrap();
-        cancel_and_drain_scheduler(&mut session, &mut runtime, &tx, &mut work)
+        cancel_and_drain_scheduler(&mut runtime, &mut work)
             .await
             .unwrap();
+        session = runtime.session().clone();
         if new_session {
             session = runtime.begin_new_session(CallSettings::default());
             assert!(session.todos().is_empty());
         } else {
             assert_eq!(serde_json::json!(session.todos()), expected["todos"]);
         }
+        runtime.flush().await;
         let stored = store.read(original_id).unwrap().session;
         assert_eq!(serde_json::json!(stored.todos()), expected["todos"]);
         assert_eq!(stored.tool_item_status(id), Some(ToolItemStatus::Completed));
@@ -796,8 +731,9 @@ fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
         state.path().to_path_buf(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     let turn_id = session
         .create_pending_user_turn(UserMessage::new("first"))
         .unwrap();
@@ -805,8 +741,9 @@ fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
     append_pending_user_turn(None, &mut session, UserMessage::new("also @missing.txt")).unwrap();
     runtime.persist(&session).unwrap();
 
-    let (_, recovered) =
-        SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+    let (_, recovered_view) =
+        LiveSession::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+    let recovered = recovered_view.observe();
     assert!(
         !recovered.has_ready_user_turn(),
         "unread references must not be provider eligible"
@@ -845,13 +782,12 @@ impl Provider for HoldToolCallProvider {
 }
 
 /// User-owned variant: a `@path` mention materializes through the registered
-/// `"read"` tool, so a `HoldTool` under that name pauses the materialization
-/// read between its Running save and its Finished save. The retry of the
-/// Finished checkpoint must keep the captured result and never re-run the read.
+/// `"read"` tool, so a `HoldTool` under that name pauses the materialization read. Once released,
+/// the finished result reaches the record and the read ran exactly once.
 #[tokio::test]
-async fn completed_user_owned_outcomes_retry_checkpoint_without_losing_results() {
+async fn completed_user_owned_outcomes_are_saved_without_re_running_the_read() {
     let read = Arc::new(HoldTool::new("read"));
-    let mut harness = LoopHarness::root(
+    let harness = LoopHarness::root(
         inert_provider(),
         Arc::new(inert_provider()),
         vec![read.clone() as Arc<dyn crate::tool::Tool>],
@@ -866,84 +802,38 @@ async fn completed_user_owned_outcomes_retry_checkpoint_without_losing_results()
         .await
         .unwrap();
     let user_read_status = |session: &Session| {
-        session.turns().iter().find_map(|turn| match turn {
-            Turn::User(user) => user.tool_items().first().map(|item| item.status()),
-            _ => None,
-        })
+        session
+            .turns()
+            .iter()
+            .map(|turn| &**turn)
+            .find_map(|turn| match turn {
+                Turn::User(user) => user.tool_items().front().map(|item| item.status()),
+                _ => None,
+            })
     };
-    // A user-owned read is recorded on the turn only once it finishes, so the
-    // last durable state before the hold is the `Materializing` turn. Poll the
-    // record so the directory swap below can never race an in-flight save.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        let materializing = harness.store.read(harness.id).is_ok_and(|record| {
-            matches!(record.session.turns().last(), Some(Turn::User(user))
-                if user.status() == UserTurnStatus::Materializing)
-        });
-        if materializing {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "Materializing turn never reached disk"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-
-    let directory = harness
-        .store
-        .session_path(harness.id)
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let backup = directory.with_extension("backup");
-    std::fs::rename(&directory, &backup).unwrap();
-    std::fs::write(&directory, "block checkpoint").unwrap();
     read.release.notify_one();
-
-    let error = harness
-        .events_until(|event| matches!(event, AgentEvent::Error(_)))
-        .await;
-    assert!(matches!(error, AgentEvent::Error(_)));
-    // Only the first failure is reported; the 1s retry stays silent.
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_millis(1100),
-            harness.events_until(|_| true)
-        )
-        .await
-        .is_err(),
-        "no repeated errors or success snapshot before commit"
-    );
-
-    std::fs::remove_file(&directory).unwrap();
-    std::fs::rename(&backup, &directory).unwrap();
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
-        if user_read_status(&harness.record(harness.id)) == Some(ToolItemStatus::Completed) {
+        if user_read_status(&harness.record(harness.id).await) == Some(ToolItemStatus::Completed) {
             break;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "checkpoint retry never completed"
+            "completed read never reached disk"
         );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert_eq!(
-        read.executions(),
-        1,
-        "a retried checkpoint must not re-execute the read"
-    );
+    assert_eq!(read.executions(), 1, "the read must run exactly once");
 }
 
-/// Provider-owned variant of the completed-outcome retry-checkpoint scenario;
-/// the user-owned (materialization-read) counterpart is
-/// `completed_user_owned_outcomes_retry_checkpoint_without_losing_results`.
+/// Provider-owned variant of the completed-outcome scenario; the user-owned
+/// (materialization-read) counterpart is
+/// `completed_user_owned_outcomes_are_saved_without_re_running_the_read`.
 #[tokio::test]
-async fn completed_outcomes_retry_checkpoint_without_losing_results() {
+async fn completed_outcomes_are_saved_with_the_captured_result() {
     let hold = Arc::new(HoldTool::new("hold"));
-    let mut harness = LoopHarness::root(
+    let harness = LoopHarness::root(
         HoldToolCallProvider(std::sync::atomic::AtomicUsize::new(0)),
         Arc::new(inert_provider()),
         vec![hold.clone() as Arc<dyn crate::tool::Tool>],
@@ -954,76 +844,22 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
         text: "call the hold tool".into(),
     });
 
-    // `HoldTool::entered` fires only after `context.permission()` returns --
-    // by which point the Running state is already durably saved and the
-    // admission gate released (see `HoldTool`'s own doc comment). Poll the
-    // durable record too, defensively, so the directory swap below can never
-    // race an in-flight save.
     tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
         .await
         .unwrap();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        let running = harness.store.read(harness.id).is_ok_and(|record| {
-            matches!(record.session.turns().last(), Some(Turn::Assistant(turn))
-                if turn.status() == crate::agent::types::TurnStatus::AwaitingToolResponse)
-        });
-        if running {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "Running state never reached disk"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-
-    // Break persistence, then let the tool finish: the checkpoint of its
-    // `Finished` result must now fail and retry, never losing the result and
-    // never re-executing the tool.
-    let directory = harness
-        .store
-        .session_path(harness.id)
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let backup = directory.with_extension("backup");
-    std::fs::rename(&directory, &backup).unwrap();
-    std::fs::write(&directory, "block checkpoint").unwrap();
     hold.release.notify_one();
-
-    let error = harness
-        .events_until(|event| matches!(event, AgentEvent::Error(_)))
-        .await;
-    assert!(matches!(error, AgentEvent::Error(_)));
-    // `persist_completed_outcome` reports only the first failure and then
-    // retries silently on a 1s interval -- outlast one retry to confirm this
-    // stays pending (no repeated error, no success snapshot) rather than
-    // giving up. (The store directory is a blocked regular file right now,
-    // so a `store.read` here would itself fail -- observe quiescence on the
-    // event stream instead.)
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_millis(1100),
-            harness.events_until(|_| true)
-        )
-        .await
-        .is_err(),
-        "no repeated errors or success snapshot before commit"
-    );
-
-    std::fs::remove_file(&directory).unwrap();
-    std::fs::rename(&backup, &directory).unwrap();
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
         let status = harness
             .record(harness.id)
+            .await
             .turns()
             .iter()
+            .map(|turn| &**turn)
             .find_map(|turn| match turn {
                 Turn::Assistant(assistant) => {
-                    assistant.items().iter().find_map(|item| match item {
+                    assistant.items().iter().find_map(|item| match &**item {
                         crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => {
                             Some(tool.status())
                         }
@@ -1037,93 +873,25 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "checkpoint retry never completed"
+            "completed tool never reached disk"
         );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert_eq!(
-        hold.executions(),
-        1,
-        "a retried checkpoint must not re-execute the tool"
-    );
-    // The retried checkpoint persisted the result captured before the failure,
-    // not a blank or re-derived one.
-    let stored = harness.record(harness.id);
-    let persisted_output = stored.turns().iter().find_map(|turn| match turn {
-        Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match item {
-            crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => tool.output(),
+    assert_eq!(hold.executions(), 1, "the tool must run exactly once");
+    // The saved result is the one the tool returned.
+    let stored = harness.record(harness.id).await;
+    let persisted_output = stored
+        .turns()
+        .iter()
+        .map(|turn| &**turn)
+        .find_map(|turn| match turn {
+            Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match &**item {
+                crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => tool.output(),
+                _ => None,
+            }),
             _ => None,
-        }),
-        _ => None,
-    });
+        });
     assert_eq!(persisted_output, Some("held"));
-}
-
-/// Stays a direct reducer test: the failure it forces (the `Started` checkpoint)
-/// precedes any externally observable pause, since `write` is not approval-gated
-/// and `Prepared`/`Started` arrive back-to-back, so the harness cannot reach it
-/// without a fault-injecting store or a production hook.
-#[tokio::test]
-async fn failed_running_checkpoint_never_releases_the_registered_execution_gate() {
-    let workspace = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
-        state.path().into(),
-        Project::from_cwd(workspace.path()).unwrap(),
-    );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    session.start_assistant_turn().unwrap();
-    let arguments = serde_json::json!({"path":"marker", "content":"executed"});
-    let id = session
-        .append_provider_tool_call("p", "c", "write", arguments.to_string())
-        .unwrap();
-    let registry = crate::agent::projection::test_registry_at(workspace.path());
-    let mut work = WorkState::new(Scheduler::new(), false);
-    work.scheduler.admit(ToolInvocation::registered(
-        0,
-        id,
-        registry.lookup("write", &arguments, "code").unwrap(),
-        arguments,
-    ));
-    let (tx, _rx) = mpsc::channel(64);
-    let prepared = work.scheduler.next_event().await;
-    assert!(matches!(prepared, Some(SchedulerEvent::Prepared { .. })));
-    handle_scheduler_event(&mut session, &mut runtime, &tx, &mut work, prepared, true)
-        .await
-        .unwrap();
-    let started = work.scheduler.next_event().await;
-    assert!(matches!(started, Some(SchedulerEvent::Started { .. })));
-    let directory = store
-        .session_path(session.id())
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let backup = directory.with_extension("backup");
-    std::fs::rename(&directory, &backup).unwrap();
-    std::fs::write(&directory, "block checkpoint").unwrap();
-    assert!(
-        handle_scheduler_event(&mut session, &mut runtime, &tx, &mut work, started, true)
-            .await
-            .is_err()
-    );
-    work.scheduler.cancel();
-    while let Some(event) = work.scheduler.next_event().await {
-        if let SchedulerEvent::Finished { result, .. } = event {
-            assert_eq!(result.status(), crate::tool::ToolStatus::Cancelled);
-        }
-    }
-    assert!(!workspace.path().join("marker").exists());
-    std::fs::remove_file(&directory).unwrap();
-    std::fs::rename(&backup, &directory).unwrap();
-    assert_eq!(
-        store
-            .read(session.id())
-            .unwrap()
-            .session
-            .tool_item_status(id),
-        Some(ToolItemStatus::Pending)
-    );
 }
 
 #[tokio::test]
@@ -1149,18 +917,15 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
         text: "Ask @general to inspect this".into(),
     });
     let ready = harness
-        .events_until(|event| matches!(event, AgentEvent::SessionSnapshot(_)))
+        .session_until(|session| !session.turns().is_empty())
         .await;
-    let AgentEvent::SessionSnapshot(session) = ready else {
-        unreachable!()
-    };
-    let Turn::User(user) = &session.turns()[0] else {
+    let session = ready;
+    let Turn::User(user) = &*session.turns()[0] else {
         unreachable!()
     };
     assert_eq!(user.items()[0].text(), "Ask @general to inspect this");
-    assert_eq!(
-        user.status(),
-        UserTurnStatus::Ready,
+    assert!(
+        user.tool_items().is_empty() && user.status() != UserTurnStatus::Materializing,
         "agent-only text must not enter file materialization"
     );
 
@@ -1171,16 +936,10 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
         submission_id: uuid::Uuid::new_v4(),
         text: "also @./general".into(),
     });
-    let materializing = harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SessionSnapshot(session)
-                if matches!(session.turns().last(), Some(Turn::User(user)) if user.status() == UserTurnStatus::Materializing))
-        })
+    // Reaching the Materializing state means the explicit ./ still scheduled the colliding file.
+    harness
+        .session_until(|session| matches!(session.turns().back().map(|turn| &**turn), Some(Turn::User(user)) if user.status() == UserTurnStatus::Materializing))
         .await;
-    assert!(
-        matches!(materializing, AgentEvent::SessionSnapshot(_)),
-        "explicit ./ must still schedule the colliding file"
-    );
 }
 
 /// Converted via `LoopHarness::root_resumed` rather than stepping the
@@ -1202,8 +961,9 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
         state.path().to_path_buf(),
         Project::from_cwd(workspace.path()).unwrap(),
     );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     let turn_id = session
         .create_pending_user_turn(UserMessage::new("@first.txt"))
         .unwrap();
@@ -1226,16 +986,11 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
     });
 
     let ready = harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SessionSnapshot(session)
-                if matches!(session.turns(), [Turn::User(user)]
+        .session_until(|session| matches!(session.turns().iter().map(|turn| &**turn).collect::<Vec<_>>().as_slice(), [Turn::User(user)]
                     if user.status() == UserTurnStatus::Ready && user.items().len() == 2))
-        })
         .await;
-    let AgentEvent::SessionSnapshot(session) = ready else {
-        unreachable!()
-    };
-    let Turn::User(user) = &session.turns()[0] else {
+    let session = ready;
+    let Turn::User(user) = &*session.turns()[0] else {
         unreachable!()
     };
     assert_eq!(user.id(), turn_id);
@@ -1246,7 +1001,7 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
 }
 
 #[tokio::test]
-async fn rejected_text_survives_receiver_closure_after_acceptance() {
+async fn rejected_text_is_kept_as_a_restoration_in_the_published_session() {
     let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
 
     let submission_id = uuid::Uuid::new_v4();
@@ -1254,28 +1009,24 @@ async fn rejected_text_survives_receiver_closure_after_acceptance() {
         submission_id,
         text: "keep @../invalid.txt".into(),
     });
-    // A turn with only an invalid reference is rejected wholesale: the durable
-    // record already reflects the rejection (turn gone, text preserved as a
-    // pending restoration) by the time `prepare_user_turn` returns, via a
-    // `persist_required` call that runs before any further event is even
-    // attempted -- so the outcome this guards is durable independent of
-    // whether a client is still listening on the event stream, which is what
-    // let the original private-helper version of this test force the
-    // channel closed right after acceptance and still find the rejection on
-    // disk.
-    let restored = harness
-        .events_until(|event| matches!(event, AgentEvent::UserTurnsRestored { .. }))
+    // A turn with only an invalid reference is rejected wholesale: the turn is gone and its
+    // text is kept as a pending restoration in the published Session. A root without turns is
+    // never written, so the restoration is not durable until the next turn is saved.
+    let published = harness
+        .session_until(|session| !session.pending_restorations().is_empty())
         .await;
-    let AgentEvent::UserTurnsRestored { turns, .. } = restored else {
-        unreachable!()
-    };
-    assert_eq!(turns[0].items, ["keep @../invalid.txt"]);
-    let stored = harness.record(harness.id);
-    assert!(stored.turns().is_empty());
+    assert!(published.turns().is_empty());
     assert_eq!(
-        stored.pending_restorations()[0].items,
+        published.pending_restorations()[0].items,
         ["keep @../invalid.txt"]
     );
+    harness.flush().await;
+    if let Ok(record) = harness.store.read(harness.id) {
+        assert!(
+            !record.session.turns().is_empty(),
+            "a root without turns is never written"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1287,17 +1038,16 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
         submission_id: oversized_id,
         text: "é".repeat(32_001),
     });
-    let event = harness
-        .events_until(|event| {
-            matches!(
-                event,
-                AgentEvent::SubmissionFailed { .. } | AgentEvent::SubmissionAccepted { .. }
-            )
+    let outcome = harness
+        .session_until(|session| {
+            session
+                .live()
+                .submission()
+                .is_some_and(|o| o.id == oversized_id)
         })
         .await;
-    assert!(
-        matches!(event, AgentEvent::SubmissionFailed { submission_id, .. } if submission_id == oversized_id)
-    );
+    assert!(outcome.live().submission().unwrap().result.is_err());
+    harness.flush().await;
     assert!(
         harness.store.read(harness.id).is_err(),
         "oversized input must not persist a turn"
@@ -1308,19 +1058,17 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
         submission_id: accepted_id,
         text: "é".repeat(32_000),
     });
-    let event = harness
-        .events_until(|event| {
-            matches!(
-                event,
-                AgentEvent::SubmissionFailed { .. } | AgentEvent::SubmissionAccepted { .. }
-            )
+    let outcome = harness
+        .session_until(|session| {
+            session
+                .live()
+                .submission()
+                .is_some_and(|o| o.id == accepted_id)
         })
         .await;
-    assert!(
-        matches!(event, AgentEvent::SubmissionAccepted { submission_id, .. } if submission_id == accepted_id)
-    );
+    assert!(outcome.live().submission().unwrap().result.is_ok());
     assert_eq!(
-        harness.record(harness.id).turns().len(),
+        harness.record(harness.id).await.turns().len(),
         1,
         "the agent can continue after a rejected submission"
     );
@@ -1331,13 +1079,17 @@ fn provider_tool<'a>(
     session: &'a Session,
     name: &str,
 ) -> Option<&'a crate::agent::types::ToolItem> {
-    session.turns().iter().find_map(|turn| match turn {
-        Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match item {
-            crate::agent::types::Item::Tool(tool) if tool.name() == name => Some(tool),
+    session
+        .turns()
+        .iter()
+        .map(|turn| &**turn)
+        .find_map(|turn| match turn {
+            Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match &**item {
+                crate::agent::types::Item::Tool(tool) if tool.name() == name => Some(tool),
+                _ => None,
+            }),
             _ => None,
-        }),
-        _ => None,
-    })
+        })
 }
 
 fn shell_approval() -> crate::tool::ApprovalRequest {
@@ -1375,14 +1127,12 @@ async fn open_stream_awaiting_shell_approval(
     })
     .unwrap();
     let awaiting = harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SessionSnapshot(session)
-                if provider_tool(session, "shell").is_some_and(|tool| tool.status() == ToolItemStatus::AwaitingApproval))
+        .session_until(|session| {
+            provider_tool(session, "shell")
+                .is_some_and(|tool| tool.status() == ToolItemStatus::AwaitingApproval)
         })
         .await;
-    let AgentEvent::SessionSnapshot(session) = awaiting else {
-        unreachable!()
-    };
+    let session = awaiting;
     (call, provider_tool(&session, "shell").unwrap().id)
 }
 
@@ -1425,22 +1175,18 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
             None => drop(call),
         }
         harness
-            .events_until(|event| {
-                matches!(event, AgentEvent::SessionSnapshot(session)
-                    if provider_tool(session, "shell").is_some_and(|tool| tool.status() == ToolItemStatus::Cancelled))
+            .session_until(|session| {
+                provider_tool(session, "shell")
+                    .is_some_and(|tool| tool.status() == ToolItemStatus::Cancelled)
             })
             .await;
         read.release.notify_one();
 
         let ready = harness
-            .events_until(|event| {
-                matches!(event, AgentEvent::SessionSnapshot(session)
-                    if matches!(session.turns().last(), Some(Turn::User(user)) if user.status() == UserTurnStatus::Ready))
-            })
+            // The turn may already be a provider attempt by the time the view is read.
+            .session_until(|session| matches!(session.turns().back().map(|turn| &**turn), Some(Turn::User(user)) if matches!(user.status(), UserTurnStatus::Ready | UserTurnStatus::Submitting)))
             .await;
-        let AgentEvent::SessionSnapshot(mut session) = ready else {
-            unreachable!()
-        };
+        let session = ready;
         assert!(matches!(
             provider_tool(&session, "shell")
                 .unwrap()
@@ -1450,17 +1196,16 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
             crate::tool::ToolStatus::Cancelled
         ));
         assert!(
-            matches!(&session.turns()[1], Turn::Assistant(turn) if turn.status() == crate::agent::types::TurnStatus::Interrupted)
+            matches!(&*session.turns()[1], Turn::Assistant(turn) if turn.status() == crate::agent::types::TurnStatus::Interrupted)
         );
         // The preserved read is durable, not just in the emitted snapshot. (The
         // turn's status may already be a provider attempt by now, so only the
         // stored read output is asserted.)
-        let stored = harness.record(harness.id);
-        let Some(Turn::User(stored_user)) = stored.turns().last() else {
+        let stored = harness.record(harness.id).await;
+        let Some(Turn::User(stored_user)) = stored.turns().back().map(|turn| &**turn) else {
             panic!("stored next user turn")
         };
         assert_eq!(stored_user.tool_items()[0].output(), Some("next context"));
-        assert_eq!(session.select_ready_user_turns().len(), 1);
         let prompt = crate::agent::projection::prompt_turns_for_pending_call(&session);
         assert!(prompt.iter().any(|turn| matches!(turn, crate::agent::projection::PromptTurn::ToolOutput {output, ..} if output.contains("next context"))));
         assert_eq!(read.executions(), 1);
@@ -1481,9 +1226,9 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
         state.path().to_path_buf(),
         Project::from_cwd(workspace.path()).unwrap(),
     );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    let (event_tx, _event_rx) = mpsc::channel(64);
+    let (mut runtime, session_view) =
+        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = session_view.observe();
     let mut work = WorkState::new(Scheduler::new(), false);
     let registry = crate::agent::projection::test_registry_at(workspace.path());
     let tool_limits = ToolLimits::default();
@@ -1491,10 +1236,10 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let instruction_set = InstructionSet::default();
     let skills = crate::skills::SkillCatalog::default();
     let rules = crate::agent::shell_permissions::LoopRules::None;
+    runtime.publish(&session);
     enqueue_user_message(
         LoopEnv {
             catalog: None,
-            event_tx: &event_tx,
             prompt_modes: &prompt_modes,
             instruction_set: &instruction_set,
             registry: &registry,
@@ -1502,7 +1247,6 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
             skills: &skills,
             rules: &rules,
         },
-        &mut session,
         &mut runtime,
         &mut work,
         uuid::Uuid::new_v4(),
@@ -1527,24 +1271,17 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
             ..
         })
     ));
-    cancel_and_drain_scheduler(&mut session, &mut runtime, &event_tx, &mut work)
+    cancel_and_drain_scheduler(&mut runtime, &mut work)
         .await
         .unwrap();
-    handle_scheduler_event(
-        &mut session,
-        &mut runtime,
-        &event_tx,
-        &mut work,
-        late_success,
-        true,
-    )
-    .await
-    .unwrap();
-    let Turn::User(user) = &session.turns()[0] else {
+    handle_scheduler_event(&mut runtime, &mut work, late_success).unwrap();
+    session = runtime.session().clone();
+    let Turn::User(user) = &*session.turns()[0] else {
         panic!("expected user")
     };
     assert_eq!(user.status(), UserTurnStatus::Materializing);
     assert!(user.tool_items().is_empty());
+    runtime.flush().await;
     assert_eq!(
         store.read(session.id()).unwrap().session.turns(),
         session.turns()
@@ -1698,10 +1435,7 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
     })
     .unwrap();
     harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SessionSnapshot(session)
-                if !session.awaiting_approvals().is_empty())
-        })
+        .session_until(|session| !session.awaiting_approvals().is_empty())
         .await;
 
     // Approving starts the shell call; then submit input whose file read is
@@ -1723,18 +1457,15 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
 
     shell.release.notify_one();
     let settled = harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SessionSnapshot(session)
-                if session.tool_item_status(shell_id) == Some(ToolItemStatus::Completed))
+        .session_until(|session| {
+            session.tool_item_status(shell_id) == Some(ToolItemStatus::Completed)
         })
         .await;
-    let AgentEvent::SessionSnapshot(session) = settled else {
-        unreachable!()
-    };
+    let session = settled;
     assert!(session.has_active_assistant_turn());
     assert!(!session.has_ready_user_turn());
     assert!(
-        matches!(session.turns().last(), Some(Turn::User(user)) if user.status() == UserTurnStatus::Materializing)
+        matches!(session.turns().back().map(|turn| &**turn), Some(Turn::User(user)) if user.status() == UserTurnStatus::Materializing)
     );
 }
 
@@ -1758,10 +1489,7 @@ async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_sh
         })
         .unwrap();
         harness
-            .events_until(|event| {
-                matches!(event, AgentEvent::SessionSnapshot(session)
-                    if !session.awaiting_approvals().is_empty())
-            })
+            .session_until(|session| !session.awaiting_approvals().is_empty())
             .await;
 
         // Leave the shell call waiting for a decision, then submit input whose
@@ -1791,6 +1519,7 @@ async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_sh
         // recovery must keep the unfinished read's text for restoration.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         let saved = loop {
+            harness.flush().await;
             let saved = harness.store.read(harness.id).unwrap().session;
             if saved.tool_item_status(shell_id) == Some(ToolItemStatus::Cancelled) {
                 break saved;
@@ -1804,11 +1533,12 @@ async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_sh
         assert!(!saved.has_ready_user_turn());
         assert_eq!(shell.executions(), 1);
         assert_eq!(read.executions(), 1);
-        let (_, recovered) = SessionRuntime::start(
+        let (_, recovered) = LiveSession::start(
             harness.store.clone(),
             StartupSessionMode::Resume(harness.id),
         )
         .unwrap();
+        let recovered = recovered.observe();
         assert_eq!(recovered.pending_restorations()[0].items, ["@context.txt"]);
         assert!(!recovered.has_ready_user_turn());
     }
@@ -1935,6 +1665,27 @@ fn a_denial_tells_the_model_the_users_note_when_there_is_one() {
     assert_eq!(Ruling::denial_message(None), "denied by user");
 }
 
+/// The decision rejection the Agent published for one prompt, if any.
+pub(super) fn rejection_of(
+    session: &crate::agent::types::Session,
+    owner: uuid::Uuid,
+    tool_item_id: ItemId,
+) -> Option<DecisionRejection> {
+    use crate::agent::types::{PromptFailure, PromptKey};
+    match session
+        .live()
+        .prompt_failures()
+        .get(&PromptKey {
+            session_id: owner,
+            tool_item_id,
+        })
+        .map(|failure| &**failure)
+    {
+        Some(PromptFailure::Decision(reason)) => Some(*reason),
+        _ => None,
+    }
+}
+
 #[tokio::test]
 async fn a_decision_while_the_response_streams_is_rejected_as_not_waiting() {
     let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));
@@ -1951,17 +1702,194 @@ async fn a_decision_while_the_response_streams_is_rejected_as_not_waiting() {
         tool_item_id: shell_id,
         decision: Decision::Approve { note: None },
     });
-    let rejected = harness
-        .events_until(|event| {
-            assert!(!matches!(event, AgentEvent::Error(_)), "{event:?}");
-            matches!(event, AgentEvent::DecisionRejected { .. })
-        })
+    let session = harness
+        .session_until(|session| rejection_of(session, session.id(), shell_id).is_some())
         .await;
-    assert!(matches!(
-        rejected,
-        AgentEvent::DecisionRejected {
-            tool_item_id,
-            reason: DecisionRejection::NotWaiting,
-        } if tool_item_id == shell_id
+    assert_eq!(
+        rejection_of(&session, session.id(), shell_id),
+        Some(DecisionRejection::NotWaiting)
+    );
+    assert!(session.live().error().is_none());
+}
+
+#[tokio::test]
+async fn the_next_submission_prunes_prompt_failures_left_by_a_refused_decision() {
+    let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(calls_tx),
+        Arc::new(inert_provider()),
+        vec![shell.clone() as Arc<dyn crate::tool::Tool>],
+    );
+    let (_call, shell_id) = open_stream_awaiting_shell_approval(&mut harness, &mut calls).await;
+    harness.send(Command::ToolApproval {
+        tool_item_id: shell_id,
+        decision: Decision::Approve { note: None },
+    });
+    harness
+        .session_until(|session| !session.live().prompt_failures().is_empty())
+        .await;
+
+    harness.send(Command::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "/help".into(),
+    });
+    let session = harness
+        .session_until(|session| session.live().prompt_failures().is_empty())
+        .await;
+    assert!(session.live().error().is_none());
+}
+
+#[tokio::test]
+async fn the_initial_root_snapshot_is_published() {
+    use crate::agent::shell_permissions::{ShellPermissions, ShellRules};
+    use crate::agent::workspace_scope::WorkspaceScope;
+    use crate::auth::{ResolvedAuth, SecretValue};
+    use crate::provider::factory::{ProviderPool, build_provider};
+
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(
+        state.path().to_path_buf(),
+        Project::from_cwd(workspace.path()).unwrap(),
+    );
+    let (runtime, mut view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let session = view.observe();
+    assert_eq!(session.live().revision(), 0);
+    let id = session.id();
+    let root = Arc::new(
+        build_provider(
+            &crate::config::Config {
+                provider: crate::config::ProviderKind::OpenAiApiKey,
+                ..crate::config::Config::default()
+            },
+            &ResolvedAuth::OpenAiApiKey {
+                key: SecretValue::from("root"),
+            },
+            std::path::Path::new("unused"),
+        )
+        .unwrap(),
+    );
+    let providers = ProviderPool::new(
+        crate::config::OPENAI_API_KEY_PROVIDER,
+        root,
+        std::path::PathBuf::from("unused"),
+    );
+    let (shell_permissions, rule_writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        WorkspaceScope::new(workspace.path().to_path_buf()),
+    );
+    let (_commands, command_rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(agent_task_with_subagents(
+        command_rx,
+        inert_provider(),
+        crate::config::OPENAI_API_KEY_PROVIDER.to_string(),
+        providers,
+        CallSettings::default(),
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".into(),
+        InstructionSet::default(),
+        Arc::new(ToolRegistry::default()),
+        ToolLimits::default(),
+        Arc::new(AgentCatalog::default()),
+        1,
+        shell_permissions,
+        rule_writer,
+        Arc::default(),
     ));
+
+    // No command is sent and the session has no turns, so only the startup publish can bump it.
+    let held = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        view.wait_for(|session| session.live().revision() >= 1),
+    )
+    .await
+    .expect("the startup snapshot is published");
+    assert!(held);
+    assert_eq!(view.observe().id(), id);
+    task.abort();
+}
+
+#[tokio::test]
+async fn the_session_is_published_when_the_ui_goes_away_mid_tool() {
+    let hold = Arc::new(HoldTool::new("hold"));
+    let mut harness = LoopHarness::root(
+        HoldToolCallProvider(std::sync::atomic::AtomicUsize::new(0)),
+        Arc::new(inert_provider()),
+        vec![hold.clone() as Arc<dyn crate::tool::Tool>],
+    );
+    harness.send(Command::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "call the hold tool".into(),
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
+        .await
+        .unwrap();
+    harness.drop_view();
+    hold.release.notify_one();
+    let observed = harness
+        .run_ended()
+        .await
+        .expect("the loop exits when the UI drops its view");
+
+    let tool_status = observed.turns().iter().find_map(|turn| match &**turn {
+        Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match &**item {
+            crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => Some(tool.status()),
+            _ => None,
+        }),
+        _ => None,
+    });
+    assert!(
+        matches!(tool_status, Some(status) if status != ToolItemStatus::Running),
+        "the last published Session shows the settled tool, got {tool_status:?}"
+    );
+}
+
+/// A streamed token is one change to the Session, so it is one publish: the UI sees one new
+/// version per token and the saver is woken once.
+#[tokio::test]
+async fn each_streamed_delta_is_published_once() {
+    let state = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(
+        state.path().into(),
+        Project::from_cwd(state.path()).unwrap(),
+    );
+    let (mut runtime, _view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    runtime.update(|session| {
+        let id = session
+            .create_pending_user_turn(UserMessage::new("hi"))
+            .unwrap();
+        session.mark_user_turn_ready(id).unwrap();
+        session.select_ready_user_turns();
+        session.start_assistant_turn().unwrap();
+    });
+    let mut tools = shell_assembly(Vec::new(), ToolLimits::default());
+    let mut work = WorkState::new(Scheduler::new(), false);
+    for event in [
+        ProviderEvent::TextDelta("a".into()),
+        ProviderEvent::ReasoningSummaryDelta {
+            provider_id: Some("r".into()),
+            delta: "b".into(),
+        },
+    ] {
+        let before = runtime.session().live().revision();
+        handle_stream_event(&mut runtime, Some(event), &mut tools, &mut work)
+            .await
+            .unwrap();
+        assert_eq!(runtime.session().live().revision(), before + 1);
+    }
+}
+
+#[tokio::test]
+async fn the_agent_loop_exits_when_the_ui_drops_its_session_view() {
+    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    harness.drop_view();
+
+    harness
+        .run_ended()
+        .await
+        .expect("the loop ends cleanly once nothing is watching");
 }

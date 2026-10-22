@@ -1,12 +1,11 @@
-use super::{
-    SessionRuleChange, apply_session_rule_change, persist_required, send_error, send_snapshot,
-};
-use crate::agent::protocol::{AgentError, AgentEvent, Command, DecisionRejection};
-use crate::agent::session_runtime::SessionRuntime;
+use super::{SessionRuleChange, apply_session_rule_change, send_error};
+use crate::agent::live_session::LiveSession;
+use crate::agent::protocol::{AgentError, Command, DecisionRejection};
 use crate::agent::shell_permissions::LoopRules;
 use crate::agent::subagents::{ChildEvent, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
 use crate::agent::types::{ItemId, Session};
+use crate::agent::types::{PromptFailure, PromptKey};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
@@ -172,9 +171,7 @@ pub(super) fn signal_child_cancellation(
 
 pub(super) async fn drain_children(
     subagents: Option<&mut RootSubagents>,
-    session: &mut Session,
-    runtime: &mut SessionRuntime,
-    events: &mpsc::Sender<AgentEvent>,
+    live: &mut LiveSession,
     rules: &LoopRules,
 ) -> Result<(), AgentError> {
     if let Some(children) = subagents {
@@ -188,7 +185,7 @@ pub(super) async fn drain_children(
             // after the caller asked to tear things down. Not a type migration
             // concern — this mirrors the original bool code, which also never
             // re-set `wake_pending` from events drained here.
-            forward_child_event(event, events, session, runtime, rules).await?;
+            forward_child_event(event, live, rules)?;
         }
     }
     Ok(())
@@ -198,7 +195,7 @@ pub(super) async fn route_command(
     subagents: Option<&mut RootSubagents>,
     root: uuid::Uuid,
     command: Command,
-    events: &mpsc::Sender<AgentEvent>,
+    live: &mut LiveSession,
 ) -> Option<Command> {
     let command = match command {
         Command::SessionCommand {
@@ -224,135 +221,105 @@ pub(super) async fn route_command(
                 Err(AgentError::Other("unknown child Session".into()))
             };
             if let Err(error) = result {
-                // A refused decision is reported against its call so the UI can offer it again.
-                let event = match rejected {
-                    Some(tool_item_id) => AgentEvent::DecisionRejected {
-                        tool_item_id,
-                        reason: DecisionRejection::NotWaiting,
-                    },
-                    None => AgentEvent::Error(error),
-                };
-                let _ = events
-                    .send(AgentEvent::SessionEvent {
-                        root_session_id: root,
-                        session_id,
-                        event: Box::new(event),
-                    })
-                    .await;
+                // A refused decision is published against its call, under the child's session
+                // id, so the UI can offer it again.
+                match rejected {
+                    Some(tool_item_id) => live.update(|session| {
+                        session.live_mut().fail_prompt(
+                            PromptKey {
+                                session_id,
+                                tool_item_id,
+                            },
+                            PromptFailure::Decision(DecisionRejection::NotWaiting),
+                        );
+                    }),
+                    None => live.update(|session| {
+                        session.live_mut().fail_child(session_id, error);
+                    }),
+                }
             }
             return None;
         }
         command => command,
     };
     if matches!(command, Command::Cancel | Command::Shutdown) {
-        cancel_children(subagents, events).await;
+        cancel_children(subagents, live);
     }
     Some(command)
 }
 
-/// Asks every running child to stop; a failure is reported as an error event.
-pub(super) async fn cancel_children(
-    subagents: Option<&mut RootSubagents>,
-    events: &mpsc::Sender<AgentEvent>,
-) {
+/// Asks every running child to stop; a failure is recorded as the Session's error.
+pub(super) fn cancel_children(subagents: Option<&mut RootSubagents>, live: &mut LiveSession) {
     if let Some(children) = subagents {
         children.signal.raise_cancel();
         if let Err(error) = children.owner.request_cancel_all() {
-            let _ = send_error(events, error).await;
+            send_error(live, error);
         }
     }
 }
 
-pub(super) async fn forward_child_event(
+pub(super) fn forward_child_event(
     event: ChildEvent,
-    events: &mpsc::Sender<AgentEvent>,
-    parent: &mut Session,
-    runtime: &mut SessionRuntime,
+    live: &mut LiveSession,
     rules: &LoopRules,
 ) -> Result<bool, AgentError> {
-    // A child asking the root to store the rules its user-approved call offered. The root is
-    // the only session that stores rules, and the UI never sees the request. A refused add is
-    // reported as an error; the child's call stays approved. A closed event channel surfaces
-    // on the loop's next send, as it does for the forwards below.
-    if let ChildEvent::Event {
-        event: AgentEvent::RememberRules(added),
-        ..
-    } = event
-    {
-        let _ = apply_session_rule_change(
-            rules,
-            parent,
-            runtime,
-            events,
-            SessionRuleChange::Add(added),
-        )
-        .await;
-        return Ok(false);
-    }
-    let mut wake = false;
-    if let ChildEvent::Finished {
-        delegating_session_id,
-        result: Ok(child),
-        ..
-    } = &event
-        && *delegating_session_id == parent.id()
-        && parent.import_child_result(child)
-    {
-        persist_required(runtime, parent, events).await?;
-        let _ = send_snapshot(events, parent).await;
-        wake = child.delegation().is_some_and(|metadata| {
-            matches!(
-                metadata.outcome().cloned(),
-                Some(
-                    crate::agent::types::RunOutcome::Completed { .. }
-                        | crate::agent::types::RunOutcome::Failed { .. }
-                )
-            )
-        });
-    }
-
-    let (root_session_id, session_id, event) = match event {
-        ChildEvent::Event {
+    match event {
+        // A child's latest Session replaces its entry in the root's live state, which is where
+        // the UI reads it. A child of a Session the root has left is dropped.
+        ChildEvent::Session {
             delegating_session_id,
-            child_session_id,
-            event,
-        } => (delegating_session_id, child_session_id, event),
+            session,
+        } => {
+            if delegating_session_id == live.session().id() {
+                live.update(|root| root.live_mut().put_child(session));
+            }
+            Ok(false)
+        }
+        // A child asking the root to store the rules its user-approved call offered. The root is
+        // the only session that stores rules, and the UI never sees the request. A refused add
+        // is reported as an error; the child's call stays approved.
+        ChildEvent::RememberRules {
+            delegating_session_id,
+            rules: added,
+        } => {
+            // Rules from a child of a Session the root has left are not stored in the new one.
+            if delegating_session_id == live.session().id() {
+                apply_session_rule_change(rules, live, SessionRuleChange::Add(added));
+            }
+            Ok(false)
+        }
         ChildEvent::Finished {
             delegating_session_id,
             child_session_id,
             result,
-        } => (
-            delegating_session_id,
-            child_session_id,
+        } => {
+            if delegating_session_id != live.session().id() {
+                return Ok(false);
+            }
             match result {
-                Ok(session) => AgentEvent::SessionSnapshot(session),
-                Err(error) => AgentEvent::Error(error),
-            },
-        ),
-    };
-    let _ = events
-        .send(AgentEvent::SessionEvent {
-            root_session_id,
-            session_id,
-            event: Box::new(event),
-        })
-        .await;
-    Ok(wake)
-}
-
-pub(super) async fn events_send_child_snapshot(
-    events: &mpsc::Sender<AgentEvent>,
-    root: uuid::Uuid,
-    child: Session,
-) -> bool {
-    events
-        .send(AgentEvent::SessionEvent {
-            root_session_id: root,
-            session_id: child.id(),
-            event: Box::new(AgentEvent::SessionSnapshot(child)),
-        })
-        .await
-        .is_ok()
+                Ok(child) => {
+                    let imported = live.update(|root| {
+                        root.live_mut().put_child(child.clone());
+                        root.import_child_result(&child)
+                    });
+                    Ok(imported
+                        && child.delegation().is_some_and(|metadata| {
+                            matches!(
+                                metadata.outcome().cloned(),
+                                Some(
+                                    crate::agent::types::RunOutcome::Completed { .. }
+                                        | crate::agent::types::RunOutcome::Failed { .. }
+                                )
+                            )
+                        }))
+                }
+                Err(error) => {
+                    live.update(|root| root.live_mut().fail_child(child_session_id, error));
+                    Ok(false)
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
