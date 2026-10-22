@@ -58,7 +58,6 @@ impl AgentDefinition {
     /// Resolve inheritance without IO, preserving the parent's execution ceiling.
     pub fn resolve(
         &self,
-        provider: ProviderKind,
         settings: &CallSettings,
         mode: &PromptMode,
         instructions: &InstructionSet,
@@ -66,7 +65,7 @@ impl AgentDefinition {
     ) -> ChildSettings {
         let model = match &self.model {
             Some(AgentModel::Pinned(id)) => id.clone(),
-            Some(AgentModel::Bare(model)) => ModelId::from_legacy(provider, model),
+            Some(AgentModel::Bare(model)) => ModelId::from_legacy(settings.model.provider(), model),
             None => settings.model.clone(),
         };
         ChildSettings {
@@ -336,13 +335,11 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-        let child = catalog.get("general").unwrap().resolve(
-            ProviderKind::OpenAi,
-            &settings,
-            &mode,
-            &instructions,
-            &registry,
-        );
+        let child =
+            catalog
+                .get("general")
+                .unwrap()
+                .resolve(&settings, &mode, &instructions, &registry);
         assert_eq!(child.call_settings.model.provider(), ProviderKind::OpenAi);
         assert_eq!(child.call_settings, settings);
         assert_eq!(child.mode, mode);
@@ -355,13 +352,7 @@ mod tests {
         restricted.tools = Some(vec![]);
         assert_eq!(
             restricted
-                .resolve(
-                    ProviderKind::OpenAi,
-                    &settings,
-                    &mode,
-                    &instructions,
-                    &registry
-                )
+                .resolve(&settings, &mode, &instructions, &registry)
                 .tools
                 .definitions()
                 .count(),
@@ -405,13 +396,7 @@ mod tests {
             "---\ndescription: review\nmodel: child-model\n---\ncustom prompt",
         )
         .unwrap();
-        let child = definition.resolve(
-            ProviderKind::OpenAi,
-            &settings,
-            &mode,
-            &instructions,
-            &ToolRegistry::default(),
-        );
+        let child = definition.resolve(&settings, &mode, &instructions, &ToolRegistry::default());
         assert_eq!(child.call_settings.model.provider(), ProviderKind::OpenAi);
         assert_eq!(
             child.call_settings.model,
@@ -428,13 +413,7 @@ mod tests {
         assert!(context.rendered().contains("planning-only"));
         assert!(!context.rendered().contains("parent mode text"));
         let definition = AgentDefinition::parse("review", &YAML.replace("high", "low")).unwrap();
-        let child = definition.resolve(
-            ProviderKind::OpenAi,
-            &settings,
-            &mode,
-            &instructions,
-            &ToolRegistry::default(),
-        );
+        let child = definition.resolve(&settings, &mode, &instructions, &ToolRegistry::default());
         assert_eq!(
             child.call_settings.model.provider(),
             ProviderKind::OpenRouter
@@ -456,7 +435,6 @@ mod tests {
         let paired = AgentDefinition::parse("review", YAML).unwrap();
         assert_eq!(combined.model, paired.model);
         let child = combined.resolve(
-            ProviderKind::OpenAi,
             &CallSettings {
                 model: "openai/parent-model".parse().unwrap(),
                 reasoning_effort: None,
@@ -480,9 +458,8 @@ mod tests {
         .unwrap();
         for parent in [ProviderKind::OpenAi, ProviderKind::OpenRouter] {
             let child = definition.resolve(
-                parent,
                 &CallSettings {
-                    model: "openai/parent-model".parse().unwrap(),
+                    model: ModelId::from_legacy(parent, "parent-model"),
                     reasoning_effort: None,
                 },
                 &PromptMode::new("code", "Code", "p").unwrap(),
@@ -507,9 +484,8 @@ mod tests {
             )
             .unwrap()
             .resolve(
-                ProviderKind::OpenRouter,
                 &CallSettings {
-                    model: "openai/parent-model".parse().unwrap(),
+                    model: "openrouter/parent-model".parse().unwrap(),
                     reasoning_effort: None,
                 },
                 &PromptMode::new("code", "Code", "p").unwrap(),
@@ -538,7 +514,6 @@ mod tests {
         )
         .unwrap();
         let child = definition.resolve(
-            ProviderKind::OpenAi,
             &CallSettings {
                 model: "openai/parent-model".parse().unwrap(),
                 reasoning_effort: None,

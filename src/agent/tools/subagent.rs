@@ -258,7 +258,6 @@ mod tests {
         let binding = Arc::new(RwLock::new(Some(SpawnBinding {
             handle: owner.handle(),
             context: LaunchContext {
-                provider: crate::config::ProviderKind::OpenAi,
                 settings: CallSettings::default(),
                 mode: PromptModeRegistry::built_in().get("code").unwrap().clone(),
                 instructions: InstructionSet::default(),

@@ -309,7 +309,13 @@ pub(crate) async fn agent_task_with_subagents(
             }
         },
         move || {
-            let store = crate::auth::load_auth_store(&auth_path).unwrap_or_default();
+            let store = match crate::auth::load_auth_store(&auth_path) {
+                Ok(store) => store,
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to load auth store for provider statuses");
+                    Default::default()
+                }
+            };
             ProviderKind::ALL
                 .iter()
                 .map(|&kind| {
@@ -855,7 +861,7 @@ async fn run_agent_loop<P: Provider>(
             if launch_context_stale(last_launch_generation.as_ref(), &generation) {
                 let mode = prompt_modes.get(&state.mode.active_id).expect("validated prompt mode").clone();
                 let context = LaunchContext {
-                    provider: session.settings().model.provider(), settings: state.mode.settings.clone(),
+                    settings: state.mode.settings.clone(),
                     tools: Arc::new(registry.for_child(mode.id(), None)), mode,
                     instructions: instruction_set.clone(),
                 };
@@ -1398,7 +1404,6 @@ enum SubmissionOutcome {
 /// Session; ordinary input and Skill requests take the durable enqueue path.
 /// Pickers and `/quit` are acknowledged here: the UI exits on the `/quit`
 /// acknowledgement and the parent then sends `Command::Shutdown`.
-#[allow(clippy::too_many_arguments)]
 async fn handle_submission(
     env: LoopEnv<'_>,
     session: &mut Session,
@@ -1407,7 +1412,6 @@ async fn handle_submission(
     submission_id: SubmissionId,
     text: &str,
     activity: TurnActivity,
-    current: ProviderKind,
 ) -> Result<SubmissionOutcome, AgentError> {
     let open = match resolve_submission(text, env.skills) {
         Err(error) => env
@@ -1426,7 +1430,13 @@ async fn handle_submission(
             return Ok(SubmissionOutcome::NewSession);
         }
         Ok(ResolvedSubmission::Builtin(Builtin::ChooseProvider)) => {
-            choose_provider(env, submission_id, activity, current).await
+            choose_provider(
+                env,
+                submission_id,
+                activity,
+                session.settings().model.provider(),
+            )
+            .await
         }
         Ok(ResolvedSubmission::Builtin(command)) => {
             send_builtin_accepted(env.event_tx, submission_id, command).await
@@ -1873,23 +1883,6 @@ fn activate_session_rules(rules: &LoopRules, session: &Session) {
     }
 }
 
-/// A `SetModel` against the Provider in use: the same Provider only changes the model; another
-/// one also swaps the provider, which can fail and is allowed only while idle.
-enum ModelChange {
-    SameProvider(ModelId),
-    CrossProvider(ModelId),
-}
-
-impl ModelChange {
-    fn of(model: ModelId, current: ProviderKind) -> Self {
-        if model.provider() == current {
-            Self::SameProvider(model)
-        } else {
-            Self::CrossProvider(model)
-        }
-    }
-}
-
 /// Switches the model within the current provider for future provider calls. Returns false once
 /// the event channel is closed.
 async fn apply_set_model(
@@ -1911,11 +1904,10 @@ async fn set_model_while_running(
     session: &mut Session,
     event_tx: &mpsc::Sender<AgentEvent>,
 ) -> bool {
-    match ModelChange::of(model, mode.settings.model.provider()) {
-        ModelChange::SameProvider(model) => apply_set_model(model, mode, session, event_tx).await,
-        ModelChange::CrossProvider(_) => {
-            send_error(event_tx, AgentError::Other(TURN_ACTIVE_REFUSAL.into())).await
-        }
+    if model.provider() == mode.settings.model.provider() {
+        apply_set_model(model, mode, session, event_tx).await
+    } else {
+        send_error(event_tx, AgentError::Other(TURN_ACTIVE_REFUSAL.into())).await
     }
 }
 
@@ -1940,20 +1932,26 @@ async fn set_model_when_idle<P>(
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
 ) -> IdleAction {
-    let model = match ModelChange::of(model, mode.settings.model.provider()) {
-        ModelChange::SameProvider(model) => {
-            return idle_action(apply_set_model(model, mode, session, event_tx).await);
-        }
-        ModelChange::CrossProvider(_) if activity == TurnActivity::Running => {
-            return idle_action(
-                send_error(event_tx, AgentError::Other(TURN_ACTIVE_REFUSAL.into())).await,
-            );
-        }
-        ModelChange::CrossProvider(model) => model,
-    };
+    if model.provider() == mode.settings.model.provider() {
+        return idle_action(apply_set_model(model, mode, session, event_tx).await);
+    }
+    if activity == TurnActivity::Running {
+        return idle_action(
+            send_error(event_tx, AgentError::Other(TURN_ACTIVE_REFUSAL.into())).await,
+        );
+    }
     let kind = model.provider();
-    let resolved = match slot.switch {
-        Some(switch) => {
+    let Some(switch) = slot.switch else {
+        return idle_action(
+            send_error(
+                event_tx,
+                AgentError::Other("provider switching is unavailable".into()),
+            )
+            .await,
+        );
+    };
+    let resolved = {
+        {
             let mut resolving = (switch.resolve)(kind);
             loop {
                 tokio::select! {
@@ -1972,9 +1970,6 @@ async fn set_model_when_idle<P>(
                 }
             }
         }
-        None => Err(AgentError::Other(
-            "provider switching is unavailable".into(),
-        )),
     };
     let new_provider = match resolved {
         Ok(provider) => provider,
@@ -1996,8 +1991,10 @@ async fn set_model_when_idle<P>(
             .await
             .is_err()
     {
+        tracing::warn!(to = %model, "failed to persist the Session during a provider switch");
         return IdleAction::Continue;
     }
+    tracing::info!(from = %mode.settings.model, to = %model, "switched provider");
     *slot.provider = new_provider;
     mode.settings.model = model;
     *session = prepared;
@@ -2461,7 +2458,7 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                     }
                     Some(Command::SubmitComposer { submission_id, text }) => {
-                        match handle_submission(env, session, session_runtime, work, submission_id, &text, TurnActivity::Running, mode.settings.model.provider()).await? {
+                        match handle_submission(env, session, session_runtime, work, submission_id, &text, TurnActivity::Running).await? {
                             SubmissionOutcome::Handled => {}
                             SubmissionOutcome::Closed => return Ok(StartupAction::Shutdown),
                             SubmissionOutcome::NewSession => {
@@ -2706,7 +2703,6 @@ async fn process_idle_command<P>(
                 submission_id,
                 &text,
                 activity,
-                mode.settings.model.provider(),
             )
             .await?
             {
@@ -2905,7 +2901,6 @@ async fn process_stream_command(
                 submission_id,
                 &text,
                 TurnActivity::Running,
-                mode.settings.model.provider(),
             )
             .await?
             {

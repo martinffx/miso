@@ -701,6 +701,14 @@ fn empty_model_values_return_startup_errors() {
 }
 
 #[test]
+fn a_blank_model_after_the_provider_is_rejected() {
+    assert!(matches!(
+        "openai/   ".parse::<ModelId>(),
+        Err(ModelIdError::EmptyModel(_))
+    ));
+}
+
+#[test]
 fn combined_model_and_provider_plus_bare_model_resolve_to_the_same_model_id() {
     let combined: Config = toml::from_str("model = \"openrouter/moonshotai/kimi-k3\"").unwrap();
     let legacy: Config =

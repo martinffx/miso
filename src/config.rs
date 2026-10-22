@@ -164,7 +164,7 @@ impl std::str::FromStr for ModelId {
             .ok_or_else(|| ModelIdError::MissingProvider(raw.to_string()))?;
         let provider = ProviderKind::parse(provider)
             .map_err(|err| ModelIdError::UnsupportedProvider(err.to_string()))?;
-        if model.is_empty() {
+        if model.trim().is_empty() {
             return Err(ModelIdError::EmptyModel(raw.to_string()));
         }
         Ok(Self {

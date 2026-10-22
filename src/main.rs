@@ -261,7 +261,11 @@ fn main() -> std::io::Result<()> {
                 miso::app::map_session_runtime_error(e)
             },
         )?;
-    let config = miso::agent::session_runtime::overlay_session_model(&config, &session);
+    let stored_config = miso::agent::session_runtime::overlay_session_model(&config, &session);
+    if stored_config.model != config.model {
+        tracing::info!(from = %config.model, to = %stored_config.model, "using the stored Model ID over the configured one");
+    }
+    let config = stored_config;
 
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");

@@ -220,10 +220,8 @@ async fn run_turn(harness: &mut LoopHarness, text: &str) {
 }
 
 fn stored_model(harness: &LoopHarness) -> Option<ModelId> {
-    match harness.store.read(harness.id).unwrap().session.kind() {
-        SessionKind::Root { model, .. } => model.clone(),
-        SessionKind::Delegated(_) => None,
-    }
+    let record = harness.store.read(harness.id).unwrap();
+    crate::agent::session_runtime::stored_model(&record.session).cloned()
 }
 
 fn calls(log: &CallLog) -> Vec<(&'static str, ModelId)> {
@@ -288,7 +286,7 @@ async fn a_cross_provider_switch_without_a_provider_switch_fails_as_unavailable(
     harness.send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
     assert_eq!(
         error_text(&mut harness).await,
-        "could not switch to openrouter: credentials unavailable"
+        "provider switching is unavailable"
     );
 }
 

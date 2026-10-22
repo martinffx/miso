@@ -910,7 +910,6 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
 
     let mode = PromptModeRegistry::built_in().get("code").unwrap().clone();
     let context = || LaunchContext {
-        provider: crate::config::ProviderKind::OpenAi,
         settings: CallSettings::default(),
         tools: Arc::new(ToolRegistry::default()),
         mode: mode.clone(),

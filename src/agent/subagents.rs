@@ -23,7 +23,6 @@ use uuid::Uuid;
 /// Snapshot at the root tool invocation boundary, never shared mutable settings.
 #[derive(Clone)]
 pub(crate) struct LaunchContext {
-    pub provider: crate::config::ProviderKind,
     pub settings: CallSettings,
     pub mode: PromptMode,
     pub instructions: InstructionSet,
@@ -331,7 +330,7 @@ async fn coordinate<P, F, Fut>(
                         continue;
                     }
                     let settings = definition.resolve(
-                        context.provider, &context.settings, &context.mode,
+                        &context.settings, &context.mode,
                         &context.instructions, &context.tools,
                     );
                     if settings.call_settings.model.model().trim().is_empty() {
