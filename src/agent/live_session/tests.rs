@@ -1602,7 +1602,9 @@ async fn a_late_queued_write_never_replaces_a_newer_published_session() {
     *live.saver.wake_gap.lock().unwrap() = Some((Arc::clone(&reached), Arc::clone(&proceed)));
     live.update(|session| add_finished_user_turn(session, "two"));
     // The saver woke for "two" and has not taken the lock; "three" is published first.
-    reached.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the saver never woke for the second write");
     live.update(|session| add_finished_user_turn(session, "three"));
     // Park the saver's next wake so only the write for "two"'s wake lands before the read.
     *live.saver.wake_gap.lock().unwrap() = Some((
@@ -1610,9 +1612,7 @@ async fn a_late_queued_write_never_replaces_a_newer_published_session() {
         Arc::new(tokio::sync::Notify::new()),
     ));
     proceed.notify_one();
-    while live.write_count() == writes {
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-    }
+    wait_for_writes(&live, writes + 1).await;
     assert_eq!(live.store().read(id).unwrap().session.turns().len(), 3);
 }
 

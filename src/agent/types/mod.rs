@@ -677,7 +677,10 @@ impl Session {
     /// Streaming turn, wherever it sits (a queued User Turn can follow it). Streamed text,
     /// tool progress and other live state do not count. Compares turns by pointer, so a
     /// change that rebuilt an identical turn reads as a difference (a spurious save, never a
-    /// missed one).
+    /// missed one). The whole comparison is identity-based and conservative, not only the
+    /// turns: kind, todos and pending_restorations compare with `Same`/`same_vec`, so
+    /// equal-but-rebuilt values (for example a rebuilt vector longer than the inline limit)
+    /// may read as different, which costs one extra save and never a missed one.
     pub fn durable_eq(&self, other: &Session) -> bool {
         let (a, b) = (self.durable_parts(), other.durable_parts());
         if a.id != b.id

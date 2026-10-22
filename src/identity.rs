@@ -9,6 +9,8 @@ pub trait Same {
     fn same(&self, other: &Self) -> bool;
 }
 
+/// Pointer equality means "same value" only when the pointee is never mutated in place once
+/// shared; an interior-mutable pointee (Mutex, atomics) must not sit behind an `Arc` compared here.
 impl<T: ?Sized> Same for Arc<T> {
     fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(self, other)
