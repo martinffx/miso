@@ -287,24 +287,41 @@ impl Default for AgentsConfig {
     }
 }
 
-/// Reads a model setting. With a provider, the pair is the legacy two-key
-/// form; without one, `<provider>/<model>` is parsed as is and any other
-/// string is a model for `fallback`. Parsed once, here, so `Config` and agent
-/// definitions only ever hold a `ModelId`.
+/// A parsed `model` setting: pinned to a provider, or a bare model name that takes the provider
+/// of whoever applies it (the default for `Config`, the parent for an agent definition).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelSetting {
+    Pinned(ModelId),
+    Bare(String),
+}
+
+/// Reads a model setting. With a provider, the pair is the legacy two-key form and pins that
+/// provider; without one, `<provider>/<model>` pins itself and any other string is a bare model.
+/// Parsed once, here, so `Config` and agent definitions share the one rule.
+pub fn parse_model_setting(
+    provider: Option<ProviderKind>,
+    raw: &str,
+) -> Result<ModelSetting, String> {
+    if raw.trim().is_empty() {
+        return Err("model must not be empty".to_string());
+    }
+    match (provider, raw.parse::<ModelId>()) {
+        (Some(provider), _) => Ok(ModelSetting::Pinned(ModelId::from_legacy(provider, raw))),
+        (None, Ok(id)) => Ok(ModelSetting::Pinned(id)),
+        (None, Err(err @ ModelIdError::EmptyModel(_))) => Err(err.to_string()),
+        (None, Err(_)) => Ok(ModelSetting::Bare(raw.to_owned())),
+    }
+}
+
 fn resolve_model(
     provider: Option<ProviderKind>,
     fallback: ProviderKind,
     raw: &str,
 ) -> Result<ModelId, String> {
-    if raw.trim().is_empty() {
-        return Err("model must not be empty".to_string());
-    }
-    match (provider, raw.parse::<ModelId>()) {
-        (Some(provider), _) => Ok(ModelId::from_legacy(provider, raw)),
-        (None, Ok(id)) => Ok(id),
-        (None, Err(err @ ModelIdError::EmptyModel(_))) => Err(err.to_string()),
-        (None, Err(_)) => Ok(ModelId::from_legacy(fallback, raw)),
-    }
+    Ok(match parse_model_setting(provider, raw)? {
+        ModelSetting::Pinned(id) => id,
+        ModelSetting::Bare(model) => ModelId::from_legacy(fallback, &model),
+    })
 }
 
 /// Static configuration read once at startup.

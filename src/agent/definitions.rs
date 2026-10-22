@@ -1,5 +1,5 @@
 use crate::agent::types::{AgentColor, CallSettings, Effort};
-use crate::config::{ModelId, ModelIdError, ProviderKind};
+use crate::config::{ModelId, ModelSetting, ProviderKind, parse_model_setting};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptMode;
 use crate::skills::read_bounded_regular_file;
@@ -21,17 +21,9 @@ pub struct AgentDefinition {
     pub description: String,
     /// None only for built-in general, which inherits the parent's Mode prompt.
     pub prompt: Option<String>,
-    pub model: Option<AgentModel>,
+    pub model: Option<ModelSetting>,
     pub reasoning_effort: Option<Effort>,
     pub tools: Option<Vec<String>>,
-}
-
-/// The model a definition asks for. A bare model names no provider, so it
-/// takes the parent's at launch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentModel {
-    Pinned(ModelId),
-    Bare(String),
 }
 
 /// Owned launch snapshot. Conversation history is deliberately not part of resolution.
@@ -64,8 +56,10 @@ impl AgentDefinition {
         tools: &ToolRegistry,
     ) -> ChildSettings {
         let model = match &self.model {
-            Some(AgentModel::Pinned(id)) => id.clone(),
-            Some(AgentModel::Bare(model)) => ModelId::from_legacy(settings.model.provider(), model),
+            Some(ModelSetting::Pinned(id)) => id.clone(),
+            Some(ModelSetting::Bare(model)) => {
+                ModelId::from_legacy(settings.model.provider(), model)
+            }
             None => settings.model.clone(),
         };
         ChildSettings {
@@ -115,7 +109,10 @@ impl AgentDefinition {
 /// Folds the `provider` and `model` keys into one model choice. `provider`
 /// plus a bare model pins that provider; a `<provider>/<model>` model pins
 /// itself; any other model leaves the provider to the parent.
-fn parse_model(provider: Option<&str>, model: Option<&str>) -> Result<Option<AgentModel>, String> {
+fn parse_model(
+    provider: Option<&str>,
+    model: Option<&str>,
+) -> Result<Option<ModelSetting>, String> {
     let provider = provider
         .map(|raw| ProviderKind::parse(raw).map_err(|_| format!("unsupported provider '{raw}'")))
         .transpose()?;
@@ -125,15 +122,7 @@ fn parse_model(provider: Option<&str>, model: Option<&str>) -> Result<Option<Age
             None => Ok(None),
         };
     };
-    if model.trim().is_empty() {
-        return Err("model must not be empty".into());
-    }
-    Ok(Some(match (provider, model.parse::<ModelId>()) {
-        (Some(provider), _) => AgentModel::Pinned(ModelId::from_legacy(provider, model)),
-        (None, Ok(id)) => AgentModel::Pinned(id),
-        (None, Err(err @ ModelIdError::EmptyModel(_))) => return Err(err.to_string()),
-        (None, Err(_)) => AgentModel::Bare(model.to_owned()),
-    }))
+    parse_model_setting(provider, model).map(Some)
 }
 
 /// Reserved so a definition's `@name` cannot capture unrelated `@path` file
