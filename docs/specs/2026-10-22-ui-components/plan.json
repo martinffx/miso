@@ -1,25 +1,24 @@
 {
   "feature": "ui-components",
   "spec": "docs/specs/2026-10-22-ui-components/design.md",
+  "requires": [
+    "miso-m3hv merged: src/identity.rs, Same for Session, same-gated UI"
+  ],
   "goal": "Replace the polled whole-Session UI sync with an event-driven loop, typed lazily updated views, identity-guarded effects and Arc-shared turn lines, with no visual change.",
   "preserved_behavior": [
-    "Every existing frame-text and scrollback (FakeTerminal.inserted) assertion passes unchanged; only tests reading snapshot_applications, private fields, or RenderedSession { lines } directly are rewritten, keeping their assertions",
+    "Every existing frame-text and scrollback (FakeTerminal.inserted) assertion passes unchanged; only tests reading private fields or RenderedSession { lines } directly are rewritten, keeping their assertions",
     "Each stable transcript line is inserted into scrollback exactly once, across resize, theme change and inspector open or close (ADR-0009)",
     "Composer, prompt panel, permissions panel, pickers and inspector keep key handling and focus rules; the prompt still dwells before arming; a burst of up to 8 keys is still read while a prompt is active",
-    "The themed cursor looks and blinks as today: one blink per 2 Ticks in accent_bold.reversed()",
-    "After Ctrl-C, Interrupted stays until a publish changes the turn state; an error or failure notice stays until the next submit, including across publishes that append turns",
+    "The themed cursor looks and blinks as today: one blink per 2 Ticks in accent_bold.reversed(); blink is Composer-local and Tick-driven",
+    "After Ctrl-C, Interrupted stays (also against streamed deltas while the cancelled stream drains) until turn_from_session reports Interrupted or Idle, or a new submit; an error or failure notice stays until the next submit, including across publishes that append turns",
     "On Agent disconnect the awaiting submission fails and the question unlocks, then Miso quits or shows the channel-closed error",
     "No visual change"
   ],
   "decisions": [
-    "PromptFrame, PickerList and the tui-realm-stdlib dependency are deferred to miso-xrq5; ScrollList still moves to the generic layer (two consumers)",
-    "Publishes arrive as UiMsg::SessionChanged from a WatchPort; the loop blocks with BlockCollectUpTo(n); the 250 ms Tick is the only idle wake",
-    "Cursor blink is Composer-local state driven by its own Tick subscription; the Model drops cursor_tick, cursor_visible, refresh_cursor_style and the TEXTAREA_CURSOR_STYLE push",
-    "same_vec_by and same_map move to crate-root src/identity.rs so the generic layer never imports crate::agent",
-    "One idempotent sync_transcript() runs per loop iteration after the update batch and before view(), memoised on turns/delegation/tool_progress identity, width, theme, thinking tick and inspector-open",
-    "One derive_turn() effect keeps today's precedence: submission failure, prompt/preparation failure, live.error, failure_notice, turn_from_session",
-    "Prompt arming keeps AppliedPrompt equality as its inner dedupe; no PromptPanelView wrapper",
-    "The Model owns the permissions panel as a plain struct; a key-only mounted component forwards keys"
+    "design.md states the decisions (scope, generic layer, views and effects, phasing, API). Deferred to miso-xrq5: PromptFrame, PickerList, tui-realm-stdlib; ScrollList still moves.",
+    "Same, same_vec_by and same_map come from spec 1 src/identity.rs (no move); the generic layer imports only crate::identity. View { type Props: Clone + Same }, no Props trait.",
+    "See design.md 'Views and effects' for sync_transcript, derive_turn and cursor blink; ADR-0013 records the architecture (created in T13).",
+    "Tasks that modify the same file (model.rs, types.rs, prompt.rs) are integrated one at a time, in task order, even when depends_on allows them to be ready together; user-event handlers must be idempotent because AgentInspector also receives user events"
   ],
   "phases": [
     {
@@ -28,33 +27,57 @@
       "tasks": [
         {
           "id": "T1",
-          "name": "Generic kit (Same, Props, View, Component) and identity home",
+          "name": "Generic kit (View, Component) over crate::identity",
           "depends_on": [],
           "inputs": [
             "design.md section Generic layer",
-            "Spec 1 identity.rs (src/agent/types/identity.rs) with same_vec_by, same_map and its Session::same_as callers"
+            "Spec 1 src/identity.rs: trait Same, impls, same_vec_by, same_map, impl Same for Session"
           ],
-          "description": "Move same_vec_by and same_map to a crate-root src/identity.rs generic over the imbl types and repoint Session::same_as to it. Create src/ui/component/{mod.rs,same.rs,view.rs}. Same: Arc<T> by ptr_eq; Option, tuples, scalars and String by ==; imbl Vector and HashMap via src/identity.rs. Props: Clone + Same. View: update(&Props) and render(Rect, &mut Frame). Component<V>: new, set_props(P) -> bool (calls update only when !same), draw, view() -> &V so layout can ask a concrete view for desired_height. Module docs define props, view, component and selector.",
+          "description": "Create src/ui/component/{mod.rs,view.rs}. View: type Props: Clone + Same; update(&Props) and render(Rect, &mut Frame). Component<V>: new, set_props(P) -> bool (calls update only when !same), draw, view() -> &V so layout can ask a concrete view for desired_height. Module docs define props, view, component and selector. Doc step: add Props, View, Component and selector to src/ui/CONTEXT.md with _Avoid_ notes (View is not a Session View, the Agent's unrendered read access; Props is not a Session slice).",
           "files": {
-            "reuse": ["src/agent/types/identity.rs (moved content)"],
-            "create": ["src/identity.rs", "src/ui/component/mod.rs", "src/ui/component/same.rs", "src/ui/component/view.rs"],
-            "modify": ["src/ui/mod.rs", "src/agent/types/mod.rs", "src/main.rs or src/lib.rs (module declaration)"],
-            "delete": ["src/agent/types/identity.rs (after the move)"]
+            "reuse": [
+              "crate::identity::Same (spec 1)"
+            ],
+            "create": [
+              "src/ui/component/mod.rs",
+              "src/ui/component/view.rs"
+            ],
+            "modify": [
+              "src/ui/mod.rs",
+              "src/ui/CONTEXT.md"
+            ],
+            "delete": []
           },
           "new_abstractions": [
-            {"name": "Same", "requirement": "US-1, US-2: skip updates on identical props without ever hiding a change", "consumers": ["Props", "Component<V>"]},
-            {"name": "Props", "requirement": "US-2: typed props instead of Attribute::Custom", "consumers": ["TranscriptView", "ActivityView", "StatusBarView", "ModeLineView", "TodosView", "AgentBlocksView", "InspectorView", "PermissionsView"]},
-            {"name": "View", "requirement": "US-2: a view with private caches and a typed update", "consumers": ["TranscriptView", "ActivityView", "StatusBarView", "ModeLineView", "TodosView", "AgentBlocksView", "InspectorView", "PermissionsView"]},
-            {"name": "Component<V>", "requirement": "US-1: lazy update when props are not same", "consumers": ["Model::view for each app view"]}
+            {
+              "name": "View",
+              "requirement": "US-2: a view with private caches and a typed update",
+              "consumers": [
+                "StreamSectionView",
+                "ActivityView",
+                "StatusBarView",
+                "ModeLineView",
+                "ChecklistView",
+                "AgentBlocksView",
+                "InspectorView",
+                "PermissionsView"
+              ]
+            },
+            {
+              "name": "Component<V>",
+              "requirement": "US-1: lazy update when props are not same",
+              "consumers": [
+                "Model::view for each app view"
+              ]
+            }
           ],
           "validation": {
             "tests": [
-              "set_props calls update on first props, skips it for same props, and calls it once after a change",
-              "same is never true for different values: equal content in separate Arcs, small imbl vectors that differ, None against Some",
-              "Spec 1 same_as tests still pass after the helpers move"
+              "set_props calls update on first props, skips it for same props, and calls it once after a change"
             ],
             "acceptance": [
               "src/ui/component imports nothing from crate::agent or crate::ui::realm; only crate::identity is allowed",
+              "src/ui/CONTEXT.md defines Props, View, Component and selector with _Avoid_ notes",
               "make lint and make test pass"
             ]
           }
@@ -62,22 +85,55 @@
         {
           "id": "T2",
           "name": "Event loop: WatchPort, SessionChanged, blocking poll, composer-owned blink",
-          "depends_on": ["T1"],
+          "depends_on": [
+            "T1"
+          ],
           "inputs": [
             "run_loop, observe_agent, event_listener_config, poll_strategy, Model::new / new_with_io, ModelOpts::runtime in src/ui/realm/model.rs",
             "GlobalEvents, Composer, PromptKeys, permissions, stream, status components",
             "tuirealm 4.1.0 PollAsync, add_async_port, with_handle, PollStrategy::BlockCollectUpTo",
             "UI runs under spawn_blocking at src/app.rs:172, so Handle::current() is available"
           ],
-          "description": "Add tuirealm feature async-ports. Create WatchPort<T,E> in src/ui/component/watch_port.rs: awaits changed(), emits a fixed E; when the sender drops, emits a close event once then returns Ok(None); registered with a 16 ms interval and max_poll 1 to cap frames at about 60/s. Add payload-free Eq user event AppEvent { SessionChanged, AgentClosed, Background }; RealmApp changes from NoUserEvent to AppEvent (update every AppComponent impl). Pass SessionView into ModelOpts::runtime so the listener is built with the port (add SessionView::receiver()). Background senders (git probe, file search) keep sending UiMsg on background_tx and also poke a watch::Sender<()> that a second WatchPort turns into AppEvent::Background, which runs drain_background_messages. Only the Id::GlobalEvents mount subscribes to the user events (not AgentInspector). SessionChanged runs on_session_changed (sync_session renamed, gated by same_as against latest_session, body unchanged until T12); AgentClosed runs the disconnect half of observe_agent. run_loop applies view.observe() once before the first view() (a new receiver has already seen its initial value), no longer polls per iteration, still checks external_quit on each wake, and uses BlockCollectUpTo(8) while a prompt is active and BlockCollectUpTo(1) otherwise. Composer subscribes to Tick, owns its blink counter and visibility, sets the textarea cursor style from its own theme attr and returns Redraw on a flip; delete cursor_tick, cursor_visible, refresh_cursor_style and the TEXTAREA_CURSOR_STYLE push from the Model, keeping the picker-selection cursor reset as a composer cmd. Test harness publish, publish_child and disconnect_agent dispatch SessionChanged or AgentClosed through update.",
+          "description": "Add tuirealm feature async-ports. Create WatchPort<T,E> in src/ui/component/watch_port.rs: awaits changed(), emits a fixed E; when the sender drops, emits a close event once then returns Ok(None); registered with a 16 ms interval and max_poll 1 to cap frames at about 60/s. Add payload-free Eq user event AppEvent { SessionChanged, AgentClosed, Background }; RealmApp changes from NoUserEvent to AppEvent (update every AppComponent impl). Pass SessionView into ModelOpts::runtime so the listener is built with the port (use the new read-only SessionView::subscribe() -> watch::Receiver<Session>, a clone of the receiver). Background senders (git probe, file search) keep sending UiMsg on background_tx and also poke a watch::Sender<()> that a second WatchPort turns into AppEvent::Background, which runs drain_background_messages. Only the Id::GlobalEvents mount subscribes to the user events (not AgentInspector). SessionChanged (UiMsg::SessionChanged) runs on_session_changed (sync_session renamed, gated by Same against latest_session, body unchanged until T12); AgentClosed runs the disconnect half of observe_agent. run_loop applies view.observe() once before the first view() (a new receiver has already seen its initial value), no longer polls per iteration, still checks external_quit on each wake, and uses BlockCollectUpTo(8) while a prompt is active and BlockCollectUpTo(1) otherwise. Composer subscribes to Tick, owns its blink counter and visibility, sets the textarea cursor style from its own theme attr and returns Redraw on a flip; delete cursor_tick, cursor_visible, refresh_cursor_style and the TEXTAREA_CURSOR_STYLE push from the Model, keeping the picker-selection cursor reset as a composer cmd. Test harness publish, publish_child and disconnect_agent dispatch SessionChanged or AgentClosed through update. Rationale for the blink move: the Model currently pushes TEXTAREA_CURSOR_STYLE to the Composer as a custom attr, which US-2 removes. User-event handlers must be idempotent (AgentInspector also receives user events).",
           "files": {
-            "reuse": ["observe_agent disconnect body", "drain_background_messages", "git_probe::spawn", "file reference search sender"],
-            "create": ["src/ui/component/watch_port.rs"],
-            "modify": ["Cargo.toml", "src/agent/live_session.rs", "src/app.rs", "src/ui/realm/model.rs", "src/ui/realm/types.rs", "src/ui/realm/components/global_events.rs", "src/ui/realm/components/composer.rs", "src/ui/realm/components/prompt.rs", "src/ui/realm/components/permissions.rs", "src/ui/realm/components/stream.rs", "src/ui/realm/components/status.rs", "src/ui/realm/git_probe.rs"],
-            "delete": ["the 16 ms poll_strategy constants", "the per-iteration observe_agent and drain_background_messages calls in run_loop"]
+            "reuse": [
+              "observe_agent disconnect body",
+              "drain_background_messages",
+              "git_probe::spawn",
+              "file reference search sender"
+            ],
+            "create": [
+              "src/ui/component/watch_port.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "src/agent/live_session.rs",
+              "src/app.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/components/global_events.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/prompt.rs",
+              "src/ui/realm/components/permissions.rs",
+              "src/ui/realm/components/stream.rs",
+              "src/ui/realm/components/status.rs",
+              "src/ui/realm/git_probe.rs",
+              "src/ui/realm/components/composer/tests.rs"
+            ],
+            "delete": [
+              "the 16 ms poll_strategy constants",
+              "the per-iteration observe_agent and drain_background_messages calls in run_loop"
+            ]
           },
           "new_abstractions": [
-            {"name": "WatchPort<T,E>", "requirement": "US-7: wake the UI on a publish without polling", "consumers": ["Session wake", "background-result wake"]}
+            {
+              "name": "WatchPort<T,E>",
+              "requirement": "US-7: wake the UI on a publish without polling",
+              "consumers": [
+                "Session wake",
+                "background-result wake"
+              ]
+            }
           ],
           "validation": {
             "tests": [
@@ -101,7 +157,7 @@
     },
     {
       "id": "P2",
-      "name": "Transcript",
+      "name": "Stream section",
       "tasks": [
         {
           "id": "T3",
@@ -114,9 +170,20 @@
           ],
           "description": "TurnRender.lines becomes Arc<[RenderedLine]>. RenderedSession holds segments (the delegation banner, then one per turn) behind accessors len(), range(a..b), tail(n), to_vec() (used only for scrollback insertion) and a #[cfg(test)] from_lines. Cache hits and stores clone the Arc, never lines. Split plan_line_commit into a commit part (newly_committed and next committed count, from stable_line_count only) and a tail part (visible tail for a given height).",
           "files": {
-            "reuse": ["render_turn", "committed_prefix_line_count"],
+            "reuse": [
+              "render_turn",
+              "committed_prefix_line_count"
+            ],
             "create": [],
-            "modify": ["src/ui/realm/projection/commit.rs", "src/ui/realm/projection/block.rs", "src/ui/realm/projection/render.rs", "src/ui/realm/projection/tests.rs", "src/ui/realm/agents.rs", "src/ui/realm/model.rs", "src/ui/realm/model/tests.rs"],
+            "modify": [
+              "src/ui/realm/projection/commit.rs",
+              "src/ui/realm/projection/block.rs",
+              "src/ui/realm/projection/render.rs",
+              "src/ui/realm/projection/tests.rs",
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [],
@@ -136,27 +203,64 @@
         },
         {
           "id": "T4",
-          "name": "Transcript view and sync_transcript",
-          "depends_on": ["T1", "T2", "T3"],
+          "name": "StreamSection view and sync_transcript",
+          "depends_on": [
+            "T1",
+            "T2",
+            "T3"
+          ],
           "inputs": [
             "replan_session, replan_latest_session, apply_rendered_session, SessionRenderCache / session_render_cache_stale, the new-session reset in apply_session_snapshot (~:1286-1300), view()'s replan call (~:3213)",
             "components/stream.rs StreamView",
-            "Decision 5: commit depends only on stable_line_count; the view cuts the tail to its own Rect height"
+            "Decision: commit depends only on stable_line_count; the view cuts the tail to its own Rect height"
           ],
-          "description": "Create src/ui/views/transcript.rs with a Transcript owner (TurnRenderCache, the memo, committed, committed_boundary, reset() run on a Session id change) and a TranscriptView whose props are the Arc<RenderedSession>, committed count and theme, drawing tail(rect.height). run_loop calls sync_transcript() after processing messages and before view(); sync_transcript is idempotent and memoised on turns/delegation/tool_progress identity, width, theme, thinking tick and inspector-open. view() no longer replans. PageTodos reads layout metrics stored at the last view().",
+          "description": "Create src/ui/views/stream_section.rs with a StreamSection owner (TurnRenderCache, the memo, committed_line_cursor, committed_boundary, reset() run on a Session id change) and a StreamSectionView whose props are the Arc<RenderedSession>, committed_line_cursor and theme, drawing tail(rect.height). run_loop calls sync_transcript() after processing the update batch and before view(); sync_transcript is idempotent and memoised on turns/delegation/tool_progress identity, width, theme, thinking tick and inspector-open. It runs outside update because width, inspector-open and the thinking tick change without a publish, and per-message runs would replan several times per batch (see design.md Views and effects; ADR-0013). view() no longer replans. PageTodos reads layout metrics stored at the last view(). Delete Id::Stream with its mount.",
           "files": {
-            "reuse": ["render_session_cached", "plan_line_commit (commit/tail parts from T3)", "committed_prefix_line_count", "terminal.insert_history"],
-            "create": ["src/ui/views/mod.rs", "src/ui/views/transcript.rs"],
-            "modify": ["src/ui/realm/model.rs", "src/ui/realm/types.rs", "src/ui/realm/projection/mod.rs", "src/ui/mod.rs"],
-            "delete": ["src/ui/realm/components/stream.rs", "Id::Stream and its mount", "Stream attr pushes", "SessionRenderCache and session_render_cache_stale", "replan_latest_session and the tick-driven replan in tick()"]
+            "reuse": [
+              "render_session_cached",
+              "plan_line_commit (commit/tail parts from T3)",
+              "committed_prefix_line_count",
+              "terminal.insert_history"
+            ],
+            "create": [
+              "src/ui/views/mod.rs",
+              "src/ui/views/stream_section.rs"
+            ],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/projection/mod.rs",
+              "src/ui/mod.rs"
+            ],
+            "delete": [
+              "src/ui/realm/components/stream.rs",
+              "Id::Stream variant and its mount",
+              "Stream attr pushes",
+              "SessionRenderCache and session_render_cache_stale",
+              "replan_latest_session and the tick-driven replan in tick()"
+            ]
           },
           "new_abstractions": [
-            {"name": "Transcript", "requirement": "US-1, US-3: commit stable lines to scrollback once per change", "consumers": ["run_loop (sync_transcript)", "on_session_changed (reset)", "Model::view"]},
-            {"name": "TranscriptView", "requirement": "US-2: typed props for the live tail", "consumers": ["Model::view"]}
+            {
+              "name": "StreamSection",
+              "requirement": "US-1, US-3: commit stable lines to scrollback once per change",
+              "consumers": [
+                "run_loop (sync_transcript)",
+                "on_session_changed (reset)",
+                "Model::view"
+              ]
+            },
+            {
+              "name": "StreamSectionView",
+              "requirement": "US-2: typed props for the live tail",
+              "consumers": [
+                "Model::view"
+              ]
+            }
           ],
           "validation": {
             "tests": [
-              "component: props to buffer text for empty, streaming and committed transcripts at two heights",
+              "component: props to buffer text for empty, streaming and committed stream sections at two heights",
               "harness: a child-only publish inserts nothing and leaves the root frame unchanged",
               "harness: stable lines are inserted once over many publishes",
               "child_inspector_navigation_preserves_root_and_commits_once passes (inspector-close commit)",
@@ -166,7 +270,7 @@
             ],
             "acceptance": [
               "view() calls no replan",
-              "No Attribute::Custom or Stream attr crosses to the transcript",
+              "No Attribute::Custom or Stream attr crosses to the stream section",
               "make lint and make test pass"
             ]
           }
@@ -180,25 +284,49 @@
         {
           "id": "T5",
           "name": "Activity view and derive_turn effect",
-          "depends_on": ["T1", "T2"],
+          "depends_on": [
+            "T1",
+            "T2"
+          ],
           "inputs": [
             "turn_from_session, set_turn, apply_live_state (failure_notice, live.error, submission), report_preparation_failures, apply_prompt_failures, interrupt()",
             "activity_text, exception_text, refresh_activity, thinking_indicator::live_activity_status"
           ],
-          "description": "Create src/ui/views/activity.rs with ActivityProps { turn, disconnected, materializing (computed by the effect), awaiting, status_tick only while a spinner shows }. Add a single derive_turn() effect that recomputes turn_from_session then re-applies, in today's order, failure_notice, prompt and preparation failures, live.error and submission failure. It runs when turns, live.error, live.submission, prompt_failures or preparation_epoch (root or child) changed. interrupt() still sets Interrupted directly. set_turn keeps its 'work ended -> git probe' behaviour.",
+          "description": "Create src/ui/views/activity.rs with ActivityProps { turn, disconnected, materializing (computed by the effect), awaiting, status_tick only while a spinner shows, interrupted: bool }. interrupted is an override prop held from Ctrl-C until turn_from_session reports Interrupted or Idle, or a new submit; it wins over the derived turn. Add a single derive_turn() effect that recomputes turn_from_session then re-applies, in today's order, failure_notice, prompt and preparation failures, live.error and submission failure. It runs when turns, live.error, live.submission, prompt_failures or preparation_epoch changed; restrict the preparation_epoch guard to the root (or let the override win) so a child publish cannot clear Interrupted. interrupt() sets the override. set_turn keeps its 'work ended -> git probe' behaviour. Delete Id::Activity with its mount.",
           "files": {
-            "reuse": ["turn_from_session", "set_turn", "thinking_indicator::live_activity_status"],
-            "create": ["src/ui/views/activity.rs"],
-            "modify": ["src/ui/realm/model.rs", "src/ui/realm/types.rs"],
-            "delete": ["refresh_activity", "activity_text", "exception_text", "Id::Activity mount"]
+            "reuse": [
+              "turn_from_session",
+              "set_turn",
+              "thinking_indicator::live_activity_status"
+            ],
+            "create": [
+              "src/ui/views/activity.rs"
+            ],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs"
+            ],
+            "delete": [
+              "refresh_activity",
+              "activity_text",
+              "exception_text",
+              "Id::Activity variant and its mount"
+            ]
           },
           "new_abstractions": [
-            {"name": "ActivityView", "requirement": "US-1, US-2: typed activity row updated only on change", "consumers": ["Model::view"]}
+            {
+              "name": "ActivityView",
+              "requirement": "US-1, US-2: typed activity row updated only on change",
+              "consumers": [
+                "Model::view"
+              ]
+            }
           ],
           "validation": {
             "tests": [
               "component: props table for idle, streaming at tick 0 and 1, error and disconnected",
               "harness: Interrupted survives an unrelated child publish",
+              "harness (new): a streamed delta published after Ctrl-C (cancel drain) keeps 'interrupted'",
               "harness (new): live.error survives a publish that appends a turn",
               "harness (new): a preparation-failure notice survives a turn append",
               "harness: the git probe is requested once when work ends",
@@ -213,28 +341,60 @@
         {
           "id": "T6",
           "name": "Status bar and mode line views",
-          "depends_on": ["T1", "T2"],
+          "depends_on": [
+            "T1",
+            "T2",
+            "T5"
+          ],
           "inputs": [
             "footer::status_bar_line, footer::mode_line, ExitConfirmation",
             "refresh_status, refresh_mode_line, selection_metadata.current_mode, pending_model"
           ],
-          "description": "Create src/ui/views/status_bar.rs (props: settings.model, pending_model, git, theme) and mode_line.rs (props: live.mode, whether the exit confirmation is armed, theme). Drop the Session mirror in selection_metadata.current_mode where nothing else reads it. Clearing pending_model becomes an effect guarded on settings.model.",
+          "description": "Create src/ui/views/status_bar.rs (props: settings.model, pending_model, git, theme) and mode_line.rs (props: live.mode, whether the exit confirmation is armed, theme). Drop the Session mirror in selection_metadata.current_mode where nothing else reads it. pending_model clears when settings.model changes, or at selection when it equals the current model (spec 1 makes SetModel(current) a no-op publish, so no change would arrive). Delete Id::Status and Id::ModeLine with their mounts.",
           "files": {
-            "reuse": ["footer::status_bar_line", "footer::mode_line", "ExitConfirmation"],
-            "create": ["src/ui/views/status_bar.rs", "src/ui/views/mode_line.rs"],
-            "modify": ["src/ui/realm/model.rs", "src/ui/realm/types.rs"],
-            "delete": ["refresh_status", "refresh_mode_line", "src/ui/realm/components/status.rs", "Id::Status and Id::ModeLine mounts"]
+            "reuse": [
+              "footer::status_bar_line",
+              "footer::mode_line",
+              "ExitConfirmation"
+            ],
+            "create": [
+              "src/ui/views/status_bar.rs",
+              "src/ui/views/mode_line.rs"
+            ],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs"
+            ],
+            "delete": [
+              "refresh_status",
+              "refresh_mode_line",
+              "src/ui/realm/components/status.rs",
+              "Id::Status and Id::ModeLine variants and their mounts"
+            ]
           },
           "new_abstractions": [
-            {"name": "StatusBarView", "requirement": "US-1, US-2", "consumers": ["Model::view"]},
-            {"name": "ModeLineView", "requirement": "US-1, US-2", "consumers": ["Model::view"]}
+            {
+              "name": "StatusBarView",
+              "requirement": "US-1, US-2",
+              "consumers": [
+                "Model::view"
+              ]
+            },
+            {
+              "name": "ModeLineView",
+              "requirement": "US-1, US-2",
+              "consumers": [
+                "Model::view"
+              ]
+            }
           ],
           "validation": {
             "tests": [
               "component: props tables for both views",
               "harness: a tool-progress publish leaves the status and mode rows unchanged",
               "harness: the exit countdown expires on a Tick",
-              "existing footer frame tests pass"
+              "existing footer frame tests pass",
+              "harness: selecting the current model clears pending_model without a publish"
             ],
             "acceptance": [
               "No Status or ModeLine attr push remains",
@@ -246,24 +406,46 @@
     },
     {
       "id": "P4",
-      "name": "Todos, agents, permissions and remaining effects",
+      "name": "Checklist, agents, permissions and remaining effects",
       "tasks": [
         {
           "id": "T7",
-          "name": "Todos view",
-          "depends_on": ["T1", "T2"],
+          "name": "Checklist view",
+          "depends_on": [
+            "T1",
+            "T2",
+            "T6"
+          ],
           "inputs": [
             "TodoView (desired_height, page, lines, reset_scroll), todo scans in apply_session_snapshot, todo_layout_metrics, the per-frame todo clone in view() (~:3236)"
           ],
-          "description": "Create src/ui/views/todos.rs wrapping TodoView with props todos, turns (for the completion count), expanded, scroll, width, theme. desired_height comes from the view and uses the real theme instead of UiTheme::default(). The reset_scroll on a todo change becomes a guarded effect.",
+          "description": "Create src/ui/views/checklist.rs with ChecklistView wrapping TodoView with props todos, turns (for the completion count), expanded, scroll, width, theme. desired_height comes from the view and uses the real theme instead of UiTheme::default(). The reset_scroll on a todo change becomes a guarded effect.",
           "files": {
-            "reuse": ["TodoView in src/ui/realm/components/todos.rs", "todo_layout_metrics"],
-            "create": ["src/ui/views/todos.rs"],
-            "modify": ["src/ui/realm/components/todos.rs", "src/ui/realm/model.rs"],
-            "delete": ["the per-frame todo clone in view()", "todo scans in apply_session_snapshot"]
+            "reuse": [
+              "TodoView in src/ui/realm/components/todos.rs",
+              "todo_layout_metrics"
+            ],
+            "create": [
+              "src/ui/views/checklist.rs"
+            ],
+            "modify": [
+              "src/ui/realm/components/todos.rs",
+              "src/ui/realm/model.rs"
+            ],
+            "delete": [
+              "the per-frame todo clone in view()",
+              "todo scans in apply_session_snapshot"
+            ]
           },
           "new_abstractions": [
-            {"name": "TodosView", "requirement": "US-1: todos update only when todos or turns change", "consumers": ["Model::view", "layout (desired_height)"]}
+            {
+              "name": "ChecklistView",
+              "requirement": "US-1: checklist updates only when todos or turns change",
+              "consumers": [
+                "Model::view",
+                "layout (desired_height)"
+              ]
+            }
           ],
           "validation": {
             "tests": [
@@ -280,19 +462,39 @@
         {
           "id": "T8",
           "name": "Agent blocks with identity sync, borrowed tail and split caches",
-          "depends_on": ["T1", "T3"],
+          "depends_on": [
+            "T1",
+            "T3"
+          ],
           "inputs": [
             "AgentViews::sync (deep == at ~:186), viewport_lines (transcript clone at ~:520), inspector_frame, ChildRenderCache, TurnRenderCache::reset_for, Model::agent_viewport_lines"
           ],
-          "description": "sync skips unchanged children with Session::same_as. viewport_lines takes the last three non-blank lines from the borrowed segment tail without cloning the transcript. Each child gets two turn caches: viewport (width minus 4, no banner) and inspector (full width, with banner), so reset_for no longer evicts across them. Create src/ui/views/agent_blocks.rs with props live.children, hidden set, width, tick (only while some child runs) and theme, exposing desired_height.",
+          "description": "sync skips unchanged children with Same for Session (Session::same). viewport_lines takes the last three non-blank lines from the borrowed segment tail without cloning the transcript. Each child gets two turn caches: viewport (width minus 4, no banner) and inspector (full width, with banner), so reset_for no longer evicts across them. Create src/ui/views/agent_blocks.rs with props live.children, hidden set, width, tick (only while some child runs) and theme, exposing desired_height.",
           "files": {
-            "reuse": ["header, badge, final_lines, identity_color in agents.rs", "TurnRenderCache"],
-            "create": ["src/ui/views/agent_blocks.rs"],
-            "modify": ["src/ui/realm/agents.rs", "src/ui/realm/model.rs"],
-            "delete": ["Model::agent_viewport_lines"]
+            "reuse": [
+              "header, badge, final_lines, identity_color in agents.rs",
+              "TurnRenderCache"
+            ],
+            "create": [
+              "src/ui/views/agent_blocks.rs"
+            ],
+            "modify": [
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/model.rs"
+            ],
+            "delete": [
+              "Model::agent_viewport_lines"
+            ]
           },
           "new_abstractions": [
-            {"name": "AgentBlocksView", "requirement": "US-1, US-3: agent blocks without cloning transcripts", "consumers": ["Model::view", "layout (desired_height)"]}
+            {
+              "name": "AgentBlocksView",
+              "requirement": "US-1, US-3: agent blocks without cloning transcripts",
+              "consumers": [
+                "Model::view",
+                "layout (desired_height)"
+              ]
+            }
           ],
           "validation": {
             "tests": [
@@ -309,19 +511,39 @@
         {
           "id": "T9",
           "name": "Inspector view and agent picker effect",
-          "depends_on": ["T2", "T8"],
+          "depends_on": [
+            "T2",
+            "T8"
+          ],
           "inputs": [
             "inspector_frame, view_inspector, picker_items, refresh_agent_picker, the inspector key path (AgentInspector / GlobalEvents)"
           ],
           "description": "Create src/ui/views/inspector.rs with props selected child Session, scroll, width, theme, using the inspector cache from T8. refresh_agent_picker becomes an effect guarded on live.children (today called from apply_session_snapshot). Key handling stays on AgentInspector.",
           "files": {
-            "reuse": ["picker_items", "inspect_key", "inspector_frame body"],
-            "create": ["src/ui/views/inspector.rs"],
-            "modify": ["src/ui/realm/agents.rs", "src/ui/realm/model.rs"],
-            "delete": ["refresh_agent_picker call in apply_session_snapshot"]
+            "reuse": [
+              "picker_items",
+              "inspect_key",
+              "inspector_frame body"
+            ],
+            "create": [
+              "src/ui/views/inspector.rs"
+            ],
+            "modify": [
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/model.rs"
+            ],
+            "delete": [
+              "refresh_agent_picker call in apply_session_snapshot"
+            ]
           },
           "new_abstractions": [
-            {"name": "InspectorView", "requirement": "US-1", "consumers": ["view_inspector"]}
+            {
+              "name": "InspectorView",
+              "requirement": "US-1",
+              "consumers": [
+                "view_inspector"
+              ]
+            }
           ],
           "validation": {
             "tests": [
@@ -336,19 +558,38 @@
         {
           "id": "T10",
           "name": "Move ScrollList into the generic layer",
-          "depends_on": ["T1"],
+          "depends_on": [
+            "T1",
+            "T2"
+          ],
           "inputs": [
             "ScrollList in src/ui/realm/components/prompt.rs (~:103-253) and its themed callers"
           ],
           "description": "Move ScrollList to src/ui/component/scroll_list.rs. It takes plain Style fields instead of a theme and keeps its width cache private. PromptPanel passes the styles in from its theme. No behaviour change.",
           "files": {
-            "reuse": ["ScrollList logic"],
-            "create": ["src/ui/component/scroll_list.rs"],
-            "modify": ["src/ui/realm/components/prompt.rs", "src/ui/component/mod.rs"],
-            "delete": ["ScrollList definition in prompt.rs"]
+            "reuse": [
+              "ScrollList logic"
+            ],
+            "create": [
+              "src/ui/component/scroll_list.rs"
+            ],
+            "modify": [
+              "src/ui/realm/components/prompt.rs",
+              "src/ui/component/mod.rs"
+            ],
+            "delete": [
+              "ScrollList definition in prompt.rs"
+            ]
           },
           "new_abstractions": [
-            {"name": "ScrollList (moved)", "requirement": "US-5: a generic widget with no miso imports", "consumers": ["PromptPanel body list", "PromptPanel options list"]}
+            {
+              "name": "ScrollList (moved)",
+              "requirement": "US-5: a generic widget with no miso imports",
+              "consumers": [
+                "PromptPanel body list",
+                "PromptPanel options list"
+              ]
+            }
           ],
           "validation": {
             "tests": [
@@ -364,21 +605,45 @@
         {
           "id": "T11",
           "name": "Permissions panel: Model-owned struct, key forwarder, typed props",
-          "depends_on": ["T1", "T2"],
+          "depends_on": [
+            "T1",
+            "T2",
+            "T7"
+          ],
           "inputs": [
             "components/permissions.rs key mapping (~:216-282) and the JSON and theme attrs",
             "permissions_data, refresh_permissions_panel, open_permissions, close_permissions",
             "The PromptKeys pattern"
           ],
-          "description": "PermissionsPanel keeps its selection, add buffer, scroll and key mapping and becomes a plain struct owned by the Model. A mounted key-only component forwards keys as UiMsg::PermissionsKey(KeyEvent). The panel's on_key returns the existing PermissionsAdd, PermissionsRemove, PermissionsClose and FocusPrompt messages. It draws through a view whose props are the shell rules and theme.",
+          "description": "PermissionsPanel keeps its selection, add buffer, scroll and key mapping and becomes a plain struct owned by the Model. A mounted key-only component forwards keys as UiMsg::PermissionsKey(KeyEvent). The panel's on_key returns the existing PermissionsAdd, PermissionsRemove, PermissionsClose and FocusPrompt messages. It draws through a view whose props are the shell rules and theme. Delete Id::Permissions display mount if it becomes unused (the key forwarder keeps its own mount).",
           "files": {
-            "reuse": ["PermissionsPanel key mapping", "PermissionsAdd / Remove / Close messages", "PromptKeys pattern"],
-            "create": ["src/ui/views/permissions.rs (unless the view stays in permissions.rs)"],
-            "modify": ["src/ui/realm/components/permissions.rs", "src/ui/realm/model.rs", "src/ui/realm/types.rs"],
-            "delete": ["PERMISSIONS_DATA_ATTR and PERMISSIONS_THEME_ATTR", "the permissions JSON serialisation", "refresh_permissions_panel and its call in apply_session_snapshot"]
+            "reuse": [
+              "PermissionsPanel key mapping",
+              "PermissionsAdd / Remove / Close messages",
+              "PromptKeys pattern"
+            ],
+            "create": [
+              "src/ui/views/permissions.rs (unless the view stays in permissions.rs)"
+            ],
+            "modify": [
+              "src/ui/realm/components/permissions.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs"
+            ],
+            "delete": [
+              "PERMISSIONS_DATA_ATTR and PERMISSIONS_THEME_ATTR",
+              "the permissions JSON serialisation",
+              "refresh_permissions_panel and its call in apply_session_snapshot"
+            ]
           },
           "new_abstractions": [
-            {"name": "PermissionsView", "requirement": "US-2: no JSON crosses from the Model to a view", "consumers": ["Model::view"]}
+            {
+              "name": "PermissionsView",
+              "requirement": "US-2: no JSON crosses from the Model to a view",
+              "consumers": [
+                "Model::view"
+              ]
+            }
           ],
           "validation": {
             "tests": [
@@ -397,18 +662,39 @@
         {
           "id": "T12",
           "name": "Remaining guarded effects; delete the sync glue",
-          "depends_on": ["T4", "T5", "T6", "T7", "T9", "T11"],
+          "depends_on": [
+            "T4",
+            "T5",
+            "T6",
+            "T7",
+            "T9",
+            "T11"
+          ],
           "inputs": [
             "What remains of apply_session_snapshot and apply_live_state",
             "refresh_prompts, show_prompt, flush_restorations, finish_accepted_submission, record_delivered_results, prompt_desired_height",
-            "Decision 7: AppliedPrompt equality stays as the inner dedupe"
+            "AppliedPrompt equality stays as the inner dedupe (no prompt panel view)"
           ],
-          "description": "Turn on_session_changed(old, new) into a list of named effects, each running only when its slice is not same. Session id changed: reset UI state and call Transcript::reset(). live.submission changed: on accept record history, clear the composer once and open a picker or permissions panel or quit; on failure run derive_turn. pending_restorations changed: flush and acknowledge. live.children changed: record_delivered_results. turns or live.children changed: refresh_prompts. Keep question.view and permission.view drawing; layout uses prompt_desired_height. Delete apply_live_state, apply_session_snapshot, snapshot_applications and any refresh_* attr push left without a target.",
+          "description": "Turn on_session_changed(old, new) into a list of named effects, each running only when its slice is not same. Session id changed: reset UI state and call StreamSection::reset(). live.submission changed: on accept record history, clear the composer once and open a picker or permissions panel or quit; on failure run derive_turn. pending_restorations changed: flush and acknowledge. live.children changed: record_delivered_results. turns or live.children changed: refresh_prompts. Keep question.view and permission.view drawing; layout uses prompt_desired_height. Delete apply_live_state, apply_session_snapshot and any refresh_* attr push left without a target (snapshot_applications was already removed by spec 1 T6).",
           "files": {
-            "reuse": ["refresh_prompts", "show_prompt", "flush_restorations", "finish_accepted_submission", "record_delivered_results", "AppliedPrompt"],
+            "reuse": [
+              "refresh_prompts",
+              "show_prompt",
+              "flush_restorations",
+              "finish_accepted_submission",
+              "record_delivered_results",
+              "AppliedPrompt"
+            ],
             "create": [],
-            "modify": ["src/ui/realm/model.rs", "src/ui/realm/model/tests.rs"],
-            "delete": ["apply_live_state", "apply_session_snapshot", "snapshot_applications", "leftover refresh_* attr pushes"]
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "apply_live_state",
+              "apply_session_snapshot",
+              "leftover refresh_* attr pushes"
+            ]
           },
           "new_abstractions": [],
           "validation": {
@@ -417,12 +703,10 @@
               "harness: a restoration is inserted once",
               "harness: a new Session id resets the prompt and the transcript",
               "harness: the prompt stays armed across an unrelated child publish",
-              "harness: an approval decided in a child retires the prompt once",
-              "replace a_frame_with_an_unchanged_revision_does_not_apply_the_session_again with: an unchanged publish changes no frame row and sends no command",
-              "rewrite the_prompt_panel_stays_armed_across_frames_when_the_session_is_unchanged to check dwell and arming through keys"
+              "harness: an approval decided in a child retires the prompt once"
             ],
             "acceptance": [
-              "sync_session glue and snapshot_applications are gone",
+              "sync_session glue is gone",
               "Every Session-driven effect runs behind a same guard",
               "make lint and make test pass"
             ]
@@ -436,19 +720,32 @@
       "tasks": [
         {
           "id": "T13",
-          "name": "Cleanup and boundary check",
-          "depends_on": ["T10", "T12"],
-          "inputs": [
-            "Id enum in src/ui/realm/types.rs",
-            "Attribute::Custom uses across src/ui/realm",
-            "src/ui/component imports"
+          "name": "Cleanup, boundary check and ADR-0013",
+          "depends_on": [
+            "T10",
+            "T12"
           ],
-          "description": "Remove the unused Id variants (Stream, Activity, Status, ModeLine) and any dead code. Confirm no Attribute::Custom crosses from the Model to a view (the composer's input attrs stay). Confirm the generic layer imports only crate::identity. Record the production line count of model.rs.",
+          "inputs": [
+            "src/ui/component imports",
+            "Attribute::Custom uses across src/ui/realm",
+            "docs/adr/0008-event-driven-layered-architecture.md",
+            "AGENTS.md Documentation Map and Development Practices (CLAUDE.md is a symlink to AGENTS.md)"
+          ],
+          "description": "Remove any dead code surfaced by clippy (the Id variants were deleted with their mounts in T4, T5, T6). Confirm no Attribute::Custom crosses from the Model to a view (the composer's input attrs stay). Confirm the generic layer imports only crate::identity. Record the production line count of model.rs. Create docs/adr/0013-lazy-typed-views-over-the-published-session.md (under one page): publishes arrive as UiMsg::SessionChanged from a WatchPort and the loop blocks between events; views take typed props from O(1) selectors and skip update when props are Same (Elm Html.lazy); effects run once per change in update guarded by slice; sync_transcript runs once after the update batch; the generic layer is miso-free and imports only crate::identity; rejected: zustand-style store, tuirealm attrs or PropPayload::Any, cached rendered buffers, per-frame polling; consequences. Amend ADR-0008: add to Status a pointer to ADR-0013 and rewrite the 'Each frame the model also observes...' sentence (line 13) to: publishes arrive as UiMsg::SessionChanged; sync_transcript runs once after the update batch, before view. In AGENTS.md update the Documentation Map ADR list (add 0011, 0012, 0013) and the Development Practices bullets to mention sameness (ADR-0012) and lazy views (ADR-0013). Verify CLAUDE.md is a symlink with ls -l.",
           "files": {
             "reuse": [],
-            "create": [],
-            "modify": ["src/ui/realm/types.rs", "src/ui/realm/model.rs"],
-            "delete": ["dead code surfaced by clippy"]
+            "create": [
+              "docs/adr/0013-lazy-typed-views-over-the-published-session.md"
+            ],
+            "modify": [
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model.rs",
+              "docs/adr/0008-event-driven-layered-architecture.md",
+              "AGENTS.md"
+            ],
+            "delete": [
+              "dead code surfaced by clippy"
+            ]
           },
           "new_abstractions": [],
           "validation": {
@@ -459,7 +756,10 @@
             "acceptance": [
               "grep -rn \"crate::\" src/ui/component shows nothing except crate::identity",
               "No view receives an Attribute::Custom key or JSON",
-              "model.rs production line count recorded and lower than before"
+              "model.rs production line count recorded and lower than before",
+              "the ADR states the rule, rejected options and consequences in under one page",
+              "ADR-0008 Status points to ADR-0013 and line 13 no longer says the model observes the Session each frame",
+              "AGENTS.md Documentation Map lists ADR-0011, 0012 and 0013"
             ]
           }
         }
