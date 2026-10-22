@@ -1,4 +1,4 @@
-use crate::config::models_for_provider;
+use crate::config::{ModelId, ProviderKind, models_for_provider};
 use crate::ui::realm::model::StartupSelectionMetadata;
 use crate::ui::realm::slash::picker::PickerItem;
 
@@ -53,23 +53,35 @@ pub fn command_catalog(skills: &crate::skills::SkillCatalog) -> CommandCatalog {
     CommandCatalog { items, builtins }
 }
 
+/// The Model Picker rows for `provider`. A row's value is the full Model ID, so a pick is parsed
+/// back with `FromStr`; its label is the model as the picker shows it. `active_model` is the
+/// current model as the picker spells it, added when it is not one of the provider's models.
 pub fn model_catalog(provider: &str, active_model: &str) -> Vec<PickerItem> {
     let mut models = models_for_provider(provider)
         .iter()
-        .map(StartupSelectionMetadata::picker_model_name)
+        .map(|model| {
+            (
+                model.to_string(),
+                StartupSelectionMetadata::picker_model_name(model),
+            )
+        })
         .collect::<Vec<_>>();
 
-    if !active_model.trim().is_empty() && !models.iter().any(|model| model == active_model) {
-        models.push(active_model.to_string());
+    if !active_model.trim().is_empty() && !models.iter().any(|(_, label)| label == active_model) {
+        let value = match ProviderKind::parse(provider) {
+            Ok(kind) => ModelId::from_legacy(kind, active_model).to_string(),
+            Err(_) => active_model.to_string(),
+        };
+        models.push((value, active_model.to_string()));
     }
 
     models
         .into_iter()
-        .map(|model| {
-            let is_current = model == active_model;
+        .map(|(value, label)| {
+            let is_current = label == active_model;
             PickerItem::new(
-                model.clone(),
-                model,
+                value,
+                label,
                 if is_current {
                     "Current session model"
                 } else {
@@ -136,7 +148,9 @@ mod tests {
     #[test]
     fn openrouter_includes_kimi_k3() {
         let models = model_catalog(OPENROUTER_PROVIDER, "moonshotai/kimi-k3");
-        assert!(models.iter().any(|item| item.value == "moonshotai/kimi-k3"));
+        assert!(models.iter().any(|item| {
+            item.value == "openrouter/moonshotai/kimi-k3" && item.label == "moonshotai/kimi-k3"
+        }));
     }
 
     #[test]
@@ -145,7 +159,7 @@ mod tests {
         assert!(
             models
                 .iter()
-                .any(|item| item.value == "custom/model" && item.current)
+                .any(|item| item.label == "custom/model" && item.current)
         );
     }
 

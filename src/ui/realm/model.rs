@@ -2762,11 +2762,9 @@ impl<T: MisoTerminal> Model<T> {
             }
             (Some(PickerKind::Commands), _) => self.commit_command_picker(),
             (Some(PickerKind::Models), Some(item)) => {
-                // The catalog lists the current provider's models, so the pick stays on it.
-                let Some(provider) = self.current_provider() else {
-                    return;
-                };
-                self.set_model(ModelId::from_legacy(provider, &item.value));
+                if let Ok(model) = item.value.parse() {
+                    self.set_model(model);
+                }
             }
             (Some(PickerKind::Modes), Some(item)) => {
                 let mode = item.value;
@@ -2866,13 +2864,15 @@ impl<T: MisoTerminal> Model<T> {
                 }
             }
             ProviderPicker::ChooseModel { state, provider } => {
-                let model_id = ModelId::from_legacy(provider, &item.value);
+                let model_id = item.value.parse::<ModelId>();
                 self.active_picker =
                     Some(ActivePicker::ProviderPicker(ProviderPicker::ChooseModel {
                         state,
                         provider,
                     }));
-                self.set_model(model_id);
+                if let Ok(model_id) = model_id {
+                    self.set_model(model_id);
+                }
             }
         }
     }
