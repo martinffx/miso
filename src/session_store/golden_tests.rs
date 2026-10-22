@@ -371,6 +371,19 @@ fn root_session_with_shell_rules_round_trips() {
 }
 
 #[test]
+fn a_stored_model_this_build_cannot_read_loads_as_none() {
+    let fixture =
+        ROOT_SESSION_WITH_MODEL.replace("openrouter/moonshotai/kimi-k3", "bedrock/opus-5.5");
+    let record: SessionRecord =
+        serde_json::from_str(&fixture).expect("an unknown provider must not fail the record");
+
+    let SessionKind::Root { model, .. } = record.session.kind() else {
+        panic!("fixture is a root session");
+    };
+    assert_eq!(model, &None);
+}
+
+#[test]
 fn root_session_with_model_round_trips() {
     let record = assert_round_trips(ROOT_SESSION_WITH_MODEL);
 

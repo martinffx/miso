@@ -50,10 +50,29 @@ pub(crate) enum SessionKind {
         shell: ShellRules,
         /// The Model ID the Session was last persisted with; `None` for a record saved before
         /// Model IDs were stored. Only a root carries one: a child's comes from its definition.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// One this build cannot read (a provider added by a newer Miso) loads as `None`, so a
+        /// downgrade does not make the whole record, and `--continue` with it, unreadable.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "stored_model_or_none"
+        )]
         model: Option<ModelId>,
     },
     Delegated(Box<DelegationMetadata>),
+}
+
+fn stored_model_or_none<'de, D>(deserializer: D) -> Result<Option<ModelId>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(raw) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    Ok(raw
+        .parse()
+        .inspect_err(|error| tracing::warn!(%raw, %error, "ignoring an unreadable stored Model ID"))
+        .ok())
 }
 
 impl SessionKind {
