@@ -178,6 +178,14 @@ fn skill_picker_inserts_without_submitting_and_shows_hints_and_diagnostics() {
         !text.contains("hidden") && !text.contains("broken"),
         "{text}"
     );
+    // The nine built-ins and the first Skill fill the picker window; narrow to find the next.
+    for ch in "review".chars() {
+        model.update(UiMsg::PickerAppend(ch));
+    }
+    let rows = rendered_picker(&mut model);
+    for _ in 0.."review".len() {
+        model.update(UiMsg::PickerBackspace);
+    }
     let review_row = rows
         .iter()
         .find(|row| row.contains("/review"))
@@ -4654,8 +4662,8 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
 
     assert_eq!(model.projection, before_projection);
     let terminal = model.terminal.as_ref().unwrap();
-    // One row per builtin command (8 with /permissions), the picker chrome and the Mode Line.
-    assert_eq!(terminal.last_height, 14);
+    // One row per builtin command (9 with /provider), the picker chrome and the Mode Line.
+    assert_eq!(terminal.last_height, 15);
     let buffer = &terminal.terminal.backend().buffer();
     let rendered = buffer
         .content()
@@ -4704,8 +4712,8 @@ fn picker_view_grows_status_area_height() {
     model.view().unwrap();
 
     let terminal = model.terminal.as_ref().unwrap();
-    // One row per builtin command (8 with /permissions), the picker chrome and the Mode Line.
-    assert_eq!(terminal.last_height, 14);
+    // One row per builtin command (9 with /provider), the picker chrome and the Mode Line.
+    assert_eq!(terminal.last_height, 15);
 }
 
 #[test]
@@ -6397,7 +6405,7 @@ fn model_selection_sends_set_model() {
 
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::SetModel("openai/gpt-5.6-luna".to_string())
+        Command::SetModel("openai/gpt-5.6-luna".parse().unwrap())
     );
     // The picker listed the old model; the Status Bar now shows the pending one.
     let frame = frame_text(&mut model);
@@ -6546,7 +6554,7 @@ fn model_picker_select_preserves_current_selection_by_default() {
 
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::SetModel("custom/model".to_string())
+        Command::SetModel("openai/custom/model".parse().unwrap())
     );
 }
 

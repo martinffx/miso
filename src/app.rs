@@ -273,14 +273,17 @@ impl MisoAgent {
                 self.shell_permissions.clone(),
             )?;
             let provider = Arc::new(self.provider);
-            let providers =
-                ProviderPool::new(&self.provider_identity, provider.clone(), self.auth_path);
+            let providers = ProviderPool::new(
+                &self.provider_identity,
+                provider.clone(),
+                self.auth_path.clone(),
+            );
             agent_task_with_subagents(
                 command_rx,
                 event_tx,
                 provider,
-                self.provider_identity,
                 providers,
+                self.auth_path,
                 self.initial_settings,
                 self.initial_session,
                 self.session_runtime,

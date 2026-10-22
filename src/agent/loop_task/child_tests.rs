@@ -230,7 +230,7 @@ async fn child_tools_require_approval_then_continue_assignment() {
         })
         .unwrap();
     commands
-        .send(Command::SetModel("injected-model".into()))
+        .send(Command::SetModel("openai/injected-model".parse().unwrap()))
         .unwrap();
     commands
         .send(Command::SubmitComposer {

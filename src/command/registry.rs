@@ -1,6 +1,6 @@
 use super::parser::{ParsedSlash, SlashInvocation, parse};
 
-const BUILTIN_COMMANDS: [SlashCommand; 8] = [
+const BUILTIN_COMMANDS: [SlashCommand; 9] = [
     SlashCommand {
         id: SlashCommandId::Help,
         name: "help",
@@ -24,6 +24,12 @@ const BUILTIN_COMMANDS: [SlashCommand; 8] = [
         name: "model",
         aliases: &[],
         description: "Choose the active model",
+    },
+    SlashCommand {
+        id: SlashCommandId::Provider,
+        name: "provider",
+        aliases: &[],
+        description: "Choose the active provider",
     },
     SlashCommand {
         id: SlashCommandId::Theme,
@@ -58,6 +64,7 @@ pub enum SlashCommandId {
     Clear,
     Quit,
     Model,
+    Provider,
     Theme,
     Mode,
     Permissions,
@@ -198,13 +205,14 @@ mod tests {
                 "clear",
                 "quit",
                 "model",
+                "provider",
                 "theme",
                 "mode",
                 "agents",
                 "permissions"
             ]
         );
-        assert_eq!(commands().len(), 8);
+        assert_eq!(commands().len(), 9);
     }
 
     #[test]

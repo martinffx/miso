@@ -182,7 +182,9 @@ fn settle_outcome_precedence_table() {
 fn launch_context_stale_first_call_and_on_any_generation_change() {
     let session = uuid::Uuid::new_v4();
     let other_session = uuid::Uuid::new_v4();
-    let base: LaunchGeneration = (session, "model-a".into(), "mode-a".into(), 0);
+    let model = |provider, name| ModelId::from_legacy(provider, name);
+    let model_a = model(ProviderKind::OpenAi, "model-a");
+    let base: LaunchGeneration = (session, model_a.clone(), "mode-a".into(), 0);
 
     assert!(
         launch_context_stale(None, &base),
@@ -194,19 +196,36 @@ fn launch_context_stale_first_call_and_on_any_generation_change() {
     );
     assert!(launch_context_stale(
         Some(&base),
-        &(other_session, "model-a".into(), "mode-a".into(), 0)
+        &(other_session, model_a.clone(), "mode-a".into(), 0)
     ));
     assert!(launch_context_stale(
         Some(&base),
-        &(session, "model-b".into(), "mode-a".into(), 0)
+        &(
+            session,
+            model(ProviderKind::OpenAi, "model-b"),
+            "mode-a".into(),
+            0
+        )
+    ));
+    assert!(
+        launch_context_stale(
+            Some(&base),
+            &(
+                session,
+                model(ProviderKind::OpenRouter, "model-a"),
+                "mode-a".into(),
+                0
+            )
+        ),
+        "a provider change alone invalidates the launch context"
+    );
+    assert!(launch_context_stale(
+        Some(&base),
+        &(session, model_a.clone(), "mode-b".into(), 0)
     ));
     assert!(launch_context_stale(
         Some(&base),
-        &(session, "model-a".into(), "mode-b".into(), 0)
-    ));
-    assert!(launch_context_stale(
-        Some(&base),
-        &(session, "model-a".into(), "mode-a".into(), 1)
+        &(session, model_a.clone(), "mode-a".into(), 1)
     ));
 }
 
@@ -1503,6 +1522,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
             tool_limits: &tool_limits,
             skills: &skills,
             rules: &rules,
+            provider_statuses: None,
         },
         &mut session,
         &mut runtime,

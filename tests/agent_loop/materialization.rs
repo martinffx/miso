@@ -477,7 +477,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     let initial_record = store.read(streaming.id()).unwrap();
 
     cmd_tx
-        .send(Command::SetModel("gpt-after".to_string()))
+        .send(Command::SetModel("openai/gpt-after".parse().unwrap()))
         .unwrap();
     tokio::task::yield_now().await;
     let after_set_model = store.read(streaming.id()).unwrap();

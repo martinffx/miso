@@ -6,6 +6,7 @@ pub enum PickerKind {
     Files,
     Models,
     Modes,
+    Providers,
     Themes,
 }
 
@@ -16,6 +17,7 @@ impl From<crate::agent::protocol::UiPicker> for PickerKind {
             UiPicker::Commands => PickerKind::Commands,
             UiPicker::Help => PickerKind::Help,
             UiPicker::Models => PickerKind::Models,
+            UiPicker::Providers(_) => PickerKind::Providers,
             UiPicker::Themes => PickerKind::Themes,
             UiPicker::Modes => PickerKind::Modes,
             UiPicker::Agents => PickerKind::Agents,
@@ -77,7 +79,11 @@ impl PickerState {
             PickerKind::Models | PickerKind::Modes | PickerKind::Themes => {
                 items.iter().position(|item| item.current).unwrap_or(0)
             }
-            PickerKind::Agents | PickerKind::Commands | PickerKind::Help | PickerKind::Files => 0,
+            PickerKind::Agents
+            | PickerKind::Commands
+            | PickerKind::Help
+            | PickerKind::Files
+            | PickerKind::Providers => 0,
         }
     }
 

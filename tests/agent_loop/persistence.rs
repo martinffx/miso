@@ -646,7 +646,9 @@ async fn resume_after_only_a_model_pick_restores_that_model() {
         runtime,
     ));
     cmd_tx
-        .send(Command::SetModel("picked/model".to_string()))
+        .send(Command::SetModel(
+            "openrouter/picked/model".parse().unwrap(),
+        ))
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
         session.settings().model.model() == "picked/model"

@@ -170,7 +170,7 @@ async fn set_model_updates_session_settings_model() {
     ));
 
     cmd_tx
-        .send(Command::SetModel("gpt-after".to_string()))
+        .send(Command::SetModel("openai/gpt-after".parse().unwrap()))
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {

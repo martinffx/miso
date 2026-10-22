@@ -1698,6 +1698,8 @@ impl<T: MisoTerminal> Model<T> {
             }
             // The fresh Session's snapshot already reset the status.
             AcceptedSubmission::Builtin(Builtin::NewSession) => {}
+            // The Agent answers `/provider` with a picker or a failure, never this.
+            AcceptedSubmission::Builtin(Builtin::ChooseProvider) => {}
             AcceptedSubmission::Builtin(Builtin::Exit) => self.quit = true,
         }
         self.flush_restorations();
@@ -2311,6 +2313,10 @@ impl<T: MisoTerminal> Model<T> {
         if kind == PickerKind::Agents && !self.agents.has_children() {
             return;
         }
+        // The Provider Picker is not built yet: ignore the Agent's list until it is.
+        if kind == PickerKind::Providers {
+            return;
+        }
         tracing::debug!(
             target: "miso::file_reference",
             kind = ?kind,
@@ -2326,7 +2332,7 @@ impl<T: MisoTerminal> Model<T> {
                 command_builtins = catalog.builtins;
                 catalog.items
             }
-            PickerKind::Help => Vec::new(),
+            PickerKind::Help | PickerKind::Providers => Vec::new(),
             PickerKind::Agents => self.agents.picker_items(),
             PickerKind::Files => {
                 self.start_file_reference_search();
@@ -2355,6 +2361,7 @@ impl<T: MisoTerminal> Model<T> {
             }),
             PickerKind::Files => ActivePicker::References(state),
             PickerKind::Help
+            | PickerKind::Providers
             | PickerKind::Agents
             | PickerKind::Models
             | PickerKind::Modes
@@ -2720,7 +2727,13 @@ impl<T: MisoTerminal> Model<T> {
             (Some(PickerKind::Commands), _) => self.commit_command_picker(),
             (Some(PickerKind::Models), Some(item)) => {
                 let model = item.value;
-                if self.send_agent_command_or_error(Command::SetModel(model.clone())) {
+                // The catalog lists the profile's own models, so the pick stays on its provider.
+                let Ok(provider) = ProviderKind::parse(&self.selection_metadata.provider_profile)
+                else {
+                    return;
+                };
+                let model_id = ModelId::from_legacy(provider, &model);
+                if self.send_agent_command_or_error(Command::SetModel(model_id)) {
                     self.pending_model = Some(model);
                     self.refresh_status();
                     self.close_picker();
@@ -2736,7 +2749,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.apply_theme(&item.value);
                 self.close_picker();
             }
-            (Some(PickerKind::Help), _) => self.close_picker(),
+            (Some(PickerKind::Help | PickerKind::Providers), _) => self.close_picker(),
             (Some(PickerKind::Files), Some(item)) if !item.value.is_empty() => {
                 self.insert_file_reference_selection(&item.value);
                 self.close_picker();

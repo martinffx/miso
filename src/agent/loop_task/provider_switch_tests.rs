@@ -1,0 +1,442 @@
+//! Cross-provider `SetModel` against the real root loop, with a fake provider switch.
+use super::harness::{HoldTool, LoopHarness};
+use super::root_subagent_tests::ChildProvider;
+use super::submission_tests::{finished_call, pending_approval};
+use super::*;
+use crate::agent::types::{Turn, TurnStatus};
+use crate::provider::types::{ProviderEvent, StopReason};
+use crate::tool::Tool;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+const WAIT: Duration = Duration::from_secs(5);
+
+const FINISH_FIRST: &str = "finish or stop the current turn first";
+
+type CallLog = Arc<Mutex<Vec<(&'static str, ModelId)>>>;
+
+/// A provider that records `(name, model)` per call and answers, hangs or delegates.
+struct Tagged {
+    name: &'static str,
+    log: CallLog,
+    behaviour: Behaviour,
+    calls: AtomicUsize,
+}
+
+#[derive(Clone, Copy)]
+enum Behaviour {
+    Answer,
+    Hang,
+    /// Spawn a subagent on the first call, then answer.
+    Delegate,
+    /// Stream one text delta, then stay pending.
+    TextThenHang,
+    /// Ask for the approval-gated `shell` tool, then end the stream.
+    CallShell,
+}
+
+impl Tagged {
+    fn new(name: &'static str, log: &CallLog, behaviour: Behaviour) -> Self {
+        Self {
+            name,
+            log: log.clone(),
+            behaviour,
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Provider for Tagged {
+    async fn stream(
+        &self,
+        _: uuid::Uuid,
+        _: &crate::agent::projection::PromptProjection,
+        settings: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        self.log
+            .lock()
+            .unwrap()
+            .push((self.name, settings.model.clone()));
+        let first = self.calls.fetch_add(1, Ordering::SeqCst) == 0;
+        let events = match self.behaviour {
+            Behaviour::Hang => return futures::future::pending().await,
+            Behaviour::Delegate if first => vec![
+                ProviderEvent::ToolCallStarted {
+                    item_id: "item".into(),
+                    call_id: "call".into(),
+                    name: "spawn_agent".into(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "item".into(),
+                    arguments: r#"{"description":"inspection","prompt":"inspect"}"#.into(),
+                },
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ],
+            Behaviour::TextThenHang => {
+                return Box::pin(
+                    futures::stream::iter([ProviderEvent::TextDelta("partial".into())])
+                        .chain(futures::stream::pending()),
+                );
+            }
+            Behaviour::CallShell => finished_call("shell", r#"{"command":"pwd"}"#),
+            Behaviour::Answer | Behaviour::Delegate => vec![
+                ProviderEvent::TextDelta("ok".into()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ],
+        };
+        Box::pin(futures::stream::iter(events))
+    }
+}
+
+fn model(id: &str) -> ModelId {
+    id.parse().unwrap()
+}
+
+fn statuses() -> Vec<(ProviderKind, CredentialStatus)> {
+    vec![
+        (ProviderKind::OpenAi, CredentialStatus::Available),
+        (ProviderKind::OpenRouter, CredentialStatus::Available),
+    ]
+}
+
+/// What the fake resolver does when asked for a provider.
+#[derive(Clone, Copy)]
+enum Resolution {
+    Succeeds(Behaviour),
+    Fails,
+    /// Never completes.
+    Stalls,
+}
+
+struct Switching {
+    harness: LoopHarness,
+    log: CallLog,
+    resolutions: Arc<AtomicUsize>,
+}
+
+fn switching(
+    initial: Behaviour,
+    resolution: Resolution,
+    child: Arc<impl Provider + Send + Sync + 'static>,
+) -> Switching {
+    switching_with_tools(initial, resolution, child, Vec::new())
+}
+
+fn switching_with_tools(
+    initial: Behaviour,
+    resolution: Resolution,
+    child: Arc<impl Provider + Send + Sync + 'static>,
+    tools: Vec<Arc<dyn Tool>>,
+) -> Switching {
+    let log = CallLog::default();
+    let resolutions = Arc::new(AtomicUsize::new(0));
+    let switch = ProviderSwitch::new(
+        {
+            let (log, resolutions) = (log.clone(), resolutions.clone());
+            move |_| {
+                resolutions.fetch_add(1, Ordering::SeqCst);
+                let log = log.clone();
+                Box::pin(async move {
+                    match resolution {
+                        Resolution::Succeeds(behaviour) => {
+                            Ok(Tagged::new("switched", &log, behaviour))
+                        }
+                        Resolution::Fails => Err(AgentError::Other("refresh failed".into())),
+                        Resolution::Stalls => futures::future::pending().await,
+                    }
+                })
+            }
+        },
+        statuses,
+    );
+    let harness =
+        LoopHarness::root_with_switch(switch, Tagged::new("initial", &log, initial), child, tools);
+    Switching {
+        harness,
+        log,
+        resolutions,
+    }
+}
+
+async fn resolution_started(s: &Switching) {
+    tokio::time::timeout(WAIT, async {
+        while s.resolutions.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the provider switch began resolving");
+}
+
+fn inert_child() -> Arc<ChildProvider> {
+    Arc::new(ChildProvider(mpsc::unbounded_channel().0))
+}
+
+fn submit(harness: &LoopHarness, text: &str) -> SubmissionId {
+    let submission_id = uuid::Uuid::new_v4();
+    harness.send(Command::SubmitComposer {
+        submission_id,
+        text: text.into(),
+    });
+    submission_id
+}
+
+async fn snapshot_with_model(harness: &mut LoopHarness, wanted: &ModelId) -> Session {
+    match harness
+        .events_until(
+            |event| matches!(event, AgentEvent::SessionSnapshot(s) if s.settings().model == *wanted),
+        )
+        .await
+    {
+        AgentEvent::SessionSnapshot(session) => session,
+        _ => unreachable!(),
+    }
+}
+
+async fn error_text(harness: &mut LoopHarness) -> String {
+    match harness
+        .events_until(|event| matches!(event, AgentEvent::Error(_)))
+        .await
+    {
+        AgentEvent::Error(error) => error.to_string(),
+        _ => unreachable!(),
+    }
+}
+
+/// Submits `text` and waits until its answer is finalized.
+async fn run_turn(harness: &mut LoopHarness, text: &str) {
+    submit(harness, text);
+    harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionSnapshot(s)
+                if matches!(s.turns().last(), Some(Turn::Assistant(t)) if t.status() == TurnStatus::Finalized))
+        })
+        .await;
+}
+
+fn stored_model(harness: &LoopHarness) -> Option<ModelId> {
+    match harness.store.read(harness.id).unwrap().session.kind() {
+        SessionKind::Root { model, .. } => model.clone(),
+        SessionKind::Delegated(_) => None,
+    }
+}
+
+fn calls(log: &CallLog) -> Vec<(&'static str, ModelId)> {
+    log.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn the_next_stream_after_a_switch_uses_the_new_provider_and_model() {
+    let picked = model("openrouter/moonshotai/kimi-k3");
+    let mut s = switching(
+        Behaviour::Answer,
+        Resolution::Succeeds(Behaviour::Answer),
+        inert_child(),
+    );
+    s.harness.send(Command::SetModel(picked.clone()));
+    snapshot_with_model(&mut s.harness, &picked).await;
+    run_turn(&mut s.harness, "hello").await;
+    assert_eq!(calls(&s.log), vec![("switched", picked)]);
+}
+
+#[tokio::test]
+async fn the_snapshot_and_the_store_carry_the_new_model_id() {
+    let picked = model("openrouter/moonshotai/kimi-k3");
+    let mut s = switching(
+        Behaviour::Answer,
+        Resolution::Succeeds(Behaviour::Answer),
+        inert_child(),
+    );
+    run_turn(&mut s.harness, "hello").await;
+    assert_ne!(stored_model(&s.harness), Some(picked.clone()));
+    s.harness.send(Command::SetModel(picked.clone()));
+    snapshot_with_model(&mut s.harness, &picked).await;
+    assert_eq!(stored_model(&s.harness), Some(picked));
+}
+
+#[tokio::test]
+async fn a_failed_resolution_changes_nothing_and_reports_the_error() {
+    let picked = model("openrouter/moonshotai/kimi-k3");
+    let mut s = switching(Behaviour::Answer, Resolution::Fails, inert_child());
+    run_turn(&mut s.harness, "hello").await;
+    let before = stored_model(&s.harness);
+    s.harness.send(Command::SetModel(picked));
+    assert_eq!(
+        error_text(&mut s.harness).await,
+        "could not switch to openrouter: credentials unavailable"
+    );
+    assert_eq!(stored_model(&s.harness), before);
+    run_turn(&mut s.harness, "again").await;
+    let calls = calls(&s.log);
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|(name, _)| *name == "initial"));
+    assert_eq!(calls[0].1, calls[1].1);
+}
+
+#[tokio::test]
+async fn a_cross_provider_switch_without_a_provider_switch_fails_as_unavailable() {
+    let mut harness = LoopHarness::root(
+        Tagged::new("initial", &CallLog::default(), Behaviour::Answer),
+        inert_child(),
+        Vec::new(),
+    );
+    harness.send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+    assert_eq!(
+        error_text(&mut harness).await,
+        "could not switch to openrouter: credentials unavailable"
+    );
+}
+
+#[tokio::test]
+async fn a_cross_provider_switch_mid_turn_is_refused_without_resolving() {
+    let mut s = switching(
+        Behaviour::Hang,
+        Resolution::Succeeds(Behaviour::Answer),
+        inert_child(),
+    );
+    submit(&s.harness, "hello");
+    tokio::time::timeout(WAIT, async {
+        while calls(&s.log).is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the provider was called");
+    assert_cross_provider_refused_then_same_provider_applies(&mut s).await;
+}
+
+/// A cross-provider `SetModel` is refused without resolving; a same-provider one still applies.
+async fn assert_cross_provider_refused_then_same_provider_applies(s: &mut Switching) {
+    s.harness
+        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+    assert_eq!(error_text(&mut s.harness).await, FINISH_FIRST);
+    assert_eq!(s.resolutions.load(Ordering::SeqCst), 0);
+    let same = model("openai/gpt-after");
+    s.harness.send(Command::SetModel(same.clone()));
+    snapshot_with_model(&mut s.harness, &same).await;
+}
+
+#[tokio::test]
+async fn a_cross_provider_switch_while_streaming_is_refused_without_resolving() {
+    let mut s = switching(
+        Behaviour::TextThenHang,
+        Resolution::Succeeds(Behaviour::Answer),
+        inert_child(),
+    );
+    submit(&s.harness, "hello");
+    s.harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionSnapshot(s)
+                if matches!(s.turns().last(), Some(Turn::Assistant(t)) if t.response_text() == "partial"))
+        })
+        .await;
+    assert_cross_provider_refused_then_same_provider_applies(&mut s).await;
+}
+
+#[tokio::test]
+async fn a_cross_provider_switch_with_an_approval_pending_is_refused_without_resolving() {
+    let shell = Arc::new(HoldTool::new("shell").approval(pending_approval()));
+    let mut s = switching_with_tools(
+        Behaviour::CallShell,
+        Resolution::Succeeds(Behaviour::Answer),
+        inert_child(),
+        vec![shell as Arc<dyn Tool>],
+    );
+    submit(&s.harness, "run it");
+    s.harness
+        .events_until(
+            |event| matches!(event, AgentEvent::SessionSnapshot(s) if !s.awaiting_approvals().is_empty()),
+        )
+        .await;
+    assert_cross_provider_refused_then_same_provider_applies(&mut s).await;
+}
+
+#[tokio::test]
+async fn shutdown_during_a_stalled_resolution_exits_with_the_session_unchanged() {
+    let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    s.harness
+        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+    resolution_started(&s).await;
+    s.harness.send(Command::Shutdown);
+    let session = s.harness.finish().await.unwrap();
+    assert_eq!(session.settings().model.provider(), ProviderKind::OpenAi);
+    assert!(s.harness.store.read(s.harness.id).is_err());
+}
+
+#[tokio::test]
+async fn cancel_abandons_a_stalled_resolution_and_other_commands_are_refused_meanwhile() {
+    let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    s.harness
+        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+    resolution_started(&s).await;
+    let refused = submit(&s.harness, "hello");
+    s.harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SubmissionFailed { submission_id, .. } if *submission_id == refused)
+        })
+        .await;
+    s.harness.send(Command::Cancel);
+    run_turn(&mut s.harness, "hello").await;
+    assert_eq!(calls(&s.log).len(), 1);
+    assert_eq!(calls(&s.log)[0].0, "initial");
+}
+
+#[tokio::test]
+async fn a_child_launched_after_a_switch_inherits_the_new_provider() {
+    let (launched, mut launches) = mpsc::unbounded_channel();
+    let picked = model("openrouter/moonshotai/kimi-k3");
+    let mut s = switching(
+        Behaviour::Answer,
+        Resolution::Succeeds(Behaviour::Delegate),
+        Arc::new(ChildProvider(launched)),
+    );
+    s.harness.send(Command::SetModel(picked.clone()));
+    snapshot_with_model(&mut s.harness, &picked).await;
+    submit(&s.harness, "delegate");
+    tokio::time::timeout(std::time::Duration::from_secs(3), launches.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        s.harness.requested_providers(),
+        vec!["openrouter".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn clear_keeps_the_switched_model_id() {
+    let picked = model("openrouter/moonshotai/kimi-k3");
+    let mut s = switching(
+        Behaviour::Answer,
+        Resolution::Succeeds(Behaviour::Answer),
+        inert_child(),
+    );
+    s.harness.send(Command::SetModel(picked.clone()));
+    snapshot_with_model(&mut s.harness, &picked).await;
+    let id = submit(&s.harness, "/clear");
+    s.harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SubmissionAccepted { submission_id, .. } if *submission_id == id)
+        })
+        .await;
+    run_turn(&mut s.harness, "hello").await;
+    assert_eq!(calls(&s.log), vec![("switched", picked)]);
+}
+
+#[tokio::test]
+async fn a_switch_on_an_empty_session_with_no_record_writes_nothing() {
+    let picked = model("openrouter/moonshotai/kimi-k3");
+    let mut s = switching(
+        Behaviour::Answer,
+        Resolution::Succeeds(Behaviour::Answer),
+        inert_child(),
+    );
+    s.harness.send(Command::SetModel(picked.clone()));
+    snapshot_with_model(&mut s.harness, &picked).await;
+    assert!(s.harness.store.latest().unwrap().is_none());
+}

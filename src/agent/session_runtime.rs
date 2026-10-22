@@ -97,6 +97,11 @@ impl SessionRuntime {
         Ok(())
     }
 
+    /// Whether this runtime has written, or resumed from, a session record.
+    pub(crate) fn has_record(&self) -> bool {
+        self.active_record.is_some()
+    }
+
     pub fn begin_new_session(&mut self, settings: CallSettings) -> Session {
         self.active_record = None;
         Session::with_settings(settings)

@@ -86,7 +86,7 @@ impl Provider for DeliveryProvider {
     }
 }
 
-fn terminal_child(parent: uuid::Uuid, outcome: RunOutcome) -> Session {
+pub(super) fn terminal_child(parent: uuid::Uuid, outcome: RunOutcome) -> Session {
     use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
 
     Session::delegated(
@@ -180,7 +180,6 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         let factory_catalog = catalog.clone();
         let mut children = RootSubagents::new(
             root,
-            "test".into(),
             Box::new(move |id| {
                 SubagentCoordinator::start_with(
                     CoordinatorConfig {
@@ -225,6 +224,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             Some(children),
             Arc::default(),
             crate::agent::shell_permissions::LoopRules::None,
+            None,
         ));
         let busy_stream = if scenario.starts_with("busy") {
             commands
@@ -380,7 +380,9 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                 .has_submitting_child_results()
         );
         commands
-            .send(Command::SetModel("delivery-barrier".into()))
+            .send(Command::SetModel(
+                "openai/delivery-barrier".parse().unwrap(),
+            ))
             .unwrap();
         next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.settings().model.model() == "delivery-barrier" && session.has_submitting_child_results())).await;
         drop(stream); // No first provider event: retain delivery without retrying.
@@ -442,7 +444,6 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
     let factory_store = store.clone();
     let mut children = RootSubagents::new(
         root,
-        "test".into(),
         Box::new(move |id| {
             SubagentCoordinator::start_with(
                 CoordinatorConfig {
@@ -500,6 +501,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
         Some(children),
         Arc::default(),
         crate::agent::shell_permissions::LoopRules::None,
+        None,
     ));
     commands
         .send(Command::SubmitComposer {
@@ -675,7 +677,6 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         let factory_limits = limits.clone();
         let children = RootSubagents::new(
             root,
-            "test".into(),
             Box::new(move |id| {
                 let child_provider = child_provider.clone();
                 SubagentCoordinator::start_with(
@@ -703,7 +704,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         let (commands, input) = mpsc::unbounded_channel();
         let (output, mut events) = mpsc::channel(128);
         commands
-            .send(Command::SetModel("launch-model".into()))
+            .send(Command::SetModel("openai/launch-model".parse().unwrap()))
             .unwrap();
         commands
             .send(Command::SubmitComposer {
@@ -728,6 +729,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
             Some(children),
             Arc::default(),
             crate::agent::shell_permissions::LoopRules::None,
+            None,
         ));
         if action == "cancel" {
             assert!(
@@ -908,7 +910,7 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
 
     let mode = PromptModeRegistry::built_in().get("code").unwrap().clone();
     let context = || LaunchContext {
-        provider: "test".into(),
+        provider: crate::config::ProviderKind::OpenAi,
         settings: CallSettings::default(),
         tools: Arc::new(ToolRegistry::default()),
         mode: mode.clone(),
@@ -916,7 +918,7 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
     };
 
     let first = Session::new();
-    let mut children = RootSubagents::new(first.id(), "test".into(), factory);
+    let mut children = RootSubagents::new(first.id(), factory);
     assert_eq!(children.delegating_session_id(), first.id());
 
     // Same session id: no swap.
@@ -964,7 +966,6 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     let root = session.id();
     let children = RootSubagents::new(
         root,
-        "test".into(),
         Box::new(move |id| {
             SubagentCoordinator::start_with(
                 CoordinatorConfig {
@@ -1011,6 +1012,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
         Some(children),
         Arc::default(),
         crate::agent::shell_permissions::LoopRules::None,
+        None,
     ));
     commands
         .send(Command::SubmitComposer {
@@ -1136,7 +1138,6 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
     let factory_admission = admission.clone();
     let children = RootSubagents::new(
         root,
-        "test".into(),
         Box::new(move |id| {
             let provider = child_provider.clone();
             SubagentCoordinator::start_with(
@@ -1201,6 +1202,7 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
         Some(children),
         Arc::default(),
         crate::agent::shell_permissions::LoopRules::None,
+        None,
     ));
     tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
         .await
@@ -1564,7 +1566,6 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
     let catalog = Arc::new(AgentCatalog::default());
     let children = RootSubagents::new(
         child.id(),
-        "test".into(),
         Box::new(move |id| {
             SubagentCoordinator::start_with(
                 CoordinatorConfig {
@@ -1599,7 +1600,35 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
         Some(children),
         Arc::default(),
         crate::agent::shell_permissions::LoopRules::None,
+        None,
     )
     .await;
     assert!(matches!(result, Err(AgentError::Config(_))));
+}
+
+#[tokio::test]
+async fn child_launch_records_the_provider_it_was_asked_for() {
+    let (launched, mut launches) = mpsc::unbounded_channel();
+    let model = crate::config::ModelId::from_legacy(
+        crate::config::ProviderKind::OpenRouter,
+        "openai/gpt-5.5",
+    );
+    let harness = LoopHarness::root_on_model(
+        model,
+        RootProvider(AtomicUsize::new(0), false),
+        Arc::new(ChildProvider(launched)),
+    );
+    harness.send(Command::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "delegate".into(),
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), launches.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        harness.requested_providers(),
+        vec!["openrouter".to_string()]
+    );
 }

@@ -28,6 +28,7 @@ pub fn picker_title(kind: PickerKind) -> &'static str {
         PickerKind::Agents => "Agents",
         PickerKind::Models => "Models",
         PickerKind::Modes => "Modes",
+        PickerKind::Providers => "Providers",
         PickerKind::Themes => "Themes",
     }
 }
