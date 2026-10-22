@@ -316,6 +316,27 @@ Model ID and a tagged Reasoning Item. Config accepts the combined form; there ar
   - Running subagents keep the provider they launched with; only later launches use the new one.
   - Model lists stay static.
 
+## Deviations from Design
+
+Recorded during implementation; where they differ, this section wins over the text above.
+
+From the plan:
+
+- Model ID (`provider/model`, parsed once into `ModelId`) replaces `ModelSelection`; the Provider Picker only filters the Model Picker.
+- `ProviderKind` collapses to `OpenAi` and `OpenRouter`; `openai_oauth` and `openai_api_key` remain parse aliases; OpenAI resolves OAuth first and falls back to `OPENAI_API_KEY`.
+- `miso.toml`, `MISO_PROVIDER`/`MISO_MODEL` and agent definitions accept both the combined Model ID and the legacy provider plus bare model.
+- `Command::SetModel(ModelId)` replaces the planned `SetProvider`: same-provider is infallible and allowed mid-turn, cross-provider is idle-only and fallible.
+- Every persisted root Session records its Model ID, including after a plain `/model`; `/clear` carries it forward.
+- The Status Bar shows the full Model ID.
+- The T1 file list widened to every call site of the collapsed `ProviderKind` (factory, auth, main, app, definitions, catalog) after the first implementer returned BLOCKED.
+- File lists widened and dependencies fixed after a static audit: T3 and T4 depend on T2, T8 depends on T7; `PickerKind::Providers` moves from T9 to T7; `CallSettings::with_model` takes a `ModelId` and `Command::SetModel` stays a `String` until T8.
+
+From implementation:
+
+- (a) T8 tests live in `src/agent/loop_task/provider_switch_tests.rs`, not `tests/agent_loop/provider_switch.rs`.
+- (b) `UiPicker::Providers` carries `ProviderEntry { provider: ProviderKind, availability: ProviderAvailability, current }`. `ProviderAvailability` mirrors `CredentialStatus` so the UI does not import `crate::auth` or `crate::provider`.
+- (c) Picking a Missing provider closes the Provider Picker and shows the error in the Activity Row.
+
 ## Open Questions
 
 None blocking. Follow-ups to file:

@@ -99,6 +99,7 @@ _Avoid_: Event when referring to persisted content.
 
 **Reasoning Item**:
 A durable assistant Item that captures provider-native reasoning continuity data plus visible reasoning summary text. The UI may label the summary as Thinking, but the durable Agent model treats it as provider reasoning.
+It is tagged with the Provider Profile that produced it. Prompt Projection replays a Reasoning Item only to that profile, so switching Provider does not send one provider's encrypted reasoning to another; an untagged item (from a Session saved before tagging) replays to any.
 _Avoid_: Raw chain-of-thought, hidden chain-of-thought, raw reasoning tokens, ordinary assistant response text.
 
 **Tool Item**:

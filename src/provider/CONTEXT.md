@@ -5,8 +5,12 @@ This context defines the language for the external model-service boundary and th
 ## Language
 
 **Provider Profile**:
-The configured Provider selection used at startup, such as `openai_oauth`, `openai_api_key`, or `openrouter`.
+The named Provider selection, `openai` or `openrouter`. Startup config and `/provider` choose one; `openai_oauth` and `openai_api_key` are accepted only as alternative spellings of `openai`. `openai` uses an OAuth Credential when one is stored, otherwise `OPENAI_API_KEY`.
 _Avoid_: Credential, backend.
+
+**Model ID**:
+A Provider Profile plus a model, written `<profile>/<model>` such as `openrouter/moonshotai/kimi-k3`. Only the first segment names the Provider Profile; the rest is the model sent to that Backend. It is parsed once at the boundary and carried as one value, so a model never travels without its profile.
+_Avoid_: Model selection, provider/model pair.
 
 **Backend**:
 The concrete HTTP service target used by a Provider Profile.
@@ -91,6 +95,10 @@ flowchart LR
 ```
 
 ## Example Dialogue
+
+Developer: "What does `openrouter/moonshotai/kimi-k3` name?"
+
+Domain expert: "A `Model ID`: the `openrouter` Provider Profile and its model `moonshotai/kimi-k3`."
 
 Developer: "Is `openrouter` a backend or a provider?"
 
