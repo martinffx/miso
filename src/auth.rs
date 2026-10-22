@@ -341,7 +341,7 @@ pub async fn resolve_credentials_for_startup_with<F, N, R, Fut>(
     config: &crate::config::Config,
     store: &AuthStore,
     auth_path: &Path,
-    get_env: F,
+    mut get_env: F,
     now_ms: N,
     refresh_tokens: R,
 ) -> Result<ResolvedAuth, AuthError>
@@ -351,7 +351,7 @@ where
     R: FnOnce(&str) -> Fut,
     Fut: Future<Output = Result<openai_oauth::RefreshTokenResponse, AuthError>>,
 {
-    let resolved = resolve_credentials_for_provider(config, store, get_env)?;
+    let resolved = resolve_credentials_for_provider(config, store, &mut get_env)?;
     match resolved {
         ResolvedAuth::OpenAiOAuth(credentials) => {
             let now_ms = now_ms()?;
@@ -366,7 +366,13 @@ where
             match refreshed {
                 Ok(refreshed) => Ok(ResolvedAuth::OpenAiOAuth(refreshed)),
                 Err(_) if expires > now_ms => Ok(ResolvedAuth::OpenAiOAuth(credentials)),
-                Err(err) => Err(err),
+                Err(err) => match usable_secret(get_env(OPENAI_API_KEY_ENV)) {
+                    Some(key) => {
+                        tracing::warn!(error = %err, "ChatGPT login could not be refreshed; using OPENAI_API_KEY");
+                        Ok(ResolvedAuth::OpenAiApiKey { key })
+                    }
+                    None => Err(err),
+                },
             }
         }
         other => Ok(other),
@@ -421,12 +427,22 @@ where
                 account_id,
             }) = store.get(OPENAI_OAUTH_PROVIDER)
             {
-                return Ok(ResolvedAuth::OpenAiOAuth(OAuthCredentials::try_new(
+                match OAuthCredentials::try_new(
                     access.clone(),
                     refresh.clone(),
                     *expires,
                     account_id.clone(),
-                )?));
+                ) {
+                    Ok(credentials) => return Ok(ResolvedAuth::OpenAiOAuth(credentials)),
+                    // An unusable login must not block a working API key.
+                    Err(err) => match usable_secret(get_env(OPENAI_API_KEY_ENV)) {
+                        Some(key) => {
+                            tracing::warn!(error = %err, "stored ChatGPT login is unusable; using OPENAI_API_KEY");
+                            return Ok(ResolvedAuth::OpenAiApiKey { key });
+                        }
+                        None => return Err(err),
+                    },
+                }
             }
             if let Some(key) = usable_secret(get_env(OPENAI_API_KEY_ENV)) {
                 return Ok(ResolvedAuth::OpenAiApiKey { key });
