@@ -1919,13 +1919,22 @@ struct ProviderSlot<'a, P> {
     command_rx: &'a mut mpsc::UnboundedReceiver<Command>,
 }
 
+/// What the idle phase needs besides the provider to stay responsive while a switch resolves.
+struct SwitchWait<'a> {
+    activity: TurnActivity,
+    /// Background children, so their approvals and answers still reach them.
+    children: Option<&'a mut RootSubagents>,
+    skills: &'a crate::skills::SkillCatalog,
+}
+
 /// `SetModel` in the idle phase. A cross-provider switch resolves the new provider while still
-/// serving Shutdown and Cancel (either abandons the switch) and refusing everything else, then
+/// serving Shutdown and Cancel (either abandons the switch), routing child commands, accepting
+/// `/quit` and refusing everything else, then
 /// persists a prepared Session before swapping provider, mode settings and Session settings. A
 /// failed resolution or persist reports an error and changes nothing.
 async fn set_model_when_idle<P>(
     model: ModelId,
-    activity: TurnActivity,
+    mut wait: SwitchWait<'_>,
     slot: ProviderSlot<'_, P>,
     mode: &mut ModeState,
     session: &mut Session,
@@ -1935,7 +1944,7 @@ async fn set_model_when_idle<P>(
     if model.provider() == mode.settings.model.provider() {
         return idle_action(apply_set_model(model, mode, session, event_tx).await);
     }
-    if activity == TurnActivity::Running {
+    if wait.activity == TurnActivity::Running {
         return idle_action(
             send_error(event_tx, AgentError::Other(TURN_ACTIVE_REFUSAL.into())).await,
         );
@@ -1950,25 +1959,29 @@ async fn set_model_when_idle<P>(
             .await,
         );
     };
-    let resolved = {
-        {
-            let mut resolving = (switch.resolve)(kind);
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = event_tx.closed() => return IdleAction::Shutdown,
-                    cmd = slot.command_rx.recv() => match cmd {
-                        None | Some(Command::Shutdown) => return IdleAction::Shutdown,
-                        Some(Command::Cancel) => return IdleAction::Continue,
-                        Some(other) => {
-                            if !refuse_while_switching(other, event_tx).await {
-                                return IdleAction::Shutdown;
-                            }
+    let mut resolving = (switch.resolve)(kind);
+    let resolved = loop {
+        tokio::select! {
+            biased;
+            _ = event_tx.closed() => return IdleAction::Shutdown,
+            cmd = slot.command_rx.recv() => {
+                let Some(cmd) = cmd else { return IdleAction::Shutdown };
+                let Some(cmd) =
+                    route_command(wait.children.as_deref_mut(), session.id(), cmd, event_tx).await
+                else {
+                    continue;
+                };
+                match cmd {
+                    Command::Shutdown => return IdleAction::Shutdown,
+                    Command::Cancel => return IdleAction::Continue,
+                    other => {
+                        if !answer_while_switching(other, wait.skills, event_tx).await {
+                            return IdleAction::Shutdown;
                         }
-                    },
-                    resolved = &mut resolving => break resolved,
+                    }
                 }
             }
+            resolved = &mut resolving => break resolved,
         }
     };
     let new_provider = match resolved {
@@ -2002,18 +2015,38 @@ async fn set_model_when_idle<P>(
     idle_action(send_snapshot(event_tx, session).await)
 }
 
-/// Refuses a command that arrived while a provider switch resolves. Returns false once the event
-/// channel is closed.
-async fn refuse_while_switching(command: Command, event_tx: &mpsc::Sender<AgentEvent>) -> bool {
+/// Answers a root command that arrived while a provider switch resolves: `/quit` is accepted
+/// (the UI then sends Shutdown) and everything else is refused in the form its sender expects,
+/// so a decision or answer is offered again rather than left marked as sent. Returns false once
+/// the event channel is closed.
+async fn answer_while_switching(
+    command: Command,
+    skills: &crate::skills::SkillCatalog,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> bool {
     let error = AgentError::Other("a provider switch is in progress".into());
     match command {
-        Command::SubmitComposer { submission_id, .. } => event_tx
-            .send(AgentEvent::SubmissionFailed {
-                submission_id,
-                error,
-            })
-            .await
-            .is_ok(),
+        Command::SubmitComposer {
+            submission_id,
+            text,
+        } => match resolve_submission(&text, skills) {
+            Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => {
+                send_builtin_accepted(event_tx, submission_id, Builtin::Exit).await
+            }
+            _ => event_tx
+                .send(AgentEvent::SubmissionFailed {
+                    submission_id,
+                    error,
+                })
+                .await
+                .is_ok(),
+        },
+        Command::ToolApproval { tool_item_id, .. } => {
+            reject_decision(event_tx, tool_item_id, DecisionRejection::NotWaiting).await
+        }
+        Command::QuestionResponse(response) => {
+            send_question_failed(event_tx, response.id, error.to_string()).await
+        }
         _ => send_error(event_tx, error).await,
     }
 }
@@ -2816,7 +2849,11 @@ async fn process_idle_command<P>(
         )),
         Command::SetModel(model) => Ok(set_model_when_idle(
             model,
-            TurnActivity::of(session, work, call),
+            SwitchWait {
+                activity: TurnActivity::of(session, work, call),
+                children: role.root_subagents_mut(),
+                skills: env.skills,
+            },
             slot,
             mode,
             session,

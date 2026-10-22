@@ -385,6 +385,69 @@ async fn cancel_abandons_a_stalled_resolution_and_other_commands_are_refused_mea
 }
 
 #[tokio::test]
+async fn a_child_decision_sent_during_a_stalled_resolution_is_answered_not_dropped() {
+    let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    s.harness
+        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+    resolution_started(&s).await;
+    let tool_item_id = uuid::Uuid::new_v4();
+    s.harness.send(Command::SessionCommand {
+        session_id: uuid::Uuid::new_v4(),
+        command: Box::new(Command::ToolApproval {
+            tool_item_id,
+            decision: Decision::Approve { note: None },
+        }),
+    });
+    s.harness
+        .events_until(|event| {
+            matches!(
+                event,
+                AgentEvent::SessionEvent { event, .. }
+                    if matches!(**event, AgentEvent::DecisionRejected { tool_item_id: id, .. } if id == tool_item_id)
+            )
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_root_decision_sent_during_a_stalled_resolution_is_rejected_so_it_can_be_offered_again() {
+    let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    s.harness
+        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+    resolution_started(&s).await;
+    let tool_item_id = uuid::Uuid::new_v4();
+    s.harness.send(Command::ToolApproval {
+        tool_item_id,
+        decision: Decision::Approve { note: None },
+    });
+    s.harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::DecisionRejected { tool_item_id: id, .. } if *id == tool_item_id)
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn quit_is_accepted_during_a_stalled_resolution() {
+    let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    s.harness
+        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+    resolution_started(&s).await;
+    let quit = submit(&s.harness, "/quit");
+    s.harness
+        .events_until(|event| {
+            matches!(
+                event,
+                AgentEvent::SubmissionAccepted { submission_id, accepted: AcceptedSubmission::Builtin(Builtin::Exit) }
+                    if *submission_id == quit
+            )
+        })
+        .await;
+    s.harness.send(Command::Shutdown);
+    s.harness.finish().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_child_launched_after_a_switch_inherits_the_new_provider() {
     let (launched, mut launches) = mpsc::unbounded_channel();
     let picked = model("openrouter/moonshotai/kimi-k3");
