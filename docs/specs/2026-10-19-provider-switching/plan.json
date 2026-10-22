@@ -9,7 +9,8 @@
     "Command::SetModel(ModelId) replaces the planned SetProvider: same-provider is infallible and allowed mid-turn, cross-provider is idle-only and fallible",
     "Every persisted root Session records its Model ID, including after a plain /model; /clear carries it forward",
     "The Status Bar shows the full Model ID",
-    "T1 file list widened to every call site of the collapsed ProviderKind (factory, auth, main, app, definitions, catalog) after the first implementer returned BLOCKED"
+    "T1 file list widened to every call site of the collapsed ProviderKind (factory, auth, main, app, definitions, catalog) after the first implementer returned BLOCKED",
+    "File lists widened and dependencies fixed after a static audit: T3 and T4 depend on T2, T8 depends on T7; PickerKind::Providers moves from T9 to T7; CallSettings::with_model takes a ModelId and Command::SetModel stays a String until T8"
   ],
   "preserved_behavior": [
     "Existing miso.toml files, env overrides and agent definitions resolve to the same provider and model",
@@ -81,7 +82,7 @@
             "AgentDefinition::resolve and ChildSettings in src/agent/definitions.rs:24-113",
             "ModelId from T1"
           ],
-          "description": "Config holds model: ModelId; consumers of config.provider read config.model.provider(). If a provider key or MISO_PROVIDER is set, build the legacy pair; otherwise parse model. A model with no recognised prefix and no provider pairs with the default provider, which keeps today's behaviour. The default config writer emits the combined form. Agent definitions accept model as a ModelId; provider plus a bare model still works and provider without model is still an error. ChildSettings carries a ModelId.",
+          "description": "Config holds model: ModelId; consumers of config.provider read config.model.provider(). If a provider key or MISO_PROVIDER is set, build the legacy pair; otherwise parse model. A model with no recognised prefix and no provider pairs with the default provider, which keeps today's behaviour. The default config writer emits the combined form. Agent definitions accept model as a ModelId; provider plus a bare model still works and provider without model is still an error. ChildSettings carries a ModelId. Config drops its provider field; the auth, factory and ProviderPool call sites and their test literals read config.model.provider(). ChildSettings carries a ModelId; subagents.rs builds the parent's provider into the resolve call (LaunchContext.provider stays a String until T6). CallSettings.model stays a String until T4, so main.rs and app.rs pass the bare model().",
           "files": {
             "reuse": ["src/config.rs", "src/agent/definitions.rs"],
             "create": [],
@@ -90,7 +91,13 @@
               "src/config/tests.rs",
               "src/agent/definitions.rs",
               "src/main.rs",
-              "src/app.rs"
+              "src/app.rs",
+              "src/auth.rs",
+              "src/auth/tests.rs",
+              "src/provider/factory.rs",
+              "src/agent/subagents.rs",
+              "src/agent/loop_task/harness.rs",
+              "src/agent/loop_task/child_tests.rs"
             ],
             "delete": []
           },
@@ -111,7 +118,7 @@
         {
           "id": "T3",
           "name": "OpenAI credential fallback and credential status",
-          "depends_on": ["T1"],
+          "depends_on": ["T1", "T2"],
           "inputs": [
             "resolve_credentials_for_provider in src/auth.rs:376",
             "build_provider in src/provider/factory.rs",
@@ -152,14 +159,14 @@
         {
           "id": "T4",
           "name": "Session carries the Model ID; Reasoning Items are tagged",
-          "depends_on": ["T1"],
+          "depends_on": ["T1", "T2"],
           "inputs": [
             "Session.settings is serde(skip) at src/agent/types/mod.rs:97-98",
             "SessionKind::Root shell field pattern at src/agent/types/delegation.rs:47",
             "complete_reasoning_item at src/agent/types/mod.rs:982; prompt_assistant_turns at src/agent/projection.rs:268",
             "Golden fixtures in src/session_store/fixtures/ and src/session_store/golden_tests.rs"
           ],
-          "description": "CallSettings.model becomes ModelId; providers send the bare model(), and openai.rs:348 keeps its tolerant strip_prefix. The active provider is session.settings().model.provider(), so projection signatures do not change. SessionKind::Root gains model: Option<ModelId> with serde(default, skip_serializing_if), written from the settings whenever a root Session is persisted; delegated sessions never carry it. ReasoningItem gains provider: Option<ProviderKind>, set in complete_reasoning_item only. prompt_assistant_turns omits Completed reasoning tagged with another provider; untagged items replay. Add one new golden fixture holding a model and a tagged Reasoning Item.",
+          "description": "CallSettings.model becomes ModelId; providers send the bare model(), and openai.rs:348 keeps its tolerant strip_prefix. The active provider is session.settings().model.provider(), so projection signatures do not change. SessionKind::Root gains model: Option<ModelId> with serde(default, skip_serializing_if), written from the settings whenever a root Session is persisted; delegated sessions never carry it. ReasoningItem gains provider: Option<ProviderKind>, set in complete_reasoning_item only. prompt_assistant_turns omits Completed reasoning tagged with another provider; untagged items replay. Add one new golden fixture holding a model and a tagged Reasoning Item. CallSettings::with_model takes a ModelId and fixtures that used bare names use provider-prefixed IDs (providers still send the bare model()). Command::SetModel stays a String until T8; apply_set_model bridges it with ModelId::from_legacy on the current provider, so same-provider behaviour is unchanged. LaunchGeneration, subagents.rs and the UI comparisons of the settings model adapt to ModelId.",
           "files": {
             "reuse": ["src/agent/types/delegation.rs", "src/session_store/golden_tests.rs"],
             "create": ["src/session_store/fixtures/root_session_with_model.json"],
@@ -172,7 +179,24 @@
               "src/agent/projection/tests.rs",
               "src/session_store/golden_tests.rs",
               "src/provider/openai.rs",
-              "src/provider/openrouter.rs"
+              "src/provider/openrouter.rs",
+              "src/agent/definitions.rs",
+              "src/agent/subagents.rs",
+              "src/agent/loop_task.rs",
+              "src/provider/responses_client/request.rs",
+              "src/ui/realm/model.rs",
+              "src/app.rs",
+              "src/main.rs",
+              "src/agent/loop_task/rule_tests.rs",
+              "src/agent/loop_task/root_subagent_tests.rs",
+              "src/agent/session_runtime/tests.rs",
+              "src/provider/openai/tests.rs",
+              "src/provider/responses_client/tests.rs",
+              "src/ui/realm/model/tests.rs",
+              "tests/agent_loop/submitting_gap.rs",
+              "tests/agent_loop/new_session.rs",
+              "tests/agent_loop/settings.rs",
+              "tests/agent_loop/materialization.rs"
             ],
             "delete": []
           },
@@ -251,7 +275,10 @@
               "src/agent/loop_task.rs",
               "src/agent/loop_task/root_subagents.rs",
               "src/agent/loop_task/harness.rs",
-              "src/app.rs"
+              "src/app.rs",
+              "src/agent/loop_task/root_subagent_tests.rs",
+              "src/agent/loop_task/submission_tests.rs",
+              "src/agent/loop_task/tests.rs"
             ],
             "delete": []
           },
@@ -283,7 +310,7 @@
             "handle_submission and SubmissionOutcome at src/agent/loop_task.rs:1305-1350; call sites at :2197, :2432, :2615",
             "UiPicker, Builtin and AcceptedSubmission at src/agent/protocol.rs:135,146,170"
           ],
-          "description": "Add SlashCommandId::Provider. Add SubmissionOutcome::ChooseProvider following the NewSession pattern. Each phase passes a TurnActivity: the startup and stream phases always pass Running; the idle phase computes it from the scheduler, materialization, the active assistant turn and the call phase. Background children do not count as activity. When idle, reply UiPicker::Providers(Vec<ProviderEntry>) with current marked; without a switch, reply provider switching is unavailable. Refusal text is finish or stop the current turn first, delivered as SubmissionFailed. Drop Copy from UiPicker, Builtin and AcceptedSubmission.",
+          "description": "Add SlashCommandId::Provider. Add SubmissionOutcome::ChooseProvider following the NewSession pattern. Each phase passes a TurnActivity: the startup and stream phases always pass Running; the idle phase computes it from the scheduler, materialization, the active assistant turn and the call phase. Background children do not count as activity. When idle, reply UiPicker::Providers(Vec<ProviderEntry>) with current marked; without a switch, reply provider switching is unavailable. Refusal text is finish or stop the current turn first, delivered as SubmissionFailed. Drop Copy from UiPicker, Builtin and AcceptedSubmission. PickerKind::Providers (payload-free) with its From<UiPicker> arm and picker_title arm land here so the exhaustive matches compile; the picker chain itself is T9. Dropping Copy adapts by-value reuse in model.rs and its tests.",
           "files": {
             "reuse": ["src/agent/loop_task.rs", "src/agent/command/submission.rs"],
             "create": [],
@@ -292,7 +319,11 @@
               "src/agent/command/submission.rs",
               "src/agent/protocol.rs",
               "src/agent/loop_task.rs",
-              "src/agent/loop_task/submission_tests.rs"
+              "src/agent/loop_task/submission_tests.rs",
+              "src/ui/realm/slash/picker.rs",
+              "src/ui/realm/slash/render.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs"
             ],
             "delete": []
           },
@@ -328,14 +359,14 @@
         {
           "id": "T8",
           "name": "Cross-provider SetModel switches provider and model together",
-          "depends_on": ["T4", "T6"],
+          "depends_on": ["T4", "T6", "T7"],
           "inputs": [
             "apply_set_model at src/agent/loop_task.rs:1746; SetModel arms at :2270, :2543, :2725",
             "wait_for_stream_start select! pattern at loop_task.rs:2175-2190",
             "begin_fresh_session persist-skip rule at loop_task.rs:2360 and begin_new_session at src/agent/session_runtime.rs:103",
             "apply_session_rule_change clone-persist-swap precedent at loop_task.rs:1797-1817"
           ],
-          "description": "Command::SetModel takes a ModelId. Same provider: today's apply_set_model, infallible and allowed in every phase. Different provider: refused with finish or stop the current turn first in the startup and stream arms and whenever the idle phase is active; when idle, resolve the provider inside a select! over command_rx and event_tx.closed() so Shutdown or Cancel aborts the switch and any other command is refused while it resolves. On success clone the Session and persist it (skipping the persist when there are no turns and no record), then swap the provider, mode settings and session settings and send a snapshot. On failure send could not switch to {provider}: credentials unavailable, log the details and change nothing. /clear keeps the Model ID via mode.settings.",
+          "description": "Command::SetModel takes a ModelId. Same provider: today's apply_set_model, infallible and allowed in every phase. Different provider: refused with finish or stop the current turn first in the startup and stream arms and whenever the idle phase is active; when idle, resolve the provider inside a select! over command_rx and event_tx.closed() so Shutdown or Cancel aborts the switch and any other command is refused while it resolves. On success clone the Session and persist it (skipping the persist when there are no turns and no record), then swap the provider, mode settings and session settings and send a snapshot. On failure send could not switch to {provider}: credentials unavailable, log the details and change nothing. /clear keeps the Model ID via mode.settings. The UI builds the ModelId for SetModel at its send site and its SetModel test fixtures use provider-prefixed IDs; the Status Bar and Picker chain stay T9.",
           "files": {
             "reuse": ["src/agent/loop_task.rs", "src/agent/session_runtime.rs"],
             "create": ["tests/agent_loop/provider_switch.rs"],
@@ -344,7 +375,12 @@
               "src/agent/loop_task.rs",
               "src/agent/loop_task/root_subagent_tests.rs",
               "tests/agent_loop.rs",
-              "tests/agent_loop/settings.rs"
+              "tests/agent_loop/settings.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs",
+              "src/agent/loop_task/child_tests.rs",
+              "src/agent/loop_task/rule_tests.rs",
+              "tests/agent_loop/materialization.rs"
             ],
             "delete": []
           },
