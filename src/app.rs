@@ -404,7 +404,7 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
         let config = Config {
-            provider: crate::config::ProviderKind::OpenAiApiKey,
+            provider: crate::config::ProviderKind::OpenAi,
             ..Config::default()
         };
         let app = MisoApp::new(MisoAppInputs {

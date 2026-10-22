@@ -482,7 +482,7 @@ mod tests {
     #[tokio::test]
     async fn fail_fast_config_and_auth_errors_stop_before_tui_initialization() {
         let config = Config {
-            provider: miso::config::ProviderKind::OpenAiOAuth,
+            provider: miso::config::ProviderKind::OpenAi,
             ..Config::default()
         };
 

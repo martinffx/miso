@@ -1,4 +1,4 @@
-use crate::config::models_for_provider;
+use crate::config::{ProviderKind, models_for_provider};
 use crate::ui::realm::slash::picker::PickerItem;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +55,11 @@ pub fn command_catalog(skills: &crate::skills::SkillCatalog) -> CommandCatalog {
 pub fn model_catalog(provider: &str, active_model: &str) -> Vec<PickerItem> {
     let mut models = models_for_provider(provider)
         .iter()
-        .map(|model| (*model).to_string())
+        .map(|id| match id.provider() {
+            // OpenAI entries were listed with their `openai/` prefix, OpenRouter's without.
+            ProviderKind::OpenAi => id.to_string(),
+            ProviderKind::OpenRouter => id.model().to_string(),
+        })
         .collect::<Vec<_>>();
 
     if !active_model.trim().is_empty() && !models.iter().any(|model| model == active_model) {

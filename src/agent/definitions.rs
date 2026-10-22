@@ -1,5 +1,5 @@
 use crate::agent::types::{AgentColor, CallSettings, Effort};
-use crate::config::SUPPORTED_PROVIDERS;
+use crate::config::ProviderKind;
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptMode;
 use crate::skills::read_bounded_regular_file;
@@ -84,7 +84,7 @@ impl AgentDefinition {
             return Err("prompt body must not be empty".into());
         }
         if let Some(provider) = &fields.provider {
-            if !SUPPORTED_PROVIDERS.contains(&provider.as_str()) {
+            if ProviderKind::parse(provider).is_err() {
                 return Err(format!("unsupported provider '{provider}'"));
             }
             if fields.model.is_none() {

@@ -172,9 +172,9 @@ fn load_auth_store_migrates_legacy_openai_oauth_record() {
 }
 
 #[test]
-fn openai_api_key_env_resolves_for_openai_api_key_provider() {
+fn openai_api_key_env_resolves_when_no_oauth_record_is_stored() {
     let config = crate::config::Config {
-        provider: crate::config::ProviderKind::OpenAiApiKey,
+        provider: crate::config::ProviderKind::OpenAi,
         ..crate::config::Config::default()
     };
 
@@ -219,19 +219,25 @@ fn openrouter_api_key_env_wins_over_stored_api_key() {
 }
 
 #[test]
-fn missing_openai_api_key_credentials_produce_setup_instructions() {
-    let config = crate::config::Config {
-        provider: crate::config::ProviderKind::OpenAiApiKey,
-        ..crate::config::Config::default()
-    };
-
-    let err =
-        resolve_credentials_for_provider(&config, &AuthStore::default(), |_| None).unwrap_err();
-
-    assert_eq!(
-        err.to_string(),
-        "OpenAI API key not found; set OPENAI_API_KEY"
+fn openai_oauth_record_is_preferred_over_env_api_key() {
+    let mut store = AuthStore::default();
+    store.insert(
+        OPENAI_OAUTH_PROVIDER,
+        AuthRecord::OAuth {
+            access: secret("access"),
+            refresh: secret("refresh"),
+            expires: 1_000,
+            account_id: Some("acct-1".to_string()),
+        },
     );
+    let config = crate::config::Config::default();
+
+    let resolved = resolve_credentials_for_provider(&config, &store, |key| {
+        (key == OPENAI_API_KEY_ENV).then(|| "env-openai-key".to_string())
+    })
+    .unwrap();
+
+    assert!(matches!(resolved, ResolvedAuth::OpenAiOAuth(_)));
 }
 
 #[test]

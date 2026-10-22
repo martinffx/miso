@@ -1,6 +1,6 @@
 pub mod openai_oauth;
 
-use crate::config::LEGACY_OPENAI_PROVIDER;
+use crate::config::{LEGACY_OPENAI_PROVIDER, ProviderKind};
 pub use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -381,33 +381,31 @@ pub fn resolve_credentials_for_provider<F>(
 where
     F: FnMut(&str) -> Option<String>,
 {
-    match config.provider.as_str() {
-        OPENAI_API_KEY_PROVIDER => {
+    match config.provider {
+        ProviderKind::OpenAi => {
+            if let Some(AuthRecord::OAuth {
+                access,
+                refresh,
+                expires,
+                account_id,
+            }) = store.get(OPENAI_OAUTH_PROVIDER)
+            {
+                return Ok(ResolvedAuth::OpenAiOAuth(OAuthCredentials::try_new(
+                    access.clone(),
+                    refresh.clone(),
+                    *expires,
+                    account_id.clone(),
+                )?));
+            }
             if let Some(key) = usable_secret(get_env(OPENAI_API_KEY_ENV)) {
                 return Ok(ResolvedAuth::OpenAiApiKey { key });
             }
 
             Err(AuthError::MissingCredentials(
-                "OpenAI API key not found; set OPENAI_API_KEY".to_string(),
+                "OpenAI OAuth credentials not found; run 'miso auth openai'".to_string(),
             ))
         }
-        OPENAI_OAUTH_PROVIDER => match store.get(OPENAI_OAUTH_PROVIDER) {
-            Some(AuthRecord::OAuth {
-                access,
-                refresh,
-                expires,
-                account_id,
-            }) => Ok(ResolvedAuth::OpenAiOAuth(OAuthCredentials::try_new(
-                access.clone(),
-                refresh.clone(),
-                *expires,
-                account_id.clone(),
-            )?)),
-            _ => Err(AuthError::MissingCredentials(
-                "OpenAI OAuth credentials not found; run 'miso auth openai'".to_string(),
-            )),
-        },
-        OPENROUTER_PROVIDER => {
+        ProviderKind::OpenRouter => {
             if let Some(key) = usable_secret(get_env(OPENROUTER_API_KEY_ENV)) {
                 return Ok(ResolvedAuth::OpenRouterApiKey { key });
             }
@@ -422,7 +420,6 @@ where
                 )),
             }
         }
-        other => Err(AuthError::UnsupportedProvider(other.to_string())),
     }
 }
 

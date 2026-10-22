@@ -82,7 +82,7 @@ fn default_config_has_all_sensible_defaults() {
     let config = Config::default();
     assert_eq!(config.theme, "");
     assert_eq!(config.log_level, "info");
-    assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
+    assert_eq!(config.provider, ProviderKind::OpenAi);
     assert_eq!(config.model, "openai/gpt-6.1-sol");
     assert_eq!(config.mode, "code");
     assert_eq!(config.reasoning_effort, None);
@@ -118,13 +118,17 @@ fn agent_limits_default_and_validate() {
 fn provider_profiles_resolve_expected_model_catalogs() {
     let openai = models_for_provider(OPENAI_OAUTH_PROVIDER);
     assert_eq!(openai, models_for_provider(OPENAI_API_KEY_PROVIDER));
-    assert_eq!(openai[0], "openai/gpt-6-astra");
-    assert!(openai.contains(&"openai/gpt-6.1-sol"));
-    assert!(openai.iter().all(|model| model.starts_with("openai/")));
+    assert_eq!(openai[0].to_string(), "openai/gpt-6-astra");
+    assert!(openai.contains(&"openai/gpt-6.1-sol".parse().unwrap()));
+    assert!(
+        openai
+            .iter()
+            .all(|id| id.provider() == ProviderKind::OpenAi)
+    );
 
     let openrouter = models_for_provider(OPENROUTER_PROVIDER);
-    assert_eq!(openrouter[0], "moonshotai/kimi-k3");
-    assert!(openrouter.contains(&"deepseek/deepseek-v4-pro-0813"));
+    assert_eq!(openrouter[0].model(), "moonshotai/kimi-k3");
+    assert!(openrouter.contains(&"openrouter/deepseek/deepseek-v4-pro-0813".parse().unwrap()));
     assert!(models_for_provider("unknown").is_empty());
 }
 
@@ -170,7 +174,7 @@ fn load_from_missing_file_returns_defaults() {
 
     let config = Config::load_from(&path).unwrap();
 
-    assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
+    assert_eq!(config.provider, ProviderKind::OpenAi);
     assert_eq!(config.model, "openai/gpt-6.1-sol");
     assert_eq!(config.mode, "code");
     assert!(path.exists());
@@ -319,7 +323,7 @@ fn empty_config_returns_defaults() {
     let config: Config = toml::from_str(empty).unwrap_or_default();
     assert_eq!(config.theme, "");
     assert_eq!(config.log_level, "info");
-    assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
+    assert_eq!(config.provider, ProviderKind::OpenAi);
     assert_eq!(config.mode, "code");
 }
 
@@ -339,7 +343,7 @@ fn load_from_missing_file_creates_default_config() {
     assert!(contents.contains("[tools.limits]"));
     assert!(contents.contains("arguments_bytes = 1048576"));
     assert!(!contents.contains("[providers."));
-    assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
+    assert_eq!(config.provider, ProviderKind::OpenAi);
     assert_eq!(config.model, "openai/gpt-6.1-sol");
     assert_eq!(config.mode, "code");
 }
@@ -347,7 +351,7 @@ fn load_from_missing_file_creates_default_config() {
 #[test]
 fn env_values_override_file_values_for_supported_scalar_settings() {
     let mut config = Config {
-        provider: ProviderKind::OpenAiOAuth,
+        provider: ProviderKind::OpenAi,
         model: "openai/gpt-5.5".to_string(),
         theme: "default".to_string(),
         log_level: "info".to_string(),
@@ -530,9 +534,8 @@ fn unsupported_provider_values_return_startup_errors() {
     let err = toml::from_str::<Config>(r#"provider = "anthropic""#).unwrap_err();
 
     assert!(
-        err.to_string().contains(
-            "unsupported provider 'anthropic'; supported providers: openai_oauth, openai_api_key, openrouter"
-        ),
+        err.to_string()
+            .contains("unsupported provider 'anthropic'; supported providers: openai, openrouter"),
         "{err}"
     );
 }
@@ -575,15 +578,63 @@ fn log_path_falls_back_to_home_local_state() {
 }
 
 #[test]
-fn legacy_openai_provider_is_rejected_and_the_file_is_left_untouched() {
-    let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
-    let original = "provider = \"openai\"\nmodel = \"openai/gpt-4\"\nlog_level = \"debug\"\n";
-    write!(tmpfile, "{original}").unwrap();
+fn legacy_openai_provider_names_parse_as_openai() {
+    for raw in ["openai", "openai_oauth", "openai_api_key"] {
+        assert_eq!(
+            ProviderKind::parse(raw).unwrap(),
+            ProviderKind::OpenAi,
+            "{raw}"
+        );
+    }
+    assert_eq!(ProviderKind::OpenAi.to_string(), "openai");
+    assert_eq!(ProviderKind::OpenRouter.to_string(), "openrouter");
+}
 
-    let err = Config::load_from(tmpfile.path()).unwrap_err();
+#[test]
+fn model_id_parses_provider_prefix_and_keeps_the_rest_as_model() {
+    let id: ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
 
-    assert!(err.to_string().contains("openai_oauth"), "{err}");
-    assert_eq!(std::fs::read_to_string(tmpfile.path()).unwrap(), original);
+    assert_eq!(id.provider(), ProviderKind::OpenRouter);
+    assert_eq!(id.model(), "moonshotai/kimi-k3");
+}
+
+#[test]
+fn model_id_rejects_unknown_prefix_and_bare_model() {
+    assert!("bedrock/opus-5.5".parse::<ModelId>().is_err());
+    assert!("gpt-6.1-sol".parse::<ModelId>().is_err());
+}
+
+#[test]
+fn model_id_display_round_trips_through_parse() {
+    for raw in ["openai/gpt-6.1-sol", "openrouter/moonshotai/kimi-k3"] {
+        let id: ModelId = raw.parse().unwrap();
+        assert_eq!(id.to_string(), raw);
+        assert_eq!(id.to_string().parse::<ModelId>().unwrap(), id);
+    }
+}
+
+#[test]
+fn model_id_serializes_as_a_string() {
+    #[derive(Deserialize, serde::Serialize)]
+    struct Holder {
+        model: ModelId,
+    }
+    let holder: Holder = toml::from_str("model = \"openrouter/z-ai/glm-5.3\"").unwrap();
+    assert_eq!(holder.model.provider(), ProviderKind::OpenRouter);
+    assert_eq!(
+        toml::to_string(&holder).unwrap().trim(),
+        "model = \"openrouter/z-ai/glm-5.3\""
+    );
+}
+
+#[test]
+fn model_id_from_legacy_pair_accepts_already_prefixed_models() {
+    let openai = ModelId::from_legacy(ProviderKind::OpenAi, "openai/gpt-6.1-sol");
+    assert_eq!(openai.to_string(), "openai/gpt-6.1-sol");
+
+    let routed = ModelId::from_legacy(ProviderKind::OpenRouter, "openai/gpt-5.5");
+    assert_eq!(routed.to_string(), "openrouter/openai/gpt-5.5");
+    assert_eq!(routed.model(), "openai/gpt-5.5");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use crate::agent::types::Effort;
 use crate::prompt::{CODE_MODE_ID, PromptMode, PromptModeRegistry, label_from_prompt_body};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -11,23 +11,24 @@ pub const OPENROUTER_PROVIDER: &str = "openrouter";
 pub(crate) const LEGACY_OPENAI_PROVIDER: &str = "openai";
 pub const DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS: u64 = 2_000;
 
-/// Which LLM provider profile is configured, parsed once from the TOML
-/// `provider` string at config-load time. Downstream code (auth resolution,
-/// provider construction) matches on this closed enum instead of
-/// re-checking or re-deriving validity from a string at every call site.
+/// Which LLM provider is configured, parsed once from a TOML or env string.
+/// Downstream code (auth resolution, provider construction) matches on this
+/// closed enum instead of re-checking validity from a string at every call
+/// site. `openai_oauth` and `openai_api_key` are accepted as aliases of
+/// `openai`, for configs written before the two were merged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProviderKind {
     #[default]
-    OpenAiOAuth,
-    OpenAiApiKey,
+    OpenAi,
     OpenRouter,
 }
 
 impl ProviderKind {
+    pub const ALL: &'static [ProviderKind] = &[ProviderKind::OpenAi, ProviderKind::OpenRouter];
+
     pub fn as_str(&self) -> &'static str {
         match self {
-            ProviderKind::OpenAiOAuth => OPENAI_OAUTH_PROVIDER,
-            ProviderKind::OpenAiApiKey => OPENAI_API_KEY_PROVIDER,
+            ProviderKind::OpenAi => LEGACY_OPENAI_PROVIDER,
             ProviderKind::OpenRouter => OPENROUTER_PROVIDER,
         }
     }
@@ -38,8 +39,9 @@ impl ProviderKind {
     /// string at runtime (`ProviderPool::get`).
     pub fn parse(raw: &str) -> Result<Self, UnsupportedProviderError> {
         match raw {
-            OPENAI_OAUTH_PROVIDER => Ok(ProviderKind::OpenAiOAuth),
-            OPENAI_API_KEY_PROVIDER => Ok(ProviderKind::OpenAiApiKey),
+            LEGACY_OPENAI_PROVIDER | OPENAI_OAUTH_PROVIDER | OPENAI_API_KEY_PROVIDER => {
+                Ok(ProviderKind::OpenAi)
+            }
             OPENROUTER_PROVIDER => Ok(ProviderKind::OpenRouter),
             other => Err(UnsupportedProviderError(other.to_string())),
         }
@@ -62,21 +64,133 @@ impl<'de> Deserialize<'de> for ProviderKind {
     }
 }
 
+impl Serialize for ProviderKind {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 #[derive(Debug)]
 pub struct UnsupportedProviderError(String);
 
 impl std::fmt::Display for UnsupportedProviderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let supported = ProviderKind::ALL
+            .iter()
+            .map(ProviderKind::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
         write!(
             f,
-            "unsupported provider '{}'; supported providers: {}",
-            self.0,
-            SUPPORTED_PROVIDERS.join(", ")
+            "unsupported provider '{}'; supported providers: {supported}",
+            self.0
         )
     }
 }
 
 impl std::error::Error for UnsupportedProviderError {}
+
+/// A provider-qualified model, e.g. `openrouter/moonshotai/kimi-k3`: the first
+/// segment names the provider and the rest is the model sent to it. Parsed
+/// once, so holders never re-check that the provider is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelId {
+    provider: ProviderKind,
+    model: String,
+}
+
+impl ModelId {
+    pub fn provider(&self) -> ProviderKind {
+        self.provider
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// Builds a `ModelId` from a separate provider and model, as older configs
+    /// stored them. The model may already carry the provider's own prefix
+    /// (`openai` + `openai/gpt-6.1-sol`), which is not doubled.
+    pub fn from_legacy(provider: ProviderKind, model: &str) -> Self {
+        let model = model
+            .strip_prefix(provider.as_str())
+            .and_then(|rest| rest.strip_prefix('/'))
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(model);
+        Self {
+            provider,
+            model: model.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ModelIdError {
+    MissingProvider(String),
+    UnsupportedProvider(String),
+    EmptyModel(String),
+}
+
+impl std::fmt::Display for ModelIdError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ModelIdError::MissingProvider(raw) => {
+                write!(f, "model '{raw}' must be written as <provider>/<model>")
+            }
+            ModelIdError::UnsupportedProvider(err) => f.write_str(err),
+            ModelIdError::EmptyModel(raw) => write!(f, "model '{raw}' has no model name"),
+        }
+    }
+}
+
+impl std::error::Error for ModelIdError {}
+
+impl std::str::FromStr for ModelId {
+    type Err = ModelIdError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let (provider, model) = raw
+            .split_once('/')
+            .ok_or_else(|| ModelIdError::MissingProvider(raw.to_string()))?;
+        let provider = ProviderKind::parse(provider)
+            .map_err(|err| ModelIdError::UnsupportedProvider(err.to_string()))?;
+        if model.is_empty() {
+            return Err(ModelIdError::EmptyModel(raw.to_string()));
+        }
+        Ok(Self {
+            provider,
+            model: model.to_string(),
+        })
+    }
+}
+
+impl std::fmt::Display for ModelId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.provider, self.model)
+    }
+}
+
+impl<'de> Deserialize<'de> for ModelId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        raw.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+impl Serialize for ModelId {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.collect_str(self)
+    }
+}
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -178,12 +292,6 @@ impl Default for AgentsConfig {
     }
 }
 
-pub(crate) const SUPPORTED_PROVIDERS: &[&str] = &[
-    OPENAI_OAUTH_PROVIDER,
-    OPENAI_API_KEY_PROVIDER,
-    OPENROUTER_PROVIDER,
-];
-
 /// Static configuration read once at startup.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Config {
@@ -242,17 +350,20 @@ fn default_file_reference_git_timeout_ms() -> u64 {
     DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS
 }
 
-pub fn models_for_provider(provider: &str) -> &'static [&'static str] {
-    match provider {
-        OPENAI_OAUTH_PROVIDER | OPENAI_API_KEY_PROVIDER => &[
-            "openai/gpt-6-astra",
-            "openai/gpt-6.1-sol",
-            "openai/gpt-6-luna",
-            "openai/gpt-5.6-sol",
-            "openai/gpt-5.6-terra",
-            "openai/gpt-5.6-luna",
+pub fn models_for_provider(provider: &str) -> Vec<ModelId> {
+    let Ok(kind) = ProviderKind::parse(provider) else {
+        return Vec::new();
+    };
+    let models: &[&str] = match kind {
+        ProviderKind::OpenAi => &[
+            "gpt-6-astra",
+            "gpt-6.1-sol",
+            "gpt-6-luna",
+            "gpt-5.6-sol",
+            "gpt-5.6-terra",
+            "gpt-5.6-luna",
         ],
-        OPENROUTER_PROVIDER => &[
+        ProviderKind::OpenRouter => &[
             "moonshotai/kimi-k3",
             "z-ai/glm-5.3",
             "z-ai/glm-5.3-flash",
@@ -265,8 +376,14 @@ pub fn models_for_provider(provider: &str) -> &'static [&'static str] {
             "deepseek/deepseek-v4.1-flash",
             "minimax/minimax-m3",
         ],
-        _ => &[],
-    }
+    };
+    models
+        .iter()
+        .map(|model| ModelId {
+            provider: kind,
+            model: (*model).to_string(),
+        })
+        .collect()
 }
 
 fn removed_config_key_error(key: &str) -> ConfigError {
@@ -295,16 +412,6 @@ impl Config {
             .parse::<toml::Table>()
             .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e))?;
         reject_removed_keys(&table)?;
-        // Checked against the raw TOML table, before the strongly typed
-        // `ProviderKind` parse below, since "openai" is no longer one of
-        // its valid values and would otherwise fail as an unsupported
-        // provider without saying what replaced it.
-        if is_legacy_openai_provider(&table) {
-            return Err(ConfigError::Validation(
-                "provider 'openai' has been renamed; use 'openai_oauth' (subscription login) or 'openai_api_key' (OPENAI_API_KEY) instead"
-                    .to_string(),
-            ));
-        }
         let mut config = Self::parse_table(
             path,
             &contents,
@@ -515,17 +622,6 @@ fn reject_removed_keys(table: &toml::Table) -> Result<(), ConfigError> {
         ));
     }
     Ok(())
-}
-
-/// Detected against the raw TOML table rather than the typed `Config`,
-/// since `ProviderKind` only accepts today's three supported provider
-/// strings and would otherwise reject "openai" as unsupported instead of
-/// explaining the rename.
-fn is_legacy_openai_provider(table: &toml::Table) -> bool {
-    matches!(
-        table.get("provider"),
-        Some(toml::Value::String(provider)) if provider == LEGACY_OPENAI_PROVIDER
-    )
 }
 
 fn parse_effort(value: &str) -> Result<Effort, ConfigError> {
