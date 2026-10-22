@@ -242,8 +242,8 @@ fn fresh_child_checkpoint_needs_no_human_turn_and_lookup_is_parent_scoped() {
     );
 }
 
-#[test]
-fn child_checkpoint_keeps_terminal_response_and_discards_uncommitted_streaming_text() {
+#[tokio::test]
+async fn child_checkpoint_keeps_terminal_response_and_discards_uncommitted_streaming_text() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), project());
     let parent = Uuid::new_v4();
@@ -253,7 +253,8 @@ fn child_checkpoint_keeps_terminal_response_and_discards_uncommitted_streaming_t
     let mut child = delegated(session, parent);
     child.start_assistant_turn().unwrap();
     child.append_response_text("uncommitted");
-    runtime.persist(&child).unwrap();
+    runtime.publish(&child);
+    runtime.flush().await;
     assert!(
         store
             .read_child(parent, child.id())
@@ -269,7 +270,8 @@ fn child_checkpoint_keeps_terminal_response_and_discards_uncommitted_streaming_t
             incomplete_response: "uncommitted".into(),
         })
         .unwrap();
-    runtime.persist(&child).unwrap();
+    runtime.publish(&child);
+    runtime.flush().await;
     assert_eq!(store.read_child(parent, child.id()).unwrap().session, child);
     assert_eq!(
         recover_children_in(&store, parent).unwrap()[0].session,
@@ -789,8 +791,8 @@ fn resume_keeps_submitting_turns_distinct_and_ready_snapshots_unchanged() {
     );
 }
 
-#[test]
-fn persist_creates_record_on_first_boundary_and_preserves_created_at() {
+#[tokio::test]
+async fn the_saver_creates_the_record_on_first_boundary_and_preserves_created_at() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let (mut runtime, session_view) =
@@ -800,11 +802,14 @@ fn persist_creates_record_on_first_boundary_and_preserves_created_at() {
         .create_pending_user_turn(UserMessage::new("hello"))
         .unwrap();
 
-    runtime.persist(&session).unwrap();
+    runtime.publish(&session);
+    runtime.flush().await;
     let first = store.read(session.id()).unwrap();
 
     std::thread::sleep(std::time::Duration::from_millis(5));
-    runtime.persist(&session).unwrap();
+    session.set_model("other/model".into());
+    runtime.publish(&session);
+    runtime.flush().await;
     let second = store.read(session.id()).unwrap();
 
     assert_eq!(first.created_at, second.created_at);
@@ -980,8 +985,8 @@ fn persist_and_recover_streaming_tool_checkpoint() {
     );
 }
 
-#[test]
-fn persist_drops_streaming_text_but_retains_tool_checkpoint() {
+#[tokio::test]
+async fn the_saver_drops_streaming_text_but_retains_tool_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let (mut runtime, session_view) =
@@ -993,7 +998,8 @@ fn persist_drops_streaming_text_but_retains_tool_checkpoint() {
         .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
         .unwrap();
 
-    runtime.persist(&session).unwrap();
+    runtime.publish(&session);
+    runtime.flush().await;
     let stored = store.read(session.id()).unwrap();
 
     let Turn::Assistant(assistant) = stored.session.turns().back().map(|turn| &**turn).unwrap()
@@ -1032,7 +1038,6 @@ fn observe_returns_the_latest_published_session_after_a_burst() {
     let observed = view.observe();
     assert_eq!(observed.settings().model.as_ref(), "model/24");
     assert_eq!(observed, *live.session());
-    assert_eq!(observed.live().revision(), 25);
 }
 
 fn progress() -> crate::tool::context::ToolProgress {
@@ -1062,7 +1067,6 @@ fn a_real_change_publishes_exactly_once() {
     let after = view.observe();
     assert!(!before.same(&after));
     assert_eq!(after.settings().model.as_ref(), "c/d");
-    assert_eq!(after.live().revision(), 1);
 }
 
 #[test]
@@ -1075,7 +1079,6 @@ fn a_no_op_update_publishes_nothing_and_does_not_wake_the_saver() {
     live.update(|session| session.live_mut().set_mode(&mode));
     assert!(!woken.has_changed().unwrap());
     assert!(before.same(&view.observe()));
-    assert_eq!(view.observe().live().revision(), 0);
     assert_eq!(live.write_count(), 0);
 }
 
@@ -1096,10 +1099,11 @@ async fn a_no_op_update_leaves_the_saver_idle() {
 fn an_update_returning_err_without_a_change_publishes_nothing() {
     let (_dir, mut live, view) = new_live();
     let woken = subscribe(&live);
+    let before = view.observe();
     let result: Result<(), &str> = live.update(|_| Err("nothing applied"));
     assert!(result.is_err());
     assert!(!woken.has_changed().unwrap());
-    assert_eq!(view.observe().live().revision(), 0);
+    assert!(before.same(&view.observe()));
 }
 
 #[test]
@@ -1122,19 +1126,20 @@ fn a_live_only_change_publishes() {
     assert!(!before.same(&view.observe()));
 }
 
-#[test]
-fn live_state_is_never_written_to_the_record() {
+#[tokio::test]
+async fn live_state_is_never_written_to_the_record() {
     let (_dir, mut live, _view) = new_live();
     live.update(|session| {
         session
             .create_pending_user_turn(UserMessage::new("hi"))
             .unwrap()
     });
+    live.update(|session| session.live_mut().set_mode("plan-mode"));
     let session = live.session().clone();
-    assert_eq!(session.live().revision(), 1);
-    live.persist(&session).unwrap();
+    assert_eq!(session.live().mode(), "plan-mode");
+    live.flush().await;
     let stored = live.store().read(session.id()).unwrap().session;
-    assert_eq!(stored.live().revision(), 0);
+    assert_eq!(stored.live().mode(), "");
     assert!(
         !serde_json::to_string(&session)
             .unwrap()
@@ -1210,7 +1215,6 @@ fn begin_new_session_publishes_the_fresh_session() {
     let observed = view.observe();
     assert_ne!(observed.id(), old_id);
     assert_eq!(observed.id(), fresh.id());
-    assert!(observed.live().revision() > 0, "revision keeps counting");
 }
 
 #[tokio::test]

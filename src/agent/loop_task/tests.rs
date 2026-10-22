@@ -1756,7 +1756,7 @@ async fn the_initial_root_snapshot_is_published() {
     );
     let (runtime, mut view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
     let session = view.observe();
-    assert_eq!(session.live().revision(), 0);
+    let initial = session.clone();
     let id = session.id();
     let root = Arc::new(
         build_provider(
@@ -1802,10 +1802,10 @@ async fn the_initial_root_snapshot_is_published() {
         Arc::default(),
     ));
 
-    // No command is sent and the session has no turns, so only the startup publish can bump it.
+    // No command is sent and the session has no turns, so only the startup publish can change it.
     let held = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        view.wait_for(|session| session.live().revision() >= 1),
+        view.wait_for(|session| !session.same(&initial)),
     )
     .await
     .expect("the startup snapshot is published");

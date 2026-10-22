@@ -9697,17 +9697,42 @@ fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer(
 }
 
 #[test]
-fn a_frame_with_an_unchanged_revision_does_not_apply_the_session_again() {
+fn a_frame_with_an_unchanged_session_runs_no_sync_step() {
+    let (mut model, mut rx) = sink_model();
+    let id = submit_pasted(&mut model, &mut rx, "hello");
+    model.accept_published(id, crate::agent::protocol::AcceptedSubmission::UserTurn);
+    assert_eq!(model.composer_text(), "");
+    // Local state a sync step would overwrite: the typed text, and a turn summary the Session
+    // does not know about.
+    type_text(&mut model, "next");
+    model.turn = TurnSummary::Streaming;
+
+    model.observe_agent();
+    model.observe_agent();
+    model.update_published(|_| {});
+
+    assert_eq!(model.composer_text(), "next");
+    assert_eq!(model.turn, TurnSummary::Streaming);
+
+    publish_unrelated_change(&mut model);
+    assert_ne!(model.turn, TurnSummary::Streaming);
+}
+
+#[test]
+fn an_interrupted_turn_stays_interrupted_when_a_publish_changes_nothing() {
     let (mut model, _rx) = drained_model();
     model.publish(Session::default());
-    let applied = model.snapshot_applications;
+    model.turn = TurnSummary::Streaming;
 
-    model.observe_agent();
-    model.observe_agent();
-    assert_eq!(model.snapshot_applications, applied);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    assert_eq!(model.turn, TurnSummary::Interrupted);
 
-    model.publish(Session::default());
-    assert_eq!(model.snapshot_applications, applied + 1);
+    model.update_published(|_| {});
+    model.observe_agent();
+    assert_eq!(model.turn, TurnSummary::Interrupted);
+
+    publish_unrelated_change(&mut model);
+    assert_ne!(model.turn, TurnSummary::Interrupted);
 }
 
 #[test]
@@ -9723,14 +9748,12 @@ fn the_prompt_panel_stays_armed_across_frames_when_the_session_is_unchanged() {
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
     harness.frame();
     clock.advance(Duration::from_millis(300));
-    let applied = harness.model.snapshot_applications;
 
     for _ in 0..3 {
         harness.model.observe_agent();
         harness.frame();
         clock.advance(Duration::from_millis(16));
     }
-    assert_eq!(harness.model.snapshot_applications, applied);
 
     harness.key(tuirealm::event::Key::Enter);
     assert_eq!(harness.commands().len(), 1);
@@ -9812,7 +9835,7 @@ fn published_preparation_failures_are_shown_once() {
 }
 
 #[test]
-fn a_published_failure_stays_shown_when_the_revision_moves() {
+fn a_published_failure_stays_shown_when_the_session_changes() {
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
@@ -9865,7 +9888,7 @@ fn an_identical_failure_after_a_resubmit_is_shown_again_even_if_a_version_was_sk
 }
 
 #[test]
-fn a_failed_submission_message_stays_shown_when_the_revision_moves() {
+fn a_failed_submission_message_stays_shown_when_the_session_changes() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "rejected");
     model.fail_published(id, crate::agent::protocol::AgentError::Other("nope".into()));

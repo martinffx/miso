@@ -173,7 +173,6 @@ impl LiveSession {
         let before = self.session.clone();
         let result = f(&mut self.session);
         if !before.same(&self.session) {
-            self.session.live_mut().bump_revision();
             self.published.send_replace(self.session.clone());
             self.saver.notify(&self.session);
         }
@@ -193,15 +192,6 @@ impl LiveSession {
     /// Resolves when every UI-held `SessionView` has been dropped.
     pub async fn closed(&self) {
         self.published.closed().await;
-    }
-
-    pub fn persist(&mut self, session: &Session) -> Result<(), LiveSessionError> {
-        let mut saved = self.saver.lock();
-        saved.write(session)?;
-        // What was written stands in for the published Session until the next change, so
-        // Drop does not overwrite it with an older one.
-        saved.mark_saved(&self.session);
-        Ok(())
     }
 
     pub fn begin_new_session(&mut self, settings: CallSettings) -> Session {

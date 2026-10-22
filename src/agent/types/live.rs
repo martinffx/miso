@@ -35,8 +35,6 @@ pub struct SubmissionOutcome {
 /// Live-only state carried by a Session in a `#[serde(skip)]` field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveState {
-    /// Bumped on every `LiveSession::update`, so the UI can tell cheaply whether anything changed.
-    revision: u64,
     /// A copy of the loop's active mode id, set by the loop. Empty until the loop first publishes.
     mode: Arc<str>,
     /// The Agent's answer to the latest submission, replaced whole.
@@ -58,12 +56,11 @@ pub struct LiveState {
     children: imbl::Vector<(Uuid, Session)>,
 }
 
-/// Live state is the same when every field is, except `revision`, which only counts updates and
-/// says nothing about content. The destructuring is exhaustive, so a new field must be handled.
+/// Live state is the same when every field is. The destructuring is exhaustive, so a new field
+/// must be handled.
 impl Same for LiveState {
     fn same(&self, other: &Self) -> bool {
         let LiveState {
-            revision: _,
             mode,
             submission,
             error,
@@ -74,7 +71,6 @@ impl Same for LiveState {
             children,
         } = self;
         let LiveState {
-            revision: _,
             mode: other_mode,
             submission: other_submission,
             error: other_error,
@@ -100,10 +96,6 @@ impl Same for LiveState {
 }
 
 impl LiveState {
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
     pub fn mode(&self) -> &str {
         &self.mode
     }
@@ -134,10 +126,6 @@ impl LiveState {
 
     pub fn children(&self) -> &imbl::Vector<(Uuid, Session)> {
         &self.children
-    }
-
-    pub(crate) fn bump_revision(&mut self) {
-        self.revision += 1;
     }
 
     pub(crate) fn set_mode(&mut self, mode: &str) {
@@ -200,10 +188,8 @@ impl LiveState {
                     self.prompt_failures
                         .retain(|key, failure| !stale(key, failure));
                 }
-                // `same` ignores the revision, so also compare it: a child that differs only in
-                // its revision is replaced until T7 deletes revision.
-                let known = &self.children[index].1;
-                if !(known.same(&child) && known.live().revision() == child.live().revision()) {
+                // A child that is the same as the stored one keeps the stored pointer.
+                if !self.children[index].1.same(&child) {
                     self.children[index].1 = child;
                 }
             }
@@ -218,7 +204,6 @@ impl LiveState {
         };
         let child = &mut self.children[index].1;
         child.live_mut().set_error(error);
-        child.live_mut().bump_revision();
     }
 
     pub(crate) fn set_submission(
@@ -258,11 +243,10 @@ impl LiveState {
         }
     }
 
-    /// A fresh Session keeps the mode and the revision counter; everything else starts empty.
+    /// A fresh Session keeps the mode; everything else starts empty.
     pub(crate) fn reset_for_new_session(&mut self) {
-        let (revision, mode) = (self.revision, self.mode.clone());
+        let mode = self.mode.clone();
         *self = Self {
-            revision,
             mode,
             ..Self::default()
         };
@@ -327,16 +311,14 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_keeps_the_mode_and_the_revision_and_drops_the_rest() {
+    fn a_new_session_keeps_the_mode_and_drops_the_rest() {
         let mut live = LiveState::default();
         live.set_mode("plan");
-        live.bump_revision();
         live.set_error(AgentError::Other("boom".into()));
 
         live.reset_for_new_session();
 
         assert_eq!(live.mode(), "plan");
-        assert_eq!(live.revision(), 1);
         assert!(live.error().is_none());
     }
 
@@ -411,12 +393,12 @@ mod tests {
         live.put_child(second.clone());
         live.put_child(third.clone());
 
-        first.live_mut().bump_revision();
+        first.live_mut().set_error(AgentError::Other("boom".into()));
         live.put_child(first.clone());
 
         let order: Vec<Uuid> = live.children().iter().map(|(id, _)| *id).collect();
         assert_eq!(order, [first.id(), second.id(), third.id()]);
-        assert_eq!(live.children()[0].1.live().revision(), 1);
+        assert!(live.children()[0].1.live().error().is_some());
     }
 
     #[test]
@@ -452,7 +434,7 @@ mod tests {
         live.fail_child(child.id(), AgentError::Other("boom".into()));
         let (_, listed) = &live.children()[0];
         assert_eq!(listed.live().error().unwrap().to_string(), "boom");
-        assert_ne!(listed.live().revision(), child.live().revision());
+        assert!(!listed.same(&child));
     }
 
     #[test]

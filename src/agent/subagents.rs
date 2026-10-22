@@ -7,6 +7,7 @@ use crate::agent::types::{
     Session,
 };
 use crate::config::ToolLimits;
+use crate::identity::Same;
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptMode;
 use crate::provider::factory::ProviderPool;
@@ -444,7 +445,7 @@ async fn coordinate<P, F, Fut>(
 
 #[allow(clippy::too_many_arguments)]
 async fn launch<P, F, Fut>(
-    mut session: Session,
+    session: Session,
     receipt: SpawnReceipt,
     parent: uuid::Uuid,
     settings: crate::agent::definitions::ChildSettings,
@@ -489,19 +490,25 @@ where
     #[cfg(test)]
     flushers.lock().unwrap().push(live.flush_handle());
     if reply.send(Ok(receipt)).is_err() {
-        if let Err(error) = session.settle_delegation(crate::agent::types::RunOutcome::Cancelled {
-            incomplete_response: String::new(),
-        }) {
+        // Settle through the Live Session and drop it on the blocking pool: its Drop writes the
+        // record, so the outcome is on disk before the root imports it. A failed write is only
+        // logged (ADR-0011), so the outcome stays Cancelled.
+        let settled = live.update(|session| {
+            session.settle_delegation(crate::agent::types::RunOutcome::Cancelled {
+                incomplete_response: String::new(),
+            })
+        });
+        if let Err(error) = settled {
             return Some(Err(AgentError::Other(error.to_string())));
         }
+        let session = live.session().clone();
         return Some(
             tokio::task::spawn_blocking(move || {
-                live.persist(&session)
-                    .map(|_| session)
-                    .map_err(|error| AgentError::Other(error.to_string()))
+                drop(live);
+                session
             })
             .await
-            .unwrap_or_else(|join_error| Err(AgentError::Other(join_error.to_string()))),
+            .map_err(|join_error| AgentError::Other(join_error.to_string())),
         );
     }
     let (remember_tx, mut remember_rx) = mpsc::unbounded_channel();
@@ -519,17 +526,17 @@ where
     tokio::pin!(task);
     // The child's view feeds the root: each newer version it publishes is passed on. A burst of
     // versions between two looks collapses into the latest, because the view keeps only that.
-    let mut forwarded = None;
+    let mut forwarded: Option<Session> = None;
     let result = loop {
         tokio::select! {
             result = &mut task => break result,
-            published = view.wait_for(|session| Some(session.live().revision()) != forwarded) => {
+            published = view.wait_for(|session| forwarded.as_ref().is_none_or(|sent| !session.same(sent))) => {
                 if !published {
                     // The child's Live Session is gone, so its task is finishing.
                     break (&mut task).await;
                 }
                 let session = view.observe();
-                forwarded = Some(session.live().revision());
+                forwarded = Some(session.clone());
                 let _ = events.send(ChildEvent::Session { delegating_session_id: parent, session });
             }
             Some(rules) = remember_rx.recv() => {
