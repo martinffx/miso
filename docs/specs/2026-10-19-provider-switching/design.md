@@ -300,7 +300,10 @@ Model ID and a tagged Reasoning Item. Config accepts the combined form; there ar
 - **A separate provider and model pair.** Rejected: a definition could half-set it, and every
   boundary would re-pair the two. One parsed `ModelId` removes the invalid states.
 - **One `openai` provider.** Merging the OAuth and API-key kinds hides the credential from the model
-  ID. The cost is that an `openai_api_key` config now prefers the ChatGPT login when one exists.
+  ID. The cost is that an `openai_api_key` config now prefers the ChatGPT login when one exists. That
+  can change billing and data-handling terms for a legacy user. Miso falls back to `OPENAI_API_KEY`
+  when the login is unusable, documents the change in `docs/usage.md`, and has no logout command
+  yet (follow-up).
 - **Closures instead of a `ProviderSource` trait.** `Provider` uses RPITIT and `ProviderPool` returns
   a concrete `Arc`, so closures reuse the existing `start_with` seam and need no "fixed" impl.
 - **Why this approach wins.** The switch fails at the moment of choice, visibly, and leaves state
@@ -315,6 +318,9 @@ Model ID and a tagged Reasoning Item. Config accepts the combined form; there ar
     resolve runs inside a `select!` that Shutdown and Cancel abort.
   - Running subagents keep the provider they launched with; only later launches use the new one.
   - Model lists stay static.
+  - Reasoning tags are per provider, not per credential. If a Session moves from the ChatGPT login
+    to `OPENAI_API_KEY` across a restart, its ChatGPT-backend encrypted reasoning replays to the
+    platform API under the same `openai` tag.
 
 ## Deviations from Design
 
@@ -336,6 +342,13 @@ From implementation:
 - (a) T8 tests live in `src/agent/loop_task/provider_switch_tests.rs`, not `tests/agent_loop/provider_switch.rs`.
 - (b) `UiPicker::Providers` carries `ProviderEntry { provider: ProviderKind, status: CredentialStatus, current }`. The UI reuses `crate::auth::CredentialStatus` and does not import `crate::provider`.
 - (c) Picking a Missing provider closes the Provider Picker and shows the error in the Activity Row.
+- (d) An unusable ChatGPT login (invalid record, or expired and failing to refresh) falls back to
+  `OPENAI_API_KEY` with a warning, so a legacy `openai_api_key` config keeps starting.
+- (e) Exception to US-7: an agent definition whose `model` is a combined Model ID such as
+  `openai/gpt-5.5` and has no `provider` pins that provider instead of inheriting the parent's.
+  Add `provider: openrouter` to keep inheriting an OpenRouter slug.
+- (f) While a switch resolves, child-scoped commands are routed to the child, root decisions and
+  answers are rejected in their typed form, and `/quit` is accepted.
 
 ## Open Questions
 

@@ -181,14 +181,17 @@ and an agent definition's `model` all take a Model ID.
 | `openrouter` | `miso auth openrouter` or `OPENROUTER_API_KEY` |
 
 `openai` uses your ChatGPT login (OAuth) when one is stored and otherwise falls
-back to `OPENAI_API_KEY`.
+back to `OPENAI_API_KEY`. It also falls back to the key when the stored login is
+unusable or cannot be refreshed, and logs a warning.
 
 **Older configs still work.** `provider` plus a bare `model` (and `MISO_PROVIDER`
 with `MISO_MODEL`) give the same provider and model as before. The provider names
-`openai_oauth` and `openai_api_key` are accepted as aliases of `openai`, and a
-`model` that already starts with `openai/` is not doubled. A `model` with no
-recognised provider prefix and no `provider` key is a model for the default
-provider.
+`openai_oauth` and `openai_api_key` are accepted as aliases of `openai`.
+`openai_api_key` no longer means "API key only": a stored ChatGPT login is used
+before `OPENAI_API_KEY`. To use the key instead, delete the `openai_oauth` entry
+from `miso/auth.json` in your data directory (`$XDG_DATA_HOME`, usually `~/.local/share`). A `model` that already starts with
+`openai/` is not doubled. A `model` with no recognised provider prefix and no
+`provider` key is a model for the default provider.
 With a legacy `provider` key in `miso.toml`, `MISO_MODEL` is read as a bare model
 for that provider.
 
@@ -418,6 +421,9 @@ Review the assignment for concrete correctness problems. Explain each finding.
 - `provider`, `model`, `reasoning_effort`, and `tools` override inherited settings.
   - A bare `model` (no provider prefix) inherits the parent's provider.
   - A combined `provider/model` ID pins that provider, whatever the parent uses.
+    A definition written before Model IDs with `model: openai/gpt-5.5` and no
+    `provider` used to inherit an OpenRouter parent; add `provider: openrouter` to
+    keep that.
   - The legacy `provider` key plus a bare `model` also pins that provider;
     overriding `provider` requires `model`.
   - `tools` can only narrow the root's permissions.
