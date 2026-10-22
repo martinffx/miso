@@ -7,7 +7,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::shell_permissions::{PermissionRule, ShellRules};
-use crate::identity::{Same, same_vec_by};
+use crate::identity::{Same, same_vec, same_vec_by};
 
 mod assistant_turn;
 mod delegation;
@@ -207,11 +207,9 @@ impl Same for Session {
             && reasoning_effort == other_reasoning_effort
             && model.same(other_model)
             && kind.same(other_kind)
-            && same_vec_by(todos, other_todos, |a, b| a == b)
+            && same_vec(todos, other_todos)
             && same_vec_by(turns, other_turns, |a, b| a.same(b))
-            && same_vec_by(pending_restorations, other_pending_restorations, |a, b| {
-                a == b
-            })
+            && same_vec(pending_restorations, other_pending_restorations)
             && live.same(other_live)
     }
 }
@@ -684,10 +682,8 @@ impl Session {
         let (a, b) = (self.durable_parts(), other.durable_parts());
         if a.id != b.id
             || !a.kind.same(b.kind)
-            || !same_vec_by(a.todos, b.todos, |x, y| x == y)
-            || !same_vec_by(a.pending_restorations, b.pending_restorations, |x, y| {
-                x == y
-            })
+            || !same_vec(a.todos, b.todos)
+            || !same_vec(a.pending_restorations, b.pending_restorations)
         {
             return false;
         }
@@ -1277,10 +1273,7 @@ impl Session {
                 )
             })
         };
-        if self
-            .last_assistant_turn(|assistant| assistant.status == AssistantTurnStatus::Streaming)
-            .is_none_or(running)
-        {
+        if self.streaming_assistant_turn().is_none_or(running) {
             return;
         }
         let Some(assistant) = self.streaming_assistant_turn_mut() else {
@@ -1391,7 +1384,7 @@ impl Session {
         // is refused here so the session can never hold a duplicate.
         let call_id_in_use = self.has_tool_call_id(&call_id);
         let streaming = self
-            .last_assistant_turn(|assistant| assistant.status == AssistantTurnStatus::Streaming)
+            .streaming_assistant_turn()
             .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
         if provider_item_id.is_empty()
             || call_id.is_empty()
@@ -1780,6 +1773,10 @@ impl Session {
                 AssistantTurnStatus::Streaming | AssistantTurnStatus::AwaitingToolResponse
             )
         })
+    }
+
+    fn streaming_assistant_turn(&self) -> Option<&AssistantTurn> {
+        self.last_assistant_turn(|assistant| assistant.status == AssistantTurnStatus::Streaming)
     }
 
     fn streaming_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {

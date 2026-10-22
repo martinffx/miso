@@ -220,16 +220,17 @@ impl LiveSession {
         turn_ids: &[TurnId],
     ) -> Result<(), LiveSessionError> {
         if self.session.id() == session_id {
-            let mut acknowledged = self.session.clone();
-            acknowledged.acknowledge_restorations(turn_ids);
-            if acknowledged != self.session {
-                self.update(|current| current.acknowledge_restorations(turn_ids));
-            }
+            self.update(|current| current.acknowledge_restorations(turn_ids));
         } else {
             let record = self.store.read(session_id)?;
-            let mut acknowledged = record.session.clone();
-            acknowledged.acknowledge_restorations(turn_ids);
-            if acknowledged != record.session {
+            if record
+                .session
+                .pending_restorations()
+                .iter()
+                .any(|turn| turn_ids.contains(&turn.turn_id))
+            {
+                let mut acknowledged = record.session.clone();
+                acknowledged.acknowledge_restorations(turn_ids);
                 self.store.checkpoint_recovery(&record, acknowledged)?;
             }
         }

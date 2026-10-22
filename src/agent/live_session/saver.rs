@@ -64,7 +64,6 @@ impl Saved {
     /// root. A failure is logged and retried on the next change.
     pub(super) fn write_latest(&mut self) {
         let session = (self.latest)();
-        let session = &session;
         if session.is_root_without_turns() {
             // A root with no turns is never written as a new record. One that lost its last
             // turn (a rejected first submission) must not stay resumable as the stale record it
@@ -99,7 +98,7 @@ impl Saved {
             tracing::warn!(session = %session.id(), "not saving an invalid session");
             return;
         }
-        if let Err(error) = self.write(session) {
+        if let Err(error) = self.write(&session) {
             tracing::warn!(%error, session = %session.id(), "failed to save session");
         }
     }

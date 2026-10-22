@@ -4,7 +4,7 @@ use crate::agent::protocol::{
     AcceptedSubmission, AgentError, DecisionRejection, PreparationFailure, SubmissionId,
 };
 use crate::agent::types::{ItemId, Session};
-use crate::identity::{Same, same_map, same_vec_by};
+use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::tool::context::ToolProgress;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -84,9 +84,7 @@ impl Same for LiveState {
             && mode.same(other_mode)
             && submission.same(other_submission)
             && error.same(other_error)
-            && same_vec_by(preparation_failures, other_preparation_failures, |a, b| {
-                a == b
-            })
+            && same_vec(preparation_failures, other_preparation_failures)
             && same_map(tool_progress, other_tool_progress)
             && same_map(prompt_failures, other_prompt_failures)
             && same_vec_by(children, other_children, |(id, a), (other_id, b)| {

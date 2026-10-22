@@ -57,6 +57,11 @@ pub(crate) fn same_vec_by<T: Clone>(
             && a.iter().zip(b.iter()).all(|(x, y)| eq(x, y)))
 }
 
+/// [`same_vec_by`] with `==` as the element comparison.
+pub(crate) fn same_vec<T: Clone + PartialEq>(a: &imbl::Vector<T>, b: &imbl::Vector<T>) -> bool {
+    same_vec_by(a, b, T::eq)
+}
+
 /// Whether two maps are the same: one allocation, or both empty.
 pub(crate) fn same_map<K, V>(a: &imbl::HashMap<K, V>, b: &imbl::HashMap<K, V>) -> bool
 where
