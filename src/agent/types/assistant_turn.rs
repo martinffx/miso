@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::tool_item::ToolItem;
 use super::{ItemId, TurnId};
+use crate::config::ProviderKind;
 
 /// An assistant turn's lifecycle state, replacing a `status: TurnStatus`
 /// field plus an independently-optional `ended_at: Option<DateTime<Utc>>`
@@ -145,6 +146,9 @@ pub struct ReasoningItem {
     pub(super) summary: String,
     pub(super) content: Vec<String>,
     pub(super) encrypted_content: Option<String>,
+    /// The provider that produced this item; `None` for one saved before items were tagged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) provider: Option<ProviderKind>,
     pub(super) status: ReasoningItemStatus,
     pub(super) started_at: Option<SystemTime>,
     pub(super) ended_at: Option<SystemTime>,
@@ -154,6 +158,11 @@ pub struct ReasoningItem {
 impl ReasoningItem {
     pub(crate) fn with_provider_id(mut self, provider_id: &str) -> Self {
         self.provider_id = Some(provider_id.to_string());
+        self
+    }
+
+    pub(crate) fn with_provider(mut self, provider: ProviderKind) -> Self {
+        self.provider = Some(provider);
         self
     }
 
@@ -171,6 +180,7 @@ impl ReasoningItem {
             summary: summary.into(),
             content: Vec::new(),
             encrypted_content: None,
+            provider: None,
             status,
             started_at: Some(SystemTime::now()),
             ended_at: None,
@@ -198,6 +208,10 @@ impl ReasoningItem {
 
     pub fn encrypted_content(&self) -> Option<&str> {
         self.encrypted_content.as_deref()
+    }
+
+    pub fn provider(&self) -> Option<ProviderKind> {
+        self.provider
     }
 
     pub fn status(&self) -> ReasoningItemStatus {

@@ -68,14 +68,11 @@ impl AgentDefinition {
         let model = match &self.model {
             Some(AgentModel::Pinned(id)) => id.clone(),
             Some(AgentModel::Bare(model)) => ModelId::from_legacy(provider, model),
-            None => ModelId::from_legacy(provider, &settings.model),
+            None => settings.model.clone(),
         };
         ChildSettings {
             call_settings: CallSettings {
-                model: match &self.model {
-                    Some(_) => model.legacy_model_string(),
-                    None => settings.model.clone(),
-                },
+                model: model.clone(),
                 reasoning_effort: self.reasoning_effort.or(settings.reasoning_effort),
             },
             model,
@@ -324,7 +321,7 @@ mod tests {
         use crate::tool::ToolRegistry;
         let catalog = AgentCatalog::default();
         let mut settings = CallSettings {
-            model: "parent-model".into(),
+            model: "openai/parent-model".parse().unwrap(),
             reasoning_effort: Some(Effort::High),
         };
         let mut mode = PromptMode::new("code", "Code", "parent prompt").unwrap();
@@ -372,7 +369,7 @@ mod tests {
                 .count(),
             0
         );
-        settings.model = "changed".into();
+        settings.model = "openai/changed".parse().unwrap();
         settings.reasoning_effort = None;
         mode = PromptMode::new("plan", "Plan", "changed").unwrap();
         instructions = InstructionSet::default();
@@ -396,7 +393,7 @@ mod tests {
         use crate::prompt::{PromptMode, SystemContext};
         use crate::tool::ToolRegistry;
         let settings = CallSettings {
-            model: "parent-model".into(),
+            model: "openai/parent-model".parse().unwrap(),
             reasoning_effort: Some(Effort::High),
         };
         let mode = PromptMode::new("plan", "Plan", "parent mode text").unwrap();
@@ -418,7 +415,10 @@ mod tests {
             &ToolRegistry::default(),
         );
         assert_eq!(child.model.provider(), ProviderKind::OpenAi);
-        assert_eq!(child.call_settings.model, "openai/child-model");
+        assert_eq!(
+            child.call_settings.model,
+            "openai/child-model".parse().unwrap()
+        );
         assert_eq!(child.call_settings.reasoning_effort, Some(Effort::High));
         assert_eq!(child.mode.id(), "plan");
         let context = SystemContext::from_prompt_body_and_instructions(
@@ -438,7 +438,10 @@ mod tests {
             &ToolRegistry::default(),
         );
         assert_eq!(child.model.provider(), ProviderKind::OpenRouter);
-        assert_eq!(child.call_settings.model, "some/model");
+        assert_eq!(
+            child.call_settings.model,
+            "openrouter/some/model".parse().unwrap()
+        );
         assert_eq!(child.call_settings.reasoning_effort, Some(Effort::Low));
     }
 
@@ -454,7 +457,7 @@ mod tests {
         let child = combined.resolve(
             ProviderKind::OpenAi,
             &CallSettings {
-                model: "parent-model".into(),
+                model: "openai/parent-model".parse().unwrap(),
                 reasoning_effort: None,
             },
             &PromptMode::new("code", "Code", "p").unwrap(),
@@ -462,7 +465,10 @@ mod tests {
             &ToolRegistry::default(),
         );
         assert_eq!(child.model, "openrouter/some/model".parse().unwrap());
-        assert_eq!(child.call_settings.model, "some/model");
+        assert_eq!(
+            child.call_settings.model,
+            "openrouter/some/model".parse().unwrap()
+        );
     }
 
     #[test]
@@ -476,7 +482,7 @@ mod tests {
             let child = definition.resolve(
                 parent,
                 &CallSettings {
-                    model: "parent-model".into(),
+                    model: "openai/parent-model".parse().unwrap(),
                     reasoning_effort: None,
                 },
                 &PromptMode::new("code", "Code", "p").unwrap(),
@@ -486,7 +492,7 @@ mod tests {
             assert_eq!(child.model, ModelId::from_legacy(parent, "child-model"));
             assert_eq!(
                 child.call_settings.model,
-                ModelId::from_legacy(parent, "child-model").legacy_model_string()
+                ModelId::from_legacy(parent, "child-model")
             );
         }
     }
@@ -504,7 +510,7 @@ mod tests {
             .resolve(
                 ProviderKind::OpenRouter,
                 &CallSettings {
-                    model: "parent-model".into(),
+                    model: "openai/parent-model".parse().unwrap(),
                     reasoning_effort: None,
                 },
                 &PromptMode::new("code", "Code", "p").unwrap(),
@@ -532,7 +538,7 @@ mod tests {
         let child = definition.resolve(
             ProviderKind::OpenAi,
             &CallSettings {
-                model: "parent-model".into(),
+                model: "openai/parent-model".parse().unwrap(),
                 reasoning_effort: None,
             },
             &PromptMode::new("code", "Code", "p").unwrap(),
@@ -540,7 +546,10 @@ mod tests {
             &ToolRegistry::default(),
         );
         assert_eq!(child.model.model(), "openrouter/auto");
-        assert_eq!(child.call_settings.model, "openrouter/auto");
+        assert_eq!(
+            child.call_settings.model,
+            "openrouter/openrouter/auto".parse().unwrap()
+        );
     }
 
     #[test]

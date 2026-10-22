@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use super::TurnId;
 use crate::agent::shell_permissions::ShellRules;
+use crate::config::ModelId;
 
 /// The assignment is authored by the delegating assistant, never by the human.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +48,10 @@ pub(crate) enum SessionKind {
     Root {
         #[serde(default, skip_serializing_if = "ShellRules::is_empty")]
         shell: ShellRules,
+        /// The Model ID the Session was last persisted with; `None` for a record saved before
+        /// Model IDs were stored. Only a root carries one: a child's comes from its definition.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<ModelId>,
     },
     Delegated(Box<DelegationMetadata>),
 }
@@ -56,6 +61,7 @@ impl SessionKind {
     pub(crate) fn root() -> Self {
         Self::Root {
             shell: ShellRules::default(),
+            model: None,
         }
     }
 }

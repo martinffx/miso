@@ -21,7 +21,7 @@ use crate::agent::types::{
     UserMessage, UserTurnStatus,
 };
 use crate::agent::workspace_scope::ReadRoot;
-use crate::config::ToolLimits;
+use crate::config::{ModelId, ToolLimits};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::ProviderPool;
@@ -787,7 +787,8 @@ async fn run_agent_loop<P: Provider>(
             let call_ids_len = state.call.tools().map_or(0, |calls| calls.call_ids.len());
             let generation = (
                 session.id(),
-                state.mode.settings.model.clone(),
+                // The provider-qualified ID, so a provider change invalidates the context too.
+                state.mode.settings.model.to_string(),
                 state.mode.active_id.clone(),
                 call_ids_len,
             );
@@ -1749,6 +1750,8 @@ async fn apply_set_model(
     session: &mut Session,
     event_tx: &mpsc::Sender<AgentEvent>,
 ) -> bool {
+    // Until `SetModel` carries a `ModelId` (T8), a bare name stays on the current provider.
+    let model = ModelId::from_legacy(session.settings().model.provider(), &model);
     mode.settings.model = model.clone();
     session.set_model(model);
     send_snapshot(event_tx, session).await

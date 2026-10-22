@@ -493,6 +493,8 @@ async fn todo_settlement_retries_save_before_updating_live_state_and_continuatio
     );
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    // Persisted root records carry the Model ID; stamp it so the live session matches them.
+    session.replace_settings(session.settings().clone());
     session
         .replace_todos(
             serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),

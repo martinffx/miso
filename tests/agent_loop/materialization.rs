@@ -412,7 +412,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
             self.seen_settings
                 .lock()
                 .unwrap()
-                .push(settings.model.clone());
+                .push(settings.model.model().to_string());
             let stream_index = {
                 let mut count = self.stream_count.lock().unwrap();
                 *count += 1;
@@ -439,7 +439,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let seen_settings = Arc::new(Mutex::new(Vec::new()));
     let stream_count = Arc::new(Mutex::new(0));
-    let settings = CallSettings::with_model("gpt-before");
+    let settings = CallSettings::with_model("openai/gpt-before".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, session) =

@@ -100,7 +100,8 @@ impl std::error::Error for UnsupportedProviderError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelId {
     provider: ProviderKind,
-    model: String,
+    // `Box<str>` keeps `Session`, and the events that carry one, under the large-enum-variant limit.
+    model: Box<str>,
 }
 
 impl ModelId {
@@ -110,17 +111,6 @@ impl ModelId {
 
     pub fn model(&self) -> &str {
         &self.model
-    }
-
-    /// The string the model catalog and `CallSettings.model` used before
-    /// `ModelId` existed: OpenAI models carry their `openai/` prefix,
-    /// OpenRouter models are as typed. Bridge until `CallSettings.model`
-    /// becomes a `ModelId` (T4).
-    pub fn legacy_model_string(&self) -> String {
-        match self.provider {
-            ProviderKind::OpenAi => self.to_string(),
-            ProviderKind::OpenRouter => self.model.clone(),
-        }
     }
 
     /// Builds a `ModelId` from a separate provider and model, as older configs
@@ -139,7 +129,7 @@ impl ModelId {
         };
         Self {
             provider,
-            model: model.to_string(),
+            model: model.into(),
         }
     }
 }
@@ -179,7 +169,7 @@ impl std::str::FromStr for ModelId {
         }
         Ok(Self {
             provider,
-            model: model.to_string(),
+            model: model.into(),
         })
     }
 }
@@ -456,7 +446,7 @@ pub fn models_for_provider(provider: &str) -> Vec<ModelId> {
         .iter()
         .map(|model| ModelId {
             provider: kind,
-            model: (*model).to_string(),
+            model: (*model).into(),
         })
         .collect()
 }

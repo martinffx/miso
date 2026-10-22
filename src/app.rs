@@ -7,7 +7,7 @@ use tokio::task::JoinHandle;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::loop_task::agent_task_with_subagents;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
-use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
+use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::types::{CallSettings, Session};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
@@ -15,7 +15,7 @@ use crate::config::{Config, ToolLimits};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
-use crate::session_store::{SessionStore, SessionStoreError};
+use crate::session_store::SessionStoreError;
 use crate::ui::realm::{
     AgentCommandSink, AgentEventReceiver, ModeCatalogEntry, Model, PermissionsOverview,
     StartupSelectionMetadata,
@@ -33,8 +33,8 @@ impl MisoApp {
             theme,
             provider,
             initial_settings,
-            session_store,
-            startup_mode,
+            session_runtime,
+            session,
             config,
             prompt_modes,
             instruction_set,
@@ -66,7 +66,7 @@ impl MisoApp {
                 selection_metadata: StartupSelectionMetadata {
                     skills: skills.clone(),
                     provider_profile: config.model.provider().to_string(),
-                    current_model: config.model.legacy_model_string(),
+                    current_model: StartupSelectionMetadata::picker_model_name(&config.model),
                     current_theme,
                     current_working_directory: workspace_root.display().to_string(),
                     modes: mode_entries,
@@ -86,8 +86,8 @@ impl MisoApp {
             agent: MisoAgent::new(
                 provider,
                 initial_settings,
-                session_store,
-                startup_mode,
+                session_runtime,
+                session,
                 prompt_modes,
                 config.mode.clone(),
                 instruction_set,
@@ -139,8 +139,8 @@ pub struct MisoAppInputs<'a> {
     pub theme: UiTheme,
     pub provider: ActiveProvider,
     pub initial_settings: CallSettings,
-    pub session_store: SessionStore,
-    pub startup_mode: StartupSessionMode,
+    pub session_runtime: SessionRuntime,
+    pub session: Session,
     pub config: &'a Config,
     pub prompt_modes: PromptModeRegistry,
     pub instruction_set: InstructionSet,
@@ -211,8 +211,8 @@ impl MisoAgent {
     pub fn new(
         provider: ActiveProvider,
         initial_settings: CallSettings,
-        session_store: SessionStore,
-        startup_mode: StartupSessionMode,
+        session_runtime: SessionRuntime,
+        initial_session: Session,
         prompt_modes: PromptModeRegistry,
         initial_mode_id: String,
         instruction_set: InstructionSet,
@@ -226,10 +226,6 @@ impl MisoAgent {
         auth_path: PathBuf,
         max_children: usize,
     ) -> io::Result<Self> {
-        let (session_runtime, mut initial_session) =
-            SessionRuntime::start(session_store, startup_mode)
-                .map_err(map_session_runtime_error)?;
-        initial_session.replace_settings(initial_settings.clone());
         let (shell_permissions, rule_writer) = ShellPermissions::new(
             config_shell_rules,
             initial_session.shell_rules().clone(),
@@ -304,7 +300,8 @@ impl MisoAgent {
     }
 }
 
-fn map_session_runtime_error(err: SessionRuntimeError) -> io::Error {
+/// Maps a startup session error to the `io::Error` `main` reports.
+pub fn map_session_runtime_error(err: SessionRuntimeError) -> io::Error {
     match err {
         SessionRuntimeError::Store(store_err) => map_session_store_error(store_err),
         SessionRuntimeError::NoStoredSessionForProject { .. } => {
@@ -329,9 +326,11 @@ fn map_session_store_error(err: SessionStoreError) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::session_runtime::StartupSessionMode;
     use crate::auth::SecretValue;
     use crate::project::Project;
     use crate::provider::openai::OpenAiProvider;
+    use crate::session_store::SessionStore;
     use std::num::NonZeroUsize;
     use std::path::Path;
 
@@ -340,6 +339,10 @@ mod tests {
             std::env::temp_dir(),
             Project::from_cwd(Path::new("/tmp/projects/miso")).unwrap(),
         )
+    }
+
+    fn started_session() -> (SessionRuntime, Session) {
+        SessionRuntime::start(session_store(), StartupSessionMode::New).unwrap()
     }
 
     #[tokio::test]
@@ -410,17 +413,22 @@ mod tests {
             ),
             ..Config::default()
         };
+        let (session_runtime, session) = SessionRuntime::start(
+            SessionStore::new(
+                state.path().into(),
+                Project::from_cwd(workspace.path()).unwrap(),
+            ),
+            StartupSessionMode::New,
+        )
+        .unwrap();
         let app = MisoApp::new(MisoAppInputs {
             theme: crate::ui::theme::default_theme(),
             provider: ActiveProvider::OpenAi(
                 OpenAiProvider::for_api_key_at(SecretValue::from("test"), server.uri()).unwrap(),
             ),
             initial_settings: CallSettings::default(),
-            session_store: SessionStore::new(
-                state.path().into(),
-                Project::from_cwd(workspace.path()).unwrap(),
-            ),
-            startup_mode: StartupSessionMode::New,
+            session_runtime,
+            session,
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
@@ -542,14 +550,19 @@ mod tests {
         let workspace_root = project.workspace_root(&launch).to_path_buf();
         let state = tempfile::tempdir().unwrap();
         let config = Config::default();
+        let (session_runtime, session) = SessionRuntime::start(
+            SessionStore::new(state.path().to_path_buf(), project),
+            StartupSessionMode::New,
+        )
+        .unwrap();
         let app = MisoApp::new(MisoAppInputs {
             theme: crate::ui::theme::default_theme(),
             provider: ActiveProvider::OpenAi(
                 OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
             ),
             initial_settings: CallSettings::default(),
-            session_store: SessionStore::new(state.path().to_path_buf(), project),
-            startup_mode: StartupSessionMode::New,
+            session_runtime,
+            session,
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
@@ -602,12 +615,15 @@ mod tests {
             ..Config::default()
         };
 
+        let (session_runtime, session) = started_session();
         let app = MisoApp::new(MisoAppInputs {
             theme: crate::ui::theme::default_theme(),
             provider,
-            initial_settings: CallSettings::with_model("moonshotai/kimi-k2.6"),
-            session_store: session_store(),
-            startup_mode: StartupSessionMode::New,
+            initial_settings: CallSettings::with_model(
+                "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
+            ),
+            session_runtime,
+            session,
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
@@ -660,12 +676,15 @@ mod tests {
             ..Config::default()
         };
 
+        let (session_runtime, session) = started_session();
         let app = MisoApp::new(MisoAppInputs {
             theme: crate::ui::theme::default_theme(),
             provider,
-            initial_settings: CallSettings::with_model("moonshotai/kimi-k2.6"),
-            session_store: session_store(),
-            startup_mode: StartupSessionMode::New,
+            initial_settings: CallSettings::with_model(
+                "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
+            ),
+            session_runtime,
+            session,
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
@@ -701,15 +720,17 @@ mod tests {
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
         );
         let settings = CallSettings {
-            model: "o3-mini".to_string(),
+            model: "openai/o3-mini".parse().unwrap(),
             reasoning_effort: Some(crate::agent::types::Effort::High),
         };
 
+        let (session_runtime, _) = started_session();
+        let session = Session::with_settings(settings.clone());
         let agent = MisoAgent::new(
             provider,
             settings,
-            session_store(),
-            StartupSessionMode::New,
+            session_runtime,
+            session,
             PromptModeRegistry::built_in(),
             "code".to_string(),
             InstructionSet::default(),
@@ -725,8 +746,14 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(agent.initial_settings.model, "o3-mini");
-        assert_eq!(agent.initial_session.settings().model, "o3-mini");
+        assert_eq!(
+            agent.initial_settings.model,
+            "openai/o3-mini".parse().unwrap()
+        );
+        assert_eq!(
+            agent.initial_session.settings().model,
+            "openai/o3-mini".parse().unwrap()
+        );
         assert_eq!(
             agent.initial_settings.reasoning_effort,
             Some(crate::agent::types::Effort::High)
@@ -742,11 +769,12 @@ mod tests {
             crate::prompt::PromptMode::new("review", "Review", "review system").unwrap(),
         ]);
 
+        let (session_runtime, session) = started_session();
         let agent = MisoAgent::new(
             provider,
             CallSettings::default(),
-            session_store(),
-            StartupSessionMode::New,
+            session_runtime,
+            session,
             modes,
             "review".to_string(),
             InstructionSet::default(),
@@ -777,11 +805,12 @@ mod tests {
             "global",
         )]);
 
+        let (session_runtime, session) = started_session();
         let agent = MisoAgent::new(
             provider,
             CallSettings::default(),
-            session_store(),
-            StartupSessionMode::New,
+            session_runtime,
+            session,
             PromptModeRegistry::built_in(),
             "code".to_string(),
             instructions.clone(),
@@ -807,11 +836,12 @@ mod tests {
         );
         let workspace_root = std::path::PathBuf::from("/tmp/projects/miso");
 
+        let (session_runtime, session) = started_session();
         let agent = MisoAgent::new(
             provider,
             CallSettings::default(),
-            session_store(),
-            StartupSessionMode::New,
+            session_runtime,
+            session,
             PromptModeRegistry::built_in(),
             "code".to_string(),
             InstructionSet::default(),

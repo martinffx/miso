@@ -4887,6 +4887,37 @@ fn startup_selection_metadata_is_stored_in_ui_model_state() {
 }
 
 #[test]
+fn picker_marks_exactly_one_current_entry_for_the_default_model_of_each_provider() {
+    use crate::config::{Config, ModelId, ProviderKind};
+
+    let openrouter = ModelId::from_legacy(ProviderKind::OpenRouter, "moonshotai/kimi-k2.6");
+    for (configured, expected) in [
+        (Config::default().model, "openai/gpt-6.1-sol"),
+        (openrouter, "moonshotai/kimi-k2.6"),
+    ] {
+        let current = StartupSelectionMetadata::picker_model_name(&configured);
+        assert_eq!(current, expected);
+
+        let catalog = model_catalog(&configured.provider().to_string(), &current);
+        let marked: Vec<_> = catalog.iter().filter(|item| item.current).collect();
+        assert_eq!(marked.len(), 1, "exactly one Current entry for {current}");
+        assert_eq!(marked[0].label, expected);
+    }
+
+    // The OpenAI default is a real catalog entry, not an appended custom one.
+    let default = Config::default().model;
+    let provider = default.provider().to_string();
+    assert_eq!(
+        model_catalog(
+            &provider,
+            &StartupSelectionMetadata::picker_model_name(&default)
+        )
+        .len(),
+        model_catalog(&provider, "").len(),
+    );
+}
+
+#[test]
 fn model_catalog_includes_the_current_configured_model() {
     let mut model = Model::new_test(ModelOpts {
         clock: system_clock(),
@@ -6408,7 +6439,7 @@ fn current_selection_marker_appears_in_model_and_theme_row_data() {
     )
     .unwrap();
     model.apply_session_snapshot(Session::with_settings(CallSettings::with_model(
-        "custom/model",
+        "openrouter/custom/model".parse().unwrap(),
     )));
 
     model.update(UiMsg::OpenPicker(PickerKind::Models));

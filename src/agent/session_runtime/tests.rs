@@ -116,9 +116,6 @@ fn child_resume_is_rejected_without_rewriting_record() {
     let parent = Uuid::new_v4();
     let child = record_for(delegated(finalized_session("child"), parent), Utc::now());
     store.write(&child).unwrap();
-    assert!(
-        SessionRuntime::validate_startup(&store, StartupSessionMode::Resume(child.id())).is_err()
-    );
     assert!(SessionRuntime::start(store.clone(), StartupSessionMode::Resume(child.id())).is_err());
     assert_eq!(store.read_child(parent, child.id()).unwrap(), child);
 }
@@ -753,9 +750,14 @@ fn begin_new_session_resets_active_record_and_preserves_requested_settings() {
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let (mut runtime, _) = SessionRuntime::start(store, StartupSessionMode::New).unwrap();
 
-    let session = runtime.begin_new_session(CallSettings::with_model("custom/model"));
+    let session = runtime.begin_new_session(CallSettings::with_model(
+        "openrouter/custom/model".parse().unwrap(),
+    ));
 
-    assert_eq!(session.settings().model, "custom/model");
+    assert_eq!(
+        session.settings().model,
+        "openrouter/custom/model".parse().unwrap()
+    );
 }
 
 #[test]
@@ -943,4 +945,69 @@ fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
 
 fn user_turn_text(turn: &Turn) -> Option<String> {
     turn.as_user().map(|user| user.text())
+}
+
+#[test]
+fn persist_writes_the_settings_model_to_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    let (mut runtime, _) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let model: crate::config::ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
+    let mut session = runtime.begin_new_session(CallSettings::with_model(model.clone()));
+    session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
+
+    runtime.persist(&session).unwrap();
+
+    let record = store.read(session.id()).unwrap();
+    let SessionKind::Root { model: stored, .. } = record.session.kind() else {
+        panic!("a persisted root Session is a root record");
+    };
+    assert_eq!(stored.as_ref(), Some(&model));
+}
+
+fn config_with_model(model: &str) -> crate::config::Config {
+    crate::config::Config {
+        model: model.parse().unwrap(),
+        ..crate::config::Config::default()
+    }
+}
+
+#[test]
+fn overlay_applies_the_stored_model_id_over_config() {
+    let session = Session::with_settings(CallSettings::with_model(
+        "openrouter/moonshotai/kimi-k3".parse().unwrap(),
+    ));
+    let config = config_with_model("openai/gpt-5");
+
+    let overlaid = overlay_session_model(&config, &session);
+
+    assert_eq!(
+        overlaid.model,
+        "openrouter/moonshotai/kimi-k3".parse().unwrap()
+    );
+}
+
+#[test]
+fn overlay_keeps_config_for_a_record_saved_without_a_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().into(), project());
+    let record = record_for(finalized_session("old"), Utc::now());
+    store.write(&record).unwrap();
+    let (_, session) =
+        SessionRuntime::start(store, StartupSessionMode::Resume(record.id())).unwrap();
+    let config = config_with_model("openai/gpt-5");
+
+    assert_eq!(overlay_session_model(&config, &session), config);
+}
+
+#[test]
+fn overlay_keeps_config_for_a_new_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().into(), project());
+    let (_, session) = SessionRuntime::start(store, StartupSessionMode::New).unwrap();
+    let config = config_with_model("openai/gpt-5");
+
+    assert_eq!(overlay_session_model(&config, &session), config);
 }

@@ -39,7 +39,10 @@ async fn resumed_startup_emits_initial_session_snapshot() {
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(snapshot, session);
+    // Startup stamps the initial settings' Model ID onto the resumed session.
+    let mut expected = session;
+    expected.replace_settings(CallSettings::default());
+    assert_eq!(snapshot, expected);
 }
 
 #[tokio::test]
@@ -598,4 +601,111 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
 
     let persisted = store.read(active.id()).unwrap();
     assert!(provider_tools_are_terminal(&persisted.session, 1, 8));
+}
+
+/// Starts like `main`: read the record once, overlay its Model ID on the config, run the loop.
+fn startup_settings(
+    store: miso::session_store::SessionStore,
+    mode: StartupSessionMode,
+    config: &miso::config::Config,
+) -> (
+    miso::agent::session_runtime::SessionRuntime,
+    Session,
+    CallSettings,
+) {
+    let (runtime, session) = start_runtime(store, mode);
+    let config = miso::agent::session_runtime::overlay_session_model(config, &session);
+    let settings = CallSettings {
+        model: config.model,
+        reasoning_effort: config.reasoning_effort,
+    };
+    (runtime, session, settings)
+}
+
+#[tokio::test]
+async fn resume_after_only_a_model_pick_restores_that_model() {
+    let config = miso::config::Config {
+        model: "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
+        ..miso::config::Config::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let record = stored_record(finalized_session("saved", "history"), Utc::now());
+    store.write(&record).unwrap();
+    let mode = StartupSessionMode::Resume(record.id());
+
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let (runtime, session, settings) = startup_settings(store.clone(), mode, &config);
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        ScriptedProvider::new(vec![], ProviderObservations::default()),
+        settings,
+        session,
+        runtime,
+    ));
+    cmd_tx
+        .send(Command::SetModel("picked/model".to_string()))
+        .unwrap();
+    wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.settings().model.model() == "picked/model"
+    })
+    .await;
+    cmd_tx.send(Command::Shutdown).unwrap();
+    let _ = handle.await;
+
+    let (_, _, resumed) = startup_settings(store, mode, &config);
+    assert_eq!(
+        resumed.model,
+        "openrouter/picked/model"
+            .parse::<miso::config::ModelId>()
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn clear_keeps_the_resumed_provider_and_model() {
+    let config = miso::config::Config {
+        model: "openai/gpt-5".parse().unwrap(),
+        ..miso::config::Config::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let mut saved = finalized_session("saved", "history");
+    saved.replace_settings(CallSettings::with_model(
+        "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
+    ));
+    let record = stored_record(saved, Utc::now());
+    store.write(&record).unwrap();
+
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let (runtime, session, settings) =
+        startup_settings(store, StartupSessionMode::Resume(record.id()), &config);
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        ScriptedProvider::new(vec![], ProviderObservations::default()),
+        settings,
+        session,
+        runtime,
+    ));
+    cmd_tx
+        .send(Command::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
+    let cleared = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.id() != record.id() && session.turns().is_empty()
+    })
+    .await;
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        cleared.settings().model,
+        "openrouter/moonshotai/kimi-k2.6".parse().unwrap()
+    );
 }

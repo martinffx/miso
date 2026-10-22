@@ -844,7 +844,7 @@ async fn a_stale_denial_after_a_rule_approved_the_call_changes_nothing() {
         .harness
         .events_until(|event| {
             matches!(event, AgentEvent::SessionSnapshot(session)
-                if session.settings().model == "probe")
+                if session.settings().model.model() == "probe")
         })
         .await;
     let AgentEvent::SessionSnapshot(session) = event else {

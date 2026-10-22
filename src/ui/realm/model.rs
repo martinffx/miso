@@ -17,6 +17,7 @@ use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
     Item, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn, UserTurnStatus,
 };
+use crate::config::{ModelId, ProviderKind};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::agents::{ChildChange, InspectAction};
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
@@ -207,6 +208,17 @@ pub struct StartupSelectionMetadata {
     pub current_mode: String,
     pub file_reference_git_timeout_ms: u64,
     pub permissions: PermissionsOverview,
+}
+
+impl StartupSelectionMetadata {
+    /// The model as the picker catalog spells it: OpenAI entries carry their `openai/` prefix,
+    /// OpenRouter entries are the model as typed.
+    pub fn picker_model_name(model: &ModelId) -> String {
+        match model.provider() {
+            ProviderKind::OpenAi => model.to_string(),
+            ProviderKind::OpenRouter => model.model().to_string(),
+        }
+    }
 }
 
 impl Default for StartupSelectionMetadata {
@@ -920,7 +932,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn refresh_status(&mut self) {
-        let line = status_bar_line(self.current_model_name(), self.git.as_ref(), &self.theme);
+        let line = status_bar_line(&self.current_model_name(), self.git.as_ref(), &self.theme);
         let _ = self.app.attr(
             &Id::Status,
             Attribute::Content,
@@ -1074,11 +1086,9 @@ impl<T: MisoTerminal> Model<T> {
             );
         }
 
-        if self
-            .pending_model
-            .as_deref()
-            .is_some_and(|model| model == session.settings().model)
-        {
+        if self.pending_model.as_deref().is_some_and(|model| {
+            model == StartupSelectionMetadata::picker_model_name(&session.settings().model)
+        }) {
             self.pending_model = None;
         }
         self.agents.record_delivered_results(&session);
@@ -2326,7 +2336,7 @@ impl<T: MisoTerminal> Model<T> {
             }
             PickerKind::Models => model_catalog(
                 &self.selection_metadata.provider_profile,
-                self.current_model_name(),
+                &self.current_model_name(),
             ),
             PickerKind::Modes => mode_catalog(
                 &self.selection_metadata.modes,
@@ -2830,15 +2840,15 @@ impl<T: MisoTerminal> Model<T> {
         self.refresh_themed_components();
     }
 
-    fn current_model_name(&self) -> &str {
+    fn current_model_name(&self) -> String {
         if let Some(model) = self.pending_model.as_deref() {
-            return model;
+            return model.to_string();
         }
 
         self.latest_session
             .as_ref()
-            .map(|session| session.settings().model.as_str())
-            .unwrap_or(&self.selection_metadata.current_model)
+            .map(|session| StartupSelectionMetadata::picker_model_name(&session.settings().model))
+            .unwrap_or_else(|| self.selection_metadata.current_model.clone())
     }
 
     fn current_theme_name(&self) -> &str {

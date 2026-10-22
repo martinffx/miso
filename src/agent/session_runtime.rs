@@ -1,4 +1,5 @@
 use crate::agent::types::{CallSettings, RunOutcome, Session, SessionKind, TurnId};
+use crate::config::{Config, ModelId};
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -36,53 +37,49 @@ pub enum SessionRuntimeError {
     NoStoredSessionForProject { project_key: String },
 }
 
-impl SessionRuntime {
-    pub fn validate_startup(
-        store: &SessionStore,
-        mode: StartupSessionMode,
-    ) -> Result<(), SessionRuntimeError> {
-        match mode {
-            StartupSessionMode::New => Ok(()),
-            StartupSessionMode::Continue => {
-                store
-                    .latest()?
-                    .ok_or_else(|| SessionRuntimeError::NoStoredSessionForProject {
-                        project_key: store.project_key().to_string(),
-                    })?;
-                Ok(())
-            }
-            StartupSessionMode::Resume(session_id) => {
-                ensure_root(&store.read(session_id)?.session)?;
-                Ok(())
-            }
-        }
+/// The Model ID a root Session was last persisted with; `None` for a new Session or a record
+/// saved before Model IDs were stored.
+pub fn stored_model(session: &Session) -> Option<&ModelId> {
+    match session.kind() {
+        SessionKind::Root { model, .. } => model.as_ref(),
+        SessionKind::Delegated(_) => None,
     }
+}
 
+/// Applies the stored Model ID over `config`: a stored ID wins, otherwise the config is kept.
+pub fn overlay_session_model(config: &Config, session: &Session) -> Config {
+    let mut config = config.clone();
+    if let Some(model) = stored_model(session) {
+        config.model = model.clone();
+    }
+    config
+}
+
+impl SessionRuntime {
     pub fn start(
         store: SessionStore,
         mode: StartupSessionMode,
     ) -> Result<(Self, Session), SessionRuntimeError> {
-        Self::validate_startup(&store, mode)?;
-
-        match mode {
-            StartupSessionMode::New => Ok((
-                Self {
-                    store,
-                    active_record: None,
-                },
-                Session::default(),
-            )),
-            StartupSessionMode::Continue => {
-                let record = store
-                    .latest()?
-                    .expect("validated startup mode guarantees latest session exists");
-                start_from_record(store, record)
-            }
-            StartupSessionMode::Resume(session_id) => {
-                let record = store.read(session_id)?;
-                start_from_record(store, record)
-            }
-        }
+        let record =
+            match mode {
+                StartupSessionMode::New => {
+                    return Ok((
+                        Self {
+                            store,
+                            active_record: None,
+                        },
+                        Session::default(),
+                    ));
+                }
+                StartupSessionMode::Continue => store.latest()?.ok_or_else(|| {
+                    SessionRuntimeError::NoStoredSessionForProject {
+                        project_key: store.project_key().to_string(),
+                    }
+                })?,
+                StartupSessionMode::Resume(session_id) => store.read(session_id)?,
+            };
+        ensure_root(&record.session)?;
+        start_from_record(store, record)
     }
 
     pub fn persist(&mut self, session: &Session) -> Result<(), SessionRuntimeError> {

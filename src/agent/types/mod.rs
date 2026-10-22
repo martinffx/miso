@@ -6,6 +6,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::shell_permissions::{PermissionRule, ShellRules};
+use crate::config::{Config, ModelId};
 
 mod assistant_turn;
 mod delegation;
@@ -170,23 +171,23 @@ impl SummaryTurn {
 /// Per-call settings that can change mid-session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallSettings {
-    pub model: String,
+    pub model: ModelId,
     pub reasoning_effort: Option<Effort>,
 }
 
 impl Default for CallSettings {
     fn default() -> Self {
         Self {
-            model: "gpt-4o-mini".to_string(),
+            model: Config::default().model,
             reasoning_effort: None,
         }
     }
 }
 
 impl CallSettings {
-    pub fn with_model(model: impl Into<String>) -> Self {
+    pub fn with_model(model: ModelId) -> Self {
         Self {
-            model: model.into(),
+            model,
             ..Self::default()
         }
     }
@@ -428,9 +429,19 @@ impl Session {
     }
 
     pub fn with_settings(settings: CallSettings) -> Self {
-        Self {
+        let mut session = Self {
             settings,
             ..Self::default()
+        };
+        session.record_settings_model();
+        session
+    }
+
+    /// Makes a root Session's stored Model ID the settings' one, so a persisted record equals the
+    /// live Session. A Session loaded from disk keeps its stored ID until settings replace it.
+    fn record_settings_model(&mut self) {
+        if let SessionKind::Root { model, .. } = &mut self.kind {
+            *model = Some(self.settings.model.clone());
         }
     }
 
@@ -444,10 +455,12 @@ impl Session {
 
     pub fn replace_settings(&mut self, settings: CallSettings) {
         self.settings = settings;
+        self.record_settings_model();
     }
 
-    pub fn set_model(&mut self, model: String) {
+    pub fn set_model(&mut self, model: ModelId) {
         self.settings.model = model;
+        self.record_settings_model();
     }
 
     pub fn turns(&self) -> &[Turn] {
@@ -457,9 +470,10 @@ impl Session {
     /// The Session as it may be checkpointed: in-flight streamed text is not
     /// a durable state, so a Streaming assistant turn keeps only its Tool
     /// Items (the checkpointed tool calls) and is dropped entirely when it
-    /// has none. Every other turn is unchanged.
+    /// has none. Every other turn is unchanged. A root Session also records the settings' Model ID.
     pub fn durable_snapshot(&self) -> Session {
         let mut durable = self.clone();
+        durable.record_settings_model();
         durable.turns.retain_mut(|turn| {
             let Some(assistant) = turn.as_assistant_mut() else {
                 return true;
@@ -493,7 +507,7 @@ impl Session {
     pub(crate) fn shell_rules(&self) -> &ShellRules {
         static NONE: ShellRules = ShellRules::none();
         match &self.kind {
-            SessionKind::Root { shell } => shell,
+            SessionKind::Root { shell, .. } => shell,
             SessionKind::Delegated(_) => &NONE,
         }
     }
@@ -504,7 +518,7 @@ impl Session {
         &mut self,
         rules: &[PermissionRule],
     ) -> Result<(), SessionValidationError> {
-        let SessionKind::Root { shell } = &mut self.kind else {
+        let SessionKind::Root { shell, .. } = &mut self.kind else {
             return Err(Self::delegated_has_no_rules());
         };
         *shell = shell
@@ -518,7 +532,7 @@ impl Session {
         &mut self,
         rule: &PermissionRule,
     ) -> Result<bool, SessionValidationError> {
-        let SessionKind::Root { shell } = &mut self.kind else {
+        let SessionKind::Root { shell, .. } = &mut self.kind else {
             return Err(Self::delegated_has_no_rules());
         };
         let Some(remaining) = shell.without(rule) else {
@@ -986,6 +1000,7 @@ impl Session {
         content: Vec<String>,
         encrypted_content: Option<String>,
     ) {
+        let tag = self.settings.model.provider();
         let Some(assistant) = self.streaming_assistant_turn_mut() else {
             return;
         };
@@ -1003,6 +1018,7 @@ impl Session {
             }
             reasoning.content = content;
             reasoning.encrypted_content = encrypted_content;
+            reasoning.provider = Some(tag);
             reasoning.status = ReasoningItemStatus::Completed;
             reasoning.ended_at = Some(SystemTime::now());
             return;
@@ -1019,6 +1035,7 @@ impl Session {
             }
             reasoning.content = content;
             reasoning.encrypted_content = encrypted_content;
+            reasoning.provider = Some(tag);
             reasoning.status = ReasoningItemStatus::Completed;
             reasoning.ended_at = Some(SystemTime::now());
             return;
@@ -1027,6 +1044,7 @@ impl Session {
         let mut reasoning =
             ReasoningItem::new(summaries.join("\n\n"), ReasoningItemStatus::Completed);
         reasoning.provider_id = provider_id;
+        reasoning.provider = Some(tag);
         reasoning.content = content;
         reasoning.encrypted_content = encrypted_content;
         reasoning.ended_at = Some(SystemTime::now());

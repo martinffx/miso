@@ -23,6 +23,7 @@ const ROOT_SESSION_WITH_TURNS: &str = include_str!("fixtures/root_session_with_t
 const DELEGATED_CHILD_SESSION: &str = include_str!("fixtures/delegated_child_session.json");
 const ROOT_SESSION_WITH_SHELL_RULES: &str =
     include_str!("fixtures/root_session_with_shell_rules.json");
+const ROOT_SESSION_WITH_MODEL: &str = include_str!("fixtures/root_session_with_model.json");
 
 /// Loads a fixture, deserializes it into `SessionRecord`, and asserts that
 /// re-serializing produces the exact same JSON structure (proving a lossless
@@ -367,4 +368,27 @@ fn root_session_with_shell_rules_round_trips() {
         .map(ToString::to_string)
         .collect();
     assert_eq!(rules, ["cargo test *", "npm run *", "make"]);
+}
+
+#[test]
+fn root_session_with_model_round_trips() {
+    let record = assert_round_trips(ROOT_SESSION_WITH_MODEL);
+
+    let SessionKind::Root { model, .. } = record.session.kind() else {
+        panic!("fixture is a root session");
+    };
+    assert_eq!(
+        model.as_ref().map(ToString::to_string).as_deref(),
+        Some("openrouter/moonshotai/kimi-k3")
+    );
+    let Turn::Assistant(assistant) = &record.session.turns()[1] else {
+        panic!("turn 1 must be an assistant turn");
+    };
+    let Item::Reasoning(reasoning) = &assistant.items()[0] else {
+        panic!("item 0 must be a reasoning item");
+    };
+    assert_eq!(
+        reasoning.provider(),
+        Some(crate::config::ProviderKind::OpenAi)
+    );
 }

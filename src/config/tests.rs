@@ -661,10 +661,6 @@ fn model_id_from_legacy_keeps_openrouter_models_named_openrouter() {
     let auto = ModelId::from_legacy(ProviderKind::OpenRouter, "openrouter/auto");
     assert_eq!(auto.model(), "openrouter/auto");
     assert_eq!(auto.to_string(), "openrouter/openrouter/auto");
-    assert_eq!(auto.legacy_model_string(), "openrouter/auto");
-
-    let openai = ModelId::from_legacy(ProviderKind::OpenAi, "gpt-6.1-sol");
-    assert_eq!(openai.legacy_model_string(), "openai/gpt-6.1-sol");
 }
 
 #[test]
@@ -792,21 +788,6 @@ fn env_provider_alone_keeps_the_default_model_string() {
     let config = load_with_env("", &[("MISO_PROVIDER", OPENROUTER_PROVIDER)]).unwrap();
     assert_eq!(config.model.provider(), ProviderKind::OpenRouter);
     assert_eq!(config.model.model(), "openai/gpt-6.1-sol");
-}
-
-#[test]
-fn default_config_current_model_matches_the_catalog_active_entry() {
-    let config = Config::default();
-    assert_eq!(config.model.legacy_model_string(), "openai/gpt-6.1-sol");
-
-    let openrouter = Config {
-        model: ModelId::from_legacy(ProviderKind::OpenRouter, "moonshotai/kimi-k2.6"),
-        ..Config::default()
-    };
-    assert_eq!(
-        openrouter.model.legacy_model_string(),
-        "moonshotai/kimi-k2.6"
-    );
 }
 
 #[test]

@@ -336,7 +336,7 @@ async fn coordinate<P, F, Fut>(
                         parent_provider, &context.settings, &context.mode,
                         &context.instructions, &context.tools,
                     );
-                    if settings.call_settings.model.trim().is_empty() {
+                    if settings.call_settings.model.model().trim().is_empty() {
                         let _ = reply.send(Err(AgentError::Config("child model must not be empty".into())));
                         continue;
                     }

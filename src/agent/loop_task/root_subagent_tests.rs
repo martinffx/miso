@@ -382,7 +382,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         commands
             .send(Command::SetModel("delivery-barrier".into()))
             .unwrap();
-        next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.settings().model == "delivery-barrier" && session.has_submitting_child_results())).await;
+        next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.settings().model.model() == "delivery-barrier" && session.has_submitting_child_results())).await;
         drop(stream); // No first provider event: retain delivery without retrying.
         next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.has_pending_child_results() && !session.has_submitting_child_results())).await;
         assert!(prompts.try_recv().is_err());
@@ -747,7 +747,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 .await
                 .unwrap()
                 .unwrap();
-        assert_eq!(settings.model, "launch-model");
+        assert_eq!(settings.model.model(), "launch-model");
         assert!(
             !prompt
                 .tool_names()

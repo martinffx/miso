@@ -1,4 +1,4 @@
-use crate::config::ToolLimits;
+use crate::config::{ProviderKind, ToolLimits};
 use std::collections::HashMap;
 
 use crate::agent::file_reference::normalize_path;
@@ -217,7 +217,11 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
             }
             Turn::Assistant(assistant) if assistant.status() == TurnStatus::Streaming => {}
             Turn::Assistant(assistant) => {
-                prompt.extend(prompt_assistant_turns(assistant, &mut skill_bodies));
+                prompt.extend(prompt_assistant_turns(
+                    assistant,
+                    session.settings().model.provider(),
+                    &mut skill_bodies,
+                ));
                 for item in assistant.items() {
                     let Item::Tool(tool) = item else { continue };
                     if !matches!(tool.kind(), ToolKind::Write | ToolKind::Edit)
@@ -267,6 +271,7 @@ fn mutation_path(tool: &ToolItem) -> Option<String> {
 
 fn prompt_assistant_turns(
     assistant: &AssistantTurn,
+    active_provider: ProviderKind,
     skill_bodies: &mut HashMap<(String, String), String>,
 ) -> Vec<PromptTurn> {
     let mut turns = Vec::new();
@@ -290,7 +295,13 @@ fn prompt_assistant_turns(
             Item::Response(chunk) => response.push_str(chunk.text()),
             Item::Reasoning(reasoning) => {
                 flush_text(&mut turns, &mut blocks, &mut response);
-                if reasoning.status() == crate::agent::types::ReasoningItemStatus::Completed {
+                // Encrypted reasoning only replays to the provider that produced it; an untagged
+                // item predates tagging and replays as before.
+                if reasoning.status() == crate::agent::types::ReasoningItemStatus::Completed
+                    && reasoning
+                        .provider()
+                        .is_none_or(|tag| tag == active_provider)
+                {
                     turns.push(PromptTurn::Reasoning {
                         provider_id: reasoning.provider_id().map(str::to_string),
                         summaries: reasoning.summaries(),

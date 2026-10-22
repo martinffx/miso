@@ -79,7 +79,7 @@ fn provider_build_request_maps_prompt_turns() {
     let request = build_request(&prompt, &settings, OpenAiBackend::PublicApi);
 
     assert_eq!(request.input.len(), 3);
-    assert_eq!(request.model, "gpt-4o-mini");
+    assert_eq!(request.model, "gpt-6.1-sol");
     assert!(request.stream);
     assert!(!request.store);
     assert_eq!(
@@ -99,7 +99,7 @@ fn provider_build_request_maps_prompt_turns() {
 #[test]
 fn provider_build_request_includes_explicit_reasoning_effort() {
     let settings = CallSettings {
-        model: "o3-mini".to_string(),
+        model: "openai/o3-mini".parse().unwrap(),
         reasoning_effort: Some(Effort::High),
     };
     let request = build_request(&[], &settings, OpenAiBackend::PublicApi);
@@ -323,7 +323,7 @@ fn openai_prefixed_models_are_normalized_only_for_openai() {
     let request = build_request(
         &[],
         &CallSettings {
-            model: "openai/gpt-5.5".to_string(),
+            model: "openai/openai/gpt-5.5".parse().unwrap(),
             reasoning_effort: None,
         },
         OpenAiBackend::PublicApi,
@@ -337,7 +337,7 @@ fn non_prefixed_openai_models_pass_through_unchanged() {
     let request = build_request(
         &[],
         &CallSettings {
-            model: "gpt-5.5".to_string(),
+            model: "openai/gpt-5.5".parse().unwrap(),
             reasoning_effort: None,
         },
         OpenAiBackend::PublicApi,
