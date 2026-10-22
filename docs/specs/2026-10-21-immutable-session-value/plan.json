@@ -88,6 +88,39 @@
               "make lint && make test pass"
             ]
           }
+        },
+        {
+          "id": "T9",
+          "name": "Mutators leave the Session pointer-identical on a no-op",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md US-2 and Architecture: Mutators; Research row 'Pointer-preserving mutators'",
+            "T1 Same / Session::same",
+            "Verify the mutator list with rg -n 'make_mut' src/agent/types; mutators that already check first stay as they are: withdraw_asked_questions, update_turns_where, import_child_result, remove_shell_rule, set_mode, reject_user_turn"
+          ],
+          "description": "Make every Session mutator that rejects or ignores its input leave every field pointer-identical. Look up immutably and validate first, then call Arc::make_mut. Cover last_assistant_turn_mut, provider_tool_item_mut, user_turn_mut, settle_delegation, replace_todos, add_shell_rules, set_model/replace_settings, and the imbl retain/remove calls in acknowledge_restorations, prune_*, put_child and fail_child (guard retain with any, remove with contains_key). Setters compare before they write. Write the table-driven sweep test first and watch it fail for the right reason.",
+          "files": {
+            "reuse": ["T1 Session::same"],
+            "create": [],
+            "modify": [
+              "src/agent/types/mod.rs",
+              "src/agent/types/live.rs",
+              "src/agent/types/assistant_turn.rs",
+              "src/agent/types/user_turn.rs",
+              "src/agent/types/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "one table-driven sweep: a duplicate id, a wrong lifecycle, an already settled delegation, an absent key, a duplicate rule and an unchanged model each leave Session::same true"
+            ],
+            "acceptance": [
+              "no mutator calls Arc::make_mut or an imbl mutating call before it has decided to change something",
+              "make lint && make test pass"
+            ]
+          }
         }
       ]
     },
