@@ -36,7 +36,6 @@ pub enum AgentModel {
 
 /// Owned launch snapshot. Conversation history is deliberately not part of resolution.
 pub struct ChildSettings {
-    pub model: ModelId,
     pub call_settings: CallSettings,
     pub mode: PromptMode,
     pub instructions: InstructionSet,
@@ -72,10 +71,9 @@ impl AgentDefinition {
         };
         ChildSettings {
             call_settings: CallSettings {
-                model: model.clone(),
+                model,
                 reasoning_effort: self.reasoning_effort.or(settings.reasoning_effort),
             },
-            model,
             mode: mode.for_child(self.prompt.as_deref()),
             instructions: instructions.clone(),
             tools: tools.for_child(mode.id(), self.tools.as_deref()),
@@ -345,7 +343,7 @@ mod tests {
             &instructions,
             &registry,
         );
-        assert_eq!(child.model.provider(), ProviderKind::OpenAi);
+        assert_eq!(child.call_settings.model.provider(), ProviderKind::OpenAi);
         assert_eq!(child.call_settings, settings);
         assert_eq!(child.mode, mode);
         assert_eq!(child.instructions, instructions);
@@ -414,7 +412,7 @@ mod tests {
             &instructions,
             &ToolRegistry::default(),
         );
-        assert_eq!(child.model.provider(), ProviderKind::OpenAi);
+        assert_eq!(child.call_settings.model.provider(), ProviderKind::OpenAi);
         assert_eq!(
             child.call_settings.model,
             "openai/child-model".parse().unwrap()
@@ -437,7 +435,10 @@ mod tests {
             &instructions,
             &ToolRegistry::default(),
         );
-        assert_eq!(child.model.provider(), ProviderKind::OpenRouter);
+        assert_eq!(
+            child.call_settings.model.provider(),
+            ProviderKind::OpenRouter
+        );
         assert_eq!(
             child.call_settings.model,
             "openrouter/some/model".parse().unwrap()
@@ -464,7 +465,6 @@ mod tests {
             &InstructionSet::default(),
             &ToolRegistry::default(),
         );
-        assert_eq!(child.model, "openrouter/some/model".parse().unwrap());
         assert_eq!(
             child.call_settings.model,
             "openrouter/some/model".parse().unwrap()
@@ -489,7 +489,6 @@ mod tests {
                 &InstructionSet::default(),
                 &ToolRegistry::default(),
             );
-            assert_eq!(child.model, ModelId::from_legacy(parent, "child-model"));
             assert_eq!(
                 child.call_settings.model,
                 ModelId::from_legacy(parent, "child-model")
@@ -520,12 +519,15 @@ mod tests {
         };
 
         let pinned = resolve("openai/x");
-        assert_eq!(pinned.model.provider(), ProviderKind::OpenAi);
-        assert_eq!(pinned.model.model(), "x");
+        assert_eq!(pinned.call_settings.model.provider(), ProviderKind::OpenAi);
+        assert_eq!(pinned.call_settings.model.model(), "x");
 
         let inherited = resolve("x");
-        assert_eq!(inherited.model.provider(), ProviderKind::OpenRouter);
-        assert_eq!(inherited.model.model(), "x");
+        assert_eq!(
+            inherited.call_settings.model.provider(),
+            ProviderKind::OpenRouter
+        );
+        assert_eq!(inherited.call_settings.model.model(), "x");
     }
 
     #[test]
@@ -545,7 +547,7 @@ mod tests {
             &InstructionSet::default(),
             &ToolRegistry::default(),
         );
-        assert_eq!(child.model.model(), "openrouter/auto");
+        assert_eq!(child.call_settings.model.model(), "openrouter/auto");
         assert_eq!(
             child.call_settings.model,
             "openrouter/openrouter/auto".parse().unwrap()

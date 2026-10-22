@@ -416,7 +416,6 @@ impl LoopHarness {
         let mut registry = ToolRegistry::default();
         registry.register_all(tools).unwrap();
         let settings = crate::agent::definitions::ChildSettings {
-            model: crate::config::ModelId::from_legacy(crate::config::ProviderKind::OpenAi, "test"),
             call_settings: CallSettings::default(),
             mode: PromptModeRegistry::built_in().get("code").unwrap().clone(),
             instructions: InstructionSet::default(),

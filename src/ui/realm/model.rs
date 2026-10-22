@@ -12,12 +12,13 @@ use crate::agent::protocol::Builtin;
 use crate::agent::protocol::{
     AgentEvent, Command, Decision, DecisionRejection, FileReferenceFailureReason,
 };
-use crate::agent::protocol::{ProviderAvailability, ProviderEntry, UiPicker};
+use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::protocol::{QuestionEvent, QuestionId, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
     Item, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn, UserTurnStatus,
 };
+use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::agents::{ChildChange, InspectAction};
@@ -2797,9 +2798,9 @@ impl<T: MisoTerminal> Model<T> {
         let items = entries
             .iter()
             .map(|entry| {
-                let description = match &entry.availability {
-                    ProviderAvailability::Available => "Credential available".to_string(),
-                    ProviderAvailability::Missing { hint } => format!("No credential: {hint}"),
+                let description = match &entry.status {
+                    CredentialStatus::Available => "Credential available".to_string(),
+                    CredentialStatus::Missing { hint } => format!("No credential: {hint}"),
                 };
                 PickerItem::new(
                     entry.provider.as_str(),
@@ -2836,15 +2837,15 @@ impl<T: MisoTerminal> Model<T> {
                     ));
                     return;
                 };
-                match &entry.availability {
-                    ProviderAvailability::Missing { hint } => {
+                match &entry.status {
+                    CredentialStatus::Missing { hint } => {
                         self.set_turn(TurnSummary::Error(format!(
                             "{} has no credential: {hint}",
                             entry.provider
                         )));
                         self.finish_close_picker();
                     }
-                    ProviderAvailability::Available => {
+                    CredentialStatus::Available => {
                         let provider = entry.provider;
                         // Another provider's current model is not in this catalog.
                         let active = if self.current_provider() == Some(provider) {

@@ -334,7 +334,7 @@ From the plan:
 From implementation:
 
 - (a) T8 tests live in `src/agent/loop_task/provider_switch_tests.rs`, not `tests/agent_loop/provider_switch.rs`.
-- (b) `UiPicker::Providers` carries `ProviderEntry { provider: ProviderKind, availability: ProviderAvailability, current }`. `ProviderAvailability` mirrors `CredentialStatus` so the UI does not import `crate::auth` or `crate::provider`.
+- (b) `UiPicker::Providers` carries `ProviderEntry { provider: ProviderKind, status: CredentialStatus, current }`. The UI reuses `crate::auth::CredentialStatus` and does not import `crate::provider`.
 - (c) Picking a Missing provider closes the Provider Picker and shows the error in the Activity Row.
 
 ## Open Questions

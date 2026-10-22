@@ -148,19 +148,9 @@ pub enum UiPicker {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderEntry {
     pub provider: crate::config::ProviderKind,
-    pub availability: ProviderAvailability,
+    pub status: crate::auth::CredentialStatus,
     /// The provider the active Model ID names.
     pub current: bool,
-}
-
-/// Whether a provider's Credential can be used now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProviderAvailability {
-    Available,
-    /// No usable Credential; `hint` says how to add one.
-    Missing {
-        hint: String,
-    },
 }
 
 /// A built-in the Agent executes or relays instead of creating a User Turn.

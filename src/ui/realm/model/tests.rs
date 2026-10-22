@@ -1,10 +1,11 @@
 use super::*;
-use crate::agent::protocol::{Command, Decision, ProviderAvailability, ProviderEntry};
+use crate::agent::protocol::{Command, Decision, ProviderEntry};
 use crate::agent::types::{
     AssistantTurn, AssistantTurnStatus, CallSettings, Item, ReasoningItem, ReasoningItemStatus,
     ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
     UserTurnStatus,
 };
+use crate::auth::CredentialStatus;
 use crate::ui::realm::projection::render_session_lines_with_style;
 use crate::ui::realm::types::{Id, InterruptSource, UiMsg};
 use chrono::{DateTime, Utc};
@@ -9714,16 +9715,16 @@ fn escape_before_the_prompt_was_drawn_is_the_composers_interrupt() {
 
 // --- Provider Picker filters the Model Picker (T9) ---
 
-fn provider_entries(openrouter: ProviderAvailability) -> Vec<ProviderEntry> {
+fn provider_entries(openrouter: CredentialStatus) -> Vec<ProviderEntry> {
     vec![
         ProviderEntry {
             provider: crate::config::ProviderKind::OpenAi,
-            availability: ProviderAvailability::Available,
+            status: CredentialStatus::Available,
             current: true,
         },
         ProviderEntry {
             provider: crate::config::ProviderKind::OpenRouter,
-            availability: openrouter,
+            status: openrouter,
             current: false,
         },
     ]
@@ -9747,8 +9748,8 @@ fn provider_picker_model(
     (model, rx)
 }
 
-fn missing_openrouter() -> ProviderAvailability {
-    ProviderAvailability::Missing {
+fn missing_openrouter() -> CredentialStatus {
+    CredentialStatus::Missing {
         hint: "set OPENROUTER_API_KEY".to_string(),
     }
 }
@@ -9759,8 +9760,7 @@ fn snapshot_with_model(id: &str) -> Session {
 
 #[test]
 fn provider_chain_sends_the_exact_model_id() {
-    let (mut model, mut rx) =
-        provider_picker_model(provider_entries(ProviderAvailability::Available));
+    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
     let rows = rendered_picker(&mut model).join("\n");
     assert!(rows.contains("openrouter"), "{rows}");
 
@@ -9792,8 +9792,7 @@ fn escape_at_each_provider_step_sends_no_command() {
         rendered_picker(&mut fresh)
     };
 
-    let (mut model, mut rx) =
-        provider_picker_model(provider_entries(ProviderAvailability::Available));
+    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
     assert_ne!(
         rendered_picker(&mut model),
         closed,
@@ -9804,8 +9803,7 @@ fn escape_at_each_provider_step_sends_no_command() {
     model.update(UiMsg::PickerSelect);
     assert!(rx.try_recv().is_err());
 
-    let (mut model, mut rx) =
-        provider_picker_model(provider_entries(ProviderAvailability::Available));
+    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
     model.update(UiMsg::PickerMoveNext);
     model.update(UiMsg::PickerSelect);
     assert_ne!(
@@ -9831,8 +9829,7 @@ fn provider_chain_is_navigable_with_real_keys() {
         rendered_picker(&mut fresh)
     };
 
-    let (mut model, mut rx) =
-        provider_picker_model(provider_entries(ProviderAvailability::Available));
+    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
     send_key(&mut model, Key::Down);
     send_key(&mut model, Key::Enter);
     assert!(rx.try_recv().is_err(), "picking a provider sends nothing");
@@ -9844,12 +9841,10 @@ fn provider_chain_is_navigable_with_real_keys() {
     assert!(rx.try_recv().is_err());
 
     // Esc closes the chain at each step and sends nothing.
-    let (mut model, mut rx) =
-        provider_picker_model(provider_entries(ProviderAvailability::Available));
+    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
     send_key(&mut model, Key::Esc);
     assert_eq!(rendered_picker(&mut model), closed, "Esc on providers");
-    let (mut model, mut rx2) =
-        provider_picker_model(provider_entries(ProviderAvailability::Available));
+    let (mut model, mut rx2) = provider_picker_model(provider_entries(CredentialStatus::Available));
     send_key(&mut model, Key::Down);
     send_key(&mut model, Key::Enter);
     send_key(&mut model, Key::Esc);
@@ -9886,8 +9881,7 @@ fn missing_provider_hint_renders_and_picking_it_shows_the_error() {
 
 #[test]
 fn status_bar_holds_through_a_cross_provider_send_then_shows_the_new_id() {
-    let (mut model, mut rx) =
-        provider_picker_model(provider_entries(ProviderAvailability::Available));
+    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(
         snapshot_with_model("openai/gpt-6.1-sol"),
     )));

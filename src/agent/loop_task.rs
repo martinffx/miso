@@ -5,7 +5,7 @@ use crate::agent::materialization::{MaterializationCoordinator, MaterializationO
 use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{
     AcceptedSubmission, AgentError, AgentEvent, Builtin, Command, Decision, DecisionRejection,
-    ProviderAvailability, ProviderEntry, QuestionEvent, QuestionResponse, SubmissionId, UiPicker,
+    ProviderEntry, QuestionEvent, QuestionResponse, SubmissionId, UiPicker,
 };
 mod root_subagents;
 mod scheduler_reducer;
@@ -1464,10 +1464,7 @@ async fn choose_provider(
         .into_iter()
         .map(|(kind, status)| ProviderEntry {
             provider: kind,
-            availability: match status {
-                CredentialStatus::Available => ProviderAvailability::Available,
-                CredentialStatus::Missing { hint } => ProviderAvailability::Missing { hint },
-            },
+            status,
             current: kind == current,
         })
         .collect();
@@ -1934,7 +1931,6 @@ struct ProviderSlot<'a, P> {
 /// serving Shutdown and Cancel (either abandons the switch) and refusing everything else, then
 /// persists a prepared Session before swapping provider, mode settings and Session settings. A
 /// failed resolution or persist reports an error and changes nothing.
-#[allow(clippy::too_many_arguments)]
 async fn set_model_when_idle<P>(
     model: ModelId,
     activity: TurnActivity,
