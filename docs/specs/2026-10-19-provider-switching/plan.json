@@ -8,7 +8,8 @@
     "miso.toml, MISO_PROVIDER/MISO_MODEL and agent definitions accept both the combined Model ID and the legacy provider plus bare model",
     "Command::SetModel(ModelId) replaces the planned SetProvider: same-provider is infallible and allowed mid-turn, cross-provider is idle-only and fallible",
     "Every persisted root Session records its Model ID, including after a plain /model; /clear carries it forward",
-    "The Status Bar shows the full Model ID"
+    "The Status Bar shows the full Model ID",
+    "T1 file list widened to every call site of the collapsed ProviderKind (factory, auth, main, app, definitions, catalog) after the first implementer returned BLOCKED"
   ],
   "preserved_behavior": [
     "Existing miso.toml files, env overrides and agent definitions resolve to the same provider and model",
@@ -33,11 +34,21 @@
             "is_legacy_openai_provider in src/config.rs:302,527",
             "design.md Deviations: ModelId { provider, model } stored and shown as provider/model"
           ],
-          "description": "Collapse ProviderKind to OpenAi and OpenRouter. Serde and Display use openai and openrouter; parse also accepts openai_oauth and openai_api_key as aliases of openai. ProviderKind::ALL replaces SUPPORTED_PROVIDERS. Delete is_legacy_openai_provider and its rename error. Add ModelId in src/config.rs with FromStr, Display and serde as a string; the first segment names the provider and the rest is the model, so openrouter/moonshotai/kimi-k3 is OpenRouter with moonshotai/kimi-k3. An unknown prefix or a bare string is a parse error. Add a legacy-pair constructor (kind, model) that accepts an already-prefixed model: openai plus openai/gpt-6.1-sol gives openai/gpt-6.1-sol, openrouter plus openai/gpt-5.5 gives openrouter/openai/gpt-5.5. models_for_provider returns ModelIds.",
+          "description": "Collapse ProviderKind to OpenAi and OpenRouter. Serde and Display use openai and openrouter; parse also accepts openai_oauth and openai_api_key as aliases of openai. ProviderKind::ALL replaces SUPPORTED_PROVIDERS. Delete is_legacy_openai_provider and its rename error. Add ModelId in src/config.rs with FromStr, Display and serde as a string; the first segment names the provider and the rest is the model, so openrouter/moonshotai/kimi-k3 is OpenRouter with moonshotai/kimi-k3. An unknown prefix or a bare string is a parse error. Add a legacy-pair constructor (kind, model) that accepts an already-prefixed model: openai plus openai/gpt-6.1-sol gives openai/gpt-6.1-sol, openrouter plus openai/gpt-5.5 gives openrouter/openai/gpt-5.5. models_for_provider returns ModelIds. Call sites of the removed variants, SUPPORTED_PROVIDERS and models_for_provider outside config.rs are adapted minimally so the crate compiles and behaves as before: the factory has one OpenAi arm that still matches on ResolvedAuth, and OpenAI credential resolution tries the OAuth record first, then OPENAI_API_KEY (T3 adds the missing-credential error text and CredentialStatus).",
           "files": {
             "reuse": ["src/config.rs"],
             "create": [],
-            "modify": ["src/config.rs", "src/config/tests.rs"],
+            "modify": [
+              "src/config.rs",
+              "src/config/tests.rs",
+              "src/provider/factory.rs",
+              "src/auth.rs",
+              "src/auth/tests.rs",
+              "src/main.rs",
+              "src/app.rs",
+              "src/agent/definitions.rs",
+              "src/ui/realm/slash/catalog.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [
