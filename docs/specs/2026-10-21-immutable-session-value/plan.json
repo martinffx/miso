@@ -1,0 +1,303 @@
+{
+  "feature": "immutable-session-value",
+  "spec": "docs/specs/2026-10-21-immutable-session-value/design.md",
+  "goal": "Remove LiveState.revision: update publishes only when the Session changed (pointer identity), the saver never writes a stale Session, and the UI gates on Session::same_as.",
+  "preserved_behavior": [
+    "Stored records stay miso-session-v4; nothing on disk changes",
+    "Command, SessionView and the LiveSession::update signature are unchanged",
+    "Every delta that changes the Session still reaches the UI; child results still reach the root",
+    "Drop still saves the latest published Session",
+    "A failed first child write leaves no record and Drop does not retry it",
+    "/clear never rewrites the old session's record"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Publish only on change",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Identity helpers and an exhaustive Session::same_as",
+          "depends_on": [],
+          "inputs": [
+            "design.md Architecture: Session identity",
+            "imbl 7.0.2: Vector::ptr_eq is false for inline vectors; Vector::is_inline() exists; HashMap::ptr_eq exists",
+            "Session, LiveState and CallSettings field lists (src/agent/types/mod.rs, live.rs); durable_parts already destructures exhaustively"
+          ],
+          "description": "Add same_vec_by and same_map. Add Session::same_as, LiveState::same_as and SessionKind::same_as: id, accumulation, preparation_epoch and reasoning_effort by value; Arc fields by Arc::ptr_eq; imbl collections by same_vec_by / same_map; children recurse. Each impl destructures its struct exhaustively with no `..`, so a new field fails to compile until it is handled. Pointer equality may say 'changed' for equal values but must never say 'same' for different ones. Re-verify field lists against the rebased tip first.",
+          "files": {
+            "reuse": ["src/agent/types/mod.rs (durable_parts destructuring pattern)"],
+            "create": ["src/agent/types/identity.rs"],
+            "modify": ["src/agent/types/mod.rs", "src/agent/types/live.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "same_vec_by / same_map / Session::same_as",
+              "requirement": "update, the child forwarder and the UI gate need one whole-Session change check",
+              "consumers": ["LiveSession::update", "child forwarder in subagents.rs", "UI sync gate in model.rs"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a Session and its clone are same",
+              "changing any single field makes the pair not same (one case per field)",
+              "inline-sized vectors with equal elements are same; differing elements are not",
+              "children compare recursively"
+            ],
+            "acceptance": [
+              "same_as destructures Session, LiveState and SessionKind with no `..` pattern",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "update publishes only when the Session changed, with revision-dependent tests migrated",
+          "depends_on": ["T1"],
+          "inputs": [
+            "T1 same_as",
+            "LiveSession::update (src/agent/live_session.rs): always bumps the revision, publishes to two watches and wakes the saver",
+            "Streaming paths in src/agent/loop_task.rs (~2353-2384, ~2705) already leave the Session untouched after the first provider event"
+          ],
+          "description": "update clones the Session before the closure, runs it, and publishes and notifies the saver only if !before.same_as(&after). Add debug_assert!(!before.same_as(&after) || before == after). Keep LiveState.revision for now, bumped only when the Session changed, so the forwarder, the UI gate and the test harness stay correct until T7. A closure that returns Err after a real partial change still publishes. Migrate in this task every test whose meaning changes: update_bumps_revision_once_per_call, wait_for_resolves_when_the_predicate_becomes_true, next_snapshot and SEEN_REVISION in tests/agent_loop/common.rs (wait for a changed Session instead of a larger revision), republish_unrelated and the update_published(|_| {}) calls in src/ui/realm/model/tests.rs, which must publish a real unrelated change such as set_tool_progress on a fresh id.",
+          "files": {
+            "reuse": ["src/agent/types/live.rs (set_tool_progress for the unrelated-change helper)"],
+            "create": [],
+            "modify": [
+              "src/agent/live_session.rs",
+              "src/agent/live_session/tests.rs",
+              "src/agent/loop_task/tests.rs",
+              "tests/agent_loop/common.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a no-op update publishes nothing and wakes neither the UI view nor the saver",
+              "an update that returns Err without changing anything publishes nothing",
+              "tool-argument and reasoning-text deltas under the limit publish nothing",
+              "a real change publishes exactly once",
+              "the migrated UI tests still prove 'a handled entry is not reapplied' by publishing a real unrelated change"
+            ],
+            "acceptance": [
+              "no test waits on a revision that update no longer bumps",
+              "make lint && make test pass"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Remove the revision from the saver and children",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Seed test fixtures without LiveSession::persist",
+          "depends_on": ["T1"],
+          "inputs": [
+            "About 20 test callers of persist: live_session/tests.rs (15), loop_task/tests.rs (seeded_root at :15, :261, :742, :971), child_tests.rs:97, harness.rs:306, rule_tests.rs:124, root_subagent_tests.rs:314, tests/agent_loop/tool_lifecycle.rs:815",
+            "Some callers are synchronous #[test]s with no runtime; some persist a Session that is not the published one",
+            "seeded_root persists a root with no turns, which write_if_dirty never writes"
+          ],
+          "description": "Add a store-level seeding helper visible to integration tests (SessionStore::write of a SessionRecord, then start with Resume) and move every test caller of persist onto it. persist itself stays until T5. Synchronous tests use the store directly.",
+          "files": {
+            "reuse": ["src/session_store.rs (SessionStore::write, SessionRecord::new)"],
+            "create": [],
+            "modify": [
+              "src/agent/live_session/tests.rs",
+              "src/agent/loop_task/tests.rs",
+              "src/agent/loop_task/child_tests.rs",
+              "src/agent/loop_task/harness.rs",
+              "src/agent/loop_task/rule_tests.rs",
+              "src/agent/loop_task/root_subagent_tests.rs",
+              "tests/agent_loop/tool_lifecycle.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "test seeding helper",
+              "requirement": "persist is deleted in T5 and the fixtures still need a record on disk",
+              "consumers": ["live_session/tests.rs", "loop_task/tests.rs and its child, rule and root_subagent tests", "tests/agent_loop/tool_lifecycle.rs"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "every migrated test passes unchanged in intent",
+              "a root with no turns can still be seeded as a resumable record"
+            ],
+            "acceptance": [
+              "no test outside the saver's own tests calls LiveSession::persist",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Saver writes the latest published Session; /clear and first child write fenced without revisions",
+          "depends_on": ["T2", "T3"],
+          "inputs": [
+            "src/agent/live_session/saver.rs: write, write_if_dirty (saved_revision guard), mark_saved, abandon(revision), reset_record(revision)",
+            "src/agent/live_session.rs: start_child first write via persist (~:123, abandon at ~:137), begin_new_session (~:196-206) releases the lock before publish(&fresh)",
+            "Tests to rewrite: a_failed_first_child_write_is_not_retried_on_drop, a_stale_snapshot_of_the_old_session_does_not_rewrite_its_record_after_clear, text_delta_publishes_do_not_write must stay green",
+            "durable_eq (types/mod.rs ~:612-637) compares turns by Arc::ptr_eq and walks only the streaming turn"
+          ],
+          "description": "Saved owns the saver's private feed receiver. write_latest(&mut self) takes no argument and writes the latest published Session when it differs durably from last_saved, so a stale value cannot be passed in. The loop, flush, Drop and begin_new_session all call it. begin_new_session sends the fresh Session to the feed while still holding the saver lock, closing the gap before publish. abandon(revision) becomes mark_saved(&first), so Drop's published Session is pointer-identical to last_saved and skips the write. Keep a private write(&first) for the child's first write. Delete saved_revision, reset_record(revision) and abandon(revision). Keep durable_eq as the dirty check, but compare kind, todos and pending_restorations with same_as / same_vec_by (pointer first, == fallback). This task deviates from design.md, which called for a pointer-only check on turns; that would write on every coalesced text-delta wake.",
+          "files": {
+            "reuse": ["durable_eq and durable_snapshot in src/agent/types/mod.rs", "same_vec_by from T1"],
+            "create": [],
+            "modify": [
+              "src/agent/live_session/saver.rs",
+              "src/agent/live_session.rs",
+              "src/agent/types/mod.rs",
+              "src/agent/live_session/tests.rs"
+            ],
+            "delete": ["Saved::saved_revision", "Saved::reset_record(revision)", "Saved::abandon(revision)"]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a late queued write never replaces a newer published Session",
+              "live-only changes (tool progress, mode, child) do not write",
+              "40 text deltas still produce exactly one write (text_delta_publishes_do_not_write)",
+              "a failed first child write is not retried on Drop (rewritten without revisions)",
+              "after /clear a saver wake between the lock release and the fresh publish cannot rewrite the old record (rewritten)",
+              "begin_new_session, Drop and flush each write the latest published Session"
+            ],
+            "acceptance": [
+              "saver.rs has no revision argument or saved_revision field",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Cancelled launch settles through update; forwarder uses same_as; persist deleted",
+          "depends_on": ["T3", "T4"],
+          "inputs": [
+            "src/agent/subagents.rs ~491-507: settles a local copy and persists it on the blocking pool; its result is Some(Err) on a failed write, which the coordinator records as Failed (~:335-339)",
+            "Child forwarder ~:522-533 starts with forwarded = None so the child's first Session is forwarded immediately",
+            "ADR-0011: saving is best effort"
+          ],
+          "description": "On a cancelled launch, apply live.update(settle_delegation(Cancelled)), then drop live inside spawn_blocking so the record is on disk before the root imports the result and no disk I/O runs on the async thread. Return the settled Session. A failed write is now only logged, so the outcome is Cancelled where it used to be Failed. Delete LiveSession::persist. The forwarder keeps Option<Session> and waits on is_none_or(|f| !s.same_as(f)).",
+          "files": {
+            "reuse": ["settle_delegation", "LiveSession Drop save path"],
+            "create": [],
+            "modify": ["src/agent/subagents.rs", "src/agent/live_session.rs", "src/agent/live_session/tests.rs"],
+            "delete": ["LiveSession::persist"]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "after a cancelled launch the Cancelled outcome is on disk before the receipt resolves",
+              "the child's first Session is forwarded immediately",
+              "a child-only change is forwarded once; an unchanged child is not forwarded again"
+            ],
+            "acceptance": [
+              "no production code calls persist or compares child revisions",
+              "make lint && make test pass"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "UI gate and cleanup",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "UI sync gate uses Session::same_as",
+          "depends_on": ["T2"],
+          "inputs": [
+            "src/ui/realm/model.rs:1084-1088: gate on id and live().revision()",
+            "snapshot_applications test counter (model.rs:441, :1262) used by the tests at model/tests.rs:9670-9707",
+            "Ctrl-C sets TurnSummary::Interrupted (~:3015); sync_session recomputes the summary on every pass"
+          ],
+          "description": "Replace the id-and-revision gate with latest_session.same_as(&session), so an unchanged Session runs no sync step. Delete snapshot_applications; the two tests assert observable effects instead. US-5 is narrowed to the no-op case: Interrupted survives a publish that changes nothing and clears on the next real change. Real changes during a cancel drain are left to the component spec (miso-n7i6).",
+          "files": {
+            "reuse": ["UiHarness publish helpers (model.rs ~3548-3640)"],
+            "create": [],
+            "modify": ["src/ui/realm/model.rs", "src/ui/realm/model/tests.rs"],
+            "delete": ["Model::snapshot_applications"]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a frame with an unchanged Session leaves the composer, prompts and turn summary untouched",
+              "the prompt panel stays armed across frames when the Session is unchanged",
+              "after Ctrl-C a publish that changes nothing keeps Interrupted; the next real change clears it"
+            ],
+            "acceptance": [
+              "model.rs no longer reads live().revision()",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Delete the revision counter",
+          "depends_on": ["T4", "T5", "T6"],
+          "inputs": [
+            "Remaining uses after T2-T6: LiveState.revision, bump_revision(), revision(), bump_revision calls in ui/realm/agents.rs (~:1094, :1360) and types/live.rs tests, fail_child's bump"
+          ],
+          "description": "Remove LiveState.revision, bump_revision and revision(), the bump in update and in fail_child, and the remaining test uses. Re-run rg 'revision' to confirm nothing is left that refers to the counter.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/types/live.rs",
+              "src/agent/live_session.rs",
+              "src/ui/realm/agents.rs",
+              "src/agent/live_session/tests.rs",
+              "src/agent/loop_task/tests.rs"
+            ],
+            "delete": ["LiveState::revision", "LiveState::bump_revision", "LiveState::revision()"]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "the existing suite passes with the field gone",
+              "the serialized record contains no 'revision' (live_state_is_never_written_to_the_record)"
+            ],
+            "acceptance": [
+              "rg revision src tests finds no reference to the counter",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Docs describe identity, not revision",
+          "depends_on": ["T7"],
+          "inputs": [
+            "docs/specs/2026-10-18-session-shared-state/design.md lines 48, 194, 235, 251 (rechecked after the rebase)",
+            "docs/adr/0011-session-as-persistent-shared-state.md"
+          ],
+          "description": "Rewrite the four revision mentions in the session-shared-state design to describe change detection by Session identity. Add a short note to ADR-0011: update publishes only when the Session changed, and the saver writes the latest published Session. No CONTEXT.md change is needed.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "docs/specs/2026-10-18-session-shared-state/design.md",
+              "docs/adr/0011-session-as-persistent-shared-state.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "rg revision docs shows no reference to the removed counter",
+              "ADR-0011 states the identity rule in two sentences or fewer"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
