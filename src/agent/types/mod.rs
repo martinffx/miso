@@ -429,16 +429,14 @@ impl Session {
     }
 
     pub fn with_settings(settings: CallSettings) -> Self {
-        let mut session = Self {
+        Self {
             settings,
             ..Self::default()
-        };
-        session.record_settings_model();
-        session
+        }
     }
 
-    /// Makes a root Session's stored Model ID the settings' one, so a persisted record equals the
-    /// live Session. A Session loaded from disk keeps its stored ID until settings replace it.
+    /// Makes a root Session's stored Model ID the settings' one. Done only when taking a durable
+    /// snapshot: the settings are the live Model ID, the stored one is what is written to disk.
     fn record_settings_model(&mut self) {
         if let SessionKind::Root { model, .. } = &mut self.kind {
             *model = Some(self.settings.model.clone());
@@ -455,12 +453,10 @@ impl Session {
 
     pub fn replace_settings(&mut self, settings: CallSettings) {
         self.settings = settings;
-        self.record_settings_model();
     }
 
     pub fn set_model(&mut self, model: ModelId) {
         self.settings.model = model;
-        self.record_settings_model();
     }
 
     pub fn turns(&self) -> &[Turn] {

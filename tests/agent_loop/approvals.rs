@@ -364,7 +364,10 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
             session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
         })
         .await;
-        assert_eq!(store.read(finished.id()).unwrap().session, finished);
+        assert_eq!(
+            store.read(finished.id()).unwrap().session,
+            finished.durable_snapshot()
+        );
         let tools = provider_tool_items(&finished.turns()[1]);
         assert_eq!(tools[1].status(), ToolItemStatus::Denied);
         assert_eq!(
@@ -461,7 +464,10 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
         user.tool_items()[0].result().unwrap().output().unwrap(),
         after
     );
-    assert_eq!(store.read(second.id()).unwrap().session, second);
+    assert_eq!(
+        store.read(second.id()).unwrap().session,
+        second.durable_snapshot()
+    );
     agent.shutdown().await;
 }
 

@@ -678,7 +678,7 @@ async fn clear_keeps_the_resumed_provider_and_model() {
     saved.replace_settings(CallSettings::with_model(
         "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
     ));
-    let record = stored_record(saved, Utc::now());
+    let record = stored_record(saved.durable_snapshot(), Utc::now());
     store.write(&record).unwrap();
 
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();

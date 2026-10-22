@@ -978,7 +978,8 @@ fn config_with_model(model: &str) -> crate::config::Config {
 fn overlay_applies_the_stored_model_id_over_config() {
     let session = Session::with_settings(CallSettings::with_model(
         "openrouter/moonshotai/kimi-k3".parse().unwrap(),
-    ));
+    ))
+    .durable_snapshot();
     let config = config_with_model("openai/gpt-5");
 
     let overlaid = overlay_session_model(&config, &session);

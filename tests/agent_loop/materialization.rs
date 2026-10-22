@@ -179,7 +179,10 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(store.read(removed.id()).unwrap().session, removed);
+    assert_eq!(
+        store.read(removed.id()).unwrap().session,
+        removed.durable_snapshot()
+    );
     match rejection {
         AgentEvent::UserTurnsRestored {
             turns, failures, ..

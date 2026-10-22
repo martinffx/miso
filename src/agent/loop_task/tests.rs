@@ -577,7 +577,10 @@ async fn todo_settlement_retries_save_before_updating_live_state_and_continuatio
         serde_json::json!(session.todos()),
         todo_snapshot("new", "done")["todos"]
     );
-    assert_eq!(store.read(session.id()).unwrap().session, session);
+    assert_eq!(
+        store.read(session.id()).unwrap().session,
+        session.durable_snapshot()
+    );
     assert!(matches!(rx.try_recv(), Ok(AgentEvent::SessionSnapshot(saved)) if saved == session));
 }
 
