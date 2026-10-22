@@ -104,7 +104,7 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
         let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
         let mode = PromptModeRegistry::built_in().get("code").unwrap().clone();
         let settings = crate::agent::definitions::ChildSettings {
-            provider: "test".into(),
+            model: crate::config::ModelId::from_legacy(crate::config::ProviderKind::OpenAi, "test"),
             call_settings: CallSettings::default(),
             mode,
             instructions: InstructionSet::default(),
@@ -166,7 +166,7 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
 }
 fn child_settings(tools: ToolRegistry) -> crate::agent::definitions::ChildSettings {
     crate::agent::definitions::ChildSettings {
-        provider: "test".into(),
+        model: crate::config::ModelId::from_legacy(crate::config::ProviderKind::OpenAi, "test"),
         call_settings: CallSettings::default(),
         mode: PromptModeRegistry::built_in().get("code").unwrap().clone(),
         instructions: InstructionSet::default(),

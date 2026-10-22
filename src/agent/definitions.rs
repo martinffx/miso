@@ -1,5 +1,5 @@
 use crate::agent::types::{AgentColor, CallSettings, Effort};
-use crate::config::ProviderKind;
+use crate::config::{ModelId, ModelIdError, ProviderKind};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptMode;
 use crate::skills::read_bounded_regular_file;
@@ -21,15 +21,22 @@ pub struct AgentDefinition {
     pub description: String,
     /// None only for built-in general, which inherits the parent's Mode prompt.
     pub prompt: Option<String>,
-    pub provider: Option<String>,
-    pub model: Option<String>,
+    pub model: Option<AgentModel>,
     pub reasoning_effort: Option<Effort>,
     pub tools: Option<Vec<String>>,
 }
 
+/// The model a definition asks for. A bare model names no provider, so it
+/// takes the parent's at launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentModel {
+    Pinned(ModelId),
+    Bare(String),
+}
+
 /// Owned launch snapshot. Conversation history is deliberately not part of resolution.
 pub struct ChildSettings {
-    pub provider: String,
+    pub model: ModelId,
     pub call_settings: CallSettings,
     pub mode: PromptMode,
     pub instructions: InstructionSet,
@@ -52,18 +59,26 @@ impl AgentDefinition {
     /// Resolve inheritance without IO, preserving the parent's execution ceiling.
     pub fn resolve(
         &self,
-        provider: &str,
+        provider: ProviderKind,
         settings: &CallSettings,
         mode: &PromptMode,
         instructions: &InstructionSet,
         tools: &ToolRegistry,
     ) -> ChildSettings {
+        let model = match &self.model {
+            Some(AgentModel::Pinned(id)) => id.clone(),
+            Some(AgentModel::Bare(model)) => ModelId::from_legacy(provider, model),
+            None => ModelId::from_legacy(provider, &settings.model),
+        };
         ChildSettings {
-            provider: self.provider.as_deref().unwrap_or(provider).to_owned(),
             call_settings: CallSettings {
-                model: self.model.as_ref().unwrap_or(&settings.model).clone(),
+                model: match &self.model {
+                    Some(_) => model.legacy_model_string(),
+                    None => settings.model.clone(),
+                },
                 reasoning_effort: self.reasoning_effort.or(settings.reasoning_effort),
             },
+            model,
             mode: mode.for_child(self.prompt.as_deref()),
             instructions: instructions.clone(),
             tools: tools.for_child(mode.id(), self.tools.as_deref()),
@@ -83,21 +98,7 @@ impl AgentDefinition {
         if prompt.trim().is_empty() {
             return Err("prompt body must not be empty".into());
         }
-        if let Some(provider) = &fields.provider {
-            if ProviderKind::parse(provider).is_err() {
-                return Err(format!("unsupported provider '{provider}'"));
-            }
-            if fields.model.is_none() {
-                return Err("model is required when overriding provider".into());
-            }
-        }
-        if fields
-            .model
-            .as_ref()
-            .is_some_and(|model| model.trim().is_empty())
-        {
-            return Err("model must not be empty".into());
-        }
+        let model = parse_model(fields.provider.as_deref(), fields.model.as_deref())?;
         if fields
             .tools
             .as_ref()
@@ -110,12 +111,35 @@ impl AgentDefinition {
             color: fields.color,
             description: fields.description,
             prompt: Some(crate::prompt::canonicalize_prompt_body(prompt)),
-            provider: fields.provider,
-            model: fields.model,
+            model,
             reasoning_effort: fields.reasoning_effort,
             tools: fields.tools,
         })
     }
+}
+
+/// Folds the `provider` and `model` keys into one model choice. `provider`
+/// plus a bare model pins that provider; a `<provider>/<model>` model pins
+/// itself; any other model leaves the provider to the parent.
+fn parse_model(provider: Option<&str>, model: Option<&str>) -> Result<Option<AgentModel>, String> {
+    let provider = provider
+        .map(|raw| ProviderKind::parse(raw).map_err(|_| format!("unsupported provider '{raw}'")))
+        .transpose()?;
+    let Some(model) = model else {
+        return match provider {
+            Some(_) => Err("model is required when overriding provider".into()),
+            None => Ok(None),
+        };
+    };
+    if model.trim().is_empty() {
+        return Err("model must not be empty".into());
+    }
+    Ok(Some(match (provider, model.parse::<ModelId>()) {
+        (Some(provider), _) => AgentModel::Pinned(ModelId::from_legacy(provider, model)),
+        (None, Ok(id)) => AgentModel::Pinned(id),
+        (None, Err(err @ ModelIdError::EmptyModel(_))) => return Err(err.to_string()),
+        (None, Err(_)) => AgentModel::Bare(model.to_owned()),
+    }))
 }
 
 /// Reserved so a definition's `@name` cannot capture unrelated `@path` file
@@ -147,7 +171,6 @@ impl Default for AgentCatalog {
             color: None,
             description: "General-purpose agent for delegated work".into(),
             prompt: None,
-            provider: None,
             model: None,
             reasoning_effort: None,
             tools: None,
@@ -319,13 +342,13 @@ mod tests {
             )
             .unwrap();
         let child = catalog.get("general").unwrap().resolve(
-            "openai",
+            ProviderKind::OpenAi,
             &settings,
             &mode,
             &instructions,
             &registry,
         );
-        assert_eq!(child.provider, "openai");
+        assert_eq!(child.model.provider(), ProviderKind::OpenAi);
         assert_eq!(child.call_settings, settings);
         assert_eq!(child.mode, mode);
         assert_eq!(child.instructions, instructions);
@@ -337,7 +360,13 @@ mod tests {
         restricted.tools = Some(vec![]);
         assert_eq!(
             restricted
-                .resolve("openai", &settings, &mode, &instructions, &registry)
+                .resolve(
+                    ProviderKind::OpenAi,
+                    &settings,
+                    &mode,
+                    &instructions,
+                    &registry
+                )
                 .tools
                 .definitions()
                 .count(),
@@ -382,14 +411,14 @@ mod tests {
         )
         .unwrap();
         let child = definition.resolve(
-            "openai",
+            ProviderKind::OpenAi,
             &settings,
             &mode,
             &instructions,
             &ToolRegistry::default(),
         );
-        assert_eq!(child.provider, "openai");
-        assert_eq!(child.call_settings.model, "child-model");
+        assert_eq!(child.model.provider(), ProviderKind::OpenAi);
+        assert_eq!(child.call_settings.model, "openai/child-model");
         assert_eq!(child.call_settings.reasoning_effort, Some(Effort::High));
         assert_eq!(child.mode.id(), "plan");
         let context = SystemContext::from_prompt_body_and_instructions(
@@ -402,15 +431,126 @@ mod tests {
         assert!(!context.rendered().contains("parent mode text"));
         let definition = AgentDefinition::parse("review", &YAML.replace("high", "low")).unwrap();
         let child = definition.resolve(
-            "openai",
+            ProviderKind::OpenAi,
             &settings,
             &mode,
             &instructions,
             &ToolRegistry::default(),
         );
-        assert_eq!(child.provider, "openrouter");
+        assert_eq!(child.model.provider(), ProviderKind::OpenRouter);
         assert_eq!(child.call_settings.model, "some/model");
         assert_eq!(child.call_settings.reasoning_effort, Some(Effort::Low));
+    }
+
+    #[test]
+    fn model_resolves_from_combined_or_provider_plus_bare_forms() {
+        let combined = AgentDefinition::parse(
+            "review",
+            "---\ndescription: d\nmodel: openrouter/some/model\n---\nbody",
+        )
+        .unwrap();
+        let paired = AgentDefinition::parse("review", YAML).unwrap();
+        assert_eq!(combined.model, paired.model);
+        let child = combined.resolve(
+            ProviderKind::OpenAi,
+            &CallSettings {
+                model: "parent-model".into(),
+                reasoning_effort: None,
+            },
+            &PromptMode::new("code", "Code", "p").unwrap(),
+            &InstructionSet::default(),
+            &ToolRegistry::default(),
+        );
+        assert_eq!(child.model, "openrouter/some/model".parse().unwrap());
+        assert_eq!(child.call_settings.model, "some/model");
+    }
+
+    #[test]
+    fn bare_model_inherits_the_parent_provider() {
+        let definition = AgentDefinition::parse(
+            "review",
+            "---\ndescription: d\nmodel: child-model\n---\nbody",
+        )
+        .unwrap();
+        for parent in [ProviderKind::OpenAi, ProviderKind::OpenRouter] {
+            let child = definition.resolve(
+                parent,
+                &CallSettings {
+                    model: "parent-model".into(),
+                    reasoning_effort: None,
+                },
+                &PromptMode::new("code", "Code", "p").unwrap(),
+                &InstructionSet::default(),
+                &ToolRegistry::default(),
+            );
+            assert_eq!(child.model, ModelId::from_legacy(parent, "child-model"));
+            assert_eq!(
+                child.call_settings.model,
+                ModelId::from_legacy(parent, "child-model").legacy_model_string()
+            );
+        }
+    }
+
+    #[test]
+    fn combined_model_pins_its_provider_under_an_openrouter_parent() {
+        // Deliberate: a combined `<provider>/<model>` ID pins its provider,
+        // while a bare slashless model inherits the parent's.
+        let resolve = |model: &str| {
+            AgentDefinition::parse(
+                "review",
+                &format!("---\ndescription: d\nmodel: {model}\n---\nbody"),
+            )
+            .unwrap()
+            .resolve(
+                ProviderKind::OpenRouter,
+                &CallSettings {
+                    model: "parent-model".into(),
+                    reasoning_effort: None,
+                },
+                &PromptMode::new("code", "Code", "p").unwrap(),
+                &InstructionSet::default(),
+                &ToolRegistry::default(),
+            )
+        };
+
+        let pinned = resolve("openai/x");
+        assert_eq!(pinned.model.provider(), ProviderKind::OpenAi);
+        assert_eq!(pinned.model.model(), "x");
+
+        let inherited = resolve("x");
+        assert_eq!(inherited.model.provider(), ProviderKind::OpenRouter);
+        assert_eq!(inherited.model.model(), "x");
+    }
+
+    #[test]
+    fn openrouter_model_named_openrouter_auto_is_kept_whole() {
+        let definition = AgentDefinition::parse(
+            "review",
+            "---\ndescription: d\nprovider: openrouter\nmodel: openrouter/auto\n---\nbody",
+        )
+        .unwrap();
+        let child = definition.resolve(
+            ProviderKind::OpenAi,
+            &CallSettings {
+                model: "parent-model".into(),
+                reasoning_effort: None,
+            },
+            &PromptMode::new("code", "Code", "p").unwrap(),
+            &InstructionSet::default(),
+            &ToolRegistry::default(),
+        );
+        assert_eq!(child.model.model(), "openrouter/auto");
+        assert_eq!(child.call_settings.model, "openrouter/auto");
+    }
+
+    #[test]
+    fn provider_without_model_is_rejected() {
+        let err = AgentDefinition::parse(
+            "review",
+            "---\ndescription: d\nprovider: openrouter\n---\nbody",
+        )
+        .unwrap_err();
+        assert_eq!(err, "model is required when overriding provider");
     }
 
     #[test]
@@ -505,7 +645,7 @@ mod tests {
         let general = catalog.get("general").unwrap();
         assert!(!general.description.is_empty());
         assert_eq!(general.prompt, None);
-        assert_eq!(general.provider, None);
+        assert_eq!(general.model, None);
         assert!(catalog.diagnostics().is_empty());
     }
 

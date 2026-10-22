@@ -9,6 +9,7 @@ pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
 pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";
 pub const OPENROUTER_PROVIDER: &str = "openrouter";
 pub(crate) const LEGACY_OPENAI_PROVIDER: &str = "openai";
+const DEFAULT_MODEL: &str = "openai/gpt-6.1-sol";
 pub const DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS: u64 = 2_000;
 
 /// Which LLM provider is configured, parsed once from a TOML or env string.
@@ -111,15 +112,31 @@ impl ModelId {
         &self.model
     }
 
+    /// The string the model catalog and `CallSettings.model` used before
+    /// `ModelId` existed: OpenAI models carry their `openai/` prefix,
+    /// OpenRouter models are as typed. Bridge until `CallSettings.model`
+    /// becomes a `ModelId` (T4).
+    pub fn legacy_model_string(&self) -> String {
+        match self.provider {
+            ProviderKind::OpenAi => self.to_string(),
+            ProviderKind::OpenRouter => self.model.clone(),
+        }
+    }
+
     /// Builds a `ModelId` from a separate provider and model, as older configs
     /// stored them. The model may already carry the provider's own prefix
-    /// (`openai` + `openai/gpt-6.1-sol`), which is not doubled.
+    /// (`openai` + `openai/gpt-6.1-sol`), which is not doubled. OpenRouter
+    /// models are kept as typed.
     pub fn from_legacy(provider: ProviderKind, model: &str) -> Self {
-        let model = model
-            .strip_prefix(provider.as_str())
-            .and_then(|rest| rest.strip_prefix('/'))
-            .filter(|rest| !rest.is_empty())
-            .unwrap_or(model);
+        // Only OpenAI models were ever stored with their own provider prefix;
+        // an OpenRouter model such as `openrouter/auto` is a real model id.
+        let model = match provider {
+            ProviderKind::OpenAi => model
+                .strip_prefix("openai/")
+                .filter(|rest| !rest.is_empty())
+                .unwrap_or(model),
+            ProviderKind::OpenRouter => model,
+        };
         Self {
             provider,
             model: model.to_string(),
@@ -292,29 +309,88 @@ impl Default for AgentsConfig {
     }
 }
 
+/// Reads a model setting. With a provider, the pair is the legacy two-key
+/// form; without one, `<provider>/<model>` is parsed as is and any other
+/// string is a model for `fallback`. Parsed once, here, so `Config` and agent
+/// definitions only ever hold a `ModelId`.
+fn resolve_model(
+    provider: Option<ProviderKind>,
+    fallback: ProviderKind,
+    raw: &str,
+) -> Result<ModelId, String> {
+    if raw.trim().is_empty() {
+        return Err("model must not be empty".to_string());
+    }
+    match (provider, raw.parse::<ModelId>()) {
+        (Some(provider), _) => Ok(ModelId::from_legacy(provider, raw)),
+        (None, Ok(id)) => Ok(id),
+        (None, Err(err @ ModelIdError::EmptyModel(_))) => Err(err.to_string()),
+        (None, Err(_)) => Ok(ModelId::from_legacy(fallback, raw)),
+    }
+}
+
 /// Static configuration read once at startup.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(try_from = "RawConfig")]
 pub struct Config {
-    #[serde(default)]
     pub theme: String,
-    #[serde(default = "default_log_level")]
     pub log_level: String,
-    #[serde(default)]
-    pub provider: ProviderKind,
-    #[serde(default = "default_model")]
-    pub model: String,
-    #[serde(default = "default_mode")]
+    pub model: ModelId,
     pub mode: String,
-    #[serde(default)]
     pub reasoning_effort: Option<Effort>,
-    #[serde(default = "default_file_reference_git_timeout_ms")]
     pub file_reference_git_timeout_ms: u64,
-    #[serde(default)]
     pub tools: ToolsConfig,
-    #[serde(default)]
     pub agents: AgentsConfig,
-    #[serde(default)]
     pub permissions: PermissionsConfig,
+}
+
+/// The config file as written: the `provider` key is only meaningful next to a
+/// bare `model`, and is folded into `Config::model` once, in `TryFrom`.
+#[derive(Deserialize)]
+struct RawConfig {
+    #[serde(default)]
+    theme: String,
+    #[serde(default = "default_log_level")]
+    log_level: String,
+    #[serde(default)]
+    provider: Option<ProviderKind>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default = "default_mode")]
+    mode: String,
+    #[serde(default)]
+    reasoning_effort: Option<Effort>,
+    #[serde(default = "default_file_reference_git_timeout_ms")]
+    file_reference_git_timeout_ms: u64,
+    #[serde(default)]
+    tools: ToolsConfig,
+    #[serde(default)]
+    agents: AgentsConfig,
+    #[serde(default)]
+    permissions: PermissionsConfig,
+}
+
+impl TryFrom<RawConfig> for Config {
+    type Error = String;
+
+    fn try_from(raw: RawConfig) -> Result<Self, Self::Error> {
+        let model = resolve_model(
+            raw.provider,
+            ProviderKind::default(),
+            raw.model.as_deref().unwrap_or(DEFAULT_MODEL),
+        )?;
+        Ok(Self {
+            theme: raw.theme,
+            log_level: raw.log_level,
+            model,
+            mode: raw.mode,
+            reasoning_effort: raw.reasoning_effort,
+            file_reference_git_timeout_ms: raw.file_reference_git_timeout_ms,
+            tools: raw.tools,
+            agents: raw.agents,
+            permissions: raw.permissions,
+        })
+    }
 }
 
 impl Default for Config {
@@ -322,7 +398,6 @@ impl Default for Config {
         Self {
             theme: String::new(),
             log_level: default_log_level(),
-            provider: ProviderKind::default(),
             model: default_model(),
             mode: default_mode(),
             reasoning_effort: None,
@@ -338,8 +413,8 @@ fn default_log_level() -> String {
     "info".to_string()
 }
 
-fn default_model() -> String {
-    "openai/gpt-6.1-sol".to_string()
+fn default_model() -> ModelId {
+    ModelId::from_legacy(ProviderKind::default(), DEFAULT_MODEL)
 }
 
 fn default_mode() -> String {
@@ -402,6 +477,16 @@ fn removed_config_key_error(key: &str) -> ConfigError {
 
 impl Config {
     pub fn load_from<P: AsRef<Path>>(path: P) -> Result<Self, ConfigError> {
+        Self::load_from_env(path, |key| std::env::var(key).ok())
+    }
+
+    /// `load_from` with an injectable environment, so env precedence can be
+    /// tested without touching the process environment.
+    fn load_from_env<P, F>(path: P, mut get_env: F) -> Result<Self, ConfigError>
+    where
+        P: AsRef<Path>,
+        F: FnMut(&str) -> Option<String>,
+    {
         let path = path.as_ref();
         if !path.exists() {
             write_default_config(path)?;
@@ -412,56 +497,58 @@ impl Config {
             .parse::<toml::Table>()
             .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e))?;
         reject_removed_keys(&table)?;
-        let mut config = Self::parse_table(
-            path,
-            &contents,
-            &mut table,
-            std::env::var("MISO_PROVIDER").ok(),
-        )?;
-        config.apply_env_overrides_from(|key| std::env::var(key).ok())?;
+        let mut config = Self::parse_table(path, &contents, &mut table, &mut get_env)?;
+        config.apply_env_overrides_from(get_env)?;
         config.validate()?;
         Ok(config)
     }
 
-    /// Parses the typed config. `MISO_PROVIDER` is applied to the raw table
-    /// first, so an env-supplied provider replaces (rather than trips over) an
-    /// unsupported one in the file - the provider is still parsed into
-    /// `ProviderKind` exactly once, and an invalid env value is a validation
-    /// error as it was before the provider became a typed field.
-    fn parse_table(
+    /// Parses the typed config. `MISO_PROVIDER` and `MISO_MODEL` are applied
+    /// to the raw table first, so the file's `provider` key is still known
+    /// when the `ModelId` is built: a known provider (file or env) pairs with
+    /// the model as the legacy two-key form, otherwise the model is parsed as
+    /// `<provider>/<model>`. An env provider also replaces an unsupported one
+    /// in the file, and an invalid env value is a validation error.
+    fn parse_table<F>(
         path: &Path,
         contents: &str,
         table: &mut toml::Table,
-        env_provider: Option<String>,
-    ) -> Result<Config, ConfigError> {
+        mut get_env: F,
+    ) -> Result<Config, ConfigError>
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
         let parse_error = |e| ConfigError::ParseError(path.to_path_buf(), e);
-        match env_provider {
-            Some(raw) => {
-                let provider = ProviderKind::parse(&raw)
-                    .map_err(|err| ConfigError::Validation(err.to_string()))?;
-                table.insert(
-                    "provider".to_string(),
-                    toml::Value::String(provider.as_str().to_string()),
-                );
-                std::mem::take(table).try_into().map_err(parse_error)
-            }
-            // No override: parse the original text so errors keep their
-            // line/column spans.
-            None => toml::from_str(contents).map_err(parse_error),
+        let env_provider = get_env("MISO_PROVIDER");
+        let env_model = get_env("MISO_MODEL");
+        // No override: parse the original text so errors keep their
+        // line/column spans.
+        if env_provider.is_none() && env_model.is_none() {
+            return toml::from_str(contents).map_err(parse_error);
         }
+        if let Some(raw) = env_provider {
+            let provider = ProviderKind::parse(&raw)
+                .map_err(|err| ConfigError::Validation(err.to_string()))?;
+            table.insert(
+                "provider".to_string(),
+                toml::Value::String(provider.as_str().to_string()),
+            );
+        }
+        if let Some(model) = env_model {
+            if model.trim().is_empty() {
+                return Err(ConfigError::Validation(
+                    "model must not be empty".to_string(),
+                ));
+            }
+            table.insert("model".to_string(), toml::Value::String(model));
+        }
+        std::mem::take(table).try_into().map_err(parse_error)
     }
 
     fn apply_env_overrides_from<F>(&mut self, mut get_env: F) -> Result<(), ConfigError>
     where
         F: FnMut(&str) -> Option<String>,
     {
-        if let Some(provider) = get_env("MISO_PROVIDER") {
-            self.provider = ProviderKind::parse(&provider)
-                .map_err(|err| ConfigError::Validation(err.to_string()))?;
-        }
-        if let Some(model) = get_env("MISO_MODEL") {
-            self.model = model;
-        }
         if let Some(theme) = get_env("MISO_THEME") {
             self.theme = theme;
         }
@@ -475,12 +562,6 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
-        if self.model.trim().is_empty() {
-            return Err(ConfigError::Validation(
-                "model must not be empty".to_string(),
-            ));
-        }
-
         if self.mode.trim().is_empty() {
             return Err(ConfigError::Validation(
                 "mode must not be empty".to_string(),
@@ -646,7 +727,6 @@ fn write_default_config(path: &Path) -> Result<(), ConfigError> {
 
 fn default_config_toml() -> &'static str {
     concat!(
-        "provider = \"openai_oauth\"\n",
         "model = \"openai/gpt-6.1-sol\"\n",
         "mode = \"code\"\n",
         "theme = \"\"\n",

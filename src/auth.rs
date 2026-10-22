@@ -373,15 +373,46 @@ where
     }
 }
 
+/// Whether a provider can be used right now, and if not, what to do about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CredentialStatus {
+    Available,
+    Missing { hint: String },
+}
+
+/// Pure over the injected store and env: no network call and no OAuth refresh.
+pub fn credential_status<F>(kind: ProviderKind, store: &AuthStore, get_env: F) -> CredentialStatus
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    match resolve_credentials_for_kind(kind, store, get_env) {
+        Ok(_) => CredentialStatus::Available,
+        Err(err) => CredentialStatus::Missing {
+            hint: err.to_string(),
+        },
+    }
+}
+
 pub fn resolve_credentials_for_provider<F>(
     config: &crate::config::Config,
+    store: &AuthStore,
+    get_env: F,
+) -> Result<ResolvedAuth, AuthError>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    resolve_credentials_for_kind(config.model.provider(), store, get_env)
+}
+
+fn resolve_credentials_for_kind<F>(
+    kind: ProviderKind,
     store: &AuthStore,
     mut get_env: F,
 ) -> Result<ResolvedAuth, AuthError>
 where
     F: FnMut(&str) -> Option<String>,
 {
-    match config.provider {
+    match kind {
         ProviderKind::OpenAi => {
             if let Some(AuthRecord::OAuth {
                 access,
@@ -402,7 +433,8 @@ where
             }
 
             Err(AuthError::MissingCredentials(
-                "OpenAI OAuth credentials not found; run 'miso auth openai'".to_string(),
+                "OpenAI credentials not found; run 'miso auth openai' or set OPENAI_API_KEY"
+                    .to_string(),
             ))
         }
         ProviderKind::OpenRouter => {

@@ -65,8 +65,8 @@ impl MisoApp {
                 catalog: catalog.clone(),
                 selection_metadata: StartupSelectionMetadata {
                     skills: skills.clone(),
-                    provider_profile: config.provider.to_string(),
-                    current_model: config.model.clone(),
+                    provider_profile: config.model.provider().to_string(),
+                    current_model: config.model.legacy_model_string(),
                     current_theme,
                     current_working_directory: workspace_root.display().to_string(),
                     modes: mode_entries,
@@ -97,7 +97,7 @@ impl MisoApp {
                 config_shell_rules,
                 read_roots.clone(),
                 catalog,
-                config.provider.to_string(),
+                config.model.provider().to_string(),
                 auth_path,
                 config.agents.max_concurrent,
             )?
@@ -404,7 +404,10 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
         let config = Config {
-            provider: crate::config::ProviderKind::OpenAi,
+            model: crate::config::ModelId::from_legacy(
+                crate::config::ProviderKind::OpenAi,
+                "openai/gpt-6.1-sol",
+            ),
             ..Config::default()
         };
         let app = MisoApp::new(MisoAppInputs {
@@ -586,8 +589,10 @@ mod tests {
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
         );
         let config = Config {
-            provider: crate::config::ProviderKind::OpenRouter,
-            model: "moonshotai/kimi-k2.6".to_string(),
+            model: crate::config::ModelId::from_legacy(
+                crate::config::ProviderKind::OpenRouter,
+                "moonshotai/kimi-k2.6",
+            ),
             tools: crate::config::ToolsConfig {
                 limits: ToolLimits {
                     concurrent_tools: NonZeroUsize::new(2).unwrap(),
@@ -647,8 +652,10 @@ mod tests {
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
         );
         let config = Config {
-            provider: crate::config::ProviderKind::OpenRouter,
-            model: "moonshotai/kimi-k2.6".to_string(),
+            model: crate::config::ModelId::from_legacy(
+                crate::config::ProviderKind::OpenRouter,
+                "moonshotai/kimi-k2.6",
+            ),
             theme: "catppuccin".to_string(),
             ..Config::default()
         };

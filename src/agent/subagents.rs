@@ -330,8 +330,10 @@ async fn coordinate<P, F, Fut>(
                         let _ = reply.send(Err(AgentError::Config("assignment must not be empty".into())));
                         continue;
                     }
+                    // Always a `ProviderKind` string from config until `LaunchContext` carries one (T6).
+                    let parent_provider = crate::config::ProviderKind::parse(&context.provider).unwrap_or_default();
                     let settings = definition.resolve(
-                        &context.provider, &context.settings, &context.mode,
+                        parent_provider, &context.settings, &context.mode,
                         &context.instructions, &context.tools,
                     );
                     if settings.call_settings.model.trim().is_empty() {
@@ -428,7 +430,7 @@ where
         biased;
         _ = reply.closed() => return None,
         _ = commands.recv() => { let _ = reply.send(Err(AgentError::Other("child launch cancelled".into()))); return None; }
-        result = resolve(settings.provider.clone()) => match result { Ok(provider) => provider, Err(error) => { let _ = reply.send(Err(error)); return None; } }
+        result = resolve(settings.model.provider().to_string()) => match result { Ok(provider) => provider, Err(error) => { let _ = reply.send(Err(error)); return None; } }
     };
     // Session creation and the first persist are blocking std::fs calls; this task
     // already runs off the coordinator's own loop, but still shouldn't tie up a

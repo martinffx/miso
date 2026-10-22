@@ -56,8 +56,9 @@ impl ProviderPool {
         self.get_with(provider, || async {
             let kind = crate::config::ProviderKind::parse(provider)
                 .map_err(|err| ProviderError::Configuration(err.to_string()))?;
+            // Only the provider matters in this pairing; the model is a placeholder.
             let config = Config {
-                provider: kind,
+                model: crate::config::ModelId::from_legacy(kind, Config::default().model.model()),
                 ..Config::default()
             };
             let store = crate::auth::load_auth_store(&self.auth_path).map_err(|err| {
@@ -120,11 +121,11 @@ pub fn build_provider(
     auth: &ResolvedAuth,
     auth_path: &Path,
 ) -> Result<ActiveProvider, ProviderError> {
-    // `config.provider` is a `ProviderKind`, parsed exhaustively from the
-    // supported provider strings at config-load time, so there is no
+    // `config.model.provider()` is a `ProviderKind`, parsed exhaustively from
+    // the supported provider strings at config-load time, so there is no
     // "unknown provider" arm left to handle here: only a provider/credential
     // mismatch remains possible.
-    match (config.provider, auth) {
+    match (config.model.provider(), auth) {
         (ProviderKind::OpenAi, ResolvedAuth::OpenAiApiKey { key }) => Ok(ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key(key.clone())?,
         )),
@@ -176,7 +177,10 @@ mod tests {
         let root = Arc::new(
             build_provider(
                 &Config {
-                    provider: crate::config::ProviderKind::OpenAi,
+                    model: crate::config::ModelId::from_legacy(
+                        crate::config::ProviderKind::OpenAi,
+                        "openai/gpt-6.1-sol",
+                    ),
                     ..config.clone()
                 },
                 &ResolvedAuth::OpenAiApiKey {
@@ -211,7 +215,10 @@ mod tests {
             .get_with(crate::config::OPENROUTER_PROVIDER, || async {
                 build_provider(
                     &Config {
-                        provider: crate::config::ProviderKind::OpenRouter,
+                        model: crate::config::ModelId::from_legacy(
+                            crate::config::ProviderKind::OpenRouter,
+                            "openai/gpt-6.1-sol",
+                        ),
                         ..config
                     },
                     &ResolvedAuth::OpenRouterApiKey {
@@ -308,7 +315,10 @@ mod tests {
                 .get_with(crate::config::OPENROUTER_PROVIDER, || async {
                     build_provider(
                         &Config {
-                            provider: crate::config::ProviderKind::OpenRouter,
+                            model: crate::config::ModelId::from_legacy(
+                                crate::config::ProviderKind::OpenRouter,
+                                "openai/gpt-6.1-sol",
+                            ),
                             ..Config::default()
                         },
                         &ResolvedAuth::OpenRouterApiKey {
@@ -345,7 +355,10 @@ mod tests {
                     slow_release.notified().await;
                     build_provider(
                         &Config {
-                            provider: crate::config::ProviderKind::OpenAi,
+                            model: crate::config::ModelId::from_legacy(
+                                crate::config::ProviderKind::OpenAi,
+                                "openai/gpt-6.1-sol",
+                            ),
                             ..Config::default()
                         },
                         &ResolvedAuth::OpenAiApiKey {
@@ -369,7 +382,10 @@ mod tests {
             pool.get_with("fast", || async {
                 build_provider(
                     &Config {
-                        provider: crate::config::ProviderKind::OpenAi,
+                        model: crate::config::ModelId::from_legacy(
+                            crate::config::ProviderKind::OpenAi,
+                            "openai/gpt-6.1-sol",
+                        ),
                         ..Config::default()
                     },
                     &ResolvedAuth::OpenAiApiKey {
@@ -395,7 +411,10 @@ mod tests {
     #[test]
     fn startup_constructs_openai_when_provider_is_openai_api_key() {
         let config = Config {
-            provider: crate::config::ProviderKind::OpenAi,
+            model: crate::config::ModelId::from_legacy(
+                crate::config::ProviderKind::OpenAi,
+                "openai/gpt-6.1-sol",
+            ),
             ..Config::default()
         };
         let auth = ResolvedAuth::OpenAiApiKey {
@@ -410,7 +429,10 @@ mod tests {
     #[test]
     fn startup_constructs_openrouter_when_provider_is_openrouter() {
         let config = Config {
-            provider: crate::config::ProviderKind::OpenRouter,
+            model: crate::config::ModelId::from_legacy(
+                crate::config::ProviderKind::OpenRouter,
+                "openai/gpt-6.1-sol",
+            ),
             ..Config::default()
         };
         let auth = ResolvedAuth::OpenRouterApiKey {
@@ -432,7 +454,10 @@ mod tests {
             Arc::new(
                 build_provider(
                     &Config {
-                        provider: crate::config::ProviderKind::OpenAi,
+                        model: crate::config::ModelId::from_legacy(
+                            crate::config::ProviderKind::OpenAi,
+                            "openai/gpt-6.1-sol",
+                        ),
                         ..Config::default()
                     },
                     &ResolvedAuth::OpenAiApiKey {
@@ -464,7 +489,10 @@ mod tests {
     #[test]
     fn factory_errors_are_surfaced_before_tui_starts() {
         let config = Config {
-            provider: crate::config::ProviderKind::OpenAi,
+            model: crate::config::ModelId::from_legacy(
+                crate::config::ProviderKind::OpenAi,
+                "openai/gpt-6.1-sol",
+            ),
             ..Config::default()
         };
         let auth = ResolvedAuth::OpenAiApiKey {
@@ -479,7 +507,10 @@ mod tests {
     #[test]
     fn startup_constructs_openai_oauth_with_resolved_auth_path() {
         let config = Config {
-            provider: crate::config::ProviderKind::OpenAi,
+            model: crate::config::ModelId::from_legacy(
+                crate::config::ProviderKind::OpenAi,
+                "openai/gpt-6.1-sol",
+            ),
             ..Config::default()
         };
         let auth = ResolvedAuth::OpenAiOAuth(crate::auth::OAuthCredentials {

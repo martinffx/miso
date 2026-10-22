@@ -88,7 +88,7 @@ async fn resolve_startup_state(
     let provider = miso::provider::factory::build_provider(config, &resolved_auth, auth_path)
         .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
     let initial_settings = miso::agent::types::CallSettings {
-        model: config.model.clone(),
+        model: config.model.legacy_model_string(),
         reasoning_effort: config.reasoning_effort,
     };
     Ok((provider, initial_settings))
@@ -455,8 +455,10 @@ mod tests {
     #[tokio::test]
     async fn successful_startup_passes_resolved_active_model_into_call_settings() {
         let config = Config {
-            provider: miso::config::ProviderKind::OpenRouter,
-            model: "moonshotai/kimi-k2.6".to_string(),
+            model: miso::config::ModelId::from_legacy(
+                miso::config::ProviderKind::OpenRouter,
+                "moonshotai/kimi-k2.6",
+            ),
             reasoning_effort: Some(Effort::High),
             ..Config::default()
         };
@@ -481,10 +483,7 @@ mod tests {
 
     #[tokio::test]
     async fn fail_fast_config_and_auth_errors_stop_before_tui_initialization() {
-        let config = Config {
-            provider: miso::config::ProviderKind::OpenAi,
-            ..Config::default()
-        };
+        let config = Config::default();
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
@@ -496,7 +495,7 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(
             err.to_string(),
-            "OpenAI OAuth credentials not found; run 'miso auth openai'"
+            "OpenAI credentials not found; run 'miso auth openai' or set OPENAI_API_KEY"
         );
         assert!(err.source().is_none());
     }

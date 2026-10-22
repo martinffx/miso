@@ -174,7 +174,10 @@ fn load_auth_store_migrates_legacy_openai_oauth_record() {
 #[test]
 fn openai_api_key_env_resolves_when_no_oauth_record_is_stored() {
     let config = crate::config::Config {
-        provider: crate::config::ProviderKind::OpenAi,
+        model: crate::config::ModelId::from_legacy(
+            crate::config::ProviderKind::OpenAi,
+            "openai/gpt-6.1-sol",
+        ),
         ..crate::config::Config::default()
     };
 
@@ -202,7 +205,10 @@ fn openrouter_api_key_env_wins_over_stored_api_key() {
     );
 
     let config = crate::config::Config {
-        provider: crate::config::ProviderKind::OpenRouter,
+        model: crate::config::ModelId::from_legacy(
+            crate::config::ProviderKind::OpenRouter,
+            "openai/gpt-6.1-sol",
+        ),
         ..crate::config::Config::default()
     };
     let resolved = resolve_credentials_for_provider(&config, &store, |key| {
@@ -241,7 +247,7 @@ fn openai_oauth_record_is_preferred_over_env_api_key() {
 }
 
 #[test]
-fn missing_openai_oauth_credentials_produce_setup_instructions() {
+fn missing_openai_credentials_produce_setup_instructions() {
     let config = crate::config::Config::default();
 
     let err =
@@ -249,7 +255,7 @@ fn missing_openai_oauth_credentials_produce_setup_instructions() {
 
     assert_eq!(
         err.to_string(),
-        "OpenAI OAuth credentials not found; run 'miso auth openai'"
+        "OpenAI credentials not found; run 'miso auth openai' or set OPENAI_API_KEY"
     );
 }
 
@@ -282,7 +288,10 @@ fn legacy_oauth_record_missing_account_id_requires_reauth() {
 #[test]
 fn missing_openrouter_credentials_produce_setup_instructions() {
     let config = crate::config::Config {
-        provider: crate::config::ProviderKind::OpenRouter,
+        model: crate::config::ModelId::from_legacy(
+            crate::config::ProviderKind::OpenRouter,
+            "openai/gpt-6.1-sol",
+        ),
         ..crate::config::Config::default()
     };
     let err =
@@ -399,7 +408,10 @@ fn blank_env_values_do_not_override_stored_credentials() {
         },
     );
     let config = crate::config::Config {
-        provider: crate::config::ProviderKind::OpenRouter,
+        model: crate::config::ModelId::from_legacy(
+            crate::config::ProviderKind::OpenRouter,
+            "openai/gpt-6.1-sol",
+        ),
         ..crate::config::Config::default()
     };
 
@@ -496,5 +508,91 @@ async fn startup_uses_still_valid_oauth_token_when_refresh_fails() {
             expires: 1_200,
             account_id: "acct-1".to_string(),
         })
+    );
+}
+
+#[test]
+fn credential_status_is_available_when_credentials_resolve() {
+    let status = credential_status(ProviderKind::OpenAi, &AuthStore::default(), |key| {
+        (key == OPENAI_API_KEY_ENV).then(|| "env-openai-key".to_string())
+    });
+
+    assert_eq!(status, CredentialStatus::Available);
+}
+
+#[test]
+fn credential_status_names_missing_openai_sources() {
+    let status = credential_status(ProviderKind::OpenAi, &AuthStore::default(), |_| None);
+
+    assert_eq!(
+        status,
+        CredentialStatus::Missing {
+            hint: "OpenAI credentials not found; run 'miso auth openai' or set OPENAI_API_KEY"
+                .to_string()
+        }
+    );
+}
+
+#[test]
+fn credential_status_names_missing_openrouter_sources() {
+    let status = credential_status(ProviderKind::OpenRouter, &AuthStore::default(), |_| None);
+
+    assert_eq!(
+        status,
+        CredentialStatus::Missing {
+            hint: "OpenRouter credentials not found; run 'miso auth openrouter' or set OPENROUTER_API_KEY"
+                .to_string()
+        }
+    );
+}
+
+#[test]
+fn credential_status_is_available_for_an_oauth_record_and_prefers_it_over_env() {
+    let mut store = AuthStore::default();
+    store.insert(
+        OPENAI_OAUTH_PROVIDER,
+        AuthRecord::OAuth {
+            access: secret("access"),
+            refresh: secret("refresh"),
+            expires: u64::MAX,
+            account_id: Some("acct-1".to_string()),
+        },
+    );
+
+    let status = credential_status(ProviderKind::OpenAi, &store, |key| {
+        (key == OPENAI_API_KEY_ENV).then(|| "env-openai-key".to_string())
+    });
+    assert_eq!(status, CredentialStatus::Available);
+
+    let resolved = resolve_credentials_for_kind(ProviderKind::OpenAi, &store, |key| {
+        (key == OPENAI_API_KEY_ENV).then(|| "env-openai-key".to_string())
+    })
+    .unwrap();
+    assert!(matches!(resolved, ResolvedAuth::OpenAiOAuth(_)));
+}
+
+#[test]
+fn oauth_record_without_account_id_errors_instead_of_falling_back_to_env_key() {
+    let mut store = AuthStore::default();
+    store.insert(
+        OPENAI_OAUTH_PROVIDER,
+        AuthRecord::OAuth {
+            access: secret("access"),
+            refresh: secret("refresh"),
+            expires: u64::MAX,
+            account_id: None,
+        },
+    );
+    let env = |key: &str| (key == OPENAI_API_KEY_ENV).then(|| "env-openai-key".to_string());
+
+    let err = resolve_credentials_for_kind(ProviderKind::OpenAi, &store, env).unwrap_err();
+    let text = "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'";
+    assert_eq!(err.to_string(), text);
+
+    assert_eq!(
+        credential_status(ProviderKind::OpenAi, &store, env),
+        CredentialStatus::Missing {
+            hint: text.to_string()
+        }
     );
 }

@@ -82,8 +82,10 @@ fn default_config_has_all_sensible_defaults() {
     let config = Config::default();
     assert_eq!(config.theme, "");
     assert_eq!(config.log_level, "info");
-    assert_eq!(config.provider, ProviderKind::OpenAi);
-    assert_eq!(config.model, "openai/gpt-6.1-sol");
+    assert_eq!(
+        config.model,
+        ModelId::from_legacy(ProviderKind::OpenAi, "openai/gpt-6.1-sol")
+    );
     assert_eq!(config.mode, "code");
     assert_eq!(config.reasoning_effort, None);
     assert_eq!(config.file_reference_git_timeout_ms, 2_000);
@@ -137,12 +139,11 @@ fn parse_with_env_provider(
     env_provider: Option<&str>,
 ) -> Result<Config, ConfigError> {
     let mut table = contents.parse::<toml::Table>().unwrap();
-    Config::parse_table(
-        Path::new("miso.toml"),
-        contents,
-        &mut table,
-        env_provider.map(str::to_string),
-    )
+    Config::parse_table(Path::new("miso.toml"), contents, &mut table, |key| {
+        (key == "MISO_PROVIDER")
+            .then(|| env_provider.map(str::to_string))
+            .flatten()
+    })
 }
 
 #[test]
@@ -150,14 +151,27 @@ fn env_provider_replaces_an_unsupported_provider_in_the_file() {
     let contents = "provider = \"anthropic\"\nmodel = \"m\"";
 
     let config = parse_with_env_provider(contents, Some(OPENROUTER_PROVIDER)).unwrap();
-    assert_eq!(config.provider, ProviderKind::OpenRouter);
-    assert_eq!(config.model, "m");
+    assert_eq!(
+        config.model,
+        ModelId::from_legacy(ProviderKind::OpenRouter, "m")
+    );
 
     // Without the override the file's bad provider is still rejected.
     assert!(matches!(
         parse_with_env_provider(contents, None),
         Err(ConfigError::ParseError(..))
     ));
+}
+
+#[test]
+fn env_provider_pairs_with_the_files_model_as_before() {
+    let config =
+        parse_with_env_provider("model = \"openai/gpt-5.5\"", Some(OPENROUTER_PROVIDER)).unwrap();
+    assert_eq!(
+        config.model,
+        ModelId::from_legacy(ProviderKind::OpenRouter, "openai/gpt-5.5")
+    );
+    assert_eq!(config.model.model(), "openai/gpt-5.5");
 }
 
 #[test]
@@ -174,8 +188,10 @@ fn load_from_missing_file_returns_defaults() {
 
     let config = Config::load_from(&path).unwrap();
 
-    assert_eq!(config.provider, ProviderKind::OpenAi);
-    assert_eq!(config.model, "openai/gpt-6.1-sol");
+    assert_eq!(
+        config.model,
+        ModelId::from_legacy(ProviderKind::OpenAi, "openai/gpt-6.1-sol")
+    );
     assert_eq!(config.mode, "code");
     assert!(path.exists());
 }
@@ -197,8 +213,10 @@ file_reference_git_timeout_ms = 1500
     .unwrap();
 
     let config = Config::load_from(tmpfile.path()).unwrap();
-    assert_eq!(config.provider, ProviderKind::OpenRouter);
-    assert_eq!(config.model, "moonshotai/kimi-k2.6");
+    assert_eq!(
+        config.model,
+        ModelId::from_legacy(ProviderKind::OpenRouter, "moonshotai/kimi-k2.6")
+    );
     assert_eq!(config.theme, "catppuccin");
     assert_eq!(config.log_level, "debug");
     assert_eq!(config.reasoning_effort, Some(Effort::High));
@@ -323,7 +341,7 @@ fn empty_config_returns_defaults() {
     let config: Config = toml::from_str(empty).unwrap_or_default();
     assert_eq!(config.theme, "");
     assert_eq!(config.log_level, "info");
-    assert_eq!(config.provider, ProviderKind::OpenAi);
+    assert_eq!(config.model.provider(), ProviderKind::OpenAi);
     assert_eq!(config.mode, "code");
 }
 
@@ -336,23 +354,24 @@ fn load_from_missing_file_creates_default_config() {
 
     assert!(path.exists());
     let contents = std::fs::read_to_string(&path).unwrap();
-    assert!(contents.contains("provider = \"openai_oauth\""));
+    assert!(!contents.contains("provider ="));
     assert!(contents.contains("model = \"openai/gpt-6.1-sol\""));
     assert!(contents.contains("mode = \"code\""));
     assert!(contents.contains("file_reference_git_timeout_ms = 2000"));
     assert!(contents.contains("[tools.limits]"));
     assert!(contents.contains("arguments_bytes = 1048576"));
     assert!(!contents.contains("[providers."));
-    assert_eq!(config.provider, ProviderKind::OpenAi);
-    assert_eq!(config.model, "openai/gpt-6.1-sol");
+    assert_eq!(
+        config.model,
+        ModelId::from_legacy(ProviderKind::OpenAi, "openai/gpt-6.1-sol")
+    );
     assert_eq!(config.mode, "code");
 }
 
 #[test]
 fn env_values_override_file_values_for_supported_scalar_settings() {
     let mut config = Config {
-        provider: ProviderKind::OpenAi,
-        model: "openai/gpt-5.5".to_string(),
+        model: ModelId::from_legacy(ProviderKind::OpenAi, "openai/gpt-5.5"),
         theme: "default".to_string(),
         log_level: "info".to_string(),
         mode: "code".to_string(),
@@ -365,8 +384,6 @@ fn env_values_override_file_values_for_supported_scalar_settings() {
 
     config
         .apply_env_overrides_from(|key| match key {
-            "MISO_PROVIDER" => Some(OPENROUTER_PROVIDER.to_string()),
-            "MISO_MODEL" => Some("moonshotai/kimi-k2.6".to_string()),
             "MISO_THEME" => Some("catppuccin".to_string()),
             "MISO_LOG_LEVEL" => Some("debug".to_string()),
             "MISO_REASONING_EFFORT" => Some("high".to_string()),
@@ -374,8 +391,10 @@ fn env_values_override_file_values_for_supported_scalar_settings() {
         })
         .unwrap();
 
-    assert_eq!(config.provider, ProviderKind::OpenRouter);
-    assert_eq!(config.model, "moonshotai/kimi-k2.6");
+    assert_eq!(
+        config.model,
+        ModelId::from_legacy(ProviderKind::OpenAi, "openai/gpt-5.5")
+    );
     assert_eq!(config.theme, "catppuccin");
     assert_eq!(config.log_level, "debug");
     assert_eq!(config.mode, "code");
@@ -638,6 +657,17 @@ fn model_id_from_legacy_pair_accepts_already_prefixed_models() {
 }
 
 #[test]
+fn model_id_from_legacy_keeps_openrouter_models_named_openrouter() {
+    let auto = ModelId::from_legacy(ProviderKind::OpenRouter, "openrouter/auto");
+    assert_eq!(auto.model(), "openrouter/auto");
+    assert_eq!(auto.to_string(), "openrouter/openrouter/auto");
+    assert_eq!(auto.legacy_model_string(), "openrouter/auto");
+
+    let openai = ModelId::from_legacy(ProviderKind::OpenAi, "gpt-6.1-sol");
+    assert_eq!(openai.legacy_model_string(), "openai/gpt-6.1-sol");
+}
+
+#[test]
 fn removed_api_key_config_returns_migration_guidance() {
     let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
     writeln!(tmpfile, "api_key = \"sk-test\"").unwrap();
@@ -665,14 +695,118 @@ fn removed_endpoint_config_returns_migration_guidance() {
 
 #[test]
 fn empty_model_values_return_startup_errors() {
-    let config = Config {
-        model: "   ".to_string(),
+    // A blank model is no longer representable as a `ModelId`, so the rule is
+    // enforced where the setting is parsed.
+    let err = toml::from_str::<Config>("model = \"   \"").unwrap_err();
+    assert!(err.to_string().contains("model must not be empty"), "{err}");
+
+    let err = load_with_env("", &[("MISO_MODEL", "   ")]).unwrap_err();
+    assert_eq!(err.to_string(), "model must not be empty");
+}
+
+#[test]
+fn combined_model_and_provider_plus_bare_model_resolve_to_the_same_model_id() {
+    let combined: Config = toml::from_str("model = \"openrouter/moonshotai/kimi-k3\"").unwrap();
+    let legacy: Config =
+        toml::from_str("provider = \"openrouter\"\nmodel = \"moonshotai/kimi-k3\"").unwrap();
+    assert_eq!(combined.model, legacy.model);
+    assert_eq!(combined.model.provider(), ProviderKind::OpenRouter);
+    assert_eq!(combined.model.model(), "moonshotai/kimi-k3");
+}
+
+#[test]
+fn bare_model_without_provider_pairs_with_the_default_provider() {
+    for raw in ["gpt-5.5", "moonshotai/kimi-k2.6"] {
+        let config: Config = toml::from_str(&format!("model = \"{raw}\"")).unwrap();
+        assert_eq!(
+            config.model,
+            ModelId::from_legacy(ProviderKind::OpenAi, raw)
+        );
+    }
+}
+
+#[test]
+fn provider_without_model_keeps_the_default_model_for_that_provider() {
+    let config: Config = toml::from_str("provider = \"openrouter\"").unwrap();
+    assert_eq!(
+        config.model,
+        ModelId::from_legacy(ProviderKind::OpenRouter, "openai/gpt-6.1-sol")
+    );
+}
+
+fn load_with_env(contents: &str, env: &[(&str, &str)]) -> Result<Config, ConfigError> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, contents).unwrap();
+    Config::load_from_env(&path, |key| {
+        env.iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.to_string())
+    })
+}
+
+#[test]
+fn env_overrides_resolve_provider_and_model_as_before() {
+    // A bare MISO_MODEL keeps the configured provider.
+    let config = load_with_env("", &[("MISO_MODEL", "gpt-5.5")]).unwrap();
+    assert_eq!(
+        config.model,
+        ModelId::from_legacy(ProviderKind::OpenAi, "gpt-5.5")
+    );
+
+    // A combined MISO_MODEL names its own provider.
+    let config = load_with_env("", &[("MISO_MODEL", "openrouter/z-ai/glm-5.3")]).unwrap();
+    assert_eq!(config.model.provider(), ProviderKind::OpenRouter);
+    assert_eq!(config.model.model(), "z-ai/glm-5.3");
+
+    // Both env vars together pair as the legacy two-key form.
+    let config = load_with_env(
+        "",
+        &[
+            ("MISO_PROVIDER", OPENROUTER_PROVIDER),
+            ("MISO_MODEL", "moonshotai/kimi-k2.6"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        config.model,
+        ModelId::from_legacy(ProviderKind::OpenRouter, "moonshotai/kimi-k2.6")
+    );
+}
+
+#[test]
+fn env_model_does_not_flip_a_file_configured_provider() {
+    let file = "provider = \"openrouter\"\nmodel = \"moonshotai/kimi-k2.6\"";
+
+    let config = load_with_env(file, &[("MISO_MODEL", "openai/gpt-5.5")]).unwrap();
+    assert_eq!(config.model.provider(), ProviderKind::OpenRouter);
+    assert_eq!(config.model.model(), "openai/gpt-5.5");
+
+    let config = load_with_env(file, &[("MISO_MODEL", "x")]).unwrap();
+    assert_eq!(config.model.provider(), ProviderKind::OpenRouter);
+    assert_eq!(config.model.model(), "x");
+}
+
+#[test]
+fn env_provider_alone_keeps_the_default_model_string() {
+    let config = load_with_env("", &[("MISO_PROVIDER", OPENROUTER_PROVIDER)]).unwrap();
+    assert_eq!(config.model.provider(), ProviderKind::OpenRouter);
+    assert_eq!(config.model.model(), "openai/gpt-6.1-sol");
+}
+
+#[test]
+fn default_config_current_model_matches_the_catalog_active_entry() {
+    let config = Config::default();
+    assert_eq!(config.model.legacy_model_string(), "openai/gpt-6.1-sol");
+
+    let openrouter = Config {
+        model: ModelId::from_legacy(ProviderKind::OpenRouter, "moonshotai/kimi-k2.6"),
         ..Config::default()
     };
-
-    let err = config.validate().unwrap_err();
-
-    assert_eq!(err.to_string(), "model must not be empty");
+    assert_eq!(
+        openrouter.model.legacy_model_string(),
+        "moonshotai/kimi-k2.6"
+    );
 }
 
 #[test]
