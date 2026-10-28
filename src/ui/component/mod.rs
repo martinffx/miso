@@ -9,8 +9,10 @@
 //!
 //! This module imports only `crate::identity`, so it can move into its own crate unchanged.
 
+mod scroll_list;
 mod view;
 mod watch_port;
 
+pub use scroll_list::ScrollList;
 pub use view::{Component, View};
 pub use watch_port::WatchPort;

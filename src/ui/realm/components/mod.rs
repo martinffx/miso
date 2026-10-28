@@ -1,6 +1,5 @@
 pub mod composer;
 pub mod global_events;
-pub mod status;
 pub mod todos;
 
 pub use composer::{
@@ -9,7 +8,6 @@ pub use composer::{
     Composer,
 };
 pub use global_events::GlobalEvents;
-pub use status::StatusLine;
 
 pub mod permission_prompt;
 pub mod permissions;

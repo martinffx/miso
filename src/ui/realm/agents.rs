@@ -5,33 +5,30 @@
 //! This module owns the *state* ([`AgentViews`]) and the pure decisions
 //! derived from it: [`AgentViews::sync`] reads the children nested in the
 //! published root Session and keeps the state that belongs to the UI
-//! (launch order, visibility, phase); [`AgentViews::inspect_key`]
+//! (launch order, visibility, delivery); [`AgentViews::inspect_key`]
 //! turns a keypress into an [`InspectAction`] without sending anything;
-//! [`AgentViews::inspector_frame`] and [`AgentViews::viewport_lines`] compute
+//! [`AgentViews::inspector_props`] and [`AgentViews::blocks_props`] compute
 //! what to draw. `Model` (`model.rs`) keeps every side effect that follows:
 //! moving focus, sending commands, refreshing the agent picker, and
 //! requesting a redraw.
 //!
 //! Every child known to the UI lives in a single `HashMap<Uuid, ChildView>`
-//! ([`AgentViews::children`]), replacing what used to be six parallel
-//! `HashMap`/`HashSet` fields. Each [`ChildView`] carries a [`ChildPhase`]
-//! that replaces the old `pending_agent_results` set and the per-frame scan
-//! of the root session's turns that used to decide whether a settled
-//! child's result had already landed there: the phase now advances through
-//! explicit transitions in [`AgentViews::sync`] and
-//! [`AgentViews::record_delivered_results`] instead of being recomputed on
-//! every render.
+//! ([`AgentViews::children`]). Whether a child's result has been delivered is
+//! one fact, the `delivered` set: [`AgentViews::sync`] inserts a child first
+//! seen already settled, and [`AgentViews::record_delivered_results`] inserts
+//! one whose `DelegatedResult` turn reached the root, so nothing rescans the
+//! root's turns per render.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use super::slash::PickerItem;
 use super::text::sanitize_terminal_text;
 use crate::agent::types::{
-    AgentColor, Item, RunOutcome, Session, SessionKind, ToolItemStatus, Turn,
+    AgentColor, Item, ReasoningItemStatus, RunOutcome, Session, SessionKind, ToolItemStatus, Turn,
 };
+use crate::identity::Same;
 use crate::ui::theme::UiTheme;
+use crate::ui::views::{AgentBlocksProps, InspectorProps};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -43,19 +40,8 @@ struct Inspector {
     scroll: usize,
 }
 
-/// One child's rendered transcript, reused across the several calls per
-/// frame that need only its tail; invalidated explicitly wherever that
-/// child's session or progress actually changes, rather than compared for
-/// staleness on every read.
-#[derive(Debug)]
-struct ChildRenderCache {
-    width: u16,
-    thinking_tick: usize,
-    rendered: Arc<super::projection::RenderedSession>,
-}
-
 /// The last `count` non-blank lines of `rendered`, copying only as much of its end as needed.
-fn last_non_blank_lines(
+pub(crate) fn last_non_blank_lines(
     rendered: &super::projection::RenderedSession,
     count: usize,
 ) -> Vec<Line<'static>> {
@@ -74,30 +60,6 @@ fn last_non_blank_lines(
     }
 }
 
-/// Where a child sits in the run-then-deliver lifecycle. Replaces the old
-/// `pending_agent_results` set *and* the per-frame scan of the root
-/// session's turns for a matching `Turn::DelegatedResult`.
-///
-/// Transitions only ever move forward:
-/// - `Running` → `AwaitingDelivery`: that child's own Session
-///   first shows its delegation outcome set, in [`AgentViews::sync`].
-/// - `AwaitingDelivery` → `Delivered`: the *root's* own Session is
-///   applied and its turns now contain a `Turn::DelegatedResult` for that
-///   child, in [`AgentViews::record_delivered_results`]. On the rare race
-///   where the root's turn is observed before the child's own settling
-///   version, a child can jump straight from `Running` to `Delivered` —
-///   still only ever forward, never skipping back.
-///
-/// A `Delivered` child is still fully known (it stays in the picker and can
-/// still be inspected); it just drops out of the live viewport — see
-/// [`AgentViews::viewport_lines`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChildPhase {
-    Running,
-    AwaitingDelivery,
-    Delivered,
-}
-
 /// Everything tracked for one child (delegated) session, keyed by its
 /// session id in [`AgentViews::children`].
 #[derive(Debug)]
@@ -108,35 +70,14 @@ struct ChildView {
     /// Assigned once, the first time this child is seen, so agents display
     /// in launch order rather than by their (effectively random) UUID.
     launch_seq: u64,
-    hidden: bool,
-    phase: ChildPhase,
     /// The outcome the root recorded in its `DelegatedResult` attribution for
     /// this child. Takes precedence over the outcome in the child's own
     /// Session (see [`ChildView::outcome`]) so the view's cached `session` is
     /// never rewritten.
     delivered_outcome: Option<RunOutcome>,
-    // RefCell: `viewport_lines` is called from both `&mut self`
-    // (`Model::view`) and `&self` (`Model::todo_layout_metrics`, itself
-    // called from both `&self` and `&mut self` paths) contexts; a cache
-    // write must work from either.
-    render_cache: RefCell<Option<ChildRenderCache>>,
-    /// Turns of this child already projected, replayed while their `Arc` is unchanged.
-    turn_cache: RefCell<super::projection::TurnRenderCache>,
 }
 
 impl ChildView {
-    /// The live output of the child's running tools, read from its Session. A tool that is no
-    /// longer running has none to show.
-    fn progress(&self) -> HashMap<uuid::Uuid, Vec<crate::agent::shell::ShellOutputChunk>> {
-        self.session
-            .live()
-            .tool_progress()
-            .iter()
-            .filter(|(id, _)| tool_is_running(&self.session, **id))
-            .map(|(id, progress)| (*id, progress_chunks(progress)))
-            .collect()
-    }
-
     /// The outcome to display: the root's delivered attribution if recorded,
     /// otherwise whatever the child's own latest Session shows.
     fn outcome(&self) -> Option<&RunOutcome> {
@@ -170,6 +111,12 @@ pub(super) struct AgentViews {
     // has ever launched gets a distinct sequence number.
     next_launch_seq: u64,
     inspector: Option<Inspector>,
+    /// Running children the user hid from the agent blocks.
+    hidden: imbl::HashSet<uuid::Uuid>,
+    /// Children whose result the root has delivered, or that were first seen already settled.
+    /// A delivered child drops out of the agent blocks but stays known (picker, inspector).
+    /// Only ever grows until [`AgentViews::clear`].
+    delivered: imbl::HashSet<uuid::Uuid>,
 }
 
 impl AgentViews {
@@ -187,13 +134,15 @@ impl AgentViews {
     pub(super) fn clear(&mut self) -> bool {
         let was_inspecting = self.inspector.take().is_some();
         self.children.clear();
+        self.hidden.clear();
+        self.delivered.clear();
         self.next_launch_seq = 0;
         was_inspecting
     }
 
     /// Reads the children nested in the root Session, in launch order, and reports whether any
     /// child's state changed. A known child whose Session is unchanged keeps its caches; the UI
-    /// keeps its own launch sequence, visibility and phase.
+    /// keeps its own launch sequence, visibility and delivery.
     pub(super) fn sync(&mut self, listed: &imbl::Vector<(uuid::Uuid, Session)>) -> bool {
         let mut changed = false;
         for (owner, session) in listed {
@@ -203,7 +152,7 @@ impl AgentViews {
                 continue;
             }
             let existing = self.children.get(owner);
-            if existing.is_some_and(|view| view.session == *session) {
+            if existing.is_some_and(|view| view.session.same(session)) {
                 continue;
             }
             let settled = session.delegation().is_some_and(|d| d.is_settled());
@@ -215,32 +164,18 @@ impl AgentViews {
                 },
                 |view| view.launch_seq,
             );
-            let hidden = existing.is_some_and(|view| view.hidden);
             let delivered_outcome = existing.and_then(|view| view.delivered_outcome.clone());
-            // A child never regresses in phase. A brand-new child whose
-            // very first Session already carries an outcome (no prior
-            // `Running` observation) is treated the same as production
-            // always has: it was never marked pending, so it never
-            // shows in the live viewport — the `Delivered` phase, which
-            // also isn't shown there, reproduces that exactly.
-            let phase = match existing.map(|view| view.phase) {
-                Some(ChildPhase::Running) if settled => ChildPhase::AwaitingDelivery,
-                Some(phase) => phase,
-                None if settled => ChildPhase::Delivered,
-                None => ChildPhase::Running,
-            };
+            // A brand-new child whose very first Session already carries an outcome (no prior
+            // running observation) is never shown in the live viewport: it counts as delivered.
+            if existing.is_none() && settled {
+                self.delivered.insert(*owner);
+            }
             self.children.insert(
                 *owner,
                 ChildView {
                     session: session.clone(),
                     launch_seq,
-                    hidden,
-                    phase,
                     delivered_outcome,
-                    render_cache: RefCell::new(None),
-                    turn_cache: existing.map_or_else(RefCell::default, |view| {
-                        RefCell::new(std::mem::take(&mut *view.turn_cache.borrow_mut()))
-                    }),
                 },
             );
             changed = true;
@@ -249,20 +184,25 @@ impl AgentViews {
     }
 
     /// Reconciles child state against a durable `DelegatedResult` turn on
-    /// the root session: advances that child to [`ChildPhase::Delivered`]
-    /// (see its doc comment for the possible starting phases), and keeps
-    /// the child's own outcome even if a later root compaction removes the
-    /// turn.
-    pub(super) fn record_delivered_results(&mut self, root: &Session) {
+    /// the root session: marks that child delivered (possibly straight from running, when the
+    /// root's turn is observed before the child's settling version), and keeps the child's own
+    /// outcome even if a later root compaction removes the turn. Returns whether any child's
+    /// delivered status or outcome changed.
+    pub(super) fn record_delivered_results(&mut self, root: &Session) -> bool {
+        let mut changed = false;
         for turn in root.turns() {
             if let Turn::DelegatedResult(delegated) = &**turn {
                 let result = delegated.attribution();
                 if let Some(view) = self.children.get_mut(&result.child_session_id) {
-                    view.phase = ChildPhase::Delivered;
-                    view.delivered_outcome = Some(result.outcome.clone());
+                    changed |= self.delivered.insert(result.child_session_id).is_none();
+                    if view.delivered_outcome.as_ref() != Some(&result.outcome) {
+                        view.delivered_outcome = Some(result.outcome.clone());
+                        changed = true;
+                    }
                 }
             }
         }
+        changed
     }
 
     /// The children ordered by launch, with the session id breaking ties.
@@ -294,8 +234,8 @@ impl AgentViews {
             return false;
         };
         let can_toggle = view.outcome().is_none();
-        if can_toggle {
-            view.hidden = !view.hidden;
+        if can_toggle && self.hidden.remove(&id).is_none() {
+            self.hidden.insert(id);
         }
         can_toggle
     }
@@ -363,61 +303,35 @@ impl AgentViews {
         InspectAction::None
     }
 
-    /// The inspector's title and (already scrolled/clamped) body lines for a
-    /// `width`x`height` frame, or `None` if the inspector isn't open.
-    /// `Model` draws the result; this only computes it.
-    pub(super) fn inspector_frame(
-        &mut self,
+    /// Props for the inspector view over the viewed child, or `None` if the inspector isn't open.
+    /// `tick` is passed on only while the child is not settled, so idle ticks change nothing.
+    pub(super) fn inspector_props(
+        &self,
         width: u16,
-        height: u16,
-        theme: &UiTheme,
         tick: usize,
-    ) -> Option<(Line<'static>, Vec<Line<'static>>)> {
-        let session_id = self.inspector.as_ref()?.session_id;
-        let child = self.children.get(&session_id);
-        let progress = child.map(|view| view.progress()).unwrap_or_default();
-        let mut lines = child
-            .map(|view| {
-                super::projection::render_session_cached(
-                    &view.session,
-                    theme,
-                    width,
-                    tick,
-                    &progress,
-                    true,
-                    &mut view.turn_cache.borrow_mut(),
-                )
-                .to_vec()
-            })
-            .unwrap_or_default();
-        if let Some(error) = child.and_then(|view| view.session.live().error()) {
-            lines.push(Line::from(sanitize_terminal_text(&error.to_string())));
+        theme: &UiTheme,
+    ) -> Option<InspectorProps> {
+        let inspector = self.inspector.as_ref()?;
+        let child = self.children.get(&inspector.session_id);
+        let outcome = child.and_then(|view| view.outcome()).map(OutcomeKind::from);
+        // The title pulses while the child runs; the view decides itself whether the transcript
+        // also needs the tick.
+        let animated = outcome.is_none();
+        Some(InspectorProps {
+            child: child.map(|view| view.session.clone()),
+            outcome,
+            scroll: inspector.scroll,
+            width,
+            tick: if animated { tick } else { 0 },
+            theme: theme.clone(),
+        })
+    }
+
+    /// Stores the scroll the inspector view clamped to what it drew.
+    pub(super) fn set_inspector_scroll(&mut self, scroll: usize) {
+        if let Some(inspector) = self.inspector.as_mut() {
+            inspector.scroll = scroll;
         }
-        let title = child
-            .and_then(|view| Some((view, view.session.delegation()?)))
-            .map(|(view, d)| {
-                header(
-                    &d.definition,
-                    d.color,
-                    &d.label,
-                    view.outcome(),
-                    theme,
-                    tick,
-                    width,
-                )
-            })
-            .unwrap_or_else(|| Line::from("Agent"));
-        let body_height = height.saturating_sub(2);
-        let inspector = self.inspector.as_mut()?;
-        inspector.scroll = inspector
-            .scroll
-            .min(lines.len().saturating_sub(usize::from(body_height)));
-        let body: Vec<_> = lines
-            .into_iter()
-            .skip(inspector.scroll)
-            .take(usize::from(body_height))
-            .collect();
-        Some((title, body))
     }
 
     /// Items for the `/agents` picker: one per child, in launch order.
@@ -435,7 +349,11 @@ impl AgentViews {
                 let description = if view.outcome().is_none() {
                     format!(
                         "running · {} · Space toggle · Enter inspect",
-                        if view.hidden { "hidden" } else { "visible" }
+                        if self.hidden.contains(&view.session.id()) {
+                            "hidden"
+                        } else {
+                            "visible"
+                        }
                     )
                 } else {
                     format!("{} · Enter inspect", status(view.outcome()))
@@ -448,144 +366,56 @@ impl AgentViews {
             .collect()
     }
 
-    /// The rendered child-agent viewport: headers and a few tail lines per
-    /// child still in [`ChildPhase::Running`] or
-    /// [`ChildPhase::AwaitingDelivery`], ordered by launch, within a
-    /// `width`x`height` budget. A `Delivered` child (its result has already
-    /// landed in the root session's turns) is left to the transcript and no
-    /// longer rendered here.
-    pub(super) fn viewport_lines(
+    /// Props for the agent blocks: the root's `children` with the UI state that selects them.
+    /// `tick` is passed on only while some child still runs.
+    pub(super) fn blocks_props(
         &self,
-        theme: &UiTheme,
-        tick: usize,
+        children: imbl::Vector<(uuid::Uuid, Session)>,
         width: u16,
-        height: u16,
-    ) -> Vec<Line<'static>> {
-        if height == 0 || width == 0 {
-            return Vec::new();
+        tick: usize,
+        theme: &UiTheme,
+    ) -> AgentBlocksProps {
+        let running = children
+            .iter()
+            .any(|(_, session)| session.delegation().is_some_and(|d| d.outcome().is_none()));
+        AgentBlocksProps {
+            children,
+            hidden: self.hidden.clone(),
+            delivered: self.delivered.clone(),
+            width,
+            tick: if running { tick } else { 0 },
+            theme: theme.clone(),
         }
-        let children: Vec<_> = self
-            .in_launch_order()
-            .into_iter()
-            .filter(|view| {
-                matches!(
-                    view.phase,
-                    ChildPhase::Running | ChildPhase::AwaitingDelivery
-                ) && !view.hidden
-            })
-            .collect();
-        let count = children.len();
-        let max_height = usize::from(height);
-        let visible = if count > max_height {
-            max_height.saturating_sub(1)
-        } else {
-            count
-        };
-        let overflow = usize::from(visible < count);
-        let tail_budget = max_height.saturating_sub(visible + overflow);
-        let mut blocks = Vec::new();
-        for view in children.into_iter().take(visible) {
-            let session = &view.session;
-            // `sync` only admits delegated sessions, so this always matches.
-            let SessionKind::Delegated(d) = session.kind() else {
-                continue;
-            };
-            let content: Vec<Line<'static>> = if let Some(outcome) = view.outcome() {
-                super::projection::split_and_wrap_lines(
-                    outcome.response(),
-                    usize::from(width.saturating_sub(4).max(1)),
-                )
-                .into_iter()
-                .map(Line::from)
-                .collect()
-            } else {
-                let render_width = width.saturating_sub(4).max(1);
-                let child_tick = if super::model::session_needs_tick_reprojection(session) {
-                    tick
-                } else {
-                    0
-                };
-                let cached = view
-                    .render_cache
-                    .borrow()
-                    .as_ref()
-                    .filter(|cache| {
-                        cache.width == render_width && cache.thinking_tick == child_tick
-                    })
-                    .map(|cache| Arc::clone(&cache.rendered));
-                let rendered = match cached {
-                    Some(rendered) => rendered,
-                    None => {
-                        let progress = view.progress();
-                        let rendered = Arc::new(super::projection::render_session_cached(
-                            session,
-                            theme,
-                            render_width,
-                            child_tick,
-                            &progress,
-                            false,
-                            &mut view.turn_cache.borrow_mut(),
-                        ));
-                        *view.render_cache.borrow_mut() = Some(ChildRenderCache {
-                            width: render_width,
-                            thinking_tick: child_tick,
-                            rendered: Arc::clone(&rendered),
-                        });
-                        rendered
-                    }
-                };
-                last_non_blank_lines(&rendered, 3)
-            };
-            let tail: Vec<_> = content
-                .into_iter()
-                .filter(|line| !line.to_string().trim().is_empty())
-                .rev()
-                .take(3)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            blocks.push((
-                header(
-                    &d.definition,
-                    d.color,
-                    &d.label,
-                    view.outcome(),
-                    theme,
-                    tick,
-                    width,
-                ),
-                tail,
-            ));
-        }
-        // Distribute the scarce tail rows evenly, with stable ordering for the remainder.
-        let mut allocation = vec![0; blocks.len()];
-        let mut remaining = tail_budget;
-        for level in 0..3 {
-            for (index, (_, tail)) in blocks.iter().enumerate() {
-                if remaining > 0 && tail.len() > level {
-                    allocation[index] += 1;
-                    remaining -= 1;
-                }
-            }
-        }
-        let mut lines = Vec::new();
-        for ((header, tail), allocated) in blocks.into_iter().zip(allocation) {
-            lines.push(header);
-            let skip = tail.len().saturating_sub(allocated);
-            lines.extend(tail.into_iter().skip(skip).map(|mut line| {
-                line.spans.insert(0, Span::raw("    "));
-                line
-            }));
-        }
-        if overflow > 0 {
-            lines.push(Line::from(Span::styled(
-                format!("+{} more agents", count - visible),
-                theme.muted,
-            )));
-        }
-        lines
     }
+}
+
+/// The live output of the running tools of `session`, read from its live state. A tool that is no
+/// longer running has none to show.
+pub(crate) fn running_tool_output(
+    session: &Session,
+) -> HashMap<uuid::Uuid, Vec<crate::agent::shell::ShellOutputChunk>> {
+    session
+        .live()
+        .tool_progress()
+        .iter()
+        .filter(|(id, _)| tool_is_running(session, **id))
+        .map(|(id, progress)| (*id, progress_chunks(progress)))
+        .collect()
+}
+
+/// Whether a reasoning item is still running, so the child's lines read the thinking tick.
+/// False otherwise, so a cache keyed on this (rather than the raw tick counter) stays valid
+/// across idle ticks.
+pub(crate) fn session_needs_tick_reprojection(session: &Session) -> bool {
+    session.turns().iter().any(|turn| match &**turn {
+        Turn::Assistant(assistant) => assistant.items().iter().any(|item| {
+            matches!(
+                &**item,
+                Item::Reasoning(thinking) if thinking.status() == ReasoningItemStatus::Running
+            )
+        }),
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => false,
+    })
 }
 
 fn tool_is_running(session: &Session, item_id: uuid::Uuid) -> bool {
@@ -682,6 +512,48 @@ pub(crate) fn header(
     tick: usize,
     width: u16,
 ) -> Line<'static> {
+    header_for(
+        name,
+        color,
+        label,
+        outcome.map(OutcomeKind::from),
+        theme,
+        tick,
+        width,
+    )
+}
+
+/// Which way a child's run ended, without the response text, so props can carry and compare it
+/// without cloning the response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutcomeKind {
+    Completed,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+impl From<&RunOutcome> for OutcomeKind {
+    fn from(outcome: &RunOutcome) -> Self {
+        match outcome {
+            RunOutcome::Completed { .. } => Self::Completed,
+            RunOutcome::Failed { .. } => Self::Failed,
+            RunOutcome::Cancelled { .. } => Self::Cancelled,
+            RunOutcome::Interrupted { .. } => Self::Interrupted,
+        }
+    }
+}
+
+/// [`header`] from an outcome kind.
+pub(crate) fn header_for(
+    name: &str,
+    color: Option<AgentColor>,
+    label: &str,
+    outcome: Option<OutcomeKind>,
+    theme: &UiTheme,
+    tick: usize,
+    width: u16,
+) -> Line<'static> {
     let (dot, status) = match outcome {
         None => (
             Style::default()
@@ -693,10 +565,10 @@ pub(crate) fn header(
                 }),
             "",
         ),
-        Some(RunOutcome::Completed { .. }) => (theme.badge_ok, " · completed"),
-        Some(RunOutcome::Failed { .. }) => (theme.badge_bad, " · failed"),
-        Some(RunOutcome::Cancelled { .. }) => (theme.muted, " · canceled"),
-        Some(RunOutcome::Interrupted { .. }) => (theme.muted, " · interrupted"),
+        Some(OutcomeKind::Completed) => (theme.badge_ok, " · completed"),
+        Some(OutcomeKind::Failed) => (theme.badge_bad, " · failed"),
+        Some(OutcomeKind::Cancelled) => (theme.muted, " · canceled"),
+        Some(OutcomeKind::Interrupted) => (theme.muted, " · interrupted"),
     };
     let width = if width == 0 {
         usize::MAX
@@ -782,6 +654,9 @@ mod tests {
         AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, ToolItem,
         TurnStatus,
     };
+    use crate::ui::component::Component;
+    use crate::ui::views::{AgentBlocksView, InspectorView};
+    use std::sync::Arc;
     use tuirealm::event::{Key, KeyModifiers};
 
     fn timestamp() -> chrono::DateTime<chrono::Utc> {
@@ -852,9 +727,21 @@ mod tests {
             .join("")
     }
 
-    fn viewport_text(views: &AgentViews, theme: &UiTheme) -> String {
-        views
-            .viewport_lines(theme, 0, 80, 10)
+    /// The rows the agent blocks draw for the children `root` lists, within `height` rows.
+    fn viewport_rows(
+        views: &AgentViews,
+        root: &Session,
+        theme: &UiTheme,
+        width: u16,
+        height: u16,
+    ) -> Vec<Line<'static>> {
+        let mut component = Component::new(AgentBlocksView::default());
+        component.set_props(views.blocks_props(root.live().children().clone(), width, 0, theme));
+        component.view().lines(height)
+    }
+
+    fn viewport_text(views: &AgentViews, root: &Session, theme: &UiTheme) -> String {
+        viewport_rows(views, root, theme, 80, 10)
             .iter()
             .map(line_text)
             .collect::<Vec<_>>()
@@ -891,11 +778,7 @@ mod tests {
 
         assert!(!change);
         assert!(!views.has_children());
-        assert!(
-            views
-                .viewport_lines(&UiTheme::default(), 0, 80, 10)
-                .is_empty()
-        );
+        assert!(viewport_rows(&views, &root, &UiTheme::default(), 80, 10).is_empty());
     }
 
     #[test]
@@ -915,7 +798,7 @@ mod tests {
 
         assert!(change);
         assert!(
-            viewport_text(&views, &UiTheme::default()).contains("general"),
+            viewport_text(&views, &root, &UiTheme::default()).contains("general"),
             "a settled-but-undelivered child must still show"
         );
     }
@@ -977,7 +860,7 @@ mod tests {
         let change = publish(&mut views, &mut root, child);
 
         assert!(change);
-        let shown = views.children[&id].progress();
+        let shown = running_tool_output(&views.children[&id].session);
         assert_eq!(shown.len(), 1);
         assert!(shown.contains_key(&item_id));
     }
@@ -995,7 +878,7 @@ mod tests {
 
         publish(&mut views, &mut root, child);
 
-        assert!(views.children[&id].progress().is_empty());
+        assert!(running_tool_output(&views.children[&id].session).is_empty());
     }
 
     #[test]
@@ -1036,24 +919,48 @@ mod tests {
         assert!(!publish(&mut views, &mut root, child));
     }
 
-    // -- ChildPhase transitions -------------------------------------------
+    // -- delivery transitions -------------------------------------------
+
+    /// The rows of the inspector drawn at 80x24, or `None` if it is not open.
+    fn inspector_rows(views: &mut AgentViews) -> Option<Vec<String>> {
+        use ratatui::{Terminal, backend::TestBackend};
+        let props = views.inspector_props(80, 0, &UiTheme::default())?;
+        let mut inspector = Component::new(InspectorView::default());
+        inspector.set_props(props);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| inspector.draw(frame.area(), frame))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        Some(
+            (0..24)
+                .map(|y| {
+                    (0..80)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_string()
+                })
+                .collect(),
+        )
+    }
 
     fn open_inspector_error(views: &mut AgentViews, id: uuid::Uuid) -> Option<String> {
         views.open_inspector(id);
-        let (_, body) = views.inspector_frame(80, 24, &UiTheme::default(), 0)?;
+        let rows = inspector_rows(views)?;
         views.close_inspector();
-        body.last().map(line_text)
+        rows.into_iter().rfind(|row| !row.is_empty())
     }
 
     #[test]
-    fn child_phase_advances_running_to_awaiting_delivery_to_delivered() {
+    fn delivery_advances_running_to_awaiting_delivery_to_delivered() {
         let mut root = Session::new();
         let running = child_with_outcome(&root, "general", None);
         let mut views = AgentViews::default();
 
         // Running: still executing, so it's visible in the live viewport.
         publish(&mut views, &mut root, running.clone());
-        assert!(viewport_text(&views, &UiTheme::default()).contains("general"));
+        assert!(viewport_text(&views, &root, &UiTheme::default()).contains("general"));
 
         // Running -> AwaitingDelivery: the child's own snapshot settles,
         // but the root hasn't shown the result yet, so it stays visible.
@@ -1066,7 +973,7 @@ mod tests {
         let change = publish(&mut views, &mut root, settled.clone());
         assert!(change);
         assert!(
-            viewport_text(&views, &UiTheme::default()).contains("general"),
+            viewport_text(&views, &root, &UiTheme::default()).contains("general"),
             "a settled-but-undelivered child must still show"
         );
 
@@ -1076,7 +983,7 @@ mod tests {
         assert!(delivered_root.import_child_result(&settled));
         views.record_delivered_results(&delivered_root);
         assert!(
-            !viewport_text(&views, &UiTheme::default()).contains("general"),
+            !viewport_text(&views, &root, &UiTheme::default()).contains("general"),
             "a delivered child must drop out of the live viewport"
         );
 
@@ -1088,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn child_phase_never_regresses_on_a_repeated_delivered_snapshot() {
+    fn delivery_never_regresses_on_a_repeated_delivered_snapshot() {
         let mut root = Session::new();
         let running = child_with_outcome(&root, "general", None);
         let mut views = AgentViews::default();
@@ -1103,7 +1010,7 @@ mod tests {
         let mut delivered_root = root.clone();
         assert!(delivered_root.import_child_result(&settled));
         views.record_delivered_results(&delivered_root);
-        assert!(!viewport_text(&views, &UiTheme::default()).contains("general"));
+        assert!(!viewport_text(&views, &root, &UiTheme::default()).contains("general"));
 
         // A later version of the same settled child must not move it back to
         // `AwaitingDelivery` (and so back into the live viewport).
@@ -1114,22 +1021,22 @@ mod tests {
         let change = publish(&mut views, &mut root, resent);
         assert!(change);
         assert!(
-            !viewport_text(&views, &UiTheme::default()).contains("general"),
+            !viewport_text(&views, &root, &UiTheme::default()).contains("general"),
             "a delivered child must not reappear on a repeated settled snapshot"
         );
     }
 
     #[test]
-    fn child_phase_can_jump_straight_to_delivered_on_a_root_first_race() {
+    fn delivery_can_jump_straight_to_delivered_on_a_root_first_race() {
         // The root's published Session can, in principle, already show
         // the `DelegatedResult` turn before that child's own settling
-        // version is processed. The phase must still only move forward:
-        // straight from `Running` to `Delivered`, never backward.
+        // version is processed. Delivery must still be recorded,
+        // and stay recorded.
         let mut root = Session::new();
         let running = child_with_outcome(&root, "general", None);
         let mut views = AgentViews::default();
         publish(&mut views, &mut root, running.clone());
-        assert!(viewport_text(&views, &UiTheme::default()).contains("general"));
+        assert!(viewport_text(&views, &root, &UiTheme::default()).contains("general"));
 
         let settled = with_outcome(
             &running,
@@ -1141,7 +1048,7 @@ mod tests {
         assert!(delivered_root.import_child_result(&settled));
         views.record_delivered_results(&delivered_root);
 
-        assert!(!viewport_text(&views, &UiTheme::default()).contains("general"));
+        assert!(!viewport_text(&views, &root, &UiTheme::default()).contains("general"));
     }
 
     // -- inspect_key ----------------------------------------------------
@@ -1210,10 +1117,8 @@ mod tests {
         let action = views.inspect_key(key_event(Key::Right));
 
         assert_eq!(action, InspectAction::None);
-        let (title, _) = views
-            .inspector_frame(80, 24, &UiTheme::default(), 0)
-            .expect("inspector is open");
-        assert!(line_text(&title).contains("second-agent"));
+        let rows = inspector_rows(&mut views).expect("inspector is open");
+        assert!(rows[0].contains("second-agent"));
     }
 
     // -- inspector_frame --------------------------------------------------
@@ -1222,11 +1127,7 @@ mod tests {
     fn inspector_frame_is_none_when_nothing_is_open() {
         let mut views = AgentViews::default();
 
-        assert!(
-            views
-                .inspector_frame(80, 24, &UiTheme::default(), 0)
-                .is_none()
-        );
+        assert!(inspector_rows(&mut views).is_none());
     }
 
     #[test]
@@ -1334,60 +1235,37 @@ mod tests {
             .turns_mut_for_test()
             .push(assistant_turn_with_tool(item_id, ToolItemStatus::Running));
         let id = child.id();
+        let theme = UiTheme::default();
         let mut views = AgentViews::default();
+        let mut blocks = Component::new(AgentBlocksView::default());
+        let mut draw = |views: &AgentViews, root: &Session, tick: usize| {
+            blocks.set_props(views.blocks_props(root.live().children().clone(), 80, tick, &theme));
+            blocks.view().rendered_for_test(id).expect("child rendered")
+        };
         publish(&mut views, &mut root, child.clone());
-        // Populate the cache.
-        let _ = views.viewport_lines(&UiTheme::default(), 0, 80, 10);
-        assert!(
-            views
-                .children
-                .get(&id)
-                .expect("child tracked")
-                .render_cache
-                .borrow()
-                .is_some(),
-            "viewport_lines should have populated the cache"
-        );
+        let first = draw(&views, &root, 0);
+
+        // The same Session and an idle tick reuse the render.
+        publish(&mut views, &mut root, child.clone());
+        assert!(Arc::ptr_eq(&first, &draw(&views, &root, 3)));
 
         // New tool progress in the child's Session invalidates it.
         child
             .live_mut()
             .set_tool_progress(item_id, progress_of("output"));
         publish(&mut views, &mut root, child.clone());
+        let second = draw(&views, &root, 0);
         assert!(
-            views
-                .children
-                .get(&id)
-                .expect("child tracked")
-                .render_cache
-                .borrow()
-                .is_none(),
+            !Arc::ptr_eq(&first, &second),
             "a new ToolProgress must invalidate the cached render"
         );
 
-        // Re-populate, then invalidate via a new snapshot.
-        let _ = views.viewport_lines(&UiTheme::default(), 0, 80, 10);
-        assert!(
-            views
-                .children
-                .get(&id)
-                .expect("child tracked")
-                .render_cache
-                .borrow()
-                .is_some()
-        );
         child
             .live_mut()
             .set_error(AgentError::Other("changed".into()));
         publish(&mut views, &mut root, child);
         assert!(
-            views
-                .children
-                .get(&id)
-                .expect("child tracked")
-                .render_cache
-                .borrow()
-                .is_none(),
+            !Arc::ptr_eq(&second, &draw(&views, &root, 0)),
             "a new Session version must invalidate the cached render"
         );
     }
@@ -1397,10 +1275,11 @@ mod tests {
     #[test]
     fn viewport_lines_is_empty_for_zero_width_or_height() {
         let views = AgentViews::default();
+        let root = Session::new();
         let theme = UiTheme::default();
 
-        assert!(views.viewport_lines(&theme, 0, 0, 10).is_empty());
-        assert!(views.viewport_lines(&theme, 0, 80, 0).is_empty());
+        assert!(viewport_rows(&views, &root, &theme, 0, 10).is_empty());
+        assert!(viewport_rows(&views, &root, &theme, 80, 0).is_empty());
     }
 
     #[test]
@@ -1417,7 +1296,7 @@ mod tests {
         publish(&mut views, &mut root, hidden.clone());
         assert!(views.toggle_hidden(hidden.id()));
 
-        let text = viewport_text(&views, &theme);
+        let text = viewport_text(&views, &root, &theme);
 
         assert!(
             !text.contains("hidden-agent"),
@@ -1447,7 +1326,7 @@ mod tests {
         let change = publish(&mut views, &mut root, settled.clone());
         assert!(change);
 
-        let before = viewport_text(&views, &theme);
+        let before = viewport_text(&views, &root, &theme);
         assert!(
             before.contains("general"),
             "freshly settled child should still show until delivered:\n{before}"
@@ -1457,7 +1336,7 @@ mod tests {
         assert!(delivered_root.import_child_result(&settled));
         views.record_delivered_results(&delivered_root);
 
-        let after = viewport_text(&views, &theme);
+        let after = viewport_text(&views, &root, &theme);
         assert!(
             !after.contains("general"),
             "delivered child must drop out once reconciled:\n{after}"

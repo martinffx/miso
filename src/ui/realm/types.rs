@@ -1,9 +1,18 @@
 use crate::agent::protocol::Command;
 use crate::ui::realm::file_reference::FileReference;
-use crate::ui::realm::footer::GitSnapshot;
 use crate::ui::realm::slash::PickerKind;
 use tokio::sync::mpsc;
 use tuirealm::application::Application;
+
+// The pieces the views read, gathered here so they import from one place.
+pub(crate) use crate::ui::realm::agents::{
+    OutcomeKind, header, header_for, last_non_blank_lines, running_tool_output,
+    session_needs_tick_reprojection,
+};
+pub(crate) use crate::ui::realm::components::todos::TodoView;
+#[cfg(test)]
+pub(crate) use crate::ui::realm::footer::DiffStat;
+pub(crate) use crate::ui::realm::footer::{GitSnapshot, mode_line_armed, status_bar_line};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Id {
@@ -11,8 +20,6 @@ pub enum Id {
     Approval,
     Question,
     Permissions,
-    Status,
-    ModeLine,
     GlobalEvents,
     AgentInspector,
 }
@@ -209,7 +216,12 @@ mod tests {
 
     #[test]
     fn component_ids_cover_initial_realm_components() {
-        let ids = [Id::Approval, Id::Composer, Id::Status, Id::GlobalEvents];
+        let ids = [
+            Id::Approval,
+            Id::Composer,
+            Id::Permissions,
+            Id::GlobalEvents,
+        ];
         assert_eq!(ids.len(), 4);
     }
 

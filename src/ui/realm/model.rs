@@ -13,16 +13,13 @@ use crate::agent::protocol::Builtin;
 use crate::agent::protocol::{Command, Decision, DecisionRejection, FileReferenceFailureReason};
 use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
-use crate::agent::types::{
-    Item, PromptFailure, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn,
-    UserTurnStatus,
-};
+use crate::agent::types::{PromptFailure, RestoredUserTurn, Session, Turn, UserTurnStatus};
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
 use crate::ui::component::Component;
 use crate::ui::component::WatchPort;
-use crate::ui::realm::agents::InspectAction;
+use crate::ui::realm::agents::{InspectAction, session_needs_tick_reprojection};
 use crate::ui::realm::components::composer::COMPOSER_CMD_RESET_CURSOR;
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
@@ -36,14 +33,14 @@ use crate::ui::realm::components::question_prompt::QuestionPrompt;
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
     COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR,
-    Composer, GlobalEvents, StatusLine,
+    Composer, GlobalEvents,
 };
 use crate::ui::realm::composer_history::ComposerHistory;
 use crate::ui::realm::file_reference::{
     FileReference, FileReferenceSearchOptions, discover_file_references_with_git_timeout_until,
     rank_file_references,
 };
-use crate::ui::realm::footer::{ExitConfirmation, GitSnapshot, mode_line, status_bar_line};
+use crate::ui::realm::footer::{ExitConfirmation, GitSnapshot};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
 use crate::ui::realm::projection::render_session_lines_with_style_and_tick;
 use crate::ui::realm::prompts::{
@@ -60,10 +57,11 @@ use crate::ui::realm::types::{
 };
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{
-    Activity, ActivityProps, ActivityView, StreamSection, StreamSectionView, SyncInputs,
+    Activity, ActivityProps, ActivityView, AgentBlocksView, ChecklistProps, ChecklistView,
+    InspectorView, ModeLineProps, ModeLineView, StatusBarProps, StatusBarView, StreamSection,
+    StreamSectionView, SyncInputs,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::text::Text;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::command::Cmd;
 use tuirealm::listener::EventListenerCfg;
@@ -267,23 +265,6 @@ fn theme_name_for(theme: &UiTheme, configured_name: &str) -> String {
     "default".to_string()
 }
 
-/// True while any assistant turn has a Running Reasoning item, so its spinner
-/// needs a fresh tick each frame; false otherwise, so a cache keyed on this
-/// (rather than the raw tick counter) stays valid across idle ticks.
-pub(super) fn session_needs_tick_reprojection(session: &Session) -> bool {
-    session.turns().iter().any(|turn| match &**turn {
-        crate::agent::types::Turn::Assistant(assistant) => assistant.items().iter().any(|item| {
-            matches!(
-                &**item,
-                Item::Reasoning(thinking) if thinking.status() == ReasoningItemStatus::Running
-            )
-        }),
-        crate::agent::types::Turn::User(_)
-        | crate::agent::types::Turn::DelegatedResult(_)
-        | crate::agent::types::Turn::Summary(_) => false,
-    })
-}
-
 /// A Composer submission sent to the Agent and not yet answered. One value
 /// carries what the UI needs to keep the Composer locked and to react to the
 /// matching result.
@@ -467,6 +448,11 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// does not reset their scroll or selection.
     applied_prompt: AppliedPrompt,
     todo_view: crate::ui::realm::components::todos::TodoView,
+    checklist_view: Component<ChecklistView>,
+    agent_blocks: Component<AgentBlocksView>,
+    inspector: Component<InspectorView>,
+    /// The checklist's replacement count the scroll was last reset for.
+    todo_replacements: u64,
     awaiting: Option<AwaitingSubmission>,
     /// Accepted Composer submissions for this Miso run, across Sessions.
     history: ComposerHistory,
@@ -483,6 +469,8 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     stream: StreamSection,
     stream_view: Component<StreamSectionView>,
     activity_view: Component<ActivityView>,
+    status_view: Component<StatusBarView>,
+    mode_line_view: Component<ModeLineView>,
     /// The layout of the last `view()`, which `PageTodos` pages by.
     last_metrics: Option<LayoutMetrics>,
     turn: TurnSummary,
@@ -632,6 +620,10 @@ impl<T: MisoTerminal> Model<T> {
             prompt_queue: Default::default(),
             applied_prompt: AppliedPrompt::default(),
             todo_view: Default::default(),
+            checklist_view: Component::new(ChecklistView::default()),
+            agent_blocks: Component::new(AgentBlocksView::default()),
+            inspector: Component::new(InspectorView::default()),
+            todo_replacements: 0,
             awaiting: None,
             history: ComposerHistory::new(),
             agent_disconnected: false,
@@ -643,6 +635,8 @@ impl<T: MisoTerminal> Model<T> {
             stream: StreamSection::default(),
             stream_view: Component::new(StreamSectionView::default()),
             activity_view: Component::new(ActivityView::default()),
+            status_view: Component::new(StatusBarView::default()),
+            mode_line_view: Component::new(ModeLineView::default()),
             last_metrics: None,
             turn: TurnSummary::Idle,
             interrupted: false,
@@ -704,6 +698,10 @@ impl<T: MisoTerminal> Model<T> {
             prompt_queue: Default::default(),
             applied_prompt: AppliedPrompt::default(),
             todo_view: Default::default(),
+            checklist_view: Component::new(ChecklistView::default()),
+            agent_blocks: Component::new(AgentBlocksView::default()),
+            inspector: Component::new(InspectorView::default()),
+            todo_replacements: 0,
             awaiting: None,
             history: ComposerHistory::new(),
             agent_disconnected: false,
@@ -715,6 +713,8 @@ impl<T: MisoTerminal> Model<T> {
             stream: StreamSection::default(),
             stream_view: Component::new(StreamSectionView::default()),
             activity_view: Component::new(ActivityView::default()),
+            status_view: Component::new(StatusBarView::default()),
+            mode_line_view: Component::new(ModeLineView::default()),
             last_metrics: None,
             turn: TurnSummary::Idle,
             interrupted: false,
@@ -770,8 +770,6 @@ impl<T: MisoTerminal> Model<T> {
         )?;
         app.mount(Id::Approval, Box::new(PromptKeys), Vec::new())?;
         app.mount(Id::Question, Box::new(PromptKeys), Vec::new())?;
-        app.mount(Id::Status, Box::new(StatusLine::new("")), Vec::new())?;
-        app.mount(Id::ModeLine, Box::new(StatusLine::new("")), Vec::new())?;
         app.mount(
             Id::GlobalEvents,
             Box::new(GlobalEvents::new()),
@@ -883,7 +881,6 @@ impl<T: MisoTerminal> Model<T> {
         // A failed or timed-out probe keeps the last snapshot on screen.
         if let Some(snapshot) = snapshot {
             self.git = Some(snapshot);
-            self.refresh_status();
             self.redraw = true;
         }
         if self.git_schedule.finished()
@@ -894,9 +891,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn disarm_exit(&mut self) {
-        if self.exit.disarm() {
-            self.refresh_mode_line();
-        }
+        let _ = self.exit.disarm();
     }
 
     /// The props of the Activity Row: the turn and the UI state around it.
@@ -963,29 +958,6 @@ impl<T: MisoTerminal> Model<T> {
         } else {
             TurnSummary::Idle
         }
-    }
-
-    fn refresh_status(&mut self) {
-        let line = status_bar_line(&self.status_model(), self.git.as_ref(), &self.theme);
-        let _ = self.app.attr(
-            &Id::Status,
-            Attribute::Content,
-            AttrValue::Text(Text::from(line)),
-        );
-    }
-
-    fn refresh_mode_line(&mut self) {
-        let line = mode_line(
-            &self.selection_metadata.current_mode,
-            &self.exit,
-            self.now(),
-            &self.theme,
-        );
-        let _ = self.app.attr(
-            &Id::ModeLine,
-            Attribute::Content,
-            AttrValue::Text(Text::from(line)),
-        );
     }
 
     fn composer_text(&self) -> String {
@@ -1081,7 +1053,6 @@ impl<T: MisoTerminal> Model<T> {
             self.derive_turn(&session);
         }
         self.apply_live_state(&session);
-        self.refresh_status();
         self.redraw = true;
     }
 
@@ -1091,11 +1062,6 @@ impl<T: MisoTerminal> Model<T> {
     /// version neither loses nor duplicates them.
     fn apply_live_state(&mut self, session: &Session) {
         let live = session.live();
-        if !live.mode().is_empty() && live.mode() != self.selection_metadata.current_mode {
-            self.selection_metadata.current_mode = live.mode().to_owned();
-            self.refresh_mode_line();
-        }
-
         let session_id = session.id();
         let fresh: Vec<RestoredUserTurn> = session
             .pending_restorations()
@@ -1141,7 +1107,6 @@ impl<T: MisoTerminal> Model<T> {
                 self.handled_error = Some(Arc::clone(error));
                 // A rejected model switch leaves the old model in force.
                 self.pending_model = None;
-                self.refresh_status();
             }
             self.set_turn(TurnSummary::Error(error.to_string()));
         }
@@ -1258,26 +1223,16 @@ impl<T: MisoTerminal> Model<T> {
             .as_ref()
             .is_some_and(|latest| latest.id() != session.id());
 
-        let completed_todos = |session: &Session| {
-            session.turns().iter().filter_map(|turn| match &**turn {
-                Turn::Assistant(assistant) => Some(assistant.items()),
-                _ => None,
-            }).flatten().filter(|item| matches!(&***item,
-                Item::Tool(tool) if tool.name() == "todo" && tool.status() == ToolItemStatus::Completed
-            )).count()
-        };
         if is_new_session || session.todos().is_empty() {
             self.todo_view = Default::default();
-        } else if self.latest_session.as_ref().is_none_or(|latest| {
-            latest.todos() != session.todos()
-                || completed_todos(latest) != completed_todos(&session)
-        }) {
-            self.todo_view.reset_scroll();
         }
 
+        let mut picker_stale = false;
         if is_new_session {
             self.failure_notice = None;
+            let had_children = self.agents.has_children();
             let was_inspecting = self.agents.clear();
+            picker_stale |= had_children;
             self.interrupted = false;
             self.prompt_focused = false;
             self.prompt_queue.clear();
@@ -1293,12 +1248,14 @@ impl<T: MisoTerminal> Model<T> {
         if self.pending_model.as_ref() == Some(&session.settings().model) {
             self.pending_model = None;
         }
-        self.agents.sync(session.live().children());
-        self.agents.record_delivered_results(&session);
+        let children_changed = self.agents.sync(session.live().children());
+        picker_stale |= self.agents.record_delivered_results(&session);
         self.latest_session = Some(session.clone());
         self.refresh_prompts();
         self.refresh_permissions_panel();
-        self.refresh_agent_picker();
+        if children_changed || picker_stale {
+            self.refresh_agent_picker();
+        }
     }
 
     /// Plans the Stream Section and commits newly stable lines to scrollback. The loop runs it once
@@ -1364,6 +1321,8 @@ impl<T: MisoTerminal> Model<T> {
                         .as_ref()
                         .and_then(|terminal| terminal.size().ok())
                         .unwrap_or((80, 24));
+                    self.sync_checklist();
+                    self.sync_agent_blocks(width);
                     let metrics = self.last_metrics.unwrap_or_else(|| {
                         self.todo_layout_metrics(width, height, self.stream.live_line_count())
                     });
@@ -1737,7 +1696,6 @@ impl<T: MisoTerminal> Model<T> {
         });
         self.failure_notice = None;
         self.set_composer_locked(true);
-        self.refresh_status();
         self.redraw = true;
     }
 
@@ -1988,7 +1946,6 @@ impl<T: MisoTerminal> Model<T> {
             Vec::new(),
         ) {
             self.turn = TurnSummary::Error(error.to_string());
-            self.refresh_status();
             return;
         }
         self.permissions_open = true;
@@ -2040,25 +1997,18 @@ impl<T: MisoTerminal> Model<T> {
             return Ok(());
         };
         let (width, height) = terminal.size()?;
-        let Some((title, body)) =
-            self.agents
-                .inspector_frame(width, height, &self.theme, self.status_tick)
+        let Some(props) = self
+            .agents
+            .inspector_props(width, self.status_tick, &self.theme)
         else {
             return Ok(());
         };
-        let body_height = height.saturating_sub(2);
+        self.inspector.set_props(props);
         let permission = &mut self.permission_prompt;
         let question = &mut self.question_prompt;
         terminal.draw_with_height(height, |frame| {
             let area = frame.area();
-            frame.render_widget(
-                Paragraph::new(title),
-                Rect::new(area.x, area.y, area.width, area.height.min(1)),
-            );
-            frame.render_widget(
-                Paragraph::new(body),
-                Rect::new(area.x, area.y.saturating_add(1), area.width, body_height),
-            );
+            self.inspector.draw(area, frame);
             if area.height > 1 {
                 frame.render_widget(
                     Paragraph::new("↑↓ scroll · ←→ siblings · Esc root · Ctrl-C stop viewed agent"),
@@ -2080,6 +2030,8 @@ impl<T: MisoTerminal> Model<T> {
                 }
             }
         })?;
+        self.agents
+            .set_inspector_scroll(self.inspector.view().scroll());
         self.redraw = false;
         Ok(())
     }
@@ -2217,10 +2169,7 @@ impl<T: MisoTerminal> Model<T> {
                     .map_or(&self.selection_metadata.provider_profile, |p| p.as_str()),
                 &self.current_model_name(),
             ),
-            PickerKind::Modes => mode_catalog(
-                &self.selection_metadata.modes,
-                &self.selection_metadata.current_mode,
-            ),
+            PickerKind::Modes => mode_catalog(&self.selection_metadata.modes, self.current_mode()),
             PickerKind::Themes => theme_catalog(self.current_theme_name()),
         };
 
@@ -2725,8 +2674,13 @@ impl<T: MisoTerminal> Model<T> {
     fn set_model(&mut self, model_id: ModelId) {
         let same_provider = self.current_provider() == Some(model_id.provider());
         if self.send_agent_command_or_error(Command::SetModel(model_id.clone())) {
-            self.pending_model = same_provider.then_some(model_id);
-            self.refresh_status();
+            // Selecting the model in force publishes nothing, so no change would clear it, unless
+            // an earlier pick is still in flight: that one will publish first, so keep showing
+            // this pick until its own snapshot arrives.
+            let in_flight = self.pending_model.is_some();
+            self.pending_model = (same_provider
+                && (in_flight || !self.is_current_model(&model_id)))
+            .then_some(model_id);
             self.close_picker();
         }
     }
@@ -2754,7 +2708,7 @@ impl<T: MisoTerminal> Model<T> {
             .selection_metadata
             .modes
             .iter()
-            .position(|mode| mode.id == self.selection_metadata.current_mode);
+            .position(|mode| mode.id == self.current_mode());
         let next_index =
             current_index.map_or(0, |index| (index + 1) % self.selection_metadata.modes.len());
         let next_mode = self.selection_metadata.modes[next_index].id.clone();
@@ -2794,18 +2748,6 @@ impl<T: MisoTerminal> Model<T> {
             Attribute::Custom(COMPOSER_THEME_ATTR),
             AttrValue::String(theme_name),
         );
-        let _ = self.app.attr(
-            &Id::Status,
-            Attribute::Style,
-            AttrValue::Style(self.theme.secondary),
-        );
-        let _ = self.app.attr(
-            &Id::ModeLine,
-            Attribute::Style,
-            AttrValue::Style(self.theme.secondary),
-        );
-        self.refresh_status();
-        self.refresh_mode_line();
     }
 
     fn apply_theme(&mut self, theme_name: &str) {
@@ -2831,6 +2773,37 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
+    fn is_current_model(&self, model: &ModelId) -> bool {
+        self.latest_session
+            .as_ref()
+            .is_some_and(|session| &session.settings().model == model)
+    }
+
+    /// The mode in force: the Session's once published, the startup mode before that.
+    fn current_mode(&self) -> &str {
+        self.latest_session
+            .as_ref()
+            .map(|session| session.live().mode())
+            .filter(|mode| !mode.is_empty())
+            .unwrap_or(&self.selection_metadata.current_mode)
+    }
+
+    fn status_props(&self) -> StatusBarProps {
+        StatusBarProps {
+            model: self.status_model(),
+            git: self.git.clone(),
+            theme: self.theme.clone(),
+        }
+    }
+
+    fn mode_line_props(&self) -> ModeLineProps {
+        ModeLineProps {
+            mode: self.current_mode().to_owned(),
+            exit_armed: self.exit.is_armed(self.now()),
+            theme: self.theme.clone(),
+        }
+    }
+
     fn current_model_name(&self) -> String {
         if let Some(model) = &self.pending_model {
             return StartupSelectionMetadata::picker_model_name(model);
@@ -2848,9 +2821,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn tick(&mut self) {
         self.status_tick = self.status_tick.wrapping_add(1);
-        if self.exit.expire(self.now()) {
-            self.refresh_mode_line();
-        }
+        let _ = self.exit.expire(self.now());
         self.redraw = true;
     }
 
@@ -2921,7 +2892,6 @@ impl<T: MisoTerminal> Model<T> {
                             self.decide(call.tool_item_id, Decision::Deny { note: None });
                         }
                     }
-                    self.refresh_status();
                     self.redraw = true;
                     return;
                 }
@@ -2957,7 +2927,6 @@ impl<T: MisoTerminal> Model<T> {
                 self.quit = true;
             } else {
                 self.exit.arm(now);
-                self.refresh_mode_line();
             }
         }
         self.redraw = true;
@@ -3153,20 +3122,14 @@ impl<T: MisoTerminal> Model<T> {
 
         let terminal_size = terminal.size().unwrap_or((24, 24));
         let terminal_height = terminal_size.1;
+        self.sync_checklist();
+        self.sync_agent_blocks(terminal_size.0);
         let metrics = self.todo_layout_metrics(
             terminal_size.0,
             terminal_height,
             self.stream.live_line_count(),
         );
         self.last_metrics = Some(metrics);
-        let todos: Vec<_> = self
-            .latest_session
-            .as_ref()
-            .map(|session| session.todos().iter().cloned().collect())
-            .unwrap_or_default();
-        let todo_lines = self
-            .todo_view
-            .lines(&todos, terminal_size.0, metrics.todo_height, &theme);
         let permissions_open = self.permissions_open;
         // A permission prompt squeezed below a usable height cannot show the command it asks
         // about, so it takes the whole frame and the command can be read. A question only
@@ -3182,11 +3145,16 @@ impl<T: MisoTerminal> Model<T> {
             metrics.viewport_height
         };
 
-        let agent_lines = self.agent_viewport_lines(terminal_size.0, metrics.agents_height);
         self.stream_view.set_props(self.stream.props(&self.theme));
         self.activity_view.set_props(self.activity_props());
+        self.status_view.set_props(self.status_props());
+        self.mode_line_view.set_props(self.mode_line_props());
         let stream_view = &mut self.stream_view;
         let activity_view = &mut self.activity_view;
+        let status_view = &mut self.status_view;
+        let mode_line_view = &mut self.mode_line_view;
+        let checklist_view = &mut self.checklist_view;
+        let agent_blocks = &mut self.agent_blocks;
         let app = &mut self.app;
         let permission = &mut self.permission_prompt;
         let question = &mut self.question_prompt;
@@ -3221,8 +3189,8 @@ impl<T: MisoTerminal> Model<T> {
 
             stream_view.draw(areas.stream, frame);
             activity_view.draw(areas.activity, frame);
-            frame.render_widget(ratatui::widgets::Paragraph::new(todo_lines), areas.todos);
-            frame.render_widget(ratatui::widgets::Paragraph::new(agent_lines), areas.agents);
+            checklist_view.draw(areas.todos, frame);
+            agent_blocks.draw(areas.agents, frame);
             if question_active {
                 question.view(frame, areas.prompt);
             } else if prompt_active {
@@ -3238,12 +3206,42 @@ impl<T: MisoTerminal> Model<T> {
                     render_picker_inline(frame, areas.status, picker, &theme);
                 }
             } else {
-                app.view(&Id::Status, frame, areas.status);
+                status_view.draw(areas.status, frame);
             }
-            app.view(&Id::ModeLine, frame, areas.mode_line);
+            mode_line_view.draw(areas.mode_line, frame);
         })?;
         self.redraw = false;
         Ok(())
+    }
+
+    fn checklist_props(&self) -> ChecklistProps {
+        ChecklistProps {
+            todos: self
+                .latest_session
+                .as_ref()
+                .map(|session| session.todos().clone())
+                .unwrap_or_default(),
+            turns: self
+                .latest_session
+                .as_ref()
+                .map(|session| session.turns().clone())
+                .unwrap_or_default(),
+            expanded: self.todo_view.is_full(),
+            scroll: self.todo_view.scroll(),
+            theme: self.theme.clone(),
+        }
+    }
+
+    /// Hands the checklist its props. Replacing or settling the todos resets the scroll, so the
+    /// props are handed over again with it.
+    fn sync_checklist(&mut self) {
+        self.checklist_view.set_props(self.checklist_props());
+        let replacements = self.checklist_view.view().replacements();
+        if replacements != self.todo_replacements {
+            self.todo_replacements = replacements;
+            self.todo_view.reset_scroll();
+            self.checklist_view.set_props(self.checklist_props());
+        }
     }
 
     fn todo_layout_metrics(
@@ -3252,18 +3250,14 @@ impl<T: MisoTerminal> Model<T> {
         height: u16,
         stream_line_count: usize,
     ) -> LayoutMetrics {
-        let todos: Vec<_> = self
-            .latest_session
-            .as_ref()
-            .map(|session| session.todos().iter().cloned().collect())
-            .unwrap_or_default();
+        let todo_height = self.checklist_view.view().desired_height(width);
         let base = Self::layout_metrics(
             self.composer_line_count,
             stream_line_count,
             height,
             self.activity_visible(),
             self.active_picker.as_ref(),
-            self.todo_view.desired_height(&todos, width),
+            todo_height,
         );
         let available = height.saturating_sub(
             base.composer_height
@@ -3283,18 +3277,17 @@ impl<T: MisoTerminal> Model<T> {
         } else {
             0
         };
-        let agents_height = u16::try_from(
-            self.agent_viewport_lines(width, available.saturating_sub(prompt_height) / 2)
-                .len(),
-        )
-        .unwrap_or(0);
+        let agents_height = self
+            .agent_blocks
+            .view()
+            .desired_height(available.saturating_sub(prompt_height) / 2);
         let mut metrics = Self::layout_metrics(
             self.composer_line_count,
             stream_line_count,
             height.saturating_sub(agents_height + prompt_height),
             self.activity_visible(),
             self.active_picker.as_ref(),
-            self.todo_view.desired_height(&todos, width),
+            todo_height,
         );
         metrics.agents_height = agents_height;
         metrics.prompt_height = prompt_height;
@@ -3306,12 +3299,17 @@ impl<T: MisoTerminal> Model<T> {
         metrics
     }
 
-    fn agent_viewport_lines(&self, width: u16, height: u16) -> Vec<ratatui::text::Line<'static>> {
-        if self.latest_session.is_none() {
-            return Vec::new();
-        }
-        self.agents
-            .viewport_lines(&self.theme, self.status_tick, width, height)
+    /// Hands the agent blocks their props for a `width`-column terminal.
+    fn sync_agent_blocks(&mut self, width: u16) {
+        let children = self
+            .latest_session
+            .as_ref()
+            .map(|session| session.live().children().clone())
+            .unwrap_or_default();
+        let props = self
+            .agents
+            .blocks_props(children, width, self.status_tick, &self.theme);
+        self.agent_blocks.set_props(props);
     }
 
     fn activity_visible(&self) -> bool {

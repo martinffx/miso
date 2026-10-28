@@ -32,6 +32,12 @@ impl RenderedSession {
         rendered
     }
 
+    /// The shared per-turn segments, to tell whether a render reused a turn.
+    #[cfg(test)]
+    pub(crate) fn segments(&self) -> &[Arc<[RenderedLine]>] {
+        &self.segments
+    }
+
     /// The number of rendered lines in the session.
     pub(crate) fn len(&self) -> usize {
         self.len
@@ -62,7 +68,8 @@ impl RenderedSession {
         self.range(self.len.saturating_sub(n)..self.len)
     }
 
-    /// Copies every line; for scrollback insertion.
+    /// Copies every line.
+    #[cfg(test)]
     pub(crate) fn to_vec(&self) -> Vec<RenderedLine> {
         self.range(0..self.len)
     }

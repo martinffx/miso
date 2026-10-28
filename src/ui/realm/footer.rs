@@ -81,7 +81,6 @@ impl ExitConfirmation {
     }
 
     /// Close the window. Returns true if it was open.
-    #[must_use = "true means the Mode Line needs a refresh"]
     pub fn disarm(&mut self) -> bool {
         std::mem::replace(self, Self::Disarmed) != Self::Disarmed
     }
@@ -92,7 +91,6 @@ impl ExitConfirmation {
 
     /// Disarm if the window has passed. Returns true only on the
     /// armed-to-disarmed transition.
-    #[must_use = "true means the Mode Line needs a refresh"]
     pub fn expire(&mut self, now: Instant) -> bool {
         match self {
             Self::Armed { until } if now >= *until => {
@@ -132,13 +130,19 @@ fn safe(text: &str) -> String {
     SafeText::from_raw(text).into_string()
 }
 
+#[cfg(test)]
 pub fn mode_line(
     mode_id: &str,
     exit: &ExitConfirmation,
     now: Instant,
     theme: &UiTheme,
 ) -> Line<'static> {
-    let text = if exit.is_armed(now) {
+    mode_line_armed(mode_id, exit.is_armed(now), theme)
+}
+
+/// The Mode Line when the caller already knows whether the exit window is open.
+pub fn mode_line_armed(mode_id: &str, armed: bool, theme: &UiTheme) -> Line<'static> {
+    let text = if armed {
         "Press Ctrl-C again to exit".to_string()
     } else {
         format!("{} mode (shift+tab to cycle)", safe(mode_id))

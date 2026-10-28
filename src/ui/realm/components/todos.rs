@@ -28,17 +28,24 @@ impl TodoView {
         };
     }
 
+    pub fn scroll(&self) -> usize {
+        match self {
+            Self::Full { scroll } => *scroll,
+            Self::Compact => 0,
+        }
+    }
+
     pub fn reset_scroll(&mut self) {
         if let Self::Full { scroll } = self {
             *scroll = 0;
         }
     }
 
-    pub fn desired_height(&self, todos: &[TodoItem], width: u16) -> u16 {
+    pub fn desired_height(&self, todos: &[TodoItem], width: u16, theme: &UiTheme) -> u16 {
         if todos.is_empty() || width == 0 {
             return 0;
         }
-        self.content_lines(todos, width, &UiTheme::default())
+        self.content_lines(todos, width, theme)
             .len()
             .saturating_add(1)
             .min(u16::MAX as usize) as u16
@@ -56,6 +63,7 @@ impl TodoView {
         let Self::Full { scroll } = self else {
             return;
         };
+        *scroll = (*scroll).min(max);
         *scroll = if down {
             scroll.saturating_add(page_size).min(max)
         } else {
@@ -281,5 +289,24 @@ mod tests {
         assert!(matches!(view, TodoView::Full { scroll: 1 }));
         view.lines(&todos, 80, 20, &UiTheme::default());
         assert!(matches!(view, TodoView::Full { scroll: 0 }));
+    }
+
+    #[test]
+    fn paging_up_after_the_terminal_grows_moves_a_full_page() {
+        let todos = vec![
+            item("abcdefghij", TodoStatus::Done),
+            item("klmnop", TodoStatus::InProgress),
+        ];
+        let mut view = TodoView::Full { scroll: 0 };
+        view.page(true, &todos, 6, 3);
+        view.page(true, &todos, 6, 3);
+        assert!(matches!(view, TodoView::Full { scroll: 3 }));
+        // A taller terminal lowers the max scroll; up pages from the clamped position.
+        view.page(false, &todos, 6, 4);
+        assert!(matches!(view, TodoView::Full { scroll: 0 }));
+        // Stale scroll 5 against a max of 3 (page 2) clamps to 3 first, then moves a full page to 1 (not 3).
+        let mut view = TodoView::Full { scroll: 5 };
+        view.page(false, &todos, 6, 3);
+        assert!(matches!(view, TodoView::Full { scroll: 1 }));
     }
 }

@@ -6,6 +6,7 @@ use crate::agent::types::{
     UserTurnStatus,
 };
 use crate::auth::CredentialStatus;
+use crate::ui::component::View;
 use crate::ui::realm::projection::render_session_lines_with_style;
 use crate::ui::realm::types::{Id, InterruptSource, UiMsg};
 use chrono::{DateTime, Utc};
@@ -102,13 +103,24 @@ impl MisoTerminal for FakeTerminal {
     }
 }
 
+/// One row of a view, as drawn.
+fn row_text<V: View>(view: V, props: V::Props) -> String {
+    let mut component = Component::new(view);
+    component.set_props(props);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 1)).unwrap();
+    terminal
+        .draw(|frame| component.draw(frame.area(), frame))
+        .unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    (0..80)
+        .map(|x| buffer[(x, 0)].symbol())
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
 fn status_text<T: MisoTerminal>(model: &Model<T>) -> String {
-    model
-        .app
-        .state(&Id::Status)
-        .unwrap()
-        .unwrap_single()
-        .unwrap_string()
+    row_text(StatusBarView::default(), model.status_props())
 }
 
 /// Interrupt and error text lives in the Activity Row, never in the Status Bar.
@@ -979,6 +991,38 @@ fn child_inspector_root_transition_restores_composer_without_history_leak() {
 }
 
 #[test]
+fn the_inspector_follows_a_child_publish_and_ignores_a_root_only_publish() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    let root = Session::new();
+    let root_id = harness.root(root.clone());
+    let mut child = viewport_child(&root, "Reviewer");
+    child
+        .turns_mut_for_test()
+        .push(assistant_turn("first words", TurnStatus::Finalized));
+    let child_id = harness.child(root_id, child);
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    let before = harness.frame();
+    assert!(before.contains("first words") && !before.contains("later words"));
+
+    publish_unrelated_change(&mut harness.model);
+    assert_eq!(harness.frame(), before);
+
+    harness.update_child(child_id, |child| {
+        child
+            .turns_mut_for_test()
+            .push(assistant_turn("later words", TurnStatus::Finalized));
+    });
+    let after = harness.frame();
+    assert!(after.contains("first words") && after.contains("later words"));
+}
+
+#[test]
 fn child_inspector_renders_owned_live_tool_progress() {
     use tuirealm::event::Key;
     let mut harness = UiHarness::with_terminal(FakeTerminal {
@@ -1119,6 +1163,16 @@ fn viewport_child_labeled(
     )
 }
 
+/// The rows the agent blocks would draw in a `width` x `height` area.
+fn agent_viewport_lines<T: MisoTerminal>(
+    model: &mut Model<T>,
+    width: u16,
+    height: u16,
+) -> Vec<ratatui::text::Line<'static>> {
+    model.sync_agent_blocks(width);
+    model.agent_blocks.view().lines(height)
+}
+
 #[test]
 fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
     let mut model =
@@ -1129,38 +1183,78 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
     let child = viewport_child(&root, "general");
     model.publish_child(child.clone());
 
-    // The cache's `Arc` identity is a private implementation detail with no
-    // outward observable — a fresh render with identical content is
-    // indistinguishable from a reused one to any caller. What a component
-    // test can hold the cache to is its externally visible contract:
-    // unchanged content renders identically, and a new snapshot's content
-    // always wins, never a stale render.
-    let first = model
-        .agent_viewport_lines(80, 10)
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    let second = model
-        .agent_viewport_lines(80, 10)
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    assert_eq!(first, second, "unchanged content must render identically");
+    model.sync_agent_blocks(80);
+    let first = model.agent_blocks.view().rendered_for_test(child.id());
+    let first = first.expect("a running child is rendered");
+    model.sync_agent_blocks(80);
+    let second = model.agent_blocks.view().rendered_for_test(child.id());
+    assert!(
+        Arc::ptr_eq(&first, &second.unwrap()),
+        "unchanged content must reuse the render"
+    );
 
-    // A new snapshot for the same child must never leave a stale render
-    // visible.
+    // A new snapshot for the same child must never leave a stale render visible.
     let mut updated = child.clone();
     updated.start_assistant_turn().unwrap();
     updated.append_response_text("distinctive marker text");
     model.publish_child(updated);
 
-    // The next render reflects the updated content.
-    let lines = model.agent_viewport_lines(80, 10);
+    model.sync_agent_blocks(80);
+    let third = model.agent_blocks.view().rendered_for_test(child.id());
+    assert!(!Arc::ptr_eq(&first, &third.unwrap()));
+    let lines = agent_viewport_lines(&mut model, 80, 10);
     assert!(
         lines
             .iter()
             .any(|line| line.to_string().contains("distinctive marker text")),
         "the render after invalidation must reflect the updated session"
+    );
+}
+
+#[test]
+fn opening_and_closing_the_inspector_keeps_the_agent_blocks_projection() {
+    let mut model = Model::new_test(ModelOpts::test(UiTheme::default()).with_terminal(
+        FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+    let root = Session::default();
+    model.publish(root.clone());
+    let mut child = viewport_child(&root, "general");
+    child
+        .turns_mut_for_test()
+        .push(assistant_turn("first turn", TurnStatus::Finalized));
+    model.publish_child(child.clone());
+    model.sync_agent_blocks(80);
+    let before = model
+        .agent_blocks
+        .view()
+        .rendered_for_test(child.id())
+        .unwrap();
+
+    // The inspector projects the child at full width, with the banner.
+    model.agents.open_inspector(child.id());
+    model.view().unwrap();
+    model.agents.close_inspector();
+    model.view().unwrap();
+
+    let mut updated = child.clone();
+    updated
+        .turns_mut_for_test()
+        .push(assistant_turn("second turn", TurnStatus::Streaming));
+    model.publish_child(updated);
+    model.sync_agent_blocks(80);
+    let after = model
+        .agent_blocks
+        .view()
+        .rendered_for_test(child.id())
+        .unwrap();
+    assert!(!Arc::ptr_eq(&before, &after));
+    assert!(
+        Arc::ptr_eq(&before.segments()[0], &after.segments()[0]),
+        "the unchanged turn's viewport segment must survive the inspector"
     );
 }
 
@@ -1263,7 +1357,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
             .any(|row| row.contains("Reviewer") && row.contains("hidden")),
         "Space must toggle the selected Reviewer row to hidden:\n{toggled:?}"
     );
-    assert!(model.agent_viewport_lines(80, 10).is_empty());
+    assert!(agent_viewport_lines(&mut model, 80, 10).is_empty());
     send_focused_key(&mut model, Key::Enter);
     model.sync_transcript();
     model.view().unwrap();
@@ -1301,7 +1395,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     }
     send_focused_key(&mut model, Key::Char(' '));
     model.close_picker();
-    assert!(model.agent_viewport_lines(80, 10).is_empty());
+    assert!(agent_viewport_lines(&mut model, 80, 10).is_empty());
     model.sync_transcript();
     model.view().unwrap();
     assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
@@ -1371,7 +1465,7 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
             })
             .unwrap();
         model.publish_child(child.clone());
-        let full_badge_background = model.agent_viewport_lines(120, 10)[0].spans[1]
+        let full_badge_background = agent_viewport_lines(&mut model, 120, 10)[0].spans[1]
             .style
             .bg
             .unwrap();
@@ -1468,7 +1562,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         model.publish_child(child.clone());
         child.settle_delegation(outcome).unwrap();
         model.publish_child(child.clone());
-        let pending = model.agent_viewport_lines(80, 10);
+        let pending = agent_viewport_lines(&mut model, 80, 10);
         assert!(pending[0].to_string().contains(label));
         assert_eq!(pending[0].spans[0].style.fg, color);
         assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
@@ -1476,7 +1570,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         root.test_select_child_results(true);
         root.test_accept_child_results();
         model.publish(root.clone());
-        assert!(model.agent_viewport_lines(80, 10).is_empty());
+        assert!(agent_viewport_lines(&mut model, 80, 10).is_empty());
         let stale = unsettled;
         model.publish_child(stale);
         model.publish_child(child.clone());
@@ -1489,7 +1583,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         // actually cleared its "waiting for attribution" bookkeeping rather
         // than leaving it stuck pending forever. This assertion is the
         // observable proof of that, not just of `delivered`.
-        assert!(model.agent_viewport_lines(80, 10).is_empty());
+        assert!(agent_viewport_lines(&mut model, 80, 10).is_empty());
         // A fresh UI receives persisted terminal snapshots, without showing them as live.
         let mut recovered = Model::new_test(
             ModelOpts::test(UiTheme::default()).with_terminal(FakeTerminal::default()),
@@ -1497,7 +1591,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         .unwrap();
         recovered.publish(root.clone());
         recovered.publish_child(child);
-        assert!(recovered.agent_viewport_lines(80, 10).is_empty());
+        assert!(agent_viewport_lines(&mut recovered, 80, 10).is_empty());
     }
 }
 
@@ -1515,9 +1609,9 @@ fn viewport_shrinks_tails_before_headers_and_protects_controls_on_small_screens(
             .push(assistant_turn("one\ntwo\nthree", TurnStatus::Streaming));
         model.publish_child(child);
     }
-    let full = model.agent_viewport_lines(80, 12);
+    let full = agent_viewport_lines(&mut model, 80, 12);
     assert_eq!(full.len(), 12);
-    let short = model.agent_viewport_lines(80, 6);
+    let short = agent_viewport_lines(&mut model, 80, 6);
     assert_eq!(short.len(), 6);
     assert_eq!(
         short
@@ -1533,7 +1627,7 @@ fn viewport_shrinks_tails_before_headers_and_protects_controls_on_small_screens(
             .count(),
         3
     );
-    let tiny = model.agent_viewport_lines(80, 2);
+    let tiny = agent_viewport_lines(&mut model, 80, 2);
     assert_eq!(tiny.len(), 2);
     assert_eq!(tiny[0], full[0]);
     assert!(tiny[1].to_string().contains("+2 more agents"));
@@ -1593,9 +1687,13 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
     model.tick();
     assert_eq!(model.status_tick, before + 2);
     assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
-    let automatic = model.agent_viewport_lines(80, 10)[0].spans[1].style.bg;
+    let automatic = agent_viewport_lines(&mut model, 80, 10)[0].spans[1]
+        .style
+        .bg;
     model.apply_theme("catppuccin");
-    let themed = model.agent_viewport_lines(80, 10)[0].spans[1].style.bg;
+    let themed = agent_viewport_lines(&mut model, 80, 10)[0].spans[1]
+        .style
+        .bg;
     assert_ne!(automatic, themed);
     // A fresh model renders the same definition with the same theme color.
     let mut restarted = Model::new_test(
@@ -1606,7 +1704,9 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
     restarted.publish(root.clone());
     restarted.publish_child(child);
     assert_eq!(
-        restarted.agent_viewport_lines(80, 10)[0].spans[1].style.bg,
+        agent_viewport_lines(&mut restarted, 80, 10)[0].spans[1]
+            .style
+            .bg,
         themed
     );
 }
@@ -2555,7 +2655,6 @@ fn validation_app_mounts_initial_components() {
     let app = Model::<RealmTerminal>::validation_app().unwrap();
 
     assert!(app.mounted(&Id::Composer));
-    assert!(app.mounted(&Id::Status));
     assert!(app.mounted(&Id::GlobalEvents));
     assert_eq!(app.focus(), Some(&Id::Composer));
 }
@@ -2950,6 +3049,25 @@ fn todo_identical_replacement_resets_scroll_once() {
         scrolled_again,
         "an ordinary continuation update must not reset scroll"
     );
+}
+
+#[test]
+fn a_child_only_publish_leaves_the_todo_rows_unchanged() {
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        width: 40,
+        screen_height: Some(16),
+        ..Default::default()
+    });
+    let session = todo_session(20);
+    let root = harness.root(session.clone());
+    harness.model.update(UiMsg::ToggleTodos);
+    harness.model.update(UiMsg::PageTodos(true));
+    let before = rendered_todos(&mut harness.model);
+    assert!(before[0].contains("Full"), "{before:?}");
+
+    let child = harness.child(root, viewport_child(&session, "Reviewer"));
+    harness.update_child(child, |session| session.append_response_text("working"));
+    assert_eq!(rendered_todos(&mut harness.model), before);
 }
 
 #[test]
@@ -4224,11 +4342,9 @@ fn process_realm_messages_updates_model_without_old_msg_channel() {
 
 #[test]
 fn idle_activity_is_blank_and_status_bar_shows_the_model() {
-    let mut model =
+    let model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
-
-    model.refresh_status();
 
     assert_eq!(activity_text(&model), "");
     assert_eq!(status_text(&model), "openai/gpt-5.5");
@@ -5952,11 +6068,11 @@ fn mode_selection_sends_set_mode_and_waits_for_acknowledgement() {
         !frame_text(&mut model).contains("prompt mode"),
         "PickerSelect must close the mode picker"
     );
-    assert_eq!(model.selection_metadata.current_mode, "code");
+    assert_eq!(model.current_mode(), "code");
 
     model.update_published(|session| session.live_mut().set_mode("plan"));
 
-    assert_eq!(model.selection_metadata.current_mode, "plan");
+    assert_eq!(model.current_mode(), "plan");
 }
 
 #[test]
@@ -5971,7 +6087,7 @@ fn cycle_mode_sends_next_mode_without_submitting_composer_text() {
 
     assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".to_string()));
     assert!(rx.try_recv().is_err());
-    assert_eq!(model.selection_metadata.current_mode, "code");
+    assert_eq!(model.current_mode(), "code");
 }
 
 #[test]
@@ -6547,16 +6663,30 @@ fn theme_selection_updates_live_component_styles() {
         .unwrap()
         .as_ref()
         .unwrap_borders();
-    let status_style = model
-        .app
-        .query(&Id::Status, Attribute::Style)
-        .unwrap()
-        .unwrap()
-        .as_ref()
-        .unwrap_style();
-
     assert_eq!(composer_borders.color, model.theme.accent);
-    assert_eq!(status_style, model.theme.secondary);
+    assert_eq!(model.status_props().theme, model.theme);
+    assert_eq!(model.mode_line_props().theme, model.theme);
+
+    // The drawn Status Bar and Mode Line carry the new theme's secondary colour.
+    let drawn_fg = |view: &mut dyn FnMut(&mut ratatui::Frame)| {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 1)).unwrap();
+        terminal.draw(|frame| view(frame)).unwrap();
+        terminal.backend().buffer()[(0, 0)].fg
+    };
+    let mut status = Component::new(StatusBarView::default());
+    status.set_props(model.status_props());
+    let mut mode_line = Component::new(ModeLineView::default());
+    mode_line.set_props(model.mode_line_props());
+    let expected = model.theme.secondary.fg.unwrap();
+    assert_eq!(
+        drawn_fg(&mut |frame| status.draw(frame.area(), frame)),
+        expected
+    );
+    assert_eq!(
+        drawn_fg(&mut |frame| mode_line.draw(frame.area(), frame)),
+        expected
+    );
 }
 
 #[test]
@@ -8314,12 +8444,7 @@ fn history_intents_are_ignored_while_an_approval_is_active() {
 // --- Status Bar, git refresh, Mode Line and Exit Confirmation -------------------------------
 
 fn mode_line_text<T: MisoTerminal>(model: &Model<T>) -> String {
-    model
-        .app
-        .state(&Id::ModeLine)
-        .unwrap()
-        .unwrap_single()
-        .unwrap_string()
+    row_text(ModeLineView::default(), model.mode_line_props())
 }
 
 fn git_snapshot(
@@ -9547,6 +9672,7 @@ fn the_prompt_keeps_its_rows_when_subagent_blocks_compete_for_them() {
         harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "another call")]);
     }
 
+    harness.model.sync_agent_blocks(80);
     let metrics = harness.model.todo_layout_metrics(80, 34, 0);
     let wanted = harness.model.prompt_desired_height(80);
     assert!(metrics.agents_height > 0, "{metrics:?}");
@@ -10048,13 +10174,13 @@ fn published_mode_drives_the_mode_line_and_a_blank_mode_changes_nothing() {
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
-    assert_eq!(model.selection_metadata.current_mode, "code");
+    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
 
     model.publish(Session::default());
-    assert_eq!(model.selection_metadata.current_mode, "code");
+    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
 
     model.update_published(|session| session.live_mut().set_mode("plan"));
-    assert_eq!(model.selection_metadata.current_mode, "plan");
+    assert_eq!(mode_line_text(&model), "plan mode (shift+tab to cycle)");
 }
 
 #[test]
@@ -10618,4 +10744,112 @@ fn the_git_probe_is_requested_once_when_work_ends_even_after_an_interrupt() {
 
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(model.background_rx.is_empty());
+}
+
+#[test]
+fn selecting_the_current_model_leaves_no_pending_model() {
+    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
+    model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
+
+    model.update(UiMsg::PickerSelect);
+    model.update(UiMsg::PickerSelect);
+
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Command::SetModel("openai/gpt-6.1-sol".parse().unwrap())
+    );
+    assert_eq!(model.pending_model, None);
+    assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
+}
+
+#[test]
+fn a_tool_progress_publish_leaves_the_status_and_mode_rows_unchanged() {
+    let tool_id = uuid::Uuid::new_v4();
+    let mut model = test_model();
+    model.publish(session_with_tool(
+        &Session::default(),
+        "shell",
+        tool_id,
+        true,
+    ));
+    let (status, mode) = (model.status_props(), model.mode_line_props());
+
+    model.update_published(|session| {
+        session.live_mut().set_tool_progress(
+            tool_id,
+            crate::tool::context::ToolProgress {
+                text: "progress".into(),
+                data: None,
+            },
+        )
+    });
+
+    assert!(model.status_props().same(&status));
+    assert!(model.mode_line_props().same(&mode));
+}
+
+fn agent_picker_descriptions(model: &Model<FakeTerminal>) -> Vec<String> {
+    model
+        .picker()
+        .unwrap()
+        .visible_items()
+        .iter()
+        .map(|item| item.description.clone())
+        .collect()
+}
+
+#[test]
+fn an_open_agents_picker_refreshes_when_the_root_delivers_a_childs_result() {
+    use crate::agent::types::RunOutcome;
+    let mut model = test_model();
+    let root = Session::new();
+    model.publish(root.clone());
+    let mut child = viewport_child(&root, "Reviewer");
+    model.publish_child(child.clone());
+    model.open_picker(PickerKind::Agents);
+    assert!(agent_picker_descriptions(&model)[0].starts_with("running"));
+
+    // The root shows the result before the child's own settled Session arrives.
+    child
+        .settle_delegation(RunOutcome::Completed {
+            response: "done".into(),
+        })
+        .unwrap();
+    model.update_published(|root| {
+        assert!(root.import_child_result(&child));
+    });
+
+    assert!(agent_picker_descriptions(&model)[0].starts_with("completed"));
+}
+
+#[test]
+fn an_open_agents_picker_empties_when_a_new_session_clears_the_children() {
+    let mut model = test_model();
+    let root = Session::new();
+    model.publish(root.clone());
+    model.publish_child(viewport_child(&root, "Reviewer"));
+    model.open_picker(PickerKind::Agents);
+    assert_eq!(agent_picker_descriptions(&model).len(), 1);
+
+    model.publish(Session::new());
+
+    assert!(agent_picker_descriptions(&model).is_empty());
+}
+
+#[test]
+fn picking_the_current_model_after_an_in_flight_pick_shows_the_current_model() {
+    let (mut model, _rx) = sink_model();
+    model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
+
+    model.set_model("openai/gpt-5.5".parse().unwrap());
+    model.set_model("openai/gpt-6.1-sol".parse().unwrap());
+    assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
+
+    // The Agent publishes the earlier pick first; the status must not flash it.
+    model.publish(snapshot_with_model("openai/gpt-5.5"));
+    assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
+
+    model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
+    assert_eq!(model.pending_model, None);
+    assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
 }
