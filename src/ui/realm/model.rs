@@ -11,12 +11,15 @@ use crate::agent::live_session::SessionView;
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
 use crate::agent::protocol::{Command, Decision, DecisionRejection, FileReferenceFailureReason};
+use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
     Item, PromptFailure, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn,
     UserTurnStatus,
 };
+use crate::auth::CredentialStatus;
+use crate::config::{ModelId, ProviderKind};
 use crate::ui::realm::agents::InspectAction;
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
@@ -207,6 +210,17 @@ pub struct StartupSelectionMetadata {
     pub current_mode: String,
     pub file_reference_git_timeout_ms: u64,
     pub permissions: PermissionsOverview,
+}
+
+impl StartupSelectionMetadata {
+    /// The model as the picker catalog spells it: OpenAI entries carry their `openai/` prefix,
+    /// OpenRouter entries are the model as typed.
+    pub fn picker_model_name(model: &ModelId) -> String {
+        match model.provider() {
+            ProviderKind::OpenAi => model.to_string(),
+            ProviderKind::OpenRouter => model.model().to_string(),
+        }
+    }
 }
 
 impl Default for StartupSelectionMetadata {
@@ -407,6 +421,20 @@ enum ActivePicker {
     Commands(CommandPicker),
     References(PickerState),
     Modal(PickerState),
+    /// `/provider`: a Modal chain of two steps. Dropping it ends the chain.
+    ProviderPicker(ProviderPicker),
+}
+
+/// The steps of `/provider`: choose a provider, then one of its models.
+enum ProviderPicker {
+    ChooseProvider {
+        state: PickerState,
+        entries: Vec<ProviderEntry>,
+    },
+    ChooseModel {
+        state: PickerState,
+        provider: ProviderKind,
+    },
 }
 
 impl ActivePicker {
@@ -414,6 +442,10 @@ impl ActivePicker {
         match self {
             Self::Commands(command) => &command.state,
             Self::References(state) | Self::Modal(state) => state,
+            Self::ProviderPicker(
+                ProviderPicker::ChooseProvider { state, .. }
+                | ProviderPicker::ChooseModel { state, .. },
+            ) => state,
         }
     }
 
@@ -421,11 +453,15 @@ impl ActivePicker {
         match self {
             Self::Commands(command) => &mut command.state,
             Self::References(state) | Self::Modal(state) => state,
+            Self::ProviderPicker(
+                ProviderPicker::ChooseProvider { state, .. }
+                | ProviderPicker::ChooseModel { state, .. },
+            ) => state,
         }
     }
 
     fn is_modal(&self) -> bool {
-        matches!(self, Self::Modal(_))
+        matches!(self, Self::Modal(_) | Self::ProviderPicker(_))
     }
 }
 
@@ -489,7 +525,10 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     theme: UiTheme,
     theme_name: String,
     selection_metadata: StartupSelectionMetadata,
-    pending_model: Option<String>,
+    pending_model: Option<ModelId>,
+    /// The Agent error already acted on, so a later frame that still carries it does not clear a
+    /// newer `pending_model` again.
+    handled_error: Option<Arc<crate::agent::protocol::AgentError>>,
     active_picker: Option<ActivePicker>,
     file_references: Vec<FileReference>,
     agent_catalog: Option<Arc<crate::agent::definitions::AgentCatalog>>,
@@ -698,6 +737,7 @@ impl<T: MisoTerminal> Model<T> {
             theme_name,
             selection_metadata: opts.selection_metadata,
             pending_model: None,
+            handled_error: None,
             active_picker: None,
             file_references: Vec::new(),
             agent_catalog: None,
@@ -771,6 +811,7 @@ impl<T: MisoTerminal> Model<T> {
             theme_name,
             selection_metadata: opts.selection_metadata,
             pending_model: None,
+            handled_error: None,
             active_picker: None,
             file_references: Vec::new(),
             agent_catalog: None,
@@ -974,7 +1015,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn refresh_status(&mut self) {
-        let line = status_bar_line(self.current_model_name(), self.git.as_ref(), &self.theme);
+        let line = status_bar_line(&self.status_model(), self.git.as_ref(), &self.theme);
         let _ = self.app.attr(
             &Id::Status,
             Attribute::Content,
@@ -1147,6 +1188,16 @@ impl<T: MisoTerminal> Model<T> {
         }
 
         if let Some(error) = live.error() {
+            if !self
+                .handled_error
+                .as_ref()
+                .is_some_and(|handled| Arc::ptr_eq(handled, error))
+            {
+                self.handled_error = Some(Arc::clone(error));
+                // A rejected model switch leaves the old model in force.
+                self.pending_model = None;
+                self.refresh_status();
+            }
             self.set_turn(TurnSummary::Error(error.to_string()));
         }
 
@@ -1166,7 +1217,7 @@ impl<T: MisoTerminal> Model<T> {
             && self.is_awaiting(outcome.id)
         {
             match &outcome.result {
-                Ok(accepted) => self.finish_accepted_submission(*accepted),
+                Ok(accepted) => self.finish_accepted_submission(accepted.clone()),
                 Err(error) => {
                     self.finish_failed_submission();
                     self.show_failure(error.to_string());
@@ -1304,11 +1355,7 @@ impl<T: MisoTerminal> Model<T> {
             );
         }
 
-        if self
-            .pending_model
-            .as_deref()
-            .is_some_and(|model| *model == *session.settings().model)
-        {
+        if self.pending_model.as_ref() == Some(&session.settings().model) {
             self.pending_model = None;
         }
         self.agents.sync(session.live().children());
@@ -1761,6 +1808,11 @@ impl<T: MisoTerminal> Model<T> {
         }
         match accepted {
             AcceptedSubmission::UserTurn => {}
+            AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Providers(entries))) => {
+                if !self.prompt_active() {
+                    self.open_provider_picker(entries);
+                }
+            }
             AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)) => {
                 // A Question or Approval that arrived while the built-in was in
                 // flight owns the keys; a picker opened now would hide it.
@@ -1775,6 +1827,8 @@ impl<T: MisoTerminal> Model<T> {
             }
             // The fresh Session's snapshot already reset the status.
             AcceptedSubmission::Builtin(Builtin::NewSession) => {}
+            // The Agent answers `/provider` with a picker or a failure, never this.
+            AcceptedSubmission::Builtin(Builtin::ChooseProvider) => {}
             AcceptedSubmission::Builtin(Builtin::Exit) => self.quit = true,
         }
         self.flush_restorations();
@@ -2357,6 +2411,10 @@ impl<T: MisoTerminal> Model<T> {
         if kind == PickerKind::Agents && !self.agents.has_children() {
             return;
         }
+        // The Provider Picker needs the Agent's entries; `open_provider_picker` opens it.
+        if kind == PickerKind::Providers {
+            return;
+        }
         tracing::debug!(
             target: "miso::file_reference",
             kind = ?kind,
@@ -2372,7 +2430,7 @@ impl<T: MisoTerminal> Model<T> {
                 command_builtins = catalog.builtins;
                 catalog.items
             }
-            PickerKind::Help => Vec::new(),
+            PickerKind::Help | PickerKind::Providers => Vec::new(),
             PickerKind::Agents => self.agents.picker_items(),
             PickerKind::Files => {
                 self.start_file_reference_search();
@@ -2381,8 +2439,9 @@ impl<T: MisoTerminal> Model<T> {
                 items
             }
             PickerKind::Models => model_catalog(
-                &self.selection_metadata.provider_profile,
-                self.current_model_name(),
+                self.current_provider()
+                    .map_or(&self.selection_metadata.provider_profile, |p| p.as_str()),
+                &self.current_model_name(),
             ),
             PickerKind::Modes => mode_catalog(
                 &self.selection_metadata.modes,
@@ -2401,6 +2460,7 @@ impl<T: MisoTerminal> Model<T> {
             }),
             PickerKind::Files => ActivePicker::References(state),
             PickerKind::Help
+            | PickerKind::Providers
             | PickerKind::Agents
             | PickerKind::Models
             | PickerKind::Modes
@@ -2749,6 +2809,11 @@ impl<T: MisoTerminal> Model<T> {
         if self.awaiting.is_some() {
             return;
         }
+        if matches!(self.active_picker, Some(ActivePicker::ProviderPicker(_))) {
+            self.provider_switch_select();
+            self.redraw = true;
+            return;
+        }
         let kind = self.picker().map(PickerState::kind);
         let selected = self
             .picker()
@@ -2765,11 +2830,8 @@ impl<T: MisoTerminal> Model<T> {
             }
             (Some(PickerKind::Commands), _) => self.commit_command_picker(),
             (Some(PickerKind::Models), Some(item)) => {
-                let model = item.value;
-                if self.send_agent_command_or_error(Command::SetModel(model.clone())) {
-                    self.pending_model = Some(model);
-                    self.refresh_status();
-                    self.close_picker();
+                if let Ok(model) = item.value.parse() {
+                    self.set_model(model);
                 }
             }
             (Some(PickerKind::Modes), Some(item)) => {
@@ -2782,7 +2844,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.apply_theme(&item.value);
                 self.close_picker();
             }
-            (Some(PickerKind::Help), _) => self.close_picker(),
+            (Some(PickerKind::Help | PickerKind::Providers), _) => self.close_picker(),
             (Some(PickerKind::Files), Some(item)) if !item.value.is_empty() => {
                 self.insert_file_reference_selection(&item.value);
                 self.close_picker();
@@ -2795,6 +2857,104 @@ impl<T: MisoTerminal> Model<T> {
             | (None, _) => {}
         }
         self.redraw = true;
+    }
+
+    /// Opens the Provider Picker on the Agent's list of providers.
+    fn open_provider_picker(&mut self, entries: Vec<ProviderEntry>) {
+        let items = entries
+            .iter()
+            .map(|entry| {
+                let description = match &entry.status {
+                    CredentialStatus::Available => "Credential available".to_string(),
+                    CredentialStatus::Missing { hint } => format!("No credential: {hint}"),
+                };
+                PickerItem::new(
+                    entry.provider.as_str(),
+                    entry.provider.as_str(),
+                    description,
+                )
+                .current(entry.current)
+            })
+            .collect();
+        let state = PickerState::new(PickerKind::Providers, items);
+        self.active_picker = Some(ActivePicker::ProviderPicker(
+            ProviderPicker::ChooseProvider { state, entries },
+        ));
+        self.set_composer_picker_active(PickerKind::Providers);
+        self.redraw = true;
+    }
+
+    /// Enter in the `/provider` chain: a provider opens its models, a model is sent.
+    fn provider_switch_select(&mut self) {
+        let Some(item) = self.picker().and_then(PickerState::selected_item).cloned() else {
+            return;
+        };
+        let Some(ActivePicker::ProviderPicker(step)) = self.active_picker.take() else {
+            return;
+        };
+        match step {
+            ProviderPicker::ChooseProvider { state, entries } => {
+                let Some(entry) = entries
+                    .iter()
+                    .find(|entry| entry.provider.as_str() == item.value)
+                else {
+                    self.active_picker = Some(ActivePicker::ProviderPicker(
+                        ProviderPicker::ChooseProvider { state, entries },
+                    ));
+                    return;
+                };
+                match &entry.status {
+                    CredentialStatus::Missing { hint } => {
+                        self.set_turn(TurnSummary::Error(format!(
+                            "{} has no credential: {hint}",
+                            entry.provider
+                        )));
+                        self.finish_close_picker();
+                    }
+                    CredentialStatus::Available => {
+                        let provider = entry.provider;
+                        // Another provider's current model is not in this catalog.
+                        let active = if self.current_provider() == Some(provider) {
+                            self.current_model_name()
+                        } else {
+                            String::new()
+                        };
+                        let state = PickerState::new(
+                            PickerKind::Models,
+                            model_catalog(provider.as_str(), &active),
+                        );
+                        self.active_picker =
+                            Some(ActivePicker::ProviderPicker(ProviderPicker::ChooseModel {
+                                state,
+                                provider,
+                            }));
+                    }
+                }
+            }
+            ProviderPicker::ChooseModel { state, provider } => {
+                let model_id = item.value.parse::<ModelId>();
+                self.active_picker =
+                    Some(ActivePicker::ProviderPicker(ProviderPicker::ChooseModel {
+                        state,
+                        provider,
+                    }));
+                if let Ok(model_id) = model_id {
+                    self.set_model(model_id);
+                }
+            }
+        }
+    }
+
+    /// Sends `SetModel` and closes the picker. A same-provider pick shows at once; a
+    /// cross-provider one waits for the Agent's snapshot, so the Status Bar never
+    /// names a model the Agent has not switched to.
+    fn set_model(&mut self, model_id: ModelId) {
+        let same_provider = self.current_provider() == Some(model_id.provider());
+        if self.send_agent_command_or_error(Command::SetModel(model_id.clone())) {
+            self.pending_model = same_provider.then_some(model_id);
+            self.refresh_status();
+            self.close_picker();
+        }
     }
 
     fn insert_file_reference_selection(&mut self, path: &str) {
@@ -2886,15 +3046,32 @@ impl<T: MisoTerminal> Model<T> {
         self.refresh_themed_components();
     }
 
-    fn current_model_name(&self) -> &str {
-        if let Some(model) = self.pending_model.as_deref() {
-            return model;
+    /// The provider of the snapshot's model; the profile only before the first snapshot.
+    fn current_provider(&self) -> Option<ProviderKind> {
+        match &self.latest_session {
+            Some(session) => Some(session.settings().model.provider()),
+            None => ProviderKind::parse(&self.selection_metadata.provider_profile).ok(),
+        }
+    }
+
+    /// The Model ID the Status Bar shows.
+    fn status_model(&self) -> String {
+        match (&self.pending_model, &self.latest_session) {
+            (Some(model), _) => model.to_string(),
+            (None, Some(session)) => session.settings().model.to_string(),
+            (None, None) => self.selection_metadata.current_model.clone(),
+        }
+    }
+
+    fn current_model_name(&self) -> String {
+        if let Some(model) = &self.pending_model {
+            return StartupSelectionMetadata::picker_model_name(model);
         }
 
         self.latest_session
             .as_ref()
-            .map(|session| &*session.settings().model)
-            .unwrap_or(&self.selection_metadata.current_model)
+            .map(|session| StartupSelectionMetadata::picker_model_name(&session.settings().model))
+            .unwrap_or_else(|| self.selection_metadata.current_model.clone())
     }
 
     fn current_theme_name(&self) -> &str {
@@ -3408,7 +3585,7 @@ impl<T: MisoTerminal> Model<T> {
         activity_visible: bool,
         picker: Option<&ActivePicker>,
     ) -> FooterRows {
-        let composer_hidden = matches!(picker, Some(ActivePicker::Modal(_)));
+        let composer_hidden = picker.is_some_and(ActivePicker::is_modal);
         let composer_reserve = if composer_hidden {
             0
         } else {
@@ -3470,7 +3647,7 @@ impl<T: MisoTerminal> Model<T> {
         picker: Option<&ActivePicker>,
         desired_todo_height: u16,
     ) -> LayoutMetrics {
-        let composer_hidden = matches!(picker, Some(ActivePicker::Modal(_)));
+        let composer_hidden = picker.is_some_and(ActivePicker::is_modal);
         let activity_height = if activity_visible { ACTIVITY_HEIGHT } else { 0 };
         let footer = Self::footer_rows(terminal_height, activity_visible, picker);
         let (status_height, mode_line_height) = (footer.status, footer.mode_line);

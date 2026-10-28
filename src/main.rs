@@ -78,17 +78,22 @@ async fn resolve_startup_state(
     config: &miso::config::Config,
     auth_path: &std::path::Path,
     auth_store: &miso::auth::AuthStore,
+    stored_model: Option<&miso::config::ModelId>,
 ) -> std::io::Result<(
     miso::provider::factory::ActiveProvider,
     miso::agent::types::CallSettings,
 )> {
     let resolved_auth = miso::auth::resolve_credentials_for_startup(config, auth_store, auth_path)
         .await
-        .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
+        .map_err(|e| match stored_model {
+            // Name the session's Model ID so the user can tell which provider's Credential failed.
+            Some(model) => startup_error(std::io::ErrorKind::InvalidInput, format!("{model}: {e}")),
+            None => startup_error(std::io::ErrorKind::InvalidInput, e),
+        })?;
     let provider = miso::provider::factory::build_provider(config, &resolved_auth, auth_path)
         .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
     let initial_settings = miso::agent::types::CallSettings {
-        model: config.model.as_str().into(),
+        model: config.model.clone(),
         reasoning_effort: config.reasoning_effort,
     };
     Ok((provider, initial_settings))
@@ -249,34 +254,43 @@ fn main() -> std::io::Result<()> {
         tracing::warn!(path = %diagnostic.path.display(), message = %diagnostic.message, "skill discovery failed");
     }
     let startup_mode = startup_session_mode(&command).expect("auth commands already returned");
-    miso::agent::live_session::LiveSession::validate_startup(&session_store, startup_mode)
-        .map_err(|e| {
-            tracing::error!(error = %e, command = ?command, "failed to validate startup session");
-            match e {
-                miso::agent::live_session::LiveSessionError::Store(err) => match err {
-                    miso::session_store::SessionStoreError::Io(err) => err,
-                    miso::session_store::SessionStoreError::NotFound { .. } => {
-                        startup_error(std::io::ErrorKind::NotFound, err)
-                    }
-                    miso::session_store::SessionStoreError::Parse(_)
-                    | miso::session_store::SessionStoreError::Validation(_)
-                    | miso::session_store::SessionStoreError::UnsupportedFormat { .. }
-                    | miso::session_store::SessionStoreError::OnlyUnsupportedSessions { .. } => {
-                        startup_error(std::io::ErrorKind::InvalidData, err)
-                    }
-                },
-                miso::agent::live_session::LiveSessionError::NoStoredSessionForProject {
-                    ..
-                } => startup_error(std::io::ErrorKind::NotFound, e),
+    let stored_model = miso::agent::live_session::LiveSession::validate_startup(
+        &session_store,
+        startup_mode,
+    )
+    .map_err(|e| {
+        tracing::error!(error = %e, command = ?command, "failed to validate startup session");
+        match e {
+            miso::agent::live_session::LiveSessionError::Store(err) => match err {
+                miso::session_store::SessionStoreError::Io(err) => err,
+                miso::session_store::SessionStoreError::NotFound { .. } => {
+                    startup_error(std::io::ErrorKind::NotFound, err)
+                }
+                miso::session_store::SessionStoreError::Parse(_)
+                | miso::session_store::SessionStoreError::Validation(_)
+                | miso::session_store::SessionStoreError::UnsupportedFormat { .. }
+                | miso::session_store::SessionStoreError::OnlyUnsupportedSessions { .. } => {
+                    startup_error(std::io::ErrorKind::InvalidData, err)
+                }
+            },
+            miso::agent::live_session::LiveSessionError::NoStoredSessionForProject { .. } => {
+                startup_error(std::io::ErrorKind::NotFound, e)
             }
-        })?;
+        }
+    })?;
+    let config = miso::agent::live_session::overlay_session_model(config, stored_model.as_ref());
 
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
         startup_error(std::io::ErrorKind::Other, e)
     })?;
     let (provider, initial_settings) = runtime
-        .block_on(resolve_startup_state(&config, &auth_path, &auth_store))
+        .block_on(resolve_startup_state(
+            &config,
+            &auth_path,
+            &auth_store,
+            stored_model.as_ref(),
+        ))
         .map_err(|e| {
             tracing::error!(error = %e, "failed to resolve startup state");
             e
@@ -455,8 +469,10 @@ mod tests {
     #[tokio::test]
     async fn successful_startup_passes_resolved_active_model_into_call_settings() {
         let config = Config {
-            provider: miso::config::ProviderKind::OpenRouter,
-            model: "moonshotai/kimi-k2.6".to_string(),
+            model: miso::config::ModelId::from_legacy(
+                miso::config::ProviderKind::OpenRouter,
+                "moonshotai/kimi-k2.6",
+            ),
             reasoning_effort: Some(Effort::High),
             ..Config::default()
         };
@@ -471,32 +487,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
-        let (_provider, settings) = resolve_startup_state(&config, &path, &auth_store)
+        let (_provider, settings) = resolve_startup_state(&config, &path, &auth_store, None)
             .await
             .unwrap();
 
-        assert_eq!(settings.model, "moonshotai/kimi-k2.6".into());
+        assert_eq!(
+            settings.model,
+            "openrouter/moonshotai/kimi-k2.6".parse().unwrap()
+        );
         assert_eq!(settings.reasoning_effort, Some(Effort::High));
     }
 
     #[tokio::test]
     async fn fail_fast_config_and_auth_errors_stop_before_tui_initialization() {
-        let config = Config {
-            provider: miso::config::ProviderKind::OpenAiOAuth,
-            ..Config::default()
-        };
+        let config = Config::default();
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
-        let err = resolve_startup_state(&config, &path, &AuthStore::default())
+        let err = resolve_startup_state(&config, &path, &AuthStore::default(), None)
             .await
             .unwrap_err();
 
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(
             err.to_string(),
-            "OpenAI OAuth credentials not found; run 'miso auth openai'"
+            "OpenAI credentials not found; run 'miso auth openai' or set OPENAI_API_KEY"
         );
         assert!(err.source().is_none());
     }
@@ -540,6 +556,28 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(err.to_string(), "system clock error");
+    }
+
+    #[tokio::test]
+    async fn credential_failure_for_a_stored_provider_names_the_session_model_id() {
+        let stored: miso::config::ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
+        let config = Config {
+            model: stored.clone(),
+            ..Config::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+
+        let err = resolve_startup_state(&config, &path, &AuthStore::default(), Some(&stored))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(
+            err.to_string()
+                .starts_with("openrouter/moonshotai/kimi-k3: "),
+            "{err}"
+        );
     }
 
     #[test]

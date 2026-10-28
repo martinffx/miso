@@ -35,6 +35,10 @@ pub(super) struct LoopHarness {
     flush: FlushHandle,
     commands: mpsc::UnboundedSender<Command>,
     run: JoinHandle<Result<Session, AgentError>>,
+    /// Providers the child resolver was asked for, in launch order.
+    requested_providers: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Scripts a child's terminal event into a root built with a provider switch.
+    child_events: Option<mpsc::UnboundedSender<ChildEvent>>,
 }
 
 impl LoopHarness {
@@ -72,7 +76,108 @@ impl LoopHarness {
             tools,
             skills,
             LoopRules::None,
+            CallSettings::default(),
+            None,
         )
+    }
+
+    /// A fresh root loop whose Session starts on `model`.
+    pub(super) fn root_on_model<P, C>(
+        model: crate::config::ModelId,
+        provider: P,
+        child_provider: Arc<C>,
+    ) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (runtime, session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        let settings = CallSettings {
+            model,
+            ..CallSettings::default()
+        };
+        Self::spawn_root(
+            dir,
+            store,
+            runtime,
+            session_view,
+            provider,
+            child_provider,
+            Vec::new(),
+            Arc::default(),
+            LoopRules::None,
+            settings,
+            None,
+        )
+    }
+
+    /// A fresh root loop with a provider switch that reports `statuses`.
+    pub(super) fn root_with_providers<P, C>(
+        statuses: Vec<(ProviderKind, CredentialStatus)>,
+        provider: P,
+        child_provider: Arc<C>,
+        tools: Vec<Arc<dyn Tool>>,
+    ) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
+        let switch = ProviderSwitch::new(
+            |_| Box::pin(async { Err(AgentError::Other("no provider to build".into())) }),
+            move || statuses.clone(),
+        );
+        Self::root_with_switch(switch, provider, child_provider, tools)
+    }
+
+    /// A fresh root loop that swaps providers through `switch`.
+    pub(super) fn root_with_switch<P, C>(
+        switch: ProviderSwitch<P>,
+        provider: P,
+        child_provider: Arc<C>,
+        tools: Vec<Arc<dyn Tool>>,
+    ) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (runtime, session_view) =
+            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        Self::spawn_root(
+            dir,
+            store,
+            runtime,
+            session_view,
+            provider,
+            child_provider,
+            tools,
+            Arc::default(),
+            LoopRules::None,
+            CallSettings::default(),
+            Some(switch),
+        )
+    }
+
+    /// Delivers a finished child to the root; needs a root built with a provider switch.
+    pub(super) fn finish_child(&self, child: Session) {
+        self.child_events
+            .as_ref()
+            .expect("harness built without scripted child events")
+            .send(ChildEvent::Finished {
+                delegating_session_id: self.root,
+                child_session_id: child.id(),
+                result: Ok(child),
+            })
+            .unwrap();
+    }
+
+    /// Providers the child resolver was asked for, in launch order.
+    pub(super) fn requested_providers(&self) -> Vec<String> {
+        self.requested_providers.lock().unwrap().clone()
     }
 
     /// A fresh root loop that reads and writes shell Permission Rules through `rules`.
@@ -110,6 +215,8 @@ impl LoopHarness {
             tools,
             Arc::default(),
             rules,
+            CallSettings::default(),
+            None,
         )
     }
 
@@ -169,6 +276,8 @@ impl LoopHarness {
             tools,
             Arc::default(),
             rules,
+            CallSettings::default(),
+            None,
         )
     }
 
@@ -186,6 +295,8 @@ impl LoopHarness {
         tools: Vec<Arc<dyn Tool>>,
         skills: Arc<crate::skills::SkillCatalog>,
         rules: LoopRules,
+        settings: CallSettings,
+        providers: Option<ProviderSwitch<P>>,
     ) -> Self
     where
         P: Provider + Send + Sync + 'static,
@@ -201,11 +312,13 @@ impl LoopHarness {
         let catalog = Arc::new(AgentCatalog::default());
         let factory_store = store.clone();
         let factory_catalog = catalog.clone();
-        let children = RootSubagents::new(
+        let requested_providers = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let requested_log = requested_providers.clone();
+        let mut children = RootSubagents::new(
             root,
-            "test".into(),
             Box::new(move |id| {
                 let child_provider = child_provider.clone();
+                let requested_log = requested_log.clone();
                 SubagentCoordinator::start_with(
                     CoordinatorConfig {
                         delegating_session_id: id,
@@ -216,13 +329,20 @@ impl LoopHarness {
                         max_concurrent: 4,
                         shell_rules: child_shell_rules.clone(),
                     },
-                    move |_| {
+                    move |requested| {
                         let provider = child_provider.clone();
+                        requested_log.lock().unwrap().push(requested);
                         async move { Ok(provider) }
                     },
                 )
             }),
         );
+        // A harness with a provider switch scripts child events instead of running children.
+        let child_events = providers.is_some().then(|| {
+            let (events_tx, events_rx) = mpsc::unbounded_channel();
+            children.replace_events(events_rx);
+            events_tx
+        });
         let mut registry = ToolRegistry::default();
         registry
             .register_all(delegation_tools(&catalog, children.binding()))
@@ -232,7 +352,7 @@ impl LoopHarness {
         let run = tokio::spawn(run_agent_loop(
             input,
             provider,
-            CallSettings::default(),
+            settings,
             session,
             runtime,
             PromptModeRegistry::built_in(),
@@ -245,6 +365,7 @@ impl LoopHarness {
             Some(children),
             skills,
             rules,
+            providers,
         ));
         Self {
             _dir: dir,
@@ -255,6 +376,8 @@ impl LoopHarness {
             flush,
             commands,
             run,
+            requested_providers,
+            child_events,
         }
     }
 
@@ -308,7 +431,6 @@ impl LoopHarness {
         let mut registry = ToolRegistry::default();
         registry.register_all(tools).unwrap();
         let settings = crate::agent::definitions::ChildSettings {
-            provider: "test".into(),
             call_settings: CallSettings::default(),
             mode: PromptModeRegistry::built_in().get("code").unwrap().clone(),
             instructions: InstructionSet::default(),
@@ -335,6 +457,8 @@ impl LoopHarness {
             flush,
             commands,
             run,
+            requested_providers: Arc::default(),
+            child_events: None,
         }
     }
 

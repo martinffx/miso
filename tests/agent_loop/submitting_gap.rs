@@ -54,7 +54,7 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
 #[tokio::test]
 async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_turn() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let settings = CallSettings::with_model("gpt-startup");
+    let settings = CallSettings::with_model("openai/gpt-startup".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, session) =
@@ -147,7 +147,7 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
 #[tokio::test]
 async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let settings = CallSettings::with_model("gpt-startup");
+    let settings = CallSettings::with_model("openai/gpt-startup".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, session) =
@@ -492,10 +492,12 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let mut session = finalized_session("saved", "history");
-    session.replace_settings(CallSettings::with_model("stale/model"));
+    session.replace_settings(CallSettings::with_model(
+        "openrouter/stale/model".parse().unwrap(),
+    ));
     let record = stored_record(session, Utc::now());
     store.write(&record).unwrap();
-    let settings = CallSettings::with_model("current/model");
+    let settings = CallSettings::with_model("openrouter/current/model".parse().unwrap());
     flush_store(&store).await;
     let (runtime, session) = start_runtime_with_settings(
         store,
@@ -506,7 +508,10 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
 
     let snapshot = next_snapshot().await;
-    assert_eq!(snapshot.settings().model, "current/model".into());
+    assert_eq!(
+        snapshot.settings().model,
+        "openrouter/current/model".parse().unwrap()
+    );
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -521,6 +526,6 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
 
     assert_eq!(
         observations.settings.lock().unwrap()[0].model,
-        "current/model".into()
+        "openrouter/current/model".parse().unwrap()
     );
 }

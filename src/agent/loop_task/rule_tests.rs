@@ -210,9 +210,9 @@ async fn resumed_session_rules_are_live_before_first_call() {
     );
 
     // Any command that produces a snapshot proves the loop is running past activation.
-    harness.send(Command::SetModel("probe".into()));
+    harness.send(Command::SetModel("openai/probe".parse().unwrap()));
     harness
-        .session_until(|session| session.settings().model == "probe".into())
+        .session_until(|session| session.settings().model.model() == "probe")
         .await;
     assert!(permits(&permissions, &["make", "all"]));
 }
@@ -238,7 +238,7 @@ async fn new_session_clears_live_session_rules() {
             writer,
         },
     );
-    harness.send(Command::SetModel("probe".into()));
+    harness.send(Command::SetModel("openai/probe".parse().unwrap()));
     harness.session_until(snapshot_with_rules(1)).await;
     assert!(permits(&permissions, &["make", "all"]));
 
@@ -271,7 +271,7 @@ async fn child_loop_never_overwrites_live_rules() {
         permissions.clone(),
     );
     // The child's own session has no rules; starting it must not clear the root's live rules.
-    child.send(Command::SetModel("probe".into()));
+    child.send(Command::SetModel("openai/probe".parse().unwrap()));
     child.session_until(|_| true).await;
     assert!(permits(&permissions, &["make", "all"]));
     child.send(Command::Shutdown);
@@ -847,10 +847,12 @@ async fn a_stale_denial_after_a_rule_approved_the_call_changes_nothing() {
         decision: Decision::Deny { note: None },
     });
     // Commands are handled in order: the snapshot for this one comes after the denial's.
-    waiting.harness.send(Command::SetModel("probe".into()));
+    waiting
+        .harness
+        .send(Command::SetModel("openai/probe".parse().unwrap()));
     let event = waiting
         .harness
-        .session_until(|session| session.settings().model == "probe".into())
+        .session_until(|session| session.settings().model.model() == "probe")
         .await;
     let session = event;
     assert_ne!(session.tool_item_status(id), Some(ToolItemStatus::Denied));
@@ -945,7 +947,7 @@ async fn dropped_writer_does_not_busy_loop() {
         ToolLimits::default(),
         permissions,
     );
-    child.send(Command::SetModel("probe".into()));
+    child.send(Command::SetModel("openai/probe".parse().unwrap()));
     child.session_until(|_| true).await;
     child.send(Command::Shutdown);
     child.run_ended().await.unwrap();

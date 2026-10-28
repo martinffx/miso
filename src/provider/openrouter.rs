@@ -213,14 +213,14 @@ mod tests {
         let request = client.build_request(
             &projection,
             &CallSettings {
-                model: "moonshotai/kimi-k2.6".to_string().into(),
+                model: "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
                 reasoning_effort: None,
             },
         );
         let prefixed_request = client.build_request(
             &projection,
             &CallSettings {
-                model: "openai/gpt-5.5".to_string().into(),
+                model: "openrouter/openai/gpt-5.5".parse().unwrap(),
                 reasoning_effort: None,
             },
         );

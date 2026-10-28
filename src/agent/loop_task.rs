@@ -4,8 +4,8 @@ use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{
-    AcceptedSubmission, AgentError, Builtin, Command, Decision, DecisionRejection,
-    QuestionResponse, SubmissionId,
+    AcceptedSubmission, AgentError, Builtin, Command, Decision, DecisionRejection, ProviderEntry,
+    QuestionResponse, SubmissionId, UiPicker,
 };
 mod root_subagents;
 mod scheduler_reducer;
@@ -21,10 +21,11 @@ use crate::agent::types::{
     ToolItemStatus, Turn, UserMessage, UserTurnStatus,
 };
 use crate::agent::workspace_scope::ReadRoot;
-use crate::config::ToolLimits;
+use crate::auth::{CredentialStatus, credential_status};
+use crate::config::{ModelId, ProviderKind, ToolLimits};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
-use crate::provider::factory::ProviderPool;
+use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
 #[cfg(test)]
@@ -44,6 +45,9 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
+
+/// What the user reads when a provider switch, or `/provider`, arrives during a turn.
+const TURN_ACTIVE_REFUSAL: &str = "finish or stop the current turn first";
 
 const TOOL_CALL_LIMIT_ERROR: &str = "provider protocol error: provider tool call limit exceeded";
 
@@ -153,6 +157,7 @@ pub async fn agent_task_with_skills<P: Provider>(
         None,
         skills,
         LoopRules::None,
+        None,
     )
     .await
     .map(|_| ())
@@ -236,6 +241,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
         None,
         Arc::default(),
         crate::agent::shell_permissions::LoopRules::None,
+        None,
     )
     .await
     .map(|_| ())
@@ -243,11 +249,11 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
 
 /// Production root runtime; legacy entry points retain their unscoped event contract.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn agent_task_with_subagents<P: Provider>(
+pub(crate) async fn agent_task_with_subagents(
     command_rx: mpsc::UnboundedReceiver<Command>,
-    provider: P,
-    provider_identity: String,
+    provider: Arc<ActiveProvider>,
     providers: ProviderPool,
+    auth_path: PathBuf,
     initial_settings: CallSettings,
     initial_session: Session,
     live: LiveSession,
@@ -268,6 +274,7 @@ pub(crate) async fn agent_task_with_subagents<P: Provider>(
     let child_catalog = catalog.clone();
     let child_limits = tool_limits.clone();
     let child_admission = admission.clone();
+    let child_providers = providers.clone();
     let factory = Box::new(move |delegating_session_id| {
         SubagentCoordinator::new(
             CoordinatorConfig {
@@ -279,10 +286,39 @@ pub(crate) async fn agent_task_with_subagents<P: Provider>(
                 max_concurrent: max_children,
                 shell_rules: child_shell_rules.clone(),
             },
-            providers.clone(),
+            child_providers.clone(),
         )
     });
-    let subagents = RootSubagents::new(initial_session.id(), provider_identity, factory);
+    let switch = ProviderSwitch::new(
+        {
+            let providers = providers.clone();
+            move |kind| {
+                let providers = providers.clone();
+                Box::pin(
+                    async move { providers.get(kind.as_str()).await.map_err(AgentError::from) },
+                )
+            }
+        },
+        move || {
+            let store = match crate::auth::load_auth_store(&auth_path) {
+                Ok(store) => store,
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to load auth store for provider statuses");
+                    Default::default()
+                }
+            };
+            ProviderKind::ALL
+                .iter()
+                .map(|&kind| {
+                    (
+                        kind,
+                        credential_status(kind, &store, |name| std::env::var(name).ok()),
+                    )
+                })
+                .collect()
+        },
+    );
+    let subagents = RootSubagents::new(initial_session.id(), factory);
     let mut registry = (*registry).clone();
     registry
         .register_all(delegation_tools(&catalog, subagents.binding()))
@@ -306,6 +342,7 @@ pub(crate) async fn agent_task_with_subagents<P: Provider>(
             reader: shell_permissions,
             writer: rule_writer,
         },
+        Some(switch),
     )
     .await
     .map(|_| ())
@@ -350,6 +387,7 @@ pub(crate) async fn child_task<P: Provider>(
         None,
         Arc::default(),
         LoopRules::Child(shell_rules, remember),
+        None,
     )
     .await
 }
@@ -406,12 +444,36 @@ struct ChildRun {
     provider_failure: Option<String>,
 }
 
-/// (session id, model, mode id, tool-call count) — the only inputs that
+/// How the root swaps providers at runtime: builds the provider for a kind, and
+/// reports each kind's local Credential status. Closures follow the seam of
+/// `SubagentCoordinator::start_with`; `None` in the loop means "unavailable".
+pub(crate) struct ProviderSwitch<P> {
+    resolve: Box<dyn Fn(ProviderKind) -> ProviderFuture<P> + Send + Sync>,
+    statuses: Box<ProviderStatuses>,
+}
+
+type ProviderStatuses = dyn Fn() -> Vec<(ProviderKind, CredentialStatus)> + Send + Sync;
+
+type ProviderFuture<P> = Pin<Box<dyn std::future::Future<Output = Result<P, AgentError>> + Send>>;
+
+impl<P> ProviderSwitch<P> {
+    pub(crate) fn new(
+        resolve: impl Fn(ProviderKind) -> ProviderFuture<P> + Send + Sync + 'static,
+        statuses: impl Fn() -> Vec<(ProviderKind, CredentialStatus)> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            resolve: Box::new(resolve),
+            statuses: Box::new(statuses),
+        }
+    }
+}
+
+/// (session id, Model ID, mode id, tool-call count) — the only inputs that
 /// actually change `LaunchContext` or the child binding's `tool_call_ids`
 /// during the loop. Rebuilding and refreshing on every stream/child event,
 /// rather than only when one of these changes, cloned the tool registry,
 /// prompt mode and instruction set on every token for no reason.
-type LaunchGeneration = (uuid::Uuid, Arc<str>, String, usize);
+type LaunchGeneration = (uuid::Uuid, ModelId, String, usize);
 
 /// Whether the child launch context needs rebuilding and refreshing: true the
 /// first time (`previous` is `None`) and whenever any generation input
@@ -577,6 +639,8 @@ struct LoopEnv<'a> {
     /// Skill Catalog that resolves Composer submissions (empty for child loops).
     skills: &'a crate::skills::SkillCatalog,
     rules: &'a LoopRules,
+    /// Each provider's Credential status; `None` when provider switching is unavailable.
+    provider_statuses: Option<&'a ProviderStatuses>,
 }
 
 /// The model settings and prompt mode the next provider call will use; both
@@ -613,7 +677,7 @@ fn forward_and_wake(
 #[allow(clippy::too_many_arguments)]
 async fn run_agent_loop<P: Provider>(
     mut command_rx: mpsc::UnboundedReceiver<Command>,
-    provider: P,
+    mut provider: P,
     initial_settings: CallSettings,
     initial_session: Session,
     mut live: LiveSession,
@@ -628,6 +692,7 @@ async fn run_agent_loop<P: Provider>(
     skills: Arc<crate::skills::SkillCatalog>,
     // Read access for every loop, write access for the root only.
     rules: LoopRules,
+    provider_switch: Option<ProviderSwitch<P>>,
 ) -> Result<Session, AgentError> {
     let catalog = agent_catalog.as_deref();
     live.publish(&initial_session);
@@ -676,6 +741,7 @@ async fn run_agent_loop<P: Provider>(
         tool_limits: &tool_limits,
         skills: &skills,
         rules: &rules,
+        provider_statuses: provider_switch.as_ref().map(|switch| &*switch.statuses),
     };
 
     let result: Result<(), AgentError> = async {
@@ -703,6 +769,7 @@ async fn run_agent_loop<P: Provider>(
             let call_ids_len = state.call.tools().map_or(0, |calls| calls.call_ids.len());
             let generation = (
                 live.session().id(),
+                // The provider-qualified ID, so a provider change invalidates the context too.
                 state.mode.settings.model.clone(),
                 state.mode.active_id.clone(),
                 call_ids_len,
@@ -710,7 +777,7 @@ async fn run_agent_loop<P: Provider>(
             if launch_context_stale(last_launch_generation.as_ref(), &generation) {
                 let mode = prompt_modes.get(&state.mode.active_id).expect("validated prompt mode").clone();
                 let context = LaunchContext {
-                    provider: children.provider().to_owned(), settings: state.mode.settings.clone(),
+                    settings: state.mode.settings.clone(),
                     tools: Arc::new(registry.for_child(mode.id(), None)), mode,
                     instructions: instruction_set.clone(),
                 };
@@ -812,6 +879,7 @@ async fn run_agent_loop<P: Provider>(
                 &mut live,
                 cmd,
                 &mut state,
+                ProviderSlot { provider: &mut provider, switch: provider_switch.as_ref(), command_rx: &mut command_rx },
                         ).await? {
                             IdleAction::Continue => {}
                             IdleAction::Shutdown => {
@@ -889,6 +957,7 @@ async fn run_agent_loop<P: Provider>(
                 &mut live,
                 cmd,
                 &mut state,
+                ProviderSlot { provider: &mut provider, switch: provider_switch.as_ref(), command_rx: &mut command_rx },
             )
             .await?
             {
@@ -1109,6 +1178,31 @@ fn final_child_answer(turn: &crate::agent::types::AssistantTurn) -> String {
     }
 }
 
+/// Whether a turn is in progress, as the calling phase knows it. Background
+/// children do not count: they never hold the loop's provider.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnActivity {
+    Idle,
+    Running,
+}
+
+impl TurnActivity {
+    /// Running while a provider stream, tool, approval, question or file-reference
+    /// read belongs to the current turn. A drained call phase left behind by a
+    /// finished stream is not activity: the open turn and the scheduler say so.
+    fn of(session: &Session, work: &WorkState, call: &CallState) -> Self {
+        if work.scheduler.is_idle()
+            && work.materialization.is_none()
+            && !session.has_active_assistant_turn()
+            && !call.is_streaming()
+        {
+            Self::Idle
+        } else {
+            Self::Running
+        }
+    }
+}
+
 /// What the calling phase does after one raw submission was handled.
 enum SubmissionStep {
     /// Accepted or rejected, including relayed pickers and `/quit`; the phase carries on.
@@ -1127,6 +1221,7 @@ async fn handle_submission(
     work: &mut WorkState,
     submission_id: SubmissionId,
     text: &str,
+    activity: TurnActivity,
 ) -> Result<SubmissionStep, AgentError> {
     let previous = live.session().live();
     if previous.error().is_some()
@@ -1143,6 +1238,10 @@ async fn handle_submission(
         Ok(ResolvedSubmission::Builtin(Builtin::NewSession)) => {
             return Ok(SubmissionStep::NewSession);
         }
+        Ok(ResolvedSubmission::Builtin(Builtin::ChooseProvider)) => {
+            let current = live.session().settings().model.provider();
+            choose_provider(env, live, submission_id, activity, current);
+        }
         Ok(ResolvedSubmission::Builtin(command)) => {
             record_submission(
                 live,
@@ -1152,6 +1251,38 @@ async fn handle_submission(
         }
     }
     Ok(SubmissionStep::Handled)
+}
+
+/// Answers `/provider`: the Providers picker when idle, otherwise a failure.
+fn choose_provider(
+    env: LoopEnv<'_>,
+    live: &mut LiveSession,
+    submission_id: SubmissionId,
+    activity: TurnActivity,
+    current: ProviderKind,
+) {
+    let result = match (env.provider_statuses, activity) {
+        (None, _) => Err("provider switching is unavailable"),
+        (Some(_), TurnActivity::Running) => Err(TURN_ACTIVE_REFUSAL),
+        (Some(statuses), TurnActivity::Idle) => {
+            let entries = statuses()
+                .into_iter()
+                .map(|(kind, status)| ProviderEntry {
+                    provider: kind,
+                    status,
+                    current: kind == current,
+                })
+                .collect();
+            Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(
+                UiPicker::Providers(entries),
+            )))
+        }
+    };
+    record_submission(
+        live,
+        submission_id,
+        result.map_err(|message| AgentError::Other(message.into())),
+    );
 }
 
 /// Records the answer to a submission where the UI reads it.
@@ -1505,10 +1636,139 @@ fn activate_session_rules(rules: &LoopRules, session: &Session) {
     }
 }
 
-/// Switches the model for future provider calls.
-fn apply_set_model(model: String, mode: &mut ModeState, live: &mut LiveSession) {
-    mode.settings.model = model.as_str().into();
+/// Switches the model within the current provider for future provider calls.
+fn apply_set_model(model: ModelId, mode: &mut ModeState, live: &mut LiveSession) {
+    mode.settings.model = model.clone();
     live.update(|session| session.set_model(model));
+}
+
+/// `SetModel` in a phase that holds the provider (startup or stream): a model of the current
+/// provider applies, another provider is refused.
+fn set_model_while_running(model: ModelId, mode: &mut ModeState, live: &mut LiveSession) {
+    if model.provider() == mode.settings.model.provider() {
+        apply_set_model(model, mode, live);
+    } else {
+        send_error(live, AgentError::Other(TURN_ACTIVE_REFUSAL.into()));
+    }
+}
+
+/// What the idle phase needs to swap the root's provider: the live provider, how to resolve a
+/// new one (`None` in the legacy entry points) and the command channel to stay responsive on.
+struct ProviderSlot<'a, P> {
+    provider: &'a mut P,
+    switch: Option<&'a ProviderSwitch<P>>,
+    command_rx: &'a mut mpsc::UnboundedReceiver<Command>,
+}
+
+/// What the idle phase needs besides the provider to stay responsive while a switch resolves.
+struct SwitchWait<'a> {
+    activity: TurnActivity,
+    /// Background children, so their approvals and answers still reach them.
+    children: Option<&'a mut RootSubagents>,
+    skills: &'a crate::skills::SkillCatalog,
+}
+
+/// `SetModel` in the idle phase. A cross-provider switch resolves the new provider while still
+/// serving Shutdown and Cancel (either abandons the switch), routing child commands, accepting
+/// `/quit` and refusing everything else, then swaps provider, mode settings and Session settings;
+/// the background saver stores the new Model ID. A failed resolution reports an error and changes
+/// nothing.
+async fn set_model_when_idle<P>(
+    model: ModelId,
+    mut wait: SwitchWait<'_>,
+    slot: ProviderSlot<'_, P>,
+    mode: &mut ModeState,
+    live: &mut LiveSession,
+) -> IdleAction {
+    if model.provider() == mode.settings.model.provider() {
+        apply_set_model(model, mode, live);
+        return IdleAction::Continue;
+    }
+    if wait.activity == TurnActivity::Running {
+        send_error(live, AgentError::Other(TURN_ACTIVE_REFUSAL.into()));
+        return IdleAction::Continue;
+    }
+    let kind = model.provider();
+    let Some(switch) = slot.switch else {
+        send_error(
+            live,
+            AgentError::Other("provider switching is unavailable".into()),
+        );
+        return IdleAction::Continue;
+    };
+    let mut resolving = (switch.resolve)(kind);
+    let resolved = loop {
+        tokio::select! {
+            biased;
+            _ = live.closed() => return IdleAction::Shutdown,
+            cmd = slot.command_rx.recv() => {
+                let Some(cmd) = cmd else { return IdleAction::Shutdown };
+                let Some(cmd) = route_command(
+                    wait.children.as_deref_mut(),
+                    live.session().id(),
+                    cmd,
+                    live,
+                )
+                .await
+                else {
+                    continue;
+                };
+                match cmd {
+                    Command::Shutdown => return IdleAction::Shutdown,
+                    Command::Cancel => return IdleAction::Continue,
+                    other => answer_while_switching(other, wait.skills, live),
+                }
+            }
+            resolved = &mut resolving => break resolved,
+        }
+    };
+    match resolved {
+        Ok(new_provider) => {
+            tracing::info!(from = %mode.settings.model, to = %model, "switched provider");
+            *slot.provider = new_provider;
+            apply_set_model(model, mode, live);
+        }
+        Err(error) => {
+            tracing::warn!(provider = kind.as_str(), %error, "provider switch failed");
+            let message = format!(
+                "could not switch to {}: credentials unavailable",
+                kind.as_str()
+            );
+            send_error(live, AgentError::Other(message));
+        }
+    }
+    IdleAction::Continue
+}
+
+/// Answers a root command that arrived while a provider switch resolves: `/quit` is accepted
+/// (the UI then sends Shutdown) and everything else is refused in the form its sender expects,
+/// so a decision or answer is offered again rather than left marked as sent.
+fn answer_while_switching(
+    command: Command,
+    skills: &crate::skills::SkillCatalog,
+    live: &mut LiveSession,
+) {
+    let error = AgentError::Other("a provider switch is in progress".into());
+    match command {
+        Command::SubmitComposer {
+            submission_id,
+            text,
+        } => match resolve_submission(&text, skills) {
+            Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => record_submission(
+                live,
+                submission_id,
+                Ok(AcceptedSubmission::Builtin(Builtin::Exit)),
+            ),
+            _ => record_submission(live, submission_id, Err(error)),
+        },
+        Command::ToolApproval { tool_item_id, .. } => {
+            reject_decision(live, tool_item_id, DecisionRejection::NotWaiting);
+        }
+        Command::QuestionResponse(response) => {
+            send_question_failed(live, response.id, error.to_string());
+        }
+        _ => send_error(live, error),
+    }
 }
 
 /// Switches the prompt mode for future provider calls; an unknown mode is reported as an error.
@@ -1860,7 +2120,7 @@ async fn wait_for_stream_start<P: Provider>(
                         send_question_failed(live, response.id, "that question is not waiting");
                     }
                     Some(Command::SubmitComposer { submission_id, text }) => {
-                        match handle_submission(env, live, work, submission_id, &text).await? {
+                        match handle_submission(env, live, work, submission_id, &text, TurnActivity::Running).await? {
                             SubmissionStep::Handled => {}
                             SubmissionStep::NewSession => {
                                 drop(startup);
@@ -1914,7 +2174,7 @@ async fn wait_for_stream_start<P: Provider>(
                     Some(Command::RemoveSessionShellRule(rule)) => {
                         apply_session_rule_change(env.rules, live, SessionRuleChange::Remove(rule));
                     }
-                    Some(Command::SetModel(model)) => apply_set_model(model, mode, live),
+                    Some(Command::SetModel(model)) => set_model_while_running(model, mode, live),
                     Some(Command::SetMode(mode_id)) => {
                         apply_set_mode(mode_id, mode, prompt_modes, live);
                     }
@@ -2007,12 +2267,13 @@ enum IdleAction {
     Shutdown,
 }
 
-async fn process_idle_command(
+async fn process_idle_command<P>(
     role: &mut LoopRole,
     env: LoopEnv<'_>,
     live: &mut LiveSession,
     cmd: Command,
     state: &mut LoopState,
+    slot: ProviderSlot<'_, P>,
 ) -> Result<IdleAction, AgentError> {
     let LoopEnv { prompt_modes, .. } = env;
     let LoopState { work, call, mode } = state;
@@ -2040,7 +2301,8 @@ async fn process_idle_command(
             submission_id,
             text,
         } => {
-            match handle_submission(env, live, work, submission_id, &text).await? {
+            let activity = TurnActivity::of(live.session(), work, call);
+            match handle_submission(env, live, work, submission_id, &text, activity).await? {
                 SubmissionStep::Handled => {}
                 SubmissionStep::NewSession => {
                     let fresh = FreshSession {
@@ -2102,8 +2364,12 @@ async fn process_idle_command(
             Ok(IdleAction::Continue)
         }
         Command::SetModel(model) => {
-            apply_set_model(model, mode, live);
-            Ok(IdleAction::Continue)
+            let wait = SwitchWait {
+                activity: TurnActivity::of(live.session(), work, call),
+                children: role.root_subagents_mut(),
+                skills: env.skills,
+            };
+            Ok(set_model_when_idle(model, wait, slot, mode, live).await)
         }
         Command::SetMode(mode_id) => {
             apply_set_mode(mode_id, mode, prompt_modes, live);
@@ -2162,7 +2428,9 @@ async fn process_stream_command(
             submission_id,
             text,
         }) => {
-            match handle_submission(env, live, work, submission_id, &text).await? {
+            match handle_submission(env, live, work, submission_id, &text, TurnActivity::Running)
+                .await?
+            {
                 SubmissionStep::Handled => {}
                 SubmissionStep::NewSession => {
                     let fresh = FreshSession {
@@ -2216,7 +2484,7 @@ async fn process_stream_command(
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::SetModel(model)) => {
-            apply_set_model(model, mode, live);
+            set_model_while_running(model, mode, live);
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::SetMode(mode_id)) => {
@@ -2803,6 +3071,9 @@ mod tests;
 
 #[cfg(test)]
 mod child_tests;
+
+#[cfg(test)]
+mod provider_switch_tests;
 
 #[cfg(test)]
 mod root_subagent_tests;

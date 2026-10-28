@@ -23,7 +23,6 @@ use uuid::Uuid;
 /// Snapshot at the root tool invocation boundary, never shared mutable settings.
 #[derive(Clone)]
 pub(crate) struct LaunchContext {
-    pub provider: String,
     pub settings: CallSettings,
     pub mode: PromptMode,
     pub instructions: InstructionSet,
@@ -366,10 +365,10 @@ async fn coordinate<P, F, Fut>(
                         continue;
                     }
                     let settings = definition.resolve(
-                        &context.provider, &context.settings, &context.mode,
+                        &context.settings, &context.mode,
                         &context.instructions, &context.tools,
                     );
-                    if settings.call_settings.model.trim().is_empty() {
+                    if settings.call_settings.model.model().trim().is_empty() {
                         let _ = reply.send(Err(AgentError::Config("child model must not be empty".into())));
                         continue;
                     }
@@ -467,7 +466,7 @@ where
         biased;
         _ = reply.closed() => return None,
         _ = commands.recv() => { let _ = reply.send(Err(AgentError::Other("child launch cancelled".into()))); return None; }
-        result = resolve(settings.provider.clone()) => match result { Ok(provider) => provider, Err(error) => { let _ = reply.send(Err(error)); return None; } }
+        result = resolve(settings.call_settings.model.provider().to_string()) => match result { Ok(provider) => provider, Err(error) => { let _ = reply.send(Err(error)); return None; } }
     };
     // Session creation and the first persist are blocking std::fs calls; this task
     // already runs off the coordinator's own loop, but still shouldn't tie up a

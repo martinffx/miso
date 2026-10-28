@@ -183,7 +183,9 @@ fn settle_outcome_precedence_table() {
 fn launch_context_stale_first_call_and_on_any_generation_change() {
     let session = uuid::Uuid::new_v4();
     let other_session = uuid::Uuid::new_v4();
-    let base: LaunchGeneration = (session, "model-a".into(), "mode-a".into(), 0);
+    let model = |provider, name| ModelId::from_legacy(provider, name);
+    let model_a = model(ProviderKind::OpenAi, "model-a");
+    let base: LaunchGeneration = (session, model_a.clone(), "mode-a".into(), 0);
 
     assert!(
         launch_context_stale(None, &base),
@@ -195,19 +197,36 @@ fn launch_context_stale_first_call_and_on_any_generation_change() {
     );
     assert!(launch_context_stale(
         Some(&base),
-        &(other_session, "model-a".into(), "mode-a".into(), 0)
+        &(other_session, model_a.clone(), "mode-a".into(), 0)
     ));
     assert!(launch_context_stale(
         Some(&base),
-        &(session, "model-b".into(), "mode-a".into(), 0)
+        &(
+            session,
+            model(ProviderKind::OpenAi, "model-b"),
+            "mode-a".into(),
+            0
+        )
+    ));
+    assert!(
+        launch_context_stale(
+            Some(&base),
+            &(
+                session,
+                model(ProviderKind::OpenRouter, "model-a"),
+                "mode-a".into(),
+                0
+            )
+        ),
+        "a provider change alone invalidates the launch context"
+    );
+    assert!(launch_context_stale(
+        Some(&base),
+        &(session, model_a.clone(), "mode-b".into(), 0)
     ));
     assert!(launch_context_stale(
         Some(&base),
-        &(session, "model-a".into(), "mode-b".into(), 0)
-    ));
-    assert!(launch_context_stale(
-        Some(&base),
-        &(session, "model-a".into(), "mode-a".into(), 1)
+        &(session, model_a.clone(), "mode-a".into(), 1)
     ));
 }
 
@@ -1246,6 +1265,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
             tool_limits: &tool_limits,
             skills: &skills,
             rules: &rules,
+            provider_statuses: None,
         },
         &mut runtime,
         &mut work,
@@ -1760,7 +1780,10 @@ async fn the_initial_root_snapshot_is_published() {
     let root = Arc::new(
         build_provider(
             &crate::config::Config {
-                provider: crate::config::ProviderKind::OpenAiApiKey,
+                model: crate::config::ModelId::from_legacy(
+                    crate::config::ProviderKind::OpenAi,
+                    "openai/gpt-6.1-sol",
+                ),
                 ..crate::config::Config::default()
             },
             &ResolvedAuth::OpenAiApiKey {
@@ -1772,7 +1795,7 @@ async fn the_initial_root_snapshot_is_published() {
     );
     let providers = ProviderPool::new(
         crate::config::OPENAI_API_KEY_PROVIDER,
-        root,
+        root.clone(),
         std::path::PathBuf::from("unused"),
     );
     let (shell_permissions, rule_writer) = ShellPermissions::new(
@@ -1783,9 +1806,9 @@ async fn the_initial_root_snapshot_is_published() {
     let (_commands, command_rx) = mpsc::unbounded_channel();
     let task = tokio::spawn(agent_task_with_subagents(
         command_rx,
-        inert_provider(),
-        crate::config::OPENAI_API_KEY_PROVIDER.to_string(),
+        root,
         providers,
+        std::path::PathBuf::from("unused"),
         CallSettings::default(),
         session,
         runtime,

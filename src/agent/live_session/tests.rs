@@ -798,9 +798,14 @@ fn begin_new_session_resets_active_record_and_preserves_requested_settings() {
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let (mut runtime, _) = LiveSession::start(store, StartupSessionMode::New).unwrap();
 
-    let session = runtime.begin_new_session(CallSettings::with_model("custom/model"));
+    let session = runtime.begin_new_session(CallSettings::with_model(
+        "openrouter/custom/model".parse().unwrap(),
+    ));
 
-    assert_eq!(session.settings().model, "custom/model".into());
+    assert_eq!(
+        session.settings().model,
+        "openrouter/custom/model".parse().unwrap()
+    );
 }
 
 #[test]
@@ -1008,10 +1013,10 @@ fn new_live() -> (tempfile::TempDir, LiveSession, SessionView) {
 fn observe_returns_the_latest_published_session_after_a_burst() {
     let (_dir, mut live, view) = new_live();
     for index in 0..25 {
-        live.update(|session| session.set_model(format!("model/{index}")));
+        live.update(|session| session.set_model(format!("openai/model/{index}").parse().unwrap()));
     }
     let observed = view.observe();
-    assert_eq!(observed.settings().model.as_ref(), "model/24");
+    assert_eq!(observed.settings().model.model(), "model/24");
     assert_eq!(observed, *live.session());
     assert_eq!(observed.live().revision(), 25);
 }
@@ -1023,8 +1028,8 @@ fn update_bumps_revision_once_per_call() {
     live.update(|_| {});
     assert_eq!(view.observe().live().revision(), 1);
     live.update(|session| {
-        session.set_model("a/b".into());
-        session.set_model("c/d".into());
+        session.set_model("openai/a/b".parse().unwrap());
+        session.set_model("openai/c/d".parse().unwrap());
     });
     assert_eq!(view.observe().live().revision(), 2);
 }
@@ -1113,7 +1118,9 @@ fn start_child_creates_and_persists_the_child_record() {
 fn begin_new_session_publishes_the_fresh_session() {
     let (_dir, mut live, view) = new_live();
     let old_id = view.observe().id();
-    let fresh = live.begin_new_session(CallSettings::with_model("custom/model"));
+    let fresh = live.begin_new_session(CallSettings::with_model(
+        "openai/custom/model".parse().unwrap(),
+    ));
     let observed = view.observe();
     assert_ne!(observed.id(), old_id);
     assert_eq!(observed.id(), fresh.id());
@@ -1262,8 +1269,8 @@ async fn a_session_with_no_turns_is_never_written() {
     let (_dir, mut live, _view) = new_live();
     let id = live.session().id();
     let store = live.store().clone();
-    live.update(|session| session.set_model("a/b".into()));
-    live.begin_new_session(CallSettings::with_model("c/d"));
+    live.update(|session| session.set_model("openai/a/b".parse().unwrap()));
+    live.begin_new_session(CallSettings::with_model("openai/c/d".parse().unwrap()));
     tokio::time::sleep(SETTLE).await;
     assert_eq!(live.write_count(), 0);
     drop(live);
@@ -1488,4 +1495,73 @@ async fn a_stale_snapshot_of_the_old_session_does_not_rewrite_its_record_after_c
     let after = live.store().read(id).unwrap();
     assert_eq!(after.created_at, before.created_at);
     assert_eq!(after.updated_at, before.updated_at);
+}
+
+#[test]
+fn persist_writes_the_settings_model_to_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    let (mut runtime, _) = LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let model: crate::config::ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
+    let mut session = runtime.begin_new_session(CallSettings::with_model(model.clone()));
+    session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
+
+    runtime.persist(&session).unwrap();
+
+    let record = store.read(session.id()).unwrap();
+    let SessionKind::Root { model: stored, .. } = record.session.kind() else {
+        panic!("a persisted root Session is a root record");
+    };
+    assert_eq!(stored.as_ref(), Some(&model));
+}
+
+#[test]
+fn startup_reports_the_model_id_a_session_was_saved_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().into(), project());
+    let model: crate::config::ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
+    let mut saved = finalized_session("saved");
+    saved.replace_settings(CallSettings::with_model(model.clone()));
+    let with_model = record_for(saved, Utc::now());
+    store.write(&with_model).unwrap();
+    let without = record_for(finalized_session("old"), Utc::now());
+    store.write(&without).unwrap();
+
+    assert_eq!(
+        LiveSession::validate_startup(&store, StartupSessionMode::Resume(with_model.id())).unwrap(),
+        Some(model)
+    );
+    assert_eq!(
+        LiveSession::validate_startup(&store, StartupSessionMode::Resume(without.id())).unwrap(),
+        None
+    );
+    assert_eq!(
+        LiveSession::validate_startup(&store, StartupSessionMode::New).unwrap(),
+        None
+    );
+}
+
+fn config_with_model(model: &str) -> crate::config::Config {
+    crate::config::Config {
+        model: model.parse().unwrap(),
+        ..crate::config::Config::default()
+    }
+}
+
+#[test]
+fn overlay_applies_the_stored_model_id_over_config() {
+    let stored: crate::config::ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
+
+    let overlaid = overlay_session_model(config_with_model("openai/gpt-5"), Some(&stored));
+
+    assert_eq!(overlaid.model, stored);
+}
+
+#[test]
+fn overlay_keeps_config_without_a_stored_model_id() {
+    let config = config_with_model("openai/gpt-5");
+
+    assert_eq!(overlay_session_model(config.clone(), None), config);
 }

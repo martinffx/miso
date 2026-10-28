@@ -102,7 +102,7 @@ The viewport-only line above the Composer that shows generic in-flight assistant
 _Avoid_: Thought content, status metadata.
 
 **Status Bar**:
-The one-line footer under the Composer that shows metadata only: the active model, the Git branch and the diff stat, for example `gpt-5  ⎇ main  (+3,-1)`. It carries no interruption or error state. A picker replaces it while open.
+The one-line footer under the Composer that shows metadata only: the active Model ID, the Git branch and the diff stat, for example `openai/gpt-5  ⎇ main  (+3,-1)`. It carries no interruption or error state. A picker replaces it while open.
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
@@ -166,8 +166,12 @@ The Modal that presents shortcut and command help. `?` and `/help` open the same
 _Avoid_: External documentation, session output.
 
 **Model Picker**:
-The Modal that lets the user choose the active Model for the current Session.
+The Modal that lists the models of one Provider Profile, the current one for `/model` or the one just chosen in the Provider Picker, and sends the chosen Model ID to the Agent. The Status Bar shows the full Model ID.
 _Avoid_: Config editor, provider discovery.
+
+**Provider Picker**:
+The Modal opened by `/provider` that lists each Provider Profile, marks the current one, and says whether it has a Credential. Choosing one with a Credential opens the Model Picker for it; choosing one without closes the picker and shows the error in the Activity Row. It only filters the Model Picker: no provider changes until a model is chosen.
+_Avoid_: Config editor, credential manager.
 
 **Theme Picker**:
 The Modal that lets the user choose the live UI Theme.

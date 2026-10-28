@@ -397,7 +397,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
             self.seen_settings
                 .lock()
                 .unwrap()
-                .push(settings.model.to_string());
+                .push(settings.model.model().to_string());
             let stream_index = {
                 let mut count = self.stream_count.lock().unwrap();
                 *count += 1;
@@ -423,7 +423,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let seen_settings = Arc::new(Mutex::new(Vec::new()));
     let stream_count = Arc::new(Mutex::new(0));
-    let settings = CallSettings::with_model("gpt-before");
+    let settings = CallSettings::with_model("openai/gpt-before".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, session) =
@@ -467,7 +467,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     let initial_record = store.read(streaming.id()).unwrap();
 
     cmd_tx
-        .send(Command::SetModel("gpt-after".to_string()))
+        .send(Command::SetModel("openai/gpt-after".parse().unwrap()))
         .unwrap();
     tokio::task::yield_now().await;
     flush_store(&store).await;
@@ -495,7 +495,15 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     let _ = handle.await;
 
     let seen = seen_settings.lock().unwrap().clone();
-    assert_eq!(after_set_model.updated_at, initial_record.updated_at);
+    // The pick is saved with the Session, so a resume reopens on it.
+    assert_eq!(
+        miso::agent::live_session::stored_model(&initial_record.session),
+        Some(&"openai/gpt-before".parse().unwrap())
+    );
+    assert_eq!(
+        miso::agent::live_session::stored_model(&after_set_model.session),
+        Some(&"openai/gpt-after".parse().unwrap())
+    );
     assert_eq!(
         seen,
         vec!["gpt-before".to_string(), "gpt-after".to_string()]

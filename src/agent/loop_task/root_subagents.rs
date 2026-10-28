@@ -61,26 +61,21 @@ pub(super) struct RootSubagents {
     events: mpsc::UnboundedReceiver<ChildEvent>,
     factory: CoordinatorFactory,
     binding: SharedSpawnBinding,
-    provider: String,
     signal: ChildSignal,
 }
 impl RootSubagents {
-    pub(super) fn new(id: uuid::Uuid, provider: String, factory: CoordinatorFactory) -> Self {
+    pub(super) fn new(id: uuid::Uuid, factory: CoordinatorFactory) -> Self {
         let (owner, events) = factory(id);
         Self {
             owner,
             events,
             factory,
             binding: Arc::new(RwLock::new(None)),
-            provider,
             signal: ChildSignal::Idle,
         }
     }
     pub(super) fn binding(&self) -> SharedSpawnBinding {
         self.binding.clone()
-    }
-    pub(super) fn provider(&self) -> &str {
-        &self.provider
     }
     pub(super) fn signal(&self) -> ChildSignal {
         self.signal
