@@ -10,7 +10,8 @@
     "Each stable transcript line is inserted into scrollback exactly once, across resize, theme change and inspector open or close (ADR-0009)",
     "Composer, prompt panel, permissions panel, pickers and inspector keep key handling and focus rules; the prompt still dwells before arming; a burst of up to 8 keys is still read while a prompt is active",
     "The themed cursor looks and blinks as today: one blink per 2 Ticks in accent_bold.reversed(); blink is Composer-local and Tick-driven",
-    "After Ctrl-C, Interrupted stays (also against streamed deltas while the cancelled stream drains) until turn_from_session reports Interrupted or Idle, or a new submit; an error or failure notice stays until the next submit, including across publishes that append turns",
+    "After Ctrl-C, Interrupted stays (also against streamed deltas while the cancelled stream drains) until the assistant turn that was open at Ctrl-C is no longer open (or, when none was open, until the derived turn is not active), or a new submit; a queued steering reply that starts after the cancel shows the spinner; an error or failure notice stays until the next submit, including across publishes that append turns",
+    "Enter cannot approve a prompt before its required rows have been seen and the dwell has elapsed; an Enter inside the dwell restarts it",
     "On Agent disconnect the awaiting submission fails and the question unlocks, then Miso quits or shows the channel-closed error",
     "No visual change"
   ],
@@ -18,7 +19,12 @@
     "design.md states the decisions (scope, generic layer, views and effects, phasing, API). Deferred to miso-xrq5: PromptFrame, PickerList, tui-realm-stdlib; ScrollList still moves.",
     "Same, same_vec_by and same_map come from spec 1 src/identity.rs (no move); the generic layer imports only crate::identity. View { type Props: Clone + Same }, no Props trait.",
     "See design.md 'Views and effects' for sync_transcript, derive_turn and cursor blink; ADR-0013 records the architecture (written in T13).",
-    "Tasks that modify the same file (model.rs, types.rs, prompt.rs) are integrated one at a time, in task order, even when depends_on allows them to be ready together; user-event handlers must be idempotent because AgentInspector also receives user events"
+    "Tasks that modify the same file (model.rs, types.rs, prompt.rs) are integrated one at a time, in task order, even when depends_on allows them to be ready together; user-event handlers must be idempotent because AgentInspector also receives user events",
+    "P6-P8 (T14-T23) amend the finished plan after the whole-branch review found bug miso-n7i6.14 and the user widened scope to pure view renders. T14 ships alone; P7 is docs and tooling with no code; P8 code tasks are serial through model.rs and T19, T20 and T22 are deferrable leaves (nothing depends on them).",
+    "Component convention (ADR-0014, a convention not a trait): State (owned, never mirrored) + Props (selector output) + Msg + update(&mut State, &Props, Msg) + a draw that never changes State. A draw RETURNS a report of what it actually showed; the loop dispatches UiMsg::Drawn(report) and update applies it; if the Model changed, draw once more (at most twice). One owner per piece of UI state; nothing is written back from drawing; the loop draws once per event wake with no redraw flag. The Composer and embedded textarea are exempt.",
+    "Key routing keeps today's *Key(KeyEvent) variants (GlobalEvents, PromptKeys, PermissionsKeys, AgentInspector); the key-to-Msg mapping stays inside each component module. No new UiMsg::<Component>(Msg) wrappers.",
+    "ADR-0013 is unmerged in this PR, so ADR-0014 amends its caches sentence in place instead of superseding it; ADR-0014 lands as Proposed in T15 and is flipped to Accepted in T23.",
+    "The repo skill lives at .agent/skills/miso-development/ (SKILL.md plus references/) with a tracked relative symlink at .claude/skills/miso-development; AGENTS.md carries a mandatory directive to load it before building any new feature."
   ],
   "phases": [
     {
@@ -760,6 +766,657 @@
               "the ADR states the rule, rejected options and consequences in under one page",
               "ADR-0008 Status points to ADR-0013 and line 13 no longer says the model observes the Session each frame",
               "AGENTS.md Documentation Map lists ADR-0011, 0012 and 0013"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Fix the Interrupted hold (miso-n7i6.14)",
+      "tasks": [
+        {
+          "id": "T14",
+          "name": "Release the Interrupted hold when the cancelled turn settles",
+          "depends_on": [
+            "T12",
+            "T13"
+          ],
+          "inputs": [
+            "derive_turn, interrupt(), submit(), reset_for_new_session and activity_props in src/ui/realm/model.rs",
+            "SessionDelta::turn_inputs_changed in src/ui/realm/model/session_delta.rs (already re-runs derive_turn on every turn change)",
+            "Session::turns, Turn::as_assistant, AssistantTurn::status and TurnStatus in src/agent/types (all public; assistant turns are never removed or reordered in a published Session)",
+            "src/agent/loop_task.rs:2353, :2473, :2076 (Cancel promotes a queued steering turn at once) and tests/agent_loop/steering.rs:1114 end state [User Done, Assistant Interrupted, User Submitting]",
+            "Existing hold tests in src/ui/realm/model/tests.rs: an_interrupted_turn_stays_interrupted_when_a_publish_changes_nothing, ctrl_c_while_awaiting_with_an_idle_root_survives_a_child_publish, an_interrupt_survives_an_unrelated_child_publish, a_delta_published_while_the_agent_drains_a_cancelled_stream_keeps_interrupted, a_session_that_reports_the_interruption_releases_the_override, the_git_probe_is_requested_once_when_work_ends_even_after_an_interrupt"
+          ],
+          "description": "Replace Model.interrupted: bool with Option<usize>, the hold ordinal. interrupt() records, from latest_session, the ordinal (among assistant turns) of the open assistant turn, or the assistant-turn count when none is open. derive_turn holds (keeps Interrupted, no set_turn) iff derived.is_active() AND the assistant turn at that ordinal is absent or still Streaming or AwaitingToolResponse; otherwise it clears the hold and set_turn(derived), so a steering reply that starts after the cancelled turn is Interrupted shows the spinner and its end probes git through the existing ends_work_when_replaced_by. submit and reset_for_new_session clear the hold; activity_props keeps masking on Error. No git probe is added on release and the Ctrl-C keypress probe stays. No Agent-side change. Known residual race, to record in design.md Gotchas without claiming it verified: Ctrl-C handled while latest_session still shows A0 open but the Agent has already finished A0 and is streaming A1, so the hold ordinal 0 releases when the UI sees A0 Finalized and the spinner shows during the cancelled A1 drain; no UI-only rule avoids both this and the original bug. Doc step: reword design.md Gotchas (line 96, and fix its stale model.rs:3015 cite), the derive_turn paragraph (line 163) and the test list (line 218); check src/ui/CONTEXT.md:117.",
+          "files": {
+            "reuse": [
+              "Session::turns, Turn::as_assistant, AssistantTurn::status, TurnStatus",
+              "set_turn and ends_work_when_replaced_by",
+              "SessionDelta::turn_inputs_changed"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs",
+              "docs/specs/2026-10-22-ui-components/design.md",
+              "src/ui/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "hold ordinal (Option<usize>) replacing the interrupted bool",
+              "requirement": "Release the hold when the cancelled work settles, not when the whole Session goes idle",
+              "consumers": [
+                "derive_turn",
+                "activity_props",
+                "interrupt",
+                "submit",
+                "reset_for_new_session"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "NEW steering coalesced: streaming root plus a Ready user turn, Ctrl-C, then a same-id publish of [Assistant Interrupted, User Submitting] shows the spinner, not interrupted",
+              "NEW steering with a new assistant turn already Streaming shows the spinner",
+              "NEW stale view: Ctrl-C while the UI sees only [U1 Submitting, U2 Ready], then [U1 Done, A0 Interrupted, U2 Submitting] shows the spinner",
+              "Kept in intent: a child publish, a no-op publish and drain deltas on the still-open cancelled turn keep interrupted; Ctrl-C with only an awaiting submission holds until the derived turn is idle; submit and a new Session id clear the hold",
+              "The release step of the drain-delta test and the git-probe test changes from publish(Session::default()) (a new id, which takes the reset path) to a same-id publish with turn 0 Interrupted; the probe count stays 1"
+            ],
+            "acceptance": [
+              "The three new cases fail on current HEAD and pass after the change",
+              "make lint and make test pass",
+              "No other visual change; design.md reworded and the residual race recorded"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P7",
+      "name": "Docs and tooling: Elm-architecture ADR, UI guide, miso-development skill",
+      "tasks": [
+        {
+          "id": "T15",
+          "name": "ADR-0014 Elm architecture for UI components",
+          "depends_on": [
+            "T13"
+          ],
+          "inputs": [
+            "docs/adr/0008 line 13 (update is the one place UI state changes), 0012, 0013 (unmerged in this PR), 0003",
+            "Component convention and draw-report rules in this plan's decisions",
+            "design.md lines 96, 163, 202, 218; src/ui/CONTEXT.md line 117; tracker miso-tksp"
+          ],
+          "description": "Create docs/adr/0014-elm-architecture-for-ui-components.md (under one page, Status: Proposed, flipped to Accepted in T23): the component convention (State, Props, Msg, update, a draw that never changes State), the draw report dispatched as UiMsg::Drawn, and the five rules (one owner per piece of UI state; draw reads State and Props and may keep a memo that cannot change output; nothing is written back from drawing; state changes only in update plus sync_transcript; the loop draws once per event wake with no redraw flag). Include a one-paragraph useState/useContext/useMemo mapping. Rejected: React-style state inside views, ratatui StatefulWidget-style mutation at draw, an &self render signature for every view, a generic component trait now, the redraw flag, a zustand-style store. Consequences include closing miso-tksp and the dwell and first-frame nuance. ADR-0013 is unmerged in this PR, so amend it in place: replace 'Caches of derived data live inside the view.' with 'Memos only; UI state has one owner; nothing is written back from drawing (ADR-0014)' and add a Status pointer. Note in ADR-0008 that 0014 refines it. Update AGENTS.md Development Practices and Documentation Map, design.md (Gotchas, the draw-report loop, and line 202 which says view() records exit arming when it is prompt arming), and src/ui/CONTEXT.md only if a new term is needed.",
+          "files": {
+            "reuse": [
+              "docs/adr/0013-lazy-typed-views-over-the-published-session.md",
+              "docs/adr/0008-event-driven-layered-architecture.md"
+            ],
+            "create": [
+              "docs/adr/0014-elm-architecture-for-ui-components.md"
+            ],
+            "modify": [
+              "docs/adr/0013-lazy-typed-views-over-the-published-session.md",
+              "docs/adr/0008-event-driven-layered-architecture.md",
+              "AGENTS.md",
+              "docs/specs/2026-10-22-ui-components/design.md",
+              "src/ui/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "ADR-0014 states the rule, the rejected options and the consequences in under one page and is marked Proposed",
+              "ADR-0013 and ADR-0008 point to ADR-0014; AGENTS.md lists ADR-0014 in the Documentation Map",
+              "design.md line 202 no longer says view() records exit arming",
+              "No code changes"
+            ]
+          }
+        },
+        {
+          "id": "T15b",
+          "name": "UI architecture guide with the React mapping",
+          "depends_on": [
+            "T15"
+          ],
+          "inputs": [
+            "ADR-0008, 0012, 0013, 0014",
+            "src/ui/CONTEXT.md terms (not to be redefined)",
+            "src/ui/component, src/ui/views, src/ui/realm layout as built"
+          ],
+          "description": "Create docs/ui-architecture.md and add it to the AGENTS.md Documentation Map. Sections: (1) layers and data flow, Agent LiveSession to watch to WatchPort to UiMsg::SessionChanged to update to sync to draw to Drawn report to update; keys from crossterm to tuirealm to key forwarders to UiMsg to update to Command to Agent. (2) anatomy of a component with a small Rust skeleton and the checklist as the worked example, and where State lives (Model-owned struct, Option<State> when absent). (3) a React to this-architecture table: component function = draw(State, Props); props = Props from an O(1) selector; useState = the component's State; useReducer = update(State, Msg), the closest match; useContext = theme, size and clock passed in Props with Arc<UiTheme> so Same is a pointer check; useMemo, React.memo and Html.lazy = Component::set_props skipping update when props are Same plus a memo filled in update; useEffect = effects in update guarded by a SessionDelta slice, never in draw; useLayoutEffect and measure-then-render = the draw report and Drawn message; useRef and DOM measurement = the draw report; controlled input = Model owns the text, uncontrolled input plus ref = the Composer; onClick = key forwarders to UiMsg; Redux or zustand useSelector = selectors over &Session and Model UI state; data fetching = Command out, Session publish in; StrictMode double render = draw is idempotent. Differences: no virtual-DOM diff, no hook-order rules, no mount or unmount lifecycle. (4) rules and anti-patterns with the concrete examples from this branch. (5) testing.",
+          "files": {
+            "reuse": [
+              "docs/adr/0014-elm-architecture-for-ui-components.md"
+            ],
+            "create": [
+              "docs/ui-architecture.md"
+            ],
+            "modify": [
+              "AGENTS.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "The mapping table covers every row listed in the description",
+              "The guide cross-links ADR-0008, 0012, 0013, 0014 and src/ui/CONTEXT.md without redefining glossary terms",
+              "Every file and symbol the guide cites exists (grep or ls)",
+              "No code changes"
+            ]
+          }
+        },
+        {
+          "id": "T15c",
+          "name": "miso-development skill: skeleton, mandatory AGENTS.md directive, core references",
+          "depends_on": [
+            "T15b"
+          ],
+          "inputs": [
+            "The skill-creator skill (author with it)",
+            "Existing skills with a references folder (code-review, code-subagents) as the structure model",
+            "AGENTS.md (CLAUDE.md is a symlink to it), docs/adr, per-module CONTEXT.md files, Makefile",
+            "src/{agent,auth,command,config,prompts,provider,session_store,tool,ui}, app.rs, tests/agent_loop"
+          ],
+          "description": "Create .agent/skills/miso-development/SKILL.md (the user's path; their global skills use .agents, plural, and the plan was approved with the singular .agent) and a tracked relative symlink .claude/skills/miso-development -> ../../.agent/skills/miso-development. SKILL.md has frontmatter name: miso-development and a trigger-style description, stays under about 100 lines, and holds the purpose, a five-line repo map (Agent, UI, Provider and Auth split, composition root app.rs), the make commands, and a routing table saying which reference to read for which task. Detail lives in references/, one topic per file, agent-oriented (checklists, file pointers, how do I add X) and linking docs rather than copying them; each reference is written from reading the code at implementation time with file citations. This task writes references/layers-and-adrs.md (boundaries, ADR index with one-line summaries, CONTEXT.md glossary rules, when to write an ADR), ui-components.md (convention, where pieces live, checklists: add a view, convert stateful UI, add a key handler, add or change a prompt), react-mapping.md, effects-and-session.md (SessionDelta, writing an effect, sync, Same and ADR-0012, WatchPort), testing.md (all layers: UiHarness and FakeTerminal.inserted, props-to-buffer tables, the tests/agent_loop scripted-provider harness, provider, tool and permission tests, store round trips, no private-field or cfg(test)-counter asserts per ADR-0003) and anti-patterns.md. AGENTS.md wiring is MANDATORY: add a prominent section near the top, before Build & Test and Development Practices, stating that before building any new feature or changing code in this repo the agent MUST load the miso-development skill (.claude/skills/miso-development) and follow its routing table, and that it covers UI, Agent, providers, tools, storage and testing. The existing 'if one is available' sentence for the deep-modules and domain-model skills stays. Edit AGENTS.md only, since CLAUDE.md is a symlink to it.",
+          "files": {
+            "reuse": [
+              "docs/ui-architecture.md",
+              "docs/adr/0014-elm-architecture-for-ui-components.md"
+            ],
+            "create": [
+              ".agent/skills/miso-development/SKILL.md",
+              ".agent/skills/miso-development/references/layers-and-adrs.md",
+              ".agent/skills/miso-development/references/ui-components.md",
+              ".agent/skills/miso-development/references/react-mapping.md",
+              ".agent/skills/miso-development/references/effects-and-session.md",
+              ".agent/skills/miso-development/references/testing.md",
+              ".agent/skills/miso-development/references/anti-patterns.md",
+              ".claude/skills/miso-development"
+            ],
+            "modify": [
+              "AGENTS.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "ls -l .claude/skills/miso-development shows the symlink and it resolves to the .agent skill folder",
+              "SKILL.md frontmatter is valid, the file is under about 100 lines, and every reference exists and is linked from the routing table",
+              "Every file and symbol path cited in the skill exists (grep or ls)",
+              "grep -n miso-development AGENTS.md shows an unconditional MUST directive before Development Practices",
+              "No content duplicated from ADRs or CONTEXT.md beyond one-line summaries"
+            ]
+          }
+        },
+        {
+          "id": "T15d",
+          "name": "miso-development skill: the non-UI references",
+          "depends_on": [
+            "T15c"
+          ],
+          "inputs": [
+            "src/agent (command, live_session, loop_task, materialization, projection, subagents, tools, types, definitions, file_reference)",
+            "src/provider (factory, openai, openrouter, responses_client, trait_def, types), src/auth (openai_oauth), src/tool, src/command, src/config, src/session_store, src/prompts, instructions.rs, skills.rs, project.rs",
+            "tests/agent_loop, docs/adr 0002, 0004, 0005, 0006, 0007, 0010, 0011, docs/specs, docs/agents, docs/usage.md",
+            "git log for how recent commits added a Command, a tool, a provider or a model"
+          ],
+          "description": "Add the non-UI references under .agent/skills/miso-development/references/ and make sure the SKILL.md routing table lists them. agent.md: the Session as an immutable value (ADR-0011, 0012), LiveSession and SessionView, the Command protocol, loop_task including steering and Cancel/drain semantics and why the UI must tolerate coalesced Sessions, turns and items, subagents and delegation, materialization, projection, definitions, and how to add a Command. providers-and-auth.md: trait Provider, openai, openrouter and responses_client, stateless calls (ADR-0010), the model catalog in config, credential sources and storage in src/auth and openai_oauth (ADR-0002), and how to add a provider or a model. tools-and-permissions.md: src/tool and src/agent/tools (shell), permission rules (ADR-0004), the workspace boundary (ADR-0005), ADR-0007 minimality, and how to add a tool. session-store-and-config.md: session_store record and resume, config.toml and themes, instructions, skills and prompts, and slash commands in src/command. workflow-and-release.md: the bd tracker, the spec-driven workflow and plan.json, conventional commits, the session-close protocol from AGENTS.md, and the release pipeline (release-plz and cargo-dist, ADR-0006). Each reference is written from reading the code with file citations.",
+          "files": {
+            "reuse": [
+              "AGENTS.md",
+              "docs/adr",
+              "per-module CONTEXT.md files"
+            ],
+            "create": [
+              ".agent/skills/miso-development/references/agent.md",
+              ".agent/skills/miso-development/references/providers-and-auth.md",
+              ".agent/skills/miso-development/references/tools-and-permissions.md",
+              ".agent/skills/miso-development/references/session-store-and-config.md",
+              ".agent/skills/miso-development/references/workflow-and-release.md"
+            ],
+            "modify": [
+              ".agent/skills/miso-development/SKILL.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "Every reference exists and is routed from SKILL.md",
+              "Every cited file and symbol exists (grep or ls)",
+              "Each add-X checklist (Command, tool, provider, model) matches how a recent commit did it, with the git log example cited",
+              "No content duplicated from ADRs or CONTEXT.md beyond one-line summaries"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P8",
+      "name": "Elm-architecture components and pure draws",
+      "tasks": [
+        {
+          "id": "T16",
+          "name": "Draw once per wake; delete the redraw flag",
+          "depends_on": [
+            "T14"
+          ],
+          "inputs": [
+            "run_loop and tick in src/ui/realm/model.rs (the redraw gate and about 47 hand-set sites, 2 resets)",
+            "UiMsg::Redraw emitters: components/global_events.rs:42, components/composer.rs:452, 683, 703, 734; handler model.rs:1421",
+            "19 redraw lines in model/tests.rs, composer/tests.rs:31, the test at types.rs:181-184",
+            "permissions_key (model.rs ~:1969) and open_permissions error path (~:1985), which never mark dirty"
+          ],
+          "description": "Extract the loop body into fn wake(&mut self, messages) (process_realm_messages, sync_transcript, draw) used by run_loop, so it can be tested without a tuirealm event port (the harness has none). Remove the redraw field, all hand-set sites, the resets, the gate, and UiMsg::Redraw with its emitters (the composer ones return None). Drawing on every wake is safe: nothing reads the flag as logic, view() repeats cleanly, prompt arming only fires while disarmed, Tick already redraws, and cost does not grow with transcript length. This also fixes the permissions-key and mount-error lag.",
+          "files": {
+            "reuse": [
+              "run_loop and the existing process_realm_messages"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/components/global_events.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/composer/tests.rs"
+            ],
+            "delete": [
+              "Model.redraw and UiMsg::Redraw"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "Delete the 19 redraw lines in model/tests.rs and rename update_handles_tick_redraw_and_quit",
+              "NEW: wake(vec![PermissionsKey(Down)]), a wake whose handling returns no message, yields an updated frame without a Tick",
+              "Existing frame and scrollback tests pass unchanged"
+            ],
+            "acceptance": [
+              "grep -rn '\\.redraw\\|UiMsg::Redraw' src is empty (doc comments and test names may keep the word)",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T17a",
+          "name": "sync phase and one test draw helper",
+          "depends_on": [
+            "T16"
+          ],
+          "inputs": [
+            "sync_transcript and its early return while inspecting (model.rs ~:1290)",
+            "About 53 direct model.view() calls and 57 sync_transcript() calls in model/tests.rs; UiHarness frame() helper (~:670)"
+          ],
+          "description": "Introduce Model::sync() wrapping sync_transcript and handling the inspecting early return, called from wake. Add one test helper draw() = sync then view and mechanically sweep the direct view() and sync_transcript() call sites in tests to it. No behaviour change.",
+          "files": {
+            "reuse": [
+              "sync_transcript"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Model::sync",
+              "requirement": "A single post-update phase that prepares everything draw reads",
+              "consumers": [
+                "wake",
+                "test draw helper"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "All existing tests pass with unchanged assertions"
+            ],
+            "acceptance": [
+              "No test calls view() or sync_transcript() directly outside the helper",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T17b",
+          "name": "view() read-only: draw reports dispatched as UiMsg::Drawn",
+          "depends_on": [
+            "T17a"
+          ],
+          "inputs": [
+            "Model::view, view_inspector (set_props at ~:2040, set_inspector_scroll at ~:2067), sync_checklist and todo_replacements (~:3281-3290), sync_agent_blocks, last_metrics (~:3161), todo_layout_metrics",
+            "What must stay at draw time: set_inspection, draw_with_height, the Composer's app.view, render_modal and render_picker_inline",
+            "ADR-0009 ordering: insert_history before draw_with_height"
+          ],
+          "description": "Move every set_props and sync_* call (stream, activity, status, mode line, checklist, agent blocks, inspector, permissions) from view() and view_inspector into sync(). Replace the last_metrics write-back, set_inspector_scroll and the checklist reset write-back with a DrawReport returned by the draw; the loop dispatches UiMsg::Drawn(report), update applies it, and if the Model changed the loop draws once more (at most twice; the second report is identical). Split into two tasks if this exceeds 60 minutes.",
+          "files": {
+            "reuse": [
+              "Component::set_props lazy skipping",
+              "existing view helpers"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/agents.rs"
+            ],
+            "delete": [
+              "last_metrics write in view(), set_inspector_scroll call in view_inspector"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "DrawReport and UiMsg::Drawn",
+              "requirement": "Return facts only the real draw knows (visible rows, page size, scroll extent) without writing them back",
+              "consumers": [
+                "checklist page size",
+                "inspector extent",
+                "permissions follow-scroll",
+                "ScrollList and PromptPanel reports in T21 and T22"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Existing frame and scrollback tests pass unchanged",
+              "A draw whose report changes the Model triggers exactly one extra draw, and the second report is identical",
+              "PageTodos pages by the reported height"
+            ],
+            "acceptance": [
+              "view() and view_inspector bodies contain no set_props call and no assignment to a Model field (grep)",
+              "ADR-0009 ordering kept: insert_history before draw_with_height",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T18",
+          "name": "Checklist component: State, Msg, update",
+          "depends_on": [
+            "T17b"
+          ],
+          "inputs": [
+            "ChecklistView (src/ui/views/checklist.rs): replacements, completed_calls, turns prop, height_derivations counter",
+            "TodoView (components/todos.rs), todo_view, todo_replacements, PageTodos (model.rs ~:1349)",
+            "SessionDelta (model/session_delta.rs) and on_session_changed todos reset (~:1069)"
+          ],
+          "description": "ChecklistState { expanded, scroll } with intent messages from the composer; update clamps using the draw report's size and page height. The scroll-reset trigger (todos replaced, or the count of completed todo tool calls changed) moves to on_session_changed as a SessionDelta method, deleting ChecklistView.replacements, completed_calls and the turns prop, Model.todo_replacements and the second set_props. TodoView::lines takes &self and clamps locally. Remove the cfg(test) height_derivations counter and its test (ADR-0003).",
+          "files": {
+            "reuse": [
+              "TodoView",
+              "SessionDelta"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/views/checklist.rs",
+              "src/ui/realm/components/todos.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/session_delta.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "ChecklistView replacements and completed_calls, Model.todo_replacements, height_derivations counter and test"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "ChecklistState and checklist messages",
+              "requirement": "One owner for checklist expanded and scroll",
+              "consumers": [
+                "PageTodos and ToggleTodos handling",
+                "ChecklistView draw"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Shrink back after grow does not drift: PgUp moves one page from the displayed row",
+              "A settled todo call resets the scroll once; replaced todos reset it once",
+              "Existing todo frame and PageTodos tests pass unchanged"
+            ],
+            "acceptance": [
+              "The checklist scroll exists in exactly one place",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T19",
+          "name": "Inspector component: State, Msg, update",
+          "depends_on": [
+            "T17b"
+          ],
+          "inputs": [
+            "InspectorView (src/ui/views/inspector.rs) render clamp (~:147), AgentViews inspector scroll and inspect_key (src/ui/realm/agents.rs ~:272-335)",
+            "End sets usize::MAX today (agents.rs ~:280)"
+          ],
+          "description": "InspectorState { scroll } with Up, Down, PgUp, PgDn, Home and End messages mapped in inspect_key. End is resolved in update against the extent (total lines, body height) from the draw report, never usize::MAX. Delete set_inspector_scroll and the persisted render clamp; clamp locally while drawing. Deferrable leaf: nothing depends on it.",
+          "files": {
+            "reuse": [
+              "inspect_key",
+              "DrawReport from T17b"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/views/inspector.rs",
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "set_inspector_scroll"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "InspectorState",
+              "requirement": "One owner for the inspector scroll",
+              "consumers": [
+                "inspect_key",
+                "InspectorView draw"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "End then Up moves exactly one line",
+              "Resizing while scrolled keeps the clamp consistent with what is drawn",
+              "Existing inspector frame and key tests pass unchanged"
+            ],
+            "acceptance": [
+              "No write-back from the inspector draw into the Model",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T20",
+          "name": "Permissions component: State, Msg, update",
+          "depends_on": [
+            "T17b"
+          ],
+          "inputs": [
+            "PermissionsPanel (components/permissions.rs) selected, adding, error and props(&mut self) clamp",
+            "PermissionsView scroll follow (views/permissions.rs ~:91-99)"
+          ],
+          "description": "PermissionsPanel owns selected, adding, error and scroll. Follow-selection and the selection clamp run in update from the draw report (selected row span, height). props becomes &self and PermissionsView.scroll is deleted. Deferrable leaf: nothing depends on it.",
+          "files": {
+            "reuse": [
+              "PermissionsPanel::on_key"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/permissions.rs",
+              "src/ui/views/permissions.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "PermissionsView.scroll"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "Shrink then grow selection does not jump back (existing test kept)",
+              "The selected row stays visible after a resize",
+              "Permissions key presses produce an updated frame without a Tick (T16)"
+            ],
+            "acceptance": [
+              "The permissions scroll exists only in PermissionsPanel",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T21",
+          "name": "ScrollList draw report",
+          "depends_on": [
+            "T17b"
+          ],
+          "inputs": [
+            "src/ui/component/scroll_list.rs: render mutates scroll, follow, window and seen (~:122-152); fit resets seen, scroll and follow on a width change (~:103-107)",
+            "Key bursts: BlockCollectUpTo(8) while a prompt is active (model.rs ~:848)"
+          ],
+          "description": "ScrollList::render takes &self and returns ListDrawn { window, scroll }. fit(width) stays in update or sync and never runs from render. seen is advanced in update from the reported window once per drawn frame, so a burst of up to 8 keys can never mark unseen rows as read. The generic layer keeps importing no miso types.",
+          "files": {
+            "reuse": [
+              "ScrollList scroll_by and follow_selection logic"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/component/scroll_list.rs",
+              "src/ui/realm/components/prompt.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ListDrawn",
+              "requirement": "Report the window a draw actually showed so seen advances only from real frames",
+              "consumers": [
+                "PromptPanel body list",
+                "PromptPanel options list"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Required rows count as seen only after appearing in a drawn window",
+              "A two-key burst in one wake does not over-count seen",
+              "A width change resets seen, scroll and follow",
+              "The two existing ScrollList tests are ported with unchanged intent"
+            ],
+            "acceptance": [
+              "scroll_list.rs imports no miso types",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T22",
+          "name": "PromptPanel purity: arming and drawn from a draw report (closes miso-tksp)",
+          "depends_on": [
+            "T21"
+          ],
+          "inputs": [
+            "PromptPanel::view arming and drawn transitions (components/prompt.rs ~:804-907), is_armed (~:269-274), review-decision comment at ~:532",
+            "Call sites: main layout, inspector path (0 rows), permissions page skipped when rows == 0 (model.rs ~:2058-2063, :3223, :3239)",
+            "question_prompt.rs:172 (Esc before the tab is drawn), prompt_drawn() (model.rs ~:1473-1479, :2893)",
+            "permission_prompt.rs (16 tests) and question_prompt.rs (15 tests), which draw at :352 and :319"
+          ],
+          "description": "PromptPanel's draw returns a PromptDrawn report (inner area non-empty, options shown, window) mirroring today's call sites exactly. arming and drawn update in update on that report. No Tick message is needed because is_armed already reads the clock at key time, and early_highlight is out of scope since only key handlers write it. PromptPanel's draw takes &self except the embedded tuirealm editor draw, which is exempt. Preserve: Enter cannot approve before required rows are seen and the dwell has elapsed; an Enter inside the dwell restarts it; key bursts; Esc before a tab is drawn; a 1-2 row band whose inner area is empty must NOT count as drawn. Highest-risk task and a deferrable leaf: stop and report if it exceeds 60 minutes; T14 to T21 still ship.",
+          "files": {
+            "reuse": [
+              "is_armed",
+              "ListDrawn from T21",
+              "DrawReport from T17b"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/prompt.rs",
+              "src/ui/realm/components/permission_prompt.rs",
+              "src/ui/realm/components/question_prompt.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "PromptDrawn",
+              "requirement": "Make prompt arming and drawn a function of what was actually shown, applied in update",
+              "consumers": [
+                "PermissionPrompt",
+                "QuestionPrompt",
+                "Model::interrupt via prompt_drawn"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a_new_panel_is_disarmed_until_it_is_drawn and view_arms_the_panel_so_the_next_enter_commits keep their intent, asserting after the harness draw has dispatched the report",
+              "The dwell, seen-rows and Enter-restart tests keep their assertions",
+              "NEW: a 1-2 row question band with an empty inner area does not count as drawn, so Esc interrupts instead of declining the question",
+              "permission_prompt.rs and question_prompt.rs tests pass with unchanged assertions"
+            ],
+            "acceptance": [
+              "No arming or drawn state changes during a draw (reviewer check on prompt.rs)",
+              "Tracker miso-tksp can be closed",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T23",
+          "name": "Accept ADR-0014 and close out",
+          "depends_on": [
+            "T22"
+          ],
+          "inputs": [
+            "Which of T19, T20 and T22 landed",
+            "ADR-0014, docs/ui-architecture.md, the miso-development skill, design.md"
+          ],
+          "description": "Flip ADR-0014 to Accepted, or amend it to list any component left deferred. Sweep design.md, the guide and the skill for anything deferred. Add to preserved_behavior 'No component reads or writes UI state during draw' only for what actually landed. If T19, T20 or T22 were deferred, depends_on is the last completed task instead.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "docs/adr/0014-elm-architecture-for-ui-components.md",
+              "docs/specs/2026-10-22-ui-components/design.md",
+              "docs/specs/2026-10-22-ui-components/plan.json",
+              "docs/ui-architecture.md",
+              ".agent/skills/miso-development/SKILL.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "make lint",
+              "make test"
+            ],
+            "acceptance": [
+              "grep -rn '\\.redraw\\|UiMsg::Redraw' src is empty",
+              "view() bodies contain no set_props call and no Model field assignment",
+              "Draw functions return reports instead of mutating State (reviewer checklist, not grep, because View::render stays &mut self for memos)",
+              "ADR-0014 status matches what landed; miso-tksp closed if T22 landed"
             ]
           }
         }
