@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. The `AgentEvent` contract is superseded by [ADR-0011](0011-session-as-persistent-shared-state.md): the Agent now reaches the UI by publishing its Session, and the UI holds a read-only view of it. The per-frame observation of that Session is superseded by [ADR-0013](0013-lazy-typed-views-over-the-published-session.md). The rest stands.
+Accepted. The `AgentEvent` contract is superseded by [ADR-0011](0011-session-as-persistent-shared-state.md): the Agent now reaches the UI by publishing its Session, and the UI holds a read-only view of it. The per-frame observation of that Session is superseded by [ADR-0013](0013-lazy-typed-views-over-the-published-session.md). [ADR-0014](0014-elm-architecture-for-ui-components.md) (Proposed; lands in T16-T22) will refine the Elm-style loop: `view` may record facts about what was drawn, as a `Drawn` report, and nothing else; `update` is otherwise the one place UI state changes. Until then `view` also records the prompt's arming state and `ScrollList`'s seen/scroll. The rest stands.
 
 ## Context
 

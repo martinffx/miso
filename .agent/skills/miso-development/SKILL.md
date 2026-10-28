@@ -1,0 +1,50 @@
+---
+name: miso-development
+description: Build or change code in the Miso repo (a terminal coding agent in Rust). Use before adding any feature or editing src/, tests/ or docs/adr in this repo, including UI views and components, Agent loop, providers, tools, shell permissions, session storage, prompts and tests. Routes to the layer rules, ADR index, UI component convention, effects, testing, anti-pattern, agent, provider, tool, storage and workflow references.
+---
+
+# Miso development
+
+Miso is a minimal, terminal-only, plugin-free coding agent (ADR-0007). Binding decisions live in `docs/adr/`; the glossary lives in per-module `CONTEXT.md` files. This skill tells you where things are and which rules apply. It links docs instead of copying them.
+
+## Repo map
+
+1. Agent (`src/agent/`): owns the Session through `LiveSession`, runs the loop (`loop_task.rs`), receives `Command`s, publishes Sessions.
+2. UI (`src/ui/`): Elm-style loop. `component/` generic kit, `views/` typed views, `realm/` Model, mounts and effects.
+3. Provider and Auth (`src/provider/`, `src/auth/`): models behind `trait Provider`; credentials and OAuth.
+4. Tools and storage (`src/tool/`, `src/agent/tools/`, `src/session_store.rs`): `trait Tool`, scheduler, Session Records.
+5. Composition root `src/app.rs` (`MisoApp`) wires channels, Agent, UI and provider; `src/main.rs` and `src/cli.rs` are the entry points.
+
+## Commands
+
+```bash
+make lint   # cargo fmt --check + clippy -D warnings (what CI runs)
+make test   # cargo test --locked
+make fmt    # fix formatting
+```
+
+## Routing table
+
+| If you are... | Read |
+| --- | --- |
+| Deciding where code goes, touching a layer boundary, naming a term, writing an ADR | [layers-and-adrs](references/layers-and-adrs.md) |
+| Adding or changing a view, key handler, prompt or any UI state | [ui-components](references/ui-components.md) |
+| Translating a React idea (state, memo, effect, context) into this UI | [react-mapping](references/react-mapping.md) |
+| Reacting to a Session change, adding an effect, or touching `Same` and `WatchPort` | [effects-and-session](references/effects-and-session.md) |
+| Writing or fixing any test, at any layer | [testing](references/testing.md) |
+| Reviewing your own diff, or something feels like a shortcut | [anti-patterns](references/anti-patterns.md) |
+| Touching `LiveSession`, the loop, `Command`, cancel or steering, subagents, projection or materialization | [agent](references/agent.md) |
+| Adding or changing a provider, a model, the Responses client or credentials | [providers-and-auth](references/providers-and-auth.md) |
+| Adding or changing a tool, shell permission rules or the workspace boundary | [tools-and-permissions](references/tools-and-permissions.md) |
+| Changing session records, `miso.toml`, themes, modes, instructions, skills or slash commands | [session-store-and-config](references/session-store-and-config.md) |
+| Tracking work with `bd`, writing a spec or commit, closing a session, or releasing | [workflow-and-release](references/workflow-and-release.md) |
+
+## Workflow
+
+1. Read the routing row for your task, then the ADRs it names.
+2. Use glossary terms from the owning `CONTEXT.md`; never the `_Avoid_` words. Update that `CONTEXT.md` in the same change.
+3. Parse input into a valid type once at the boundary; make impossible states unrepresentable (ADR-0003).
+4. Test behaviour at the edges, then run `make lint` and `make test`.
+5. Track work with `bd`, not markdown TODO lists (see `AGENTS.md`).
+
+The UI architecture how-to is `docs/ui-architecture.md`; the references here add checklists and file pointers on top of it.

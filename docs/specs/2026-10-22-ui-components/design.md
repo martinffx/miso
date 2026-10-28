@@ -90,10 +90,12 @@ Per-selector subscriptions that emit a `Msg` each (a zustand-style store) were c
 
 - Three clocks exist: the loop wake, the 250 ms Tick, and Session publishes. After this change a publish and a Tick are both events, and the loop blocks between them (`BlockCollectUpTo(8)` while a prompt is active so a key burst is still read, `BlockCollectUpTo(1)` otherwise). The Tick is the only idle wake. Time-based views (spinner, cursor blink, exit countdown) still depend on it.
 - Selectors run every frame, including idle frames, so they must be O(1) (clone `Arc`s or imbl roots). Scans such as `turn_from_session`, todo completion counts and `waiting_sessions` move inside the view's `update`, which runs only when the props changed.
+- Target (ADR-0014, Proposed; lands in T16-T22): components follow the Elm convention of [ADR-0014](../../adr/0014-elm-architecture-for-ui-components.md). A draw never changes `State`, it returns a report of what it showed, and nothing is written back from drawing. The first frame after a change may be drawn twice, and a dwell starts from the report.
 - Some current effects are not display: `insert_history`, prompt arming (with its dwell timer), focus moves, composer clear on an accepted submission, restoration flush, failure notices. These need a run-once-per-change rule, not a lazy view.
 - `ScrollList` never read a theme: it holds wrapped lines and scroll state and takes no style fields, so it moved into the generic layer unchanged. (`PromptPanel<K>` owning a Miso `Composer` blocks `PromptFrame`, which is why that is deferred.)
 - The inspector and the child viewports project at different widths. Each child's viewport keeps its own turn cache in `AgentBlocksView`; the inspector shows one child at a time and keeps a single turn cache shared across siblings, which it clears only on a theme change.
-- Ctrl-C's `Interrupted` is UI-owned state (`model.rs:3015`); after this change it enters the Activity view as an override prop, `ActivityProps.interrupted`. It is held from Ctrl-C until `turn_from_session` reports Interrupted or Idle, or a new submit. After Ctrl-C the Agent keeps draining the cancelled stream and may publish deltas; those must not clear the override.
+- Ctrl-C's `Interrupted` is UI-owned state (`Model::interrupt` in `model.rs`); it enters the Activity view as an override prop, `ActivityProps.interrupted`. The Model holds it as a hold ordinal (`Option<usize>`): the position among assistant turns of the open assistant turn at Ctrl-C, or the assistant-turn count when none is open. It is held while the derived turn is active and the assistant turn at that ordinal is absent or still Streaming or AwaitingToolResponse; once that turn settles (or the derived turn goes idle) it is released, as it is by a new submit or a new Session id. After Ctrl-C the Agent keeps draining the cancelled stream and may publish deltas on the open turn; those do not clear the hold. A steering reply that starts after the cancelled turn settles is genuine work: it shows the spinner and its end probes git. Cancel promotes a queued steering turn at once, so the end state `[User Done, Assistant Interrupted, User Submitting]` must not stay held.
+- Known residual race (recorded, not verified): Ctrl-C is handled while `latest_session` still shows A0 open but the Agent has already finished A0 and is streaming A1. Hold ordinal 0 then releases when the UI sees A0 Finalized, and the spinner shows during the cancelled A1 drain. No UI-only rule avoids both this and the original bug. Also recorded, not verified: on idle Cancel with an active materialization the Agent allows a startup call when a Ready user turn exists (`src/agent/loop_task.rs` ~2349-2354, ~3019-3025), so the reply that starts can sit at the held ordinal and show Interrupted until it settles; HEAD behaves the same.
 - `AgentInspector` receives user events as well as `GlobalEvents`, so user-event handlers must be idempotent.
 
 ## Terminology
@@ -145,6 +147,13 @@ view():  for each view:
            props = select(&latest, &ui)       // O(1)
            component.set_props(props)         // skips update when same (lazy)
            component.draw(area, frame)
+(loop)   redraw flag is set by update (SessionChanged, Tick) and cleared by view()
+
+Target (ADR-0014, Proposed; lands in T16-T22):
+view():  ...
+           report = component.draw(area, frame)   // never changes State
+(loop)   dispatch UiMsg::Drawn(report) -> update applies it
+         if the Model changed, draw once more (at most twice); no redraw flag
 ```
 
 ### Views and effects
@@ -160,7 +169,7 @@ Pure views run lazily in `view()`. Effects run once per change in `update`, beca
 | Show a failure notice | `live.error`, `prompt_failures`, `preparation_failures` | `:1101` |
 | Reset UI state on a new session | `id` | `apply_session_snapshot`, `:1259` |
 
-`derive_turn()` derives the turn from `turn_from_session`, then re-applies `failure_notice`. It runs only when `SessionDelta::turn_inputs_changed` (`src/ui/realm/model/session_delta.rs`) is true: `turns`, `live.error`, `live.submission`, the root's `prompt_failures` or the root's `preparation_epoch` changed. A child's progress is none of those, so it cannot release a held Interrupted. The failure displays are separate effects, each behind its own guard, run in this order: `failure_notice` (inside `derive_turn`), preparation failures, `show_live_error`, prompt failures, submission failure. `show_live_error` runs when the turn inputs changed or preparation failures were just reported, so `live.error` wins over a preparation failure published in the same change. `ActivityProps.interrupted` wins over a derived turn until cleared as described under Gotchas.
+`derive_turn()` derives the turn from `turn_from_session`, then re-applies `failure_notice`. It runs only when `SessionDelta::turn_inputs_changed` (`src/ui/realm/model/session_delta.rs`) is true: `turns`, `live.error`, `live.submission`, the root's `prompt_failures` or the root's `preparation_epoch` changed. A child's progress is none of those, so it cannot release a held Interrupted. `derive_turn` keeps the hold (no `set_turn`) only while the derived turn is active and the held assistant turn is absent or still open; otherwise it clears the hold and sets the derived turn, so the end of work probes git through `ends_work_when_replaced_by`. The failure displays are separate effects, each behind its own guard, run in this order: `failure_notice` (inside `derive_turn`), preparation failures, `show_live_error`, prompt failures, submission failure. `show_live_error` runs when the turn inputs changed or preparation failures were just reported, so `live.error` wins over a preparation failure published in the same change. `ActivityProps.interrupted` (the hold is set) wins over a derived turn until released as described under Gotchas.
 
 `sync_transcript()` is the one exception to "effects run in `update`". The loop runs it once per iteration, after the update batch and before `view()`. It plans the stream section and commits stable lines to scrollback, memoised on `turns`/`delegation`/`tool_progress` identity, width, theme, thinking tick and inspector-open. It runs outside `update` because its inputs include layout state that `update` does not own: the terminal width, the inspector-open flag and the animation tick can each change in the same batch as a publish, and a Resize or inspector toggle has no Session change at all. Running it per message would replan several times per batch; running it in `view()` would make a draw mutate scrollback. Once per iteration, memoised and idempotent, it replans at most once and `view()` never replans.
 
@@ -199,7 +208,7 @@ Composer (`tui-realm-textarea`), PromptKeys and GlobalEvents remain tuirealm `Ap
 2. P2: `Arc`-shared turn lines; stream section view and `sync_transcript`.
 3. P3: footer views: activity (with `derive_turn` and the interrupted override), status bar, mode line.
 4. P4: checklist, agent blocks, inspector; `ScrollList` into the generic layer; permissions panel; remaining guarded effects.
-5. P5: cleanup and boundary check, ADR-0013, `CONTEXT.md` terms, AGENTS.md pointers. ADR-0013 is written. One known deviation remains: `view()` records the exit-arming state, while ADR-0008 allows only `update` to change state. Tracker issue miso-tksp covers it, is a follow-up outside this plan, and blocks closing T13 in the tracker.
+5. P5: cleanup and boundary check, ADR-0013, `CONTEXT.md` terms, AGENTS.md pointers. ADR-0013 is written. One known deviation remains: `view()` records the prompt-arming state, while ADR-0008 allows only `update` to change state. Tracker issue miso-tksp covers it, is a follow-up outside this plan, and blocks closing T13 in the tracker.
 
 Tasks that touch `model.rs` or `types.rs` are serialised through `depends_on` (T5 → T6 → T7 → T11; T10 after T2).
 
@@ -215,7 +224,7 @@ None. Only the UI changes; the Session and `miso-session-v4` are untouched.
 
 - Generic layer: `Component` calls `update` once for equal props and again after a change; `WatchPort` emits once per change, not on an unchanged send, and the close event once. (`Same` impls are tested by spec 1.)
 - Views: a table of props to buffer text for each app view, replacing attr-driven tests.
-- Effects, through `UiHarness`: a child-only publish does not re-plan the root stream section or touch the status, mode line and checklist (observable through buffer and scrollback, not a counter); Interrupted survives an unrelated publish and a streamed delta after Ctrl-C (cancel drain); scrollback receives each stable line once; prompt dwell stays armed across unrelated publishes; an accepted submission clears the composer once.
+- Effects, through `UiHarness`: a child-only publish does not re-plan the root stream section or touch the status, mode line and checklist (observable through buffer and scrollback, not a counter); Interrupted survives an unrelated publish and a streamed delta after Ctrl-C (cancel drain) and is released when the cancelled turn settles, so a steering reply (coalesced, already Streaming, or seen through a stale view) shows the spinner; scrollback receives each stable line once; prompt dwell stays armed across unrelated publishes; an accepted submission clears the composer once.
 - Existing frame and scrollback assertions stay as the regression suite; the two tests spec 1 T6 rewrote already cover the unchanged-publish and armed-prompt cases.
 - `TurnRenderCache::projected` can stay as a test counter for the Arc-sharing check, or be replaced by pointer assertions on the shared lines.
 

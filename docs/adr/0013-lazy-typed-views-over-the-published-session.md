@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Amends [ADR-0008](0008-event-driven-layered-architecture.md) and builds on [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md).
+Accepted. Amends [ADR-0008](0008-event-driven-layered-architecture.md) and builds on [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). Its caches sentence is to be amended by [ADR-0014](0014-elm-architecture-for-ui-components.md) (Proposed; lands in T16-T22).
 
 ## Context
 
@@ -12,7 +12,7 @@ The Model polled the published Session every frame, copied slices of it into its
 
 **Publishes are messages.** A `WatchPort` turns each publish into `UiMsg::SessionChanged`, and the loop blocks between events. Nothing polls.
 
-**Views take typed props.** Each view is built from `Props` produced by an O(1) selector over the Session. Before it updates, it compares the new props with its last ones using `Same` (ADR-0012) and skips the update when they are `Same`, as Elm's `Html.lazy` does. Caches of derived data live inside the view.
+**Views take typed props.** Each view is built from `Props` produced by an O(1) selector over the Session. Before it updates, it compares the new props with its last ones using `Same` (ADR-0012) and skips the update when they are `Same`, as Elm's `Html.lazy` does. Memos only; UI state has one owner; nothing is written back from drawing ([ADR-0014](0014-elm-architecture-for-ui-components.md)).
 
 **Effects run once per change.** Work that reacts to the Session runs in `update`, guarded by the slice it depends on (`SessionDelta`, a pure value over two Sessions in `model/session_delta.rs`), so a change triggers it once. `sync_transcript` runs once after the batch of updates, before `view()`.
 
