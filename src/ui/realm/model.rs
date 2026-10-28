@@ -13,7 +13,9 @@ use crate::agent::protocol::Builtin;
 use crate::agent::protocol::{Command, Decision, DecisionRejection, FileReferenceFailureReason};
 use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
-use crate::agent::types::{PromptFailure, RestoredUserTurn, Session, Turn, UserTurnStatus};
+use crate::agent::types::{
+    PromptFailure, RestoredUserTurn, Session, Turn, TurnStatus, UserTurnStatus,
+};
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
@@ -474,8 +476,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// The layout of the last `view()`, which `PageTodos` pages by.
     last_metrics: Option<LayoutMetrics>,
     turn: TurnSummary,
-    /// Ctrl-C was pressed and the Session has not reported the cancel yet: see `derive_turn`.
-    interrupted: bool,
+    /// The Interrupted hold: the ordinal, among assistant turns, of the cancelled turn. Held
+    /// until that turn settles; `None` when no interruption is being held.
+    interrupt_hold: Option<usize>,
     /// A user turn is still being materialized: set by `derive_turn`, read by the Activity Row.
     materializing: bool,
     status_tick: usize,
@@ -646,7 +649,7 @@ impl<T: MisoTerminal> Model<T> {
             mode_line_view: Component::new(ModeLineView::default()),
             last_metrics: None,
             turn: TurnSummary::Idle,
-            interrupted: false,
+            interrupt_hold: None,
             materializing: false,
             status_tick: 0,
             composer_line_count: 1,
@@ -724,7 +727,7 @@ impl<T: MisoTerminal> Model<T> {
             mode_line_view: Component::new(ModeLineView::default()),
             last_metrics: None,
             turn: TurnSummary::Idle,
-            interrupted: false,
+            interrupt_hold: None,
             materializing: false,
             status_tick: 0,
             composer_line_count: 1,
@@ -906,7 +909,7 @@ impl<T: MisoTerminal> Model<T> {
         ActivityProps::new(
             self.turn.clone(),
             // A failure is shown over an interruption.
-            self.interrupted && !matches!(self.turn, TurnSummary::Error(_)),
+            self.interrupt_hold.is_some() && !matches!(self.turn, TurnSummary::Error(_)),
             self.agent_disconnected,
             self.materializing,
             self.awaiting.is_some(),
@@ -919,23 +922,63 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// Recompute the turn from the Session, then re-assert the failure that stays on show until
-    /// the next submit. An interruption is held from Ctrl-C until the Session reports Interrupted
-    /// or Idle: the Agent keeps draining the cancelled stream and a delta it publishes derives an
-    /// active turn, which must not bring the spinner back.
+    /// the next submit. An interruption is held from Ctrl-C until the assistant turn at the hold
+    /// ordinal settles or the derived turn goes inactive: the Agent keeps draining the cancelled
+    /// stream and a delta it publishes derives an active turn, which must not bring the spinner
+    /// back.
     fn derive_turn(&mut self, session: &Session) {
         self.materializing = session.turns().iter().any(|turn| {
             matches!(&**turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing)
         });
         let derived = Self::turn_from_session(session);
-        if self.interrupted && derived.is_active() {
+        if self.holds_interrupted(session) && derived.is_active() {
             // Keep the turn as Interrupted left it, so the end of the work probes git once.
         } else {
-            self.interrupted = false;
+            self.interrupt_hold = None;
             self.set_turn(derived);
         }
         if let Some(notice) = self.failure_notice.clone() {
             self.set_turn(TurnSummary::Error(notice));
         }
+    }
+
+    /// Whether the cancelled turn is still unsettled: absent from the Session or still open.
+    fn holds_interrupted(&self, session: &Session) -> bool {
+        let Some(ordinal) = self.interrupt_hold else {
+            return false;
+        };
+        session
+            .turns()
+            .iter()
+            .filter_map(|turn| turn.as_assistant())
+            .nth(ordinal)
+            .is_none_or(|turn| Self::is_open(turn.status()))
+    }
+
+    fn is_open(status: TurnStatus) -> bool {
+        matches!(
+            status,
+            TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+        )
+    }
+
+    /// The hold ordinal for a Ctrl-C: the open assistant turn, else the next one to start.
+    fn hold_ordinal(&self) -> usize {
+        let Some(session) = self.latest_session.as_ref() else {
+            return 0;
+        };
+        let (mut count, mut open) = (0, None);
+        for turn in session
+            .turns()
+            .iter()
+            .filter_map(|turn| turn.as_assistant())
+        {
+            if Self::is_open(turn.status()) {
+                open = Some(count);
+            }
+            count += 1;
+        }
+        open.unwrap_or(count)
     }
 
     /// Shows the Agent's last error over the turn. A rejected model switch leaves the old model
@@ -1111,7 +1154,7 @@ impl<T: MisoTerminal> Model<T> {
         self.failure_notice = None;
         let had_children = self.agents.has_children();
         let was_inspecting = self.agents.clear();
-        self.interrupted = false;
+        self.interrupt_hold = None;
         self.prompt_focused = false;
         self.prompt_queue.clear();
         self.applied_prompt = AppliedPrompt::default();
@@ -1693,7 +1736,7 @@ impl<T: MisoTerminal> Model<T> {
         self.disarm_exit();
         // A new submission supersedes an earlier interruption or error.
         if matches!(self.activity(), Activity::Interrupted | Activity::Error) {
-            self.interrupted = false;
+            self.interrupt_hold = None;
             self.set_turn(TurnSummary::Idle);
         }
         // Without an Agent to answer, `/quit` is the one built-in the UI can honour.
@@ -2942,7 +2985,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.redraw = true;
                 return;
             }
-            self.interrupted = true;
+            self.interrupt_hold = Some(self.hold_ordinal());
             self.set_turn(TurnSummary::Interrupted);
             self.disarm_exit();
         } else if !self.composer_text().is_empty() {

@@ -10840,10 +10840,145 @@ fn a_delta_published_while_the_agent_drains_a_cancelled_stream_keeps_interrupted
     });
     assert_eq!(activity_text(&model), "interrupted");
 
-    // The Session catches up with the cancel: the override is released.
-    model.publish(Session::default());
+    // The Session catches up with the cancel: the cancelled turn settles, the override is released.
+    settle_cancelled_turn_then_finish(&mut model);
     assert_eq!(activity_text(&model), "");
     assert!(!model.activity_visible());
+}
+
+fn user_turn_with(status: UserTurnStatus) -> Turn {
+    Turn::User(UserTurn::for_test(
+        uuid::Uuid::new_v4(),
+        timestamp(),
+        &["steer"],
+        status,
+    ))
+}
+
+fn replace_turns<T: MisoTerminal>(model: &mut Model<T>, turns: Vec<Turn>) {
+    model.update_published(|session| {
+        let mut slot = session.turns_mut_for_test();
+        slot.clear();
+        for turn in turns {
+            slot.push(turn);
+        }
+    });
+}
+
+/// The same Session reports the cancelled turn Interrupted and the work finished.
+fn settle_cancelled_turn_then_finish<T: MisoTerminal>(model: &mut Model<T>) {
+    replace_turns(
+        model,
+        vec![
+            assistant_turn("par", TurnStatus::Interrupted),
+            assistant_turn("partial", TurnStatus::Finalized),
+        ],
+    );
+}
+
+#[test]
+fn a_steering_turn_coalesced_with_the_cancel_shows_the_spinner() {
+    let (mut model, _rx) = drained_model();
+    let mut session = streaming_root();
+    session
+        .turns_mut_for_test()
+        .push(user_turn_with(UserTurnStatus::Ready));
+    model.publish(session);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    assert_eq!(activity_text(&model), "interrupted");
+
+    replace_turns(
+        &mut model,
+        vec![
+            assistant_turn("par", TurnStatus::Interrupted),
+            user_turn_with(UserTurnStatus::Submitting),
+        ],
+    );
+
+    assert_eq!(activity_text(&model), "⠋ working...");
+}
+
+#[test]
+fn the_hold_follows_the_open_assistant_turn_not_the_turn_index() {
+    let (mut model, _rx) = drained_model();
+    let mut session = Session::default();
+    for turn in [
+        user_turn_with(UserTurnStatus::Done),
+        assistant_turn("first", TurnStatus::Finalized),
+        user_turn_with(UserTurnStatus::Done),
+        assistant_turn("second", TurnStatus::Streaming),
+    ] {
+        session.turns_mut_for_test().push(turn);
+    }
+    model.publish(session);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    assert_eq!(activity_text(&model), "interrupted");
+
+    replace_turns(
+        &mut model,
+        vec![
+            user_turn_with(UserTurnStatus::Done),
+            assistant_turn("first", TurnStatus::Finalized),
+            user_turn_with(UserTurnStatus::Done),
+            assistant_turn("second, more text", TurnStatus::Streaming),
+        ],
+    );
+    assert_eq!(activity_text(&model), "interrupted");
+
+    replace_turns(
+        &mut model,
+        vec![
+            user_turn_with(UserTurnStatus::Done),
+            assistant_turn("first", TurnStatus::Finalized),
+            user_turn_with(UserTurnStatus::Done),
+            assistant_turn("second", TurnStatus::Interrupted),
+            user_turn_with(UserTurnStatus::Submitting),
+        ],
+    );
+    assert_eq!(activity_text(&model), "⠋ working...");
+}
+
+#[test]
+fn a_steering_reply_already_streaming_after_the_cancel_shows_the_spinner() {
+    let (mut model, _rx) = drained_model();
+    model.publish(streaming_root());
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+
+    replace_turns(
+        &mut model,
+        vec![
+            assistant_turn("par", TurnStatus::Interrupted),
+            assistant_turn("reply", TurnStatus::Streaming),
+        ],
+    );
+
+    assert_eq!(activity_text(&model), "⠋ working...");
+}
+
+#[test]
+fn a_stale_view_of_the_cancel_still_releases_for_the_steering_turn() {
+    let (mut model, _rx) = drained_model();
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(user_turn_with(UserTurnStatus::Submitting));
+    session
+        .turns_mut_for_test()
+        .push(user_turn_with(UserTurnStatus::Ready));
+    model.publish(session);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    assert_eq!(activity_text(&model), "interrupted");
+
+    replace_turns(
+        &mut model,
+        vec![
+            user_turn_with(UserTurnStatus::Done),
+            assistant_turn("par", TurnStatus::Interrupted),
+            user_turn_with(UserTurnStatus::Submitting),
+        ],
+    );
+
+    assert_eq!(activity_text(&model), "⠋ working...");
 }
 
 #[test]
@@ -10952,12 +11087,46 @@ fn the_git_probe_is_requested_once_when_work_ends_even_after_an_interrupt() {
             .turns_mut_for_test()
             .push(assistant_turn("partial", TurnStatus::Streaming))
     });
-    model.publish(Session::default());
+    settle_cancelled_turn_then_finish(&mut model);
     deliver_background_message(&mut model);
     std::thread::sleep(Duration::from_millis(100));
 
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(model.background_rx.is_empty());
+}
+
+#[test]
+fn a_steering_reply_ending_after_the_hold_releases_probes_git_again() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (model, _rx) = drained_model();
+    let mut model = model.with_git_probe(counting_probe(
+        calls.clone(),
+        Some(git_snapshot(Some("feature"), Some((2, 0)))),
+    ));
+    model.publish(streaming_root());
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    replace_turns(
+        &mut model,
+        vec![
+            assistant_turn("par", TurnStatus::Interrupted),
+            assistant_turn("reply", TurnStatus::Streaming),
+        ],
+    );
+    deliver_background_message(&mut model);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    replace_turns(
+        &mut model,
+        vec![
+            assistant_turn("par", TurnStatus::Interrupted),
+            assistant_turn("reply", TurnStatus::Finalized),
+        ],
+    );
+    deliver_background_message(&mut model);
+    std::thread::sleep(Duration::from_millis(100));
+
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
 #[test]
