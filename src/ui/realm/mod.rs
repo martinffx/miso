@@ -6,13 +6,13 @@ mod footer;
 mod git_command;
 mod git_probe;
 mod model;
-mod projection;
+pub(crate) mod projection;
 mod prompts;
 mod slash;
 mod terminal;
-mod text;
-mod thinking_indicator;
-mod types;
+pub(crate) mod text;
+pub(crate) mod thinking_indicator;
+pub(crate) mod types;
 
 pub use model::{Model, PermissionsOverview, StartupSelectionMetadata};
 pub use slash::ModeCatalogEntry;

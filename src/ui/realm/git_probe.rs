@@ -5,11 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::mpsc::UnboundedSender;
-
 use crate::ui::realm::footer::{GitSnapshot, parse_shortstat};
 use crate::ui::realm::git_command::run_git_with_timeout;
-use crate::ui::realm::types::UiMsg;
+use crate::ui::realm::types::{BackgroundSender, UiMsg};
 
 /// Reads a Git Snapshot for a directory under a timeout. Injected so tests never run git.
 pub(super) type GitProbeFn = Arc<dyn Fn(&Path, Duration) -> Option<GitSnapshot> + Send + Sync>;
@@ -61,17 +59,12 @@ impl ProbeSchedule {
 ///
 /// A panicking probe is reported as a failed one: without a report the caller's
 /// `ProbeSchedule` would stay `Running` and probing would stop for good.
-pub(super) fn spawn(
-    probe: GitProbeFn,
-    root: PathBuf,
-    timeout: Duration,
-    tx: UnboundedSender<UiMsg>,
-) {
+pub(super) fn spawn(probe: GitProbeFn, root: PathBuf, timeout: Duration, tx: BackgroundSender) {
     std::thread::spawn(move || {
         let snapshot =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| probe(&root, timeout)))
                 .unwrap_or(None);
-        let _ = tx.send(UiMsg::GitProbeFinished(snapshot));
+        tx.send(UiMsg::GitProbeFinished(snapshot));
     });
 }
 
@@ -227,7 +220,12 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let probe: GitProbeFn = Arc::new(|_, _| Some(GitSnapshot::NoBranch));
 
-        spawn(probe, PathBuf::from("."), TIMEOUT, tx);
+        spawn(
+            probe,
+            PathBuf::from("."),
+            TIMEOUT,
+            BackgroundSender::new(tx),
+        );
 
         assert_eq!(
             rx.blocking_recv(),
@@ -249,7 +247,7 @@ mod tests {
             probe,
             PathBuf::from("/work/tree"),
             Duration::from_millis(250),
-            tx,
+            BackgroundSender::new(tx),
         );
         rx.blocking_recv().expect("finished message");
 
@@ -264,7 +262,12 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let probe: GitProbeFn = Arc::new(|_, _| panic!("probe bug"));
 
-        spawn(probe, PathBuf::from("."), TIMEOUT, tx);
+        spawn(
+            probe,
+            PathBuf::from("."),
+            TIMEOUT,
+            BackgroundSender::new(tx),
+        );
 
         // Without a report the schedule would stay Running and probing would stop for good.
         assert_eq!(rx.blocking_recv(), Some(UiMsg::GitProbeFinished(None)));

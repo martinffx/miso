@@ -2,7 +2,7 @@ use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
 use crate::ui::realm::components::prompt::is_focus_prompt_key;
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::sanitize_terminal_text;
-use crate::ui::realm::types::{InterruptSource, UiMsg};
+use crate::ui::realm::types::{AppEvent, InterruptSource, UiMsg};
 use crate::ui::theme::{UiTheme, default_theme, resolve};
 use tui_realm_textarea::{
     TEXTAREA_CMD_DEL_LINE_BY_END, TEXTAREA_CMD_DEL_LINE_BY_HEAD, TEXTAREA_CMD_DEL_NEXT_WORD,
@@ -11,7 +11,7 @@ use tui_realm_textarea::{
 };
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, NoUserEvent};
+use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{
     AttrValue, Attribute, BorderSides, Borders, PropPayload, PropValue, QueryResult,
 };
@@ -178,7 +178,13 @@ impl PickerState {
     }
 }
 
+/// The cursor blinks once per this many Ticks.
+const BLINK_TICKS: usize = 2;
+
 pub struct Composer {
+    /// Ticks seen since the cursor was last shown steady; the cursor flips every `BLINK_TICKS`.
+    blink_ticks: usize,
+    cursor_visible: bool,
     limit_error: bool,
     plain_text: bool,
     locked: bool,
@@ -197,6 +203,8 @@ pub const COMPOSER_TEXT_ATTR: &str = "miso.composer.text";
 /// Replaces the text and sets the cursor: a `(text, char offset)` pair payload.
 pub const COMPOSER_SET_TEXT_CURSOR_ATTR: &str = "miso.composer.set_text_cursor";
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
+/// Shows the cursor and restarts its blink, as after a picker selection.
+pub const COMPOSER_CMD_RESET_CURSOR: &str = "miso.composer.reset_cursor";
 pub const COMPOSER_CMD_PICKER_ACTIVE: &str = "miso.composer.picker.active";
 pub const COMPOSER_CMD_FILE_PICKER_ACTIVE: &str = "miso.composer.picker.file.active";
 pub const COMPOSER_CMD_PICKER_INACTIVE: &str = "miso.composer.picker.inactive";
@@ -217,11 +225,13 @@ impl Composer {
 
     pub fn with_theme(theme: UiTheme) -> Self {
         Self {
+            blink_ticks: 0,
+            cursor_visible: true,
             limit_error: false,
             plain_text: false,
             locked: false,
             argument_hint: String::new(),
-            component: Self::textarea(theme.clone()),
+            component: Self::textarea(theme.clone(), true),
             theme,
             line_count: 1,
             picker: PickerState::Inactive,
@@ -267,12 +277,20 @@ impl Composer {
         }
     }
 
-    fn textarea(theme: UiTheme) -> TextArea<'static> {
+    fn cursor_style(theme: &UiTheme, visible: bool) -> Style {
+        if visible {
+            theme.accent_bold.reversed()
+        } else {
+            Style::default()
+        }
+    }
+
+    fn textarea(theme: UiTheme, cursor_visible: bool) -> TextArea<'static> {
         TextArea::default()
             .borders(Borders::default().sides(BorderSides::NONE))
             .layout_margin(0)
             .style(theme.primary_bold)
-            .cursor_style(theme.accent_bold.reversed())
+            .cursor_style(Self::cursor_style(&theme, cursor_visible))
             .cursor_line_style(theme.secondary)
             .tab_length(4)
     }
@@ -305,7 +323,7 @@ impl Composer {
     pub fn clear(&mut self) {
         self.argument_hint.clear();
         self.limit_error = false;
-        self.component = Self::textarea(self.theme.clone());
+        self.component = Self::textarea(self.theme.clone(), self.cursor_visible);
         self.line_count = 1;
         self.cursor_column_hint = Some(0);
         self.cursor_index_hint = Some(0);
@@ -345,7 +363,7 @@ impl Composer {
         }
         self.limit_error = !input_fits(&next_text);
 
-        self.component = Self::textarea(self.theme.clone());
+        self.component = Self::textarea(self.theme.clone(), self.cursor_visible);
         self.component.paste(&next_text);
         for _ in 0..suffix_len {
             let _ = self.component.perform(Cmd::Move(Direction::Left));
@@ -387,12 +405,30 @@ impl Composer {
             .attr(Attribute::Style, AttrValue::Style(theme.primary_bold));
         self.component.attr(
             Attribute::Custom(TEXTAREA_CURSOR_STYLE),
-            AttrValue::Style(theme.accent_bold.reversed()),
+            AttrValue::Style(Self::cursor_style(&theme, self.cursor_visible)),
         );
         self.component.attr(
             Attribute::Custom(TEXTAREA_CURSOR_LINE_STYLE),
             AttrValue::Style(theme.secondary),
         );
+    }
+
+    fn set_cursor_visible(&mut self, visible: bool) {
+        self.cursor_visible = visible;
+        self.component.attr(
+            Attribute::Custom(TEXTAREA_CURSOR_STYLE),
+            AttrValue::Style(Self::cursor_style(&self.theme, visible)),
+        );
+    }
+
+    /// Counts a Tick; every `BLINK_TICKS` it flips the cursor. True when it flipped.
+    fn blink(&mut self) -> bool {
+        self.blink_ticks = self.blink_ticks.wrapping_add(1);
+        if !self.blink_ticks.is_multiple_of(BLINK_TICKS) {
+            return false;
+        }
+        self.set_cursor_visible(!self.cursor_visible);
+        true
     }
 
     fn current_text(&self) -> String {
@@ -607,6 +643,12 @@ impl Component for Composer {
             return CmdResult::Changed(self.state());
         }
 
+        if cmd == Cmd::Custom(COMPOSER_CMD_RESET_CURSOR) {
+            self.blink_ticks = 0;
+            self.set_cursor_visible(true);
+            return CmdResult::NoChange;
+        }
+
         if cmd == Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE) {
             self.picker = PickerState::Active;
             return CmdResult::Changed(self.state());
@@ -635,8 +677,11 @@ impl Component for Composer {
     }
 }
 
-impl AppComponent<UiMsg, NoUserEvent> for Composer {
-    fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, AppEvent> for Composer {
+    fn on(&mut self, ev: &Event<AppEvent>) -> Option<UiMsg> {
+        if matches!(ev, Event::Tick) {
+            return self.blink().then_some(UiMsg::Redraw);
+        }
         if self.locked {
             return ev
                 .as_keyboard()

@@ -5,14 +5,14 @@
 use crate::agent::shell_permissions::PermissionRule;
 use crate::ui::realm::components::prompt::is_focus_prompt_key;
 use crate::ui::realm::text::{sanitize_terminal_text, wrapped_rows};
-use crate::ui::realm::types::UiMsg;
+use crate::ui::realm::types::{AppEvent, UiMsg};
 use crate::ui::theme::{UiTheme, default_theme, resolve};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use serde::{Deserialize, Serialize};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, KeyModifiers, NoUserEvent};
+use tuirealm::event::{Event, Key, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -213,8 +213,8 @@ impl Component for PermissionsPanel {
     }
 }
 
-impl AppComponent<UiMsg, NoUserEvent> for PermissionsPanel {
-    fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, AppEvent> for PermissionsPanel {
+    fn on(&mut self, event: &Event<AppEvent>) -> Option<UiMsg> {
         let key = event.as_keyboard()?;
 
         // Ctrl-O hands the keyboard to a prompt that is waiting; it never becomes rule text.
@@ -288,7 +288,7 @@ mod tests {
     use tuirealm::component::AppComponent;
     use tuirealm::event::KeyEvent;
 
-    fn key(code: Key) -> Event<NoUserEvent> {
+    fn key(code: Key) -> Event<AppEvent> {
         Event::Keyboard(KeyEvent {
             code,
             modifiers: KeyModifiers::NONE,

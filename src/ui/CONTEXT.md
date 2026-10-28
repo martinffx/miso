@@ -8,6 +8,22 @@ This context defines the language for terminal rendering, session projection, an
 The rendered view the UI derives from the Session it reads through a Session View.
 _Avoid_: Session itself, Session View (the unrendered read access).
 
+**Props**:
+The immutable, typed input of one View. A change in Props is what triggers a View update.
+_Avoid_: Session slice, attrs, state.
+
+**View**:
+A UI type that draws itself from Props. Distinct from a Session View, which is the Agent's unrendered read access.
+_Avoid_: Session View, widget, screen.
+
+**Component**:
+A View paired with the last Props it received, so an unchanged Props value costs no update.
+_Avoid_: tuirealm component (an input-routing mount), widget.
+
+**Selector**:
+The one function that derives a View's Props from the Session and UI state. It is the only code that knows which slice the View reads.
+_Avoid_: Getter, mapper, Session slice.
+
 **Viewed Agent**:
 The root or child whose Session Projection the UI currently displays. Selecting a child opens an alternate-screen inspector without changing the active runtime Session, runtime ownership, or execution.
 _Avoid_: Active Session, resumed child.

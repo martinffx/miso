@@ -13,7 +13,6 @@ use crate::agent::protocol::Builtin;
 use crate::agent::protocol::{Command, Decision, DecisionRejection, FileReferenceFailureReason};
 use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
-use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
     Item, PromptFailure, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn,
     UserTurnStatus,
@@ -21,7 +20,10 @@ use crate::agent::types::{
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
+use crate::ui::component::Component;
+use crate::ui::component::WatchPort;
 use crate::ui::realm::agents::InspectAction;
+use crate::ui::realm::components::composer::COMPOSER_CMD_RESET_CURSOR;
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::{
@@ -34,7 +36,7 @@ use crate::ui::realm::components::question_prompt::QuestionPrompt;
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
     COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR,
-    Composer, GlobalEvents, StatusLine, StreamView,
+    Composer, GlobalEvents, StatusLine,
 };
 use crate::ui::realm::composer_history::ComposerHistory;
 use crate::ui::realm::file_reference::{
@@ -43,10 +45,7 @@ use crate::ui::realm::file_reference::{
 };
 use crate::ui::realm::footer::{ExitConfirmation, GitSnapshot, mode_line, status_bar_line};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
-use crate::ui::realm::projection::{
-    CommitBoundary, TurnRenderCache, committed_prefix_line_count, plan_line_commit,
-    render_session_cached, render_session_lines_with_style_and_tick,
-};
+use crate::ui::realm::projection::render_session_lines_with_style_and_tick;
 use crate::ui::realm::prompts::{
     ApprovalCall, ItemState, Owner, PromptHead, PromptQueue, WaitingQuestion, waiting_sessions,
 };
@@ -57,16 +56,16 @@ use crate::ui::realm::slash::{
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::SafeText;
 use crate::ui::realm::types::{
-    AgentCommandSink, Id, InterruptSource, RealmApp, RenderProjection, TurnSummary, UiMsg,
+    AgentCommandSink, AppEvent, BackgroundSender, Id, InterruptSource, RealmApp, TurnSummary, UiMsg,
 };
 use crate::ui::theme::UiTheme;
+use crate::ui::views::{
+    Activity, ActivityProps, ActivityView, StreamSection, StreamSectionView, SyncInputs,
+};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::Style;
 use ratatui::text::Text;
-use tui_realm_textarea::TEXTAREA_CURSOR_STYLE;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::command::Cmd;
-use tuirealm::event::NoUserEvent;
 use tuirealm::listener::EventListenerCfg;
 use tuirealm::props::{AttrValue, Attribute, PropPayload, PropValue};
 use tuirealm::subscription::{EventClause, Sub, SubClause};
@@ -285,13 +284,6 @@ pub(super) fn session_needs_tick_reprojection(session: &Session) -> bool {
     })
 }
 
-/// Where the last Native Scrollback commit ended and the width it was measured
-/// at. Re-measured against the live session when the width changes.
-struct CommittedBoundary {
-    boundary: Option<CommitBoundary>,
-    width: u16,
-}
-
 /// A Composer submission sent to the Agent and not yet answered. One value
 /// carries what the UI needs to keep the Composer locked and to react to the
 /// matching result.
@@ -316,17 +308,6 @@ enum SubmissionSource {
 enum CommandPreview {
     Query,
     Selection,
-}
-
-/// What the UI is busy with, derived from the turn and any pending submission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Activity {
-    Awaiting,
-    Streaming,
-    AwaitingToolResponse,
-    Interrupted,
-    Error,
-    Idle,
 }
 
 /// Where the Composer cursor goes when the model replaces its text. `Start` and
@@ -477,8 +458,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     latest_session: Option<Session>,
     agents: super::agents::AgentViews,
     permission_prompt: PermissionPrompt,
-    /// Where the keyboard goes back to once the prompt on screen is gone.
-    prompt_return_focus: Option<Id>,
     /// The calls the permission prompt shows, with the session that owns them.
     prompt_calls: Option<(Owner, Vec<(ApprovalCall, ItemState)>)>,
     /// Whether the prompt on screen, not the composer, has the keyboard.
@@ -501,16 +480,17 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// The prompt failures already acted on, by prompt; see `apply_prompt_failures`.
     handled_prompt_failures:
         std::collections::HashMap<crate::agent::types::PromptKey, Arc<PromptFailure>>,
-    projection: RenderProjection,
-    committed_boundary: Option<CommittedBoundary>,
-    render_cache: Option<SessionRenderCache>,
-    /// Finished turns of the last render, so only turns whose `Arc` changed are projected.
-    turn_cache: TurnRenderCache,
-    stream_line_count: usize,
+    stream: StreamSection,
+    stream_view: Component<StreamSectionView>,
+    activity_view: Component<ActivityView>,
+    /// The layout of the last `view()`, which `PageTodos` pages by.
+    last_metrics: Option<LayoutMetrics>,
     turn: TurnSummary,
+    /// Ctrl-C was pressed and the Session has not reported the cancel yet: see `derive_turn`.
+    interrupted: bool,
+    /// A user turn is still being materialized: set by `derive_turn`, read by the Activity Row.
+    materializing: bool,
     status_tick: usize,
-    cursor_tick: usize,
-    cursor_visible: bool,
     composer_line_count: usize,
     git: Option<GitSnapshot>,
     git_probe: Option<GitProbeFn>,
@@ -534,7 +514,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     file_reference_search_generation: u64,
     active_file_reference_search_generation: Arc<AtomicU64>,
     file_reference_search_state: Arc<Mutex<FileReferenceSearchState>>,
-    background_tx: tokio::sync::mpsc::UnboundedSender<UiMsg>,
+    background_tx: BackgroundSender,
     background_rx: tokio::sync::mpsc::UnboundedReceiver<UiMsg>,
     spawn_file_reference_search: bool,
     startup_banner_inserted: bool,
@@ -545,67 +525,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     permissions_open: bool,
 }
 
-struct SessionRenderCache {
-    width: u16,
-    theme: UiTheme,
-    thinking_tick: usize,
-    rendered: Arc<crate::ui::realm::projection::RenderedSession>,
-}
-
-/// Whether `replan_latest_session`'s cache needs rebuilding: true when there
-/// is no cache yet, or when the content width, theme, or thinking tick it was built for no
-/// longer matches (screen *height* and other cosmetic state deliberately
-/// don't invalidate the cache). Exercising this directly, rather than only
-/// by counting rebuilds through a full `Model` via a `#[cfg(test)]` counter,
-/// is what lets `Model` drop its `projection_builds` field: the
-/// skip-when-unchanged guarantee lives here, deterministically.
-fn session_render_cache_stale(
-    cache: Option<&SessionRenderCache>,
-    width: u16,
-    theme: &UiTheme,
-    thinking_tick: usize,
-) -> bool {
-    cache.is_none_or(|cache| {
-        cache.width != width || &cache.theme != theme || cache.thinking_tick != thinking_tick
-    })
-}
-
-/// The live output of every running tool, derived from the progress the Agent published.
-fn live_shell_output(
-    session: &Session,
-) -> std::collections::HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>> {
-    let progress = session.live().tool_progress();
-    if progress.is_empty() {
-        return Default::default();
-    }
-    session
-        .turns()
-        .iter()
-        .filter_map(|turn| match &**turn {
-            Turn::Assistant(assistant) => Some(assistant.items()),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|item| match &**item {
-            Item::Tool(tool) if tool.status() == ToolItemStatus::Running => {
-                let progress = progress.get(&tool.id())?;
-                let chunks = (tool.name() == "shell")
-                    .then(|| {
-                        progress
-                            .data
-                            .as_ref()
-                            .and_then(|data| data.get("chunks"))
-                            .and_then(|value| serde_json::from_value(value.clone()).ok())
-                    })
-                    .flatten()
-                    .unwrap_or_else(|| vec![ShellOutputChunk::Stdout(progress.text.clone())]);
-                Some((tool.id(), chunks))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 struct ModelOpts<T = RealmTerminal> {
     command_sink: Option<AgentCommandSink>,
     terminal: Option<T>,
@@ -613,11 +532,14 @@ struct ModelOpts<T = RealmTerminal> {
     selection_metadata: StartupSelectionMetadata,
     /// The time source of the model and its prompts; tests move it by hand.
     clock: Clock,
+    /// The Agent's published Session. Tests attach one on their first publish instead.
+    view: Option<SessionView>,
 }
 
 impl ModelOpts<RealmTerminal> {
     fn runtime(
         command_sink: AgentCommandSink,
+        view: SessionView,
         theme: UiTheme,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
@@ -627,6 +549,7 @@ impl ModelOpts<RealmTerminal> {
             theme,
             selection_metadata,
             clock: system_clock(),
+            view: Some(view),
         })
     }
 }
@@ -640,6 +563,7 @@ impl<T> ModelOpts<T> {
             theme,
             selection_metadata: StartupSelectionMetadata::default(),
             clock: system_clock(),
+            view: None,
         }
     }
 
@@ -666,9 +590,12 @@ impl Model<RealmTerminal> {
         theme: UiTheme,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
-        let mut model = Self::new(ModelOpts::runtime(command_sink, theme, selection_metadata)?)?;
-        model.view = Some(view);
-        Ok(model)
+        Self::new(ModelOpts::runtime(
+            command_sink,
+            view,
+            theme,
+            selection_metadata,
+        )?)
     }
 }
 
@@ -685,20 +612,21 @@ impl<T: MisoTerminal> Model<T> {
     fn new(opts: ModelOpts<T>) -> io::Result<Self> {
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
+        let background_tx = BackgroundSender::new(background_tx);
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
         let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
+        let listener_cfg = Self::event_listener_config(opts.view.as_ref(), &background_tx)?;
         let mut model = Self {
-            app: Self::runtime_app_with_composer(Composer::with_theme(opts.theme.clone()))
+            app: Self::app_with_composer(Composer::with_theme(opts.theme.clone()), listener_cfg)
                 .map_err(|err| io::Error::other(err.to_string()))?,
             terminal: opts.terminal,
             command_sink: opts.command_sink,
-            view: None,
+            view: opts.view,
             #[cfg(test)]
             publisher: None,
             latest_session: None,
             agents: Default::default(),
             permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone()),
-            prompt_return_focus: None,
             prompt_calls: None,
             prompt_focused: false,
             prompt_queue: Default::default(),
@@ -712,15 +640,14 @@ impl<T: MisoTerminal> Model<T> {
             handled_preparation: std::collections::HashMap::new(),
             failure_notice: None,
             handled_prompt_failures: std::collections::HashMap::new(),
-            projection: RenderProjection::default(),
-            committed_boundary: None,
-            render_cache: None,
-            turn_cache: TurnRenderCache::default(),
-            stream_line_count: 0,
+            stream: StreamSection::default(),
+            stream_view: Component::new(StreamSectionView::default()),
+            activity_view: Component::new(ActivityView::default()),
+            last_metrics: None,
             turn: TurnSummary::Idle,
+            interrupted: false,
+            materializing: false,
             status_tick: 0,
-            cursor_tick: 0,
-            cursor_visible: true,
             composer_line_count: 1,
             git: None,
             git_probe: Some(Arc::new(git_probe::probe) as GitProbeFn),
@@ -758,6 +685,7 @@ impl<T: MisoTerminal> Model<T> {
         let test_publisher = TestPublisher::new();
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
+        let background_tx = BackgroundSender::new(background_tx);
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
         let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
         let mut model = Self {
@@ -771,7 +699,6 @@ impl<T: MisoTerminal> Model<T> {
             agents: Default::default(),
             permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone())
                 .without_dwell(),
-            prompt_return_focus: None,
             prompt_calls: None,
             prompt_focused: false,
             prompt_queue: Default::default(),
@@ -785,15 +712,14 @@ impl<T: MisoTerminal> Model<T> {
             handled_preparation: std::collections::HashMap::new(),
             failure_notice: None,
             handled_prompt_failures: std::collections::HashMap::new(),
-            projection: RenderProjection::default(),
-            committed_boundary: None,
-            render_cache: None,
-            turn_cache: TurnRenderCache::default(),
-            stream_line_count: 0,
+            stream: StreamSection::default(),
+            stream_view: Component::new(StreamSectionView::default()),
+            activity_view: Component::new(ActivityView::default()),
+            last_metrics: None,
             turn: TurnSummary::Idle,
+            interrupted: false,
+            materializing: false,
             status_tick: 0,
-            cursor_tick: 0,
-            cursor_visible: true,
             composer_line_count: 1,
             git: None,
             git_probe: None,
@@ -832,20 +758,18 @@ impl<T: MisoTerminal> Model<T> {
         Self::app_with_composer(Composer::new(), EventListenerCfg::default())
     }
 
-    fn runtime_app_with_composer(composer: Composer) -> ApplicationResult<RealmApp> {
-        Self::app_with_composer(composer, Self::event_listener_config())
-    }
-
     fn app_with_composer(
         composer: Composer,
-        listener_cfg: EventListenerCfg<NoUserEvent>,
+        listener_cfg: EventListenerCfg<AppEvent>,
     ) -> ApplicationResult<RealmApp> {
         let mut app: RealmApp = Application::init(listener_cfg);
-        app.mount(Id::Composer, Box::new(composer), Vec::new())?;
+        app.mount(
+            Id::Composer,
+            Box::new(composer),
+            vec![Sub::new(EventClause::Tick, SubClause::Always)],
+        )?;
         app.mount(Id::Approval, Box::new(PromptKeys), Vec::new())?;
         app.mount(Id::Question, Box::new(PromptKeys), Vec::new())?;
-        app.mount(Id::Stream, Box::new(StreamView::new()), Vec::new())?;
-        app.mount(Id::Activity, Box::new(StatusLine::new("")), Vec::new())?;
         app.mount(Id::Status, Box::new(StatusLine::new("")), Vec::new())?;
         app.mount(Id::ModeLine, Box::new(StatusLine::new("")), Vec::new())?;
         app.mount(
@@ -862,39 +786,67 @@ impl<T: MisoTerminal> Model<T> {
         Ok(app)
     }
 
-    fn global_event_subscriptions() -> Vec<Sub<Id, NoUserEvent>> {
+    fn global_event_subscriptions() -> Vec<Sub<Id, AppEvent>> {
         vec![
             Sub::new(EventClause::Tick, SubClause::Always),
             Sub::new(EventClause::WindowResize, SubClause::Always),
+            Sub::new(
+                EventClause::User(AppEvent::SessionChanged),
+                SubClause::Always,
+            ),
+            Sub::new(EventClause::User(AppEvent::AgentClosed), SubClause::Always),
+            Sub::new(EventClause::User(AppEvent::Background), SubClause::Always),
         ]
     }
 
-    fn event_listener_config() -> EventListenerCfg<NoUserEvent> {
-        // The Agent is read through the `SessionView` each frame; tui-realm owns terminal
-        // input and ticks here, without the old custom input task.
-        EventListenerCfg::default()
+    /// Terminal input and the 250 ms Tick, plus a `WatchPort` per source that wakes the UI: the
+    /// Agent's published Session, and the background channel. Must be called inside the runtime
+    /// (the UI runs under `spawn_blocking`), whose handle runs the ports.
+    fn event_listener_config(
+        session: Option<&SessionView>,
+        background: &BackgroundSender,
+    ) -> io::Result<EventListenerCfg<AppEvent>> {
+        // Caps wakes from one source at about 60 a second.
+        const WAKE_INTERVAL: Duration = Duration::from_millis(16);
+        let mut cfg = EventListenerCfg::default()
+            .with_handle(tokio::runtime::Handle::try_current().map_err(io::Error::other)?)
             .crossterm_input_listener(Duration::from_millis(16), 8)
             .tick_interval(Duration::from_millis(250))
-    }
-
-    /// One event per tick, so each key is routed after the effects of the one before it. While a
-    /// prompt is on screen it takes every event already queued (up to a handful) instead, so a
-    /// burst of keys is handled before the next frame and the prompt cannot be re-armed between
-    /// two of them. Keys that reach the prompt after the keyboard moved on are forwarded.
-    fn poll_strategy(prompt_active: bool) -> PollStrategy {
-        if prompt_active {
-            PollStrategy::UpTo(8, Duration::from_millis(16))
-        } else {
-            PollStrategy::Once(Duration::from_millis(16))
+            .add_async_port(
+                Box::new(WatchPort::new(
+                    background.subscribe(),
+                    AppEvent::Background,
+                    AppEvent::Background,
+                )),
+                WAKE_INTERVAL,
+                1,
+            );
+        if let Some(session) = session {
+            cfg = cfg.add_async_port(
+                Box::new(WatchPort::new(
+                    session.subscribe(),
+                    AppEvent::SessionChanged,
+                    AppEvent::AgentClosed,
+                )),
+                WAKE_INTERVAL,
+                1,
+            );
         }
+        Ok(cfg)
     }
 
-    /// Commit a turn change: refresh the Activity Row, which carries turn state (including
-    /// interrupted and error), and ask for a fresh Git Snapshot when active work ended.
+    /// While a prompt is on screen the loop takes every event already queued (up to a handful),
+    /// so a burst of keys is handled before the next frame and the prompt cannot be re-armed
+    /// between two of them; keys that reach the prompt after the keyboard moved on are forwarded.
+    /// Otherwise it takes one event, so each key is routed after the effects of the one before it.
+    fn poll_strategy(prompt_active: bool) -> PollStrategy {
+        PollStrategy::BlockCollectUpTo(if prompt_active { 8 } else { 1 })
+    }
+
+    /// Commit a turn change, and ask for a fresh Git Snapshot when active work ended.
     fn set_turn(&mut self, turn: TurnSummary) {
         let work_ended = self.turn.ends_work_when_replaced_by(&turn);
         self.turn = turn;
-        self.refresh_activity();
         if work_ended {
             self.request_git_probe();
         }
@@ -947,43 +899,54 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// What the UI is busy with. A pending submission counts as busy until the Agent
-    /// answers, but an interruption or error is shown over it.
+    /// The props of the Activity Row: the turn and the UI state around it.
+    fn activity_props(&self) -> ActivityProps {
+        ActivityProps::new(
+            self.turn.clone(),
+            // A failure is shown over an interruption.
+            self.interrupted && !matches!(self.turn, TurnSummary::Error(_)),
+            self.agent_disconnected,
+            self.materializing,
+            self.awaiting.is_some(),
+            self.status_tick,
+        )
+    }
+
     fn activity(&self) -> Activity {
-        match &self.turn {
-            TurnSummary::Interrupted => Activity::Interrupted,
-            TurnSummary::Error(_) => Activity::Error,
-            _ if self.awaiting.is_some() => Activity::Awaiting,
-            TurnSummary::Streaming => Activity::Streaming,
-            TurnSummary::AwaitingToolResponse => Activity::AwaitingToolResponse,
-            TurnSummary::Idle => Activity::Idle,
+        self.activity_props().activity()
+    }
+
+    /// Recompute the turn from the Session, then re-assert the failure that stays on show until
+    /// the next submit. An interruption is held from Ctrl-C until the Session reports Interrupted
+    /// or Idle: the Agent keeps draining the cancelled stream and a delta it publishes derives an
+    /// active turn, which must not bring the spinner back.
+    fn derive_turn(&mut self, session: &Session) {
+        self.materializing = session.turns().iter().any(|turn| {
+            matches!(&**turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing)
+        });
+        let derived = Self::turn_from_session(session);
+        if self.interrupted && derived.is_active() {
+            // Keep the turn as Interrupted left it, so the end of the work probes git once.
+        } else {
+            self.interrupted = false;
+            self.set_turn(derived);
+        }
+        if let Some(notice) = self.failure_notice.clone() {
+            self.set_turn(TurnSummary::Error(notice));
         }
     }
 
-    fn activity_text(&self) -> String {
-        if self.agent_disconnected {
-            return self.exception_text();
-        }
-        if self.is_materializing() {
-            return "Reading files...".into();
-        }
-        match self.activity() {
-            Activity::Awaiting | Activity::Streaming => {
-                crate::ui::realm::thinking_indicator::live_activity_status(self.status_tick)
-            }
-            Activity::AwaitingToolResponse => "awaiting tool response".to_string(),
-            Activity::Interrupted | Activity::Error | Activity::Idle => self.exception_text(),
-        }
-    }
-
-    fn exception_text(&self) -> String {
-        match &self.turn {
-            TurnSummary::Interrupted => "interrupted".to_string(),
-            TurnSummary::Error(err) => format!("error: {}", SafeText::from_raw(err).as_str()),
-            TurnSummary::Idle | TurnSummary::Streaming | TurnSummary::AwaitingToolResponse => {
-                String::new()
-            }
-        }
+    fn turn_inputs_changed(old: &Session, new: &Session) -> bool {
+        let (old_live, new_live) = (old.live(), new.live());
+        old.id() != new.id()
+            || !crate::identity::same_vec_by(old.turns(), new.turns(), Arc::ptr_eq)
+            || !old_live.error().cloned().same(&new_live.error().cloned())
+            || !old_live
+                .submission()
+                .cloned()
+                .same(&new_live.submission().cloned())
+            || !crate::identity::same_map(old_live.prompt_failures(), new_live.prompt_failures())
+            || old_live.preparation_epoch() != new_live.preparation_epoch()
     }
 
     fn turn_from_session(session: &Session) -> TurnSummary {
@@ -1000,14 +963,6 @@ impl<T: MisoTerminal> Model<T> {
         } else {
             TurnSummary::Idle
         }
-    }
-
-    fn refresh_activity(&mut self) {
-        let _ = self.app.attr(
-            &Id::Activity,
-            Attribute::Content,
-            AttrValue::String(self.activity_text()),
-        );
     }
 
     fn refresh_status(&mut self) {
@@ -1033,19 +988,6 @@ impl<T: MisoTerminal> Model<T> {
         );
     }
 
-    fn refresh_cursor_style(&mut self) {
-        let style = if self.cursor_visible {
-            self.theme.accent_bold.reversed()
-        } else {
-            Style::default()
-        };
-        let _ = self.app.attr(
-            &Id::Composer,
-            Attribute::Custom(TEXTAREA_CURSOR_STYLE),
-            AttrValue::Style(style),
-        );
-    }
-
     fn composer_text(&self) -> String {
         self.app
             .state(&Id::Composer)
@@ -1060,7 +1002,6 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.composer_changed(1);
         self.restore_input_focus();
-        self.refresh_cursor_style();
     }
 
     pub fn send_agent_command(&self, command: Command) -> bool {
@@ -1082,10 +1023,16 @@ impl<T: MisoTerminal> Model<T> {
         sent
     }
 
-    /// Applies what the Agent published since the last frame, and notices once it is gone.
+    /// Applies the Session the Agent has published so far, and notices if it is already gone.
+    /// The loop calls it once before the first frame; later changes arrive as events.
     pub fn observe_agent(&mut self) {
-        self.sync_session();
+        self.on_session_changed();
+        self.on_agent_closed();
+    }
 
+    /// The Agent is gone: quit if nothing is left to send, else show the channel-closed error.
+    /// Idempotent, since more than one component can receive the event.
+    fn on_agent_closed(&mut self) {
         if self.agent_disconnected || !self.view.as_ref().is_some_and(SessionView::is_closed) {
             return;
         }
@@ -1106,14 +1053,12 @@ impl<T: MisoTerminal> Model<T> {
                     AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
                 ));
             }
-            // `agent_disconnected` changed even when the turn was already an error.
-            self.refresh_activity();
         }
     }
 
-    /// Applies the published Session when it is new or changed. The UI draws every
-    /// frame, but the re-projection and the prompt rebuild are not free per frame.
-    pub(crate) fn sync_session(&mut self) {
+    /// Applies the published Session when it is new or changed. The re-projection and the prompt
+    /// rebuild are not free, so an unchanged Session (a repeated event) is ignored.
+    pub(crate) fn on_session_changed(&mut self) {
         let Some(view) = &self.view else {
             return;
         };
@@ -1125,10 +1070,17 @@ impl<T: MisoTerminal> Model<T> {
         {
             return;
         }
-        self.set_turn(Self::turn_from_session(&session));
+        let previous = self.latest_session.clone();
         self.apply_session_snapshot(session.clone());
+        // A publish that changes none of what the turn derives from (a child's progress, a
+        // delta of another Session) must not release a held interruption.
+        if previous
+            .as_ref()
+            .is_none_or(|old| Self::turn_inputs_changed(old, &session))
+        {
+            self.derive_turn(&session);
+        }
         self.apply_live_state(&session);
-        self.refresh_activity();
         self.refresh_status();
         self.redraw = true;
     }
@@ -1139,11 +1091,6 @@ impl<T: MisoTerminal> Model<T> {
     /// version neither loses nor duplicates them.
     fn apply_live_state(&mut self, session: &Session) {
         let live = session.live();
-        // `sync_session` reset the turn from the Session; a failure stays on show until the
-        // next submit.
-        if let Some(notice) = self.failure_notice.clone() {
-            self.set_turn(TurnSummary::Error(notice));
-        }
         if !live.mode().is_empty() && live.mode() != self.selection_metadata.current_mode {
             self.selection_metadata.current_mode = live.mode().to_owned();
             self.refresh_mode_line();
@@ -1331,7 +1278,7 @@ impl<T: MisoTerminal> Model<T> {
         if is_new_session {
             self.failure_notice = None;
             let was_inspecting = self.agents.clear();
-            self.prompt_return_focus = None;
+            self.interrupted = false;
             self.prompt_focused = false;
             self.prompt_queue.clear();
             self.applied_prompt = AppliedPrompt::default();
@@ -1340,13 +1287,7 @@ impl<T: MisoTerminal> Model<T> {
             if was_inspecting {
                 let _ = self.app.active(&Id::Composer);
             }
-            self.projection = RenderProjection::default();
-            self.committed_boundary = None;
-            let _ = self.app.attr(
-                &Id::Stream,
-                Attribute::Content,
-                AttrValue::Text(Text::default()),
-            );
+            self.stream.reset();
         }
 
         if self.pending_model.as_ref() == Some(&session.settings().model) {
@@ -1358,79 +1299,19 @@ impl<T: MisoTerminal> Model<T> {
         self.refresh_prompts();
         self.refresh_permissions_panel();
         self.refresh_agent_picker();
-        self.replan_session(&session);
     }
 
-    fn replan_latest_session(&mut self) {
-        let Some(session) = self.latest_session.as_ref() else {
-            return;
-        };
-        let width = self.current_stream_width();
-        let thinking_tick = if self.latest_session_needs_tick_reprojection() {
-            self.status_tick
-        } else {
-            0
-        };
-        if session_render_cache_stale(
-            self.render_cache.as_ref(),
-            width,
-            &self.theme,
-            thinking_tick,
-        ) {
-            self.render_cache = Some(SessionRenderCache {
-                width,
-                theme: self.theme.clone(),
-                thinking_tick,
-                rendered: Arc::new(render_session_cached(
-                    session,
-                    &self.theme,
-                    width,
-                    thinking_tick,
-                    &live_shell_output(session),
-                    true,
-                    &mut self.turn_cache,
-                )),
-            });
-        }
-        let rendered = Arc::clone(&self.render_cache.as_ref().unwrap().rendered);
-        self.apply_rendered_session(&rendered);
-    }
-
-    fn latest_session_needs_tick_reprojection(&self) -> bool {
-        self.latest_session
-            .as_ref()
-            .is_some_and(session_needs_tick_reprojection)
-    }
-
-    fn replan_session(&mut self, session: &Session) {
-        let width = self.current_stream_width();
-        let thinking_tick = if self.latest_session_needs_tick_reprojection() {
-            self.status_tick
-        } else {
-            0
-        };
-        let rendered = Arc::new(render_session_cached(
-            session,
-            &self.theme,
-            width,
-            thinking_tick,
-            &live_shell_output(session),
-            true,
-            &mut self.turn_cache,
-        ));
-        self.apply_rendered_session(&rendered);
-        self.render_cache = Some(SessionRenderCache {
-            width,
-            theme: self.theme.clone(),
-            thinking_tick,
-            rendered,
-        });
-    }
-
-    fn apply_rendered_session(&mut self, rendered: &crate::ui::realm::projection::RenderedSession) {
+    /// Plans the Stream Section and commits newly stable lines to scrollback. The loop runs it once
+    /// per iteration, after the update batch and before `view()`. It is memoised on what shapes the
+    /// plan, so repeating it replans nothing, and it runs outside `update` because the width, the
+    /// inspector and the animation tick change without a publish.
+    pub(crate) fn sync_transcript(&mut self) {
         if self.agents.is_inspecting() {
             return;
         }
+        let Some(session) = self.latest_session.as_ref() else {
+            return;
+        };
         // Events can arrive between Esc and the next draw. Restore the root
         // screen before any newly stable lines enter native scrollback.
         if let Some(terminal) = self.terminal.as_mut()
@@ -1439,119 +1320,25 @@ impl<T: MisoTerminal> Model<T> {
             tracing::warn!(%error, "failed to leave agent inspector");
             return;
         }
-        let width = self.current_stream_width();
-        if let Some(committed) = &self.committed_boundary
-            && committed.width != width
-        {
-            // Recompute the same committed logical prefix at the new width;
-            // old physical line counts would duplicate history after resize.
-            let thinking_tick = self.status_tick;
-            self.projection.committed_line_count = self
-                .latest_session
+        let inputs = SyncInputs {
+            session,
+            theme: &self.theme,
+            width: self
+                .terminal
                 .as_ref()
-                .and_then(|session| {
-                    committed_prefix_line_count(
-                        session,
-                        committed.boundary.as_ref(),
-                        &self.theme,
-                        width,
-                        thinking_tick,
-                    )
-                })
-                .unwrap_or_else(|| {
-                    tracing::warn!("committed boundary missing from the live session");
-                    rendered.stable_line_count
-                });
-        }
-        let next_committed = self
-            .projection
-            .committed_line_count
-            .max(rendered.stable_line_count);
-        let stream_height =
-            self.current_stream_height(rendered.lines.len().saturating_sub(next_committed));
-        let plan = plan_line_commit(
-            rendered,
-            self.projection.committed_line_count,
-            stream_height,
-        );
-
-        let mut history_inserted = true;
-        if !plan.newly_committed.is_empty()
-            && let Some(terminal) = self.terminal.as_mut()
-            && let Err(err) = terminal.insert_history(plan.newly_committed)
-        {
-            tracing::warn!(error = %err, "failed to insert finalized output into terminal history");
-            history_inserted = false;
-        }
-
-        let visible_tail = if history_inserted {
-            if self.projection.committed_line_count != plan.next_committed_line_count
-                || self.committed_boundary.is_none()
-            {
-                self.committed_boundary =
-                    self.latest_session.is_some().then(|| CommittedBoundary {
-                        boundary: rendered.boundary.clone(),
-                        width,
-                    });
-            } else if let Some(committed) = self.committed_boundary.as_mut() {
-                committed.width = width;
-            }
-            self.projection.committed_line_count = plan.next_committed_line_count;
-            plan.visible_tail
-        } else {
-            let remaining = rendered
-                .lines
-                .len()
-                .saturating_sub(self.projection.committed_line_count);
-            let height = usize::from(self.current_stream_height(remaining));
-            let start = self
-                .projection
-                .committed_line_count
-                .max(rendered.lines.len().saturating_sub(height))
-                .min(rendered.lines.len());
-            rendered.lines[start..].to_vec()
+                .and_then(|terminal| terminal.size().ok().map(|(width, _)| width))
+                .unwrap_or(0),
+            thinking_tick: if session_needs_tick_reprojection(session) {
+                self.status_tick
+            } else {
+                0
+            },
         };
-        self.stream_line_count = rendered
-            .lines
-            .len()
-            .saturating_sub(self.projection.committed_line_count);
-
-        let next_live_text = Self::rendered_lines_to_safe_text(&visible_tail);
-
-        if self.projection.live_text.as_str() != next_live_text.as_str() {
-            self.projection.live_text = next_live_text.clone();
-            let _ = self.app.attr(
-                &Id::Stream,
-                Attribute::Content,
-                AttrValue::Text(Text::from(visible_tail)),
-            );
-        }
-    }
-
-    fn current_stream_height(&self, stream_line_count: usize) -> u16 {
-        let Some(terminal) = self.terminal.as_ref() else {
-            return u16::MAX;
-        };
-
-        let (width, height) = terminal.size().unwrap_or((80, 24));
-        self.todo_layout_metrics(width, height, stream_line_count)
-            .stream_height
-    }
-
-    fn current_stream_width(&self) -> u16 {
-        self.terminal
-            .as_ref()
-            .and_then(|terminal| terminal.size().ok().map(|(width, _)| width))
-            .unwrap_or(0)
-    }
-
-    fn rendered_lines_to_safe_text(rendered: &[ratatui::text::Line<'static>]) -> SafeText {
-        let text = rendered
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
-        SafeText::from_raw(&text)
+        let terminal = self.terminal.as_mut();
+        self.stream.sync(&inputs, |lines| match terminal {
+            Some(terminal) => terminal.insert_history(lines),
+            None => Ok(()),
+        });
     }
 
     pub fn update(&mut self, msg: UiMsg) {
@@ -1577,7 +1364,9 @@ impl<T: MisoTerminal> Model<T> {
                         .as_ref()
                         .and_then(|terminal| terminal.size().ok())
                         .unwrap_or((80, 24));
-                    let metrics = self.todo_layout_metrics(width, height, self.stream_line_count);
+                    let metrics = self.last_metrics.unwrap_or_else(|| {
+                        self.todo_layout_metrics(width, height, self.stream.live_line_count())
+                    });
                     if let Some(session) = &self.latest_session {
                         self.todo_view.page(
                             down,
@@ -1602,6 +1391,11 @@ impl<T: MisoTerminal> Model<T> {
             }
             UiMsg::PermissionsClose => self.close_permissions(),
             UiMsg::Tick => self.tick(),
+            UiMsg::SessionChanged => self.on_session_changed(),
+            UiMsg::AgentClosed => self.on_agent_closed(),
+            UiMsg::BackgroundReady => {
+                self.drain_background_messages();
+            }
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
             UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
@@ -1670,15 +1464,8 @@ impl<T: MisoTerminal> Model<T> {
         } else if self.permissions_open {
             Id::Permissions
         } else {
-            let previous = if self.prompt_active() {
-                None
-            } else {
-                self.prompt_return_focus.take()
-            };
             if self.agents.is_inspecting() {
                 Id::AgentInspector
-            } else if previous == Some(Id::Stream) {
-                Id::Stream
             } else {
                 Id::Composer
             }
@@ -1780,7 +1567,6 @@ impl<T: MisoTerminal> Model<T> {
     fn take_awaiting(&mut self) -> Option<AwaitingSubmission> {
         let awaiting = self.awaiting.take()?;
         self.set_composer_locked(false);
-        self.refresh_activity();
         Some(awaiting)
     }
 
@@ -1869,10 +1655,6 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    fn is_materializing(&self) -> bool {
-        self.latest_session.as_ref().is_some_and(|session| session.turns().iter().any(|turn| matches!(&**turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing)))
-    }
-
     /// History keys only apply to a free Composer: not while a submission is
     /// awaited, an approval or question owns the keys, or a picker is open.
     fn history_keys_enabled(&self) -> bool {
@@ -1926,6 +1708,7 @@ impl<T: MisoTerminal> Model<T> {
         self.disarm_exit();
         // A new submission supersedes an earlier interruption or error.
         if matches!(self.activity(), Activity::Interrupted | Activity::Error) {
+            self.interrupted = false;
             self.set_turn(TurnSummary::Idle);
         }
         // Without an Agent to answer, `/quit` is the one built-in the UI can honour.
@@ -1954,7 +1737,6 @@ impl<T: MisoTerminal> Model<T> {
         });
         self.failure_notice = None;
         self.set_composer_locked(true);
-        self.refresh_activity();
         self.refresh_status();
         self.redraw = true;
     }
@@ -2009,7 +1791,6 @@ impl<T: MisoTerminal> Model<T> {
             return;
         };
         if !was_active {
-            self.prompt_return_focus = self.app.focus().copied();
             // The prompt only takes the keyboard from an idle composer or the stream, never from
             // the Permissions page or the inspector, never from a draft in progress and never
             // from an open picker, so what the user is typing or choosing is not answered by
@@ -2018,7 +1799,6 @@ impl<T: MisoTerminal> Model<T> {
                 Some(Id::Composer) => {
                     self.composer_text().is_empty() && self.active_picker.is_none()
                 }
-                Some(Id::Stream) => true,
                 _ => false,
             };
         }
@@ -2590,7 +2370,7 @@ impl<T: MisoTerminal> Model<T> {
                         file_count = files.len(),
                         "[DEBUG-file-ref] background scan thread finished"
                     );
-                    let _ = tx.send(UiMsg::FileReferenceSearchFinished { generation, files });
+                    tx.send(UiMsg::FileReferenceSearchFinished { generation, files });
                 }
             }
         });
@@ -2670,9 +2450,9 @@ impl<T: MisoTerminal> Model<T> {
         self.active_picker = None;
         self.set_composer_picker_inactive();
         self.restore_input_focus();
-        self.cursor_visible = true;
-        self.cursor_tick = 0;
-        self.refresh_cursor_style();
+        if let Some(composer) = self.app.get_component_mut(&Id::Composer) {
+            let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_RESET_CURSOR));
+        }
         self.redraw = true;
     }
 
@@ -3024,12 +2804,6 @@ impl<T: MisoTerminal> Model<T> {
             Attribute::Style,
             AttrValue::Style(self.theme.secondary),
         );
-        let _ = self.app.attr(
-            &Id::Stream,
-            Attribute::Style,
-            AttrValue::Style(self.theme.primary_bold),
-        );
-        self.refresh_cursor_style();
         self.refresh_status();
         self.refresh_mode_line();
     }
@@ -3073,19 +2847,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn tick(&mut self) {
-        self.cursor_tick = self.cursor_tick.wrapping_add(1);
-        if self.cursor_tick.is_multiple_of(2) {
-            self.cursor_visible = !self.cursor_visible;
-            self.refresh_cursor_style();
-        }
         self.status_tick = self.status_tick.wrapping_add(1);
-        if matches!(self.activity(), Activity::Awaiting | Activity::Streaming)
-            && self.status_tick.is_multiple_of(2)
-            && self.latest_session_needs_tick_reprojection()
-        {
-            self.replan_latest_session();
-        }
-        self.refresh_activity();
         if self.exit.expire(self.now()) {
             self.refresh_mode_line();
         }
@@ -3110,7 +2872,6 @@ impl<T: MisoTerminal> Model<T> {
         self.history.reconcile(&self.composer_text());
         self.disarm_exit();
         self.composer_line_count = line_count.max(1);
-        self.replan_latest_session();
         self.redraw = true;
     }
 
@@ -3160,7 +2921,6 @@ impl<T: MisoTerminal> Model<T> {
                             self.decide(call.tool_item_id, Decision::Deny { note: None });
                         }
                     }
-                    self.refresh_activity();
                     self.refresh_status();
                     self.redraw = true;
                     return;
@@ -3183,6 +2943,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.redraw = true;
                 return;
             }
+            self.interrupted = true;
             self.set_turn(TurnSummary::Interrupted);
             self.disarm_exit();
         } else if !self.composer_text().is_empty() {
@@ -3235,6 +2996,9 @@ impl<T: MisoTerminal> Model<T> {
     fn run_loop(&mut self) -> io::Result<()> {
         self.insert_startup_banner_once();
         self.request_git_probe();
+        // A new receiver has already seen the Session it holds, so no event announces it.
+        self.observe_agent();
+        self.sync_transcript();
         self.view()?;
 
         while !self.quit {
@@ -3246,13 +3010,12 @@ impl<T: MisoTerminal> Model<T> {
                 self.quit = true;
                 break;
             }
-            self.observe_agent();
-            self.drain_background_messages();
             let messages = self
                 .app
                 .tick(Self::poll_strategy(self.prompt_active()))
                 .map_err(|err| io::Error::other(err.to_string()))?;
             self.process_realm_messages(messages);
+            self.sync_transcript();
 
             if self.redraw {
                 self.view()?;
@@ -3350,26 +3113,17 @@ impl<T: MisoTerminal> Model<T> {
         let rendered = render_session_lines_with_style_and_tick(
             session,
             &self.theme,
-            self.current_stream_width(),
+            self.terminal
+                .as_ref()
+                .and_then(|terminal| terminal.size().ok().map(|(width, _)| width))
+                .unwrap_or(0),
             self.status_tick,
         );
-        let flush_until = rendered.stable_line_count.min(rendered.lines.len());
-        let committed = self.projection.committed_line_count.min(flush_until);
-        if committed >= flush_until {
-            return;
-        }
-
-        let lines = rendered.lines[committed..flush_until].to_vec();
         let Some(terminal) = self.terminal.as_mut() else {
             return;
         };
-
-        if let Err(err) = terminal.insert_history(lines) {
-            tracing::warn!(error = %err, "failed to flush stable output into terminal history");
-            return;
-        }
-
-        self.projection.committed_line_count = flush_until;
+        self.stream
+            .flush_stable(&rendered, |lines| terminal.insert_history(lines));
     }
 
     pub fn view(&mut self) -> io::Result<()> {
@@ -3379,9 +3133,6 @@ impl<T: MisoTerminal> Model<T> {
         if self.agents.is_inspecting() {
             return self.view_inspector();
         }
-        // Width, composer and picker changes can alter both wrapping and the
-        // available live area even without a new Agent snapshot.
-        self.replan_latest_session();
         let question_active = self.question_active();
         let prompt_active = self.prompt_active();
         let prompt_rows_wanted = if prompt_active {
@@ -3402,8 +3153,12 @@ impl<T: MisoTerminal> Model<T> {
 
         let terminal_size = terminal.size().unwrap_or((24, 24));
         let terminal_height = terminal_size.1;
-        let metrics =
-            self.todo_layout_metrics(terminal_size.0, terminal_height, self.stream_line_count);
+        let metrics = self.todo_layout_metrics(
+            terminal_size.0,
+            terminal_height,
+            self.stream.live_line_count(),
+        );
+        self.last_metrics = Some(metrics);
         let todos: Vec<_> = self
             .latest_session
             .as_ref()
@@ -3428,6 +3183,10 @@ impl<T: MisoTerminal> Model<T> {
         };
 
         let agent_lines = self.agent_viewport_lines(terminal_size.0, metrics.agents_height);
+        self.stream_view.set_props(self.stream.props(&self.theme));
+        self.activity_view.set_props(self.activity_props());
+        let stream_view = &mut self.stream_view;
+        let activity_view = &mut self.activity_view;
         let app = &mut self.app;
         let permission = &mut self.permission_prompt;
         let question = &mut self.question_prompt;
@@ -3460,8 +3219,8 @@ impl<T: MisoTerminal> Model<T> {
             }
             let areas = Self::layout_areas(frame.area(), metrics);
 
-            app.view(&Id::Stream, frame, areas.stream);
-            app.view(&Id::Activity, frame, areas.activity);
+            stream_view.draw(areas.stream, frame);
+            activity_view.draw(areas.activity, frame);
             frame.render_widget(ratatui::widgets::Paragraph::new(todo_lines), areas.todos);
             frame.render_widget(ratatui::widgets::Paragraph::new(agent_lines), areas.agents);
             if question_active {
@@ -3556,10 +3315,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn activity_visible(&self) -> bool {
-        matches!(self.activity(), Activity::Interrupted | Activity::Error)
-            || (!self.agent_disconnected
-                && (self.is_materializing()
-                    || matches!(self.activity(), Activity::Awaiting | Activity::Streaming)))
+        self.activity_props().visible()
     }
 
     /// Rows that must stay free for the stream, its gap and the Activity Row; the
@@ -3765,6 +3521,8 @@ impl<T: MisoTerminal> Model<T> {
     fn disconnect_agent(&mut self) {
         let publisher = self.publisher.take().expect("test model has a publisher");
         self.view.get_or_insert(publisher.view.clone());
+        drop(publisher.live);
+        self.update(UiMsg::AgentClosed);
     }
 
     /// The root lists a new version of a child's Session in its published live state.
@@ -3776,7 +3534,8 @@ impl<T: MisoTerminal> Model<T> {
     /// applies it.
     pub(crate) fn update_published(&mut self, f: impl FnOnce(&mut Session)) {
         self.update_published_unsynced(f);
-        self.sync_session();
+        self.update(UiMsg::SessionChanged);
+        self.sync_transcript();
     }
 
     /// Like `update_published`, without letting the UI observe the change yet.
@@ -3808,7 +3567,8 @@ impl<T: MisoTerminal> Model<T> {
     /// Publishes `session` and applies it, the way one loop iteration does.
     pub(crate) fn publish(&mut self, session: Session) {
         self.publish_unsynced(session);
-        self.sync_session();
+        self.update(UiMsg::SessionChanged);
+        self.sync_transcript();
     }
 }
 

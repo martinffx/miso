@@ -1,15 +1,71 @@
 use crate::agent::types::ToolItemStatus;
 use ratatui::text::Line;
+use std::ops::Range;
+use std::sync::Arc;
 
 pub(crate) type RenderedLine = Line<'static>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct RenderedSession {
-    pub(crate) lines: Vec<RenderedLine>,
+    /// The delegation banner, then one segment per turn. A turn's segment is shared with the
+    /// turn render cache, so an unchanged turn is never copied.
+    pub(super) segments: Vec<Arc<[RenderedLine]>>,
+    len: usize,
     pub(crate) stable_line_count: usize,
     /// Where `stable_line_count` ends in the session, independent of width.
     /// `None` when nothing is stable.
     pub(crate) boundary: Option<CommitBoundary>,
+}
+
+impl RenderedSession {
+    pub(super) fn push_segment(&mut self, segment: Arc<[RenderedLine]>) {
+        if !segment.is_empty() {
+            self.len += segment.len();
+            self.segments.push(segment);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_lines(lines: Vec<RenderedLine>) -> Self {
+        let mut rendered = Self::default();
+        rendered.push_segment(lines.into());
+        rendered
+    }
+
+    /// The number of rendered lines in the session.
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Copies the lines in `range`, clamped to the session.
+    pub(crate) fn range(&self, range: Range<usize>) -> Vec<RenderedLine> {
+        let end = range.end.min(self.len);
+        let mut out = Vec::with_capacity(end.saturating_sub(range.start));
+        let mut offset = 0;
+        for segment in &self.segments {
+            let segment_end = offset + segment.len();
+            let from = range.start.max(offset);
+            let to = end.min(segment_end);
+            if from < to {
+                out.extend_from_slice(&segment[from - offset..to - offset]);
+            }
+            offset = segment_end;
+            if offset >= end {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Copies the last `n` lines.
+    pub(crate) fn tail(&self, n: usize) -> Vec<RenderedLine> {
+        self.range(self.len.saturating_sub(n)..self.len)
+    }
+
+    /// Copies every line; for scrollback insertion.
+    pub(crate) fn to_vec(&self) -> Vec<RenderedLine> {
+        self.range(0..self.len)
+    }
 }
 
 /// The width-independent end of the stable (committable) prefix of a session
@@ -35,7 +91,6 @@ pub(crate) enum CommitBoundary {
 pub(crate) struct LineCommitPlan {
     pub(crate) newly_committed: Vec<Line<'static>>,
     pub(crate) next_committed_line_count: usize,
-    pub(crate) visible_tail: Vec<Line<'static>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

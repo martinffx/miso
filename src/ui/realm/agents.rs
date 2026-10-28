@@ -51,7 +51,27 @@ struct Inspector {
 struct ChildRenderCache {
     width: u16,
     thinking_tick: usize,
-    lines: Arc<Vec<Line<'static>>>,
+    rendered: Arc<super::projection::RenderedSession>,
+}
+
+/// The last `count` non-blank lines of `rendered`, copying only as much of its end as needed.
+fn last_non_blank_lines(
+    rendered: &super::projection::RenderedSession,
+    count: usize,
+) -> Vec<Line<'static>> {
+    let mut window = count.max(16);
+    loop {
+        let mut lines: Vec<_> = rendered
+            .tail(window)
+            .into_iter()
+            .filter(|line| !line.to_string().trim().is_empty())
+            .collect();
+        if lines.len() >= count || window >= rendered.len() {
+            lines.drain(..lines.len().saturating_sub(count));
+            return lines;
+        }
+        window *= 2;
+    }
 }
 
 /// Where a child sits in the run-then-deliver lifecycle. Replaces the old
@@ -367,7 +387,7 @@ impl AgentViews {
                     true,
                     &mut view.turn_cache.borrow_mut(),
                 )
-                .lines
+                .to_vec()
             })
             .unwrap_or_default();
         if let Some(error) = child.and_then(|view| view.session.live().error()) {
@@ -492,32 +512,29 @@ impl AgentViews {
                     .filter(|cache| {
                         cache.width == render_width && cache.thinking_tick == child_tick
                     })
-                    .map(|cache| Arc::clone(&cache.lines));
-                let lines = match cached {
-                    Some(lines) => lines,
+                    .map(|cache| Arc::clone(&cache.rendered));
+                let rendered = match cached {
+                    Some(rendered) => rendered,
                     None => {
                         let progress = view.progress();
-                        let rendered = Arc::new(
-                            super::projection::render_session_cached(
-                                session,
-                                theme,
-                                render_width,
-                                child_tick,
-                                &progress,
-                                false,
-                                &mut view.turn_cache.borrow_mut(),
-                            )
-                            .lines,
-                        );
+                        let rendered = Arc::new(super::projection::render_session_cached(
+                            session,
+                            theme,
+                            render_width,
+                            child_tick,
+                            &progress,
+                            false,
+                            &mut view.turn_cache.borrow_mut(),
+                        ));
                         *view.render_cache.borrow_mut() = Some(ChildRenderCache {
                             width: render_width,
                             thinking_tick: child_tick,
-                            lines: Arc::clone(&rendered),
+                            rendered: Arc::clone(&rendered),
                         });
                         rendered
                     }
                 };
-                lines.as_ref().clone()
+                last_non_blank_lines(&rendered, 3)
             };
             let tail: Vec<_> = content
                 .into_iter()

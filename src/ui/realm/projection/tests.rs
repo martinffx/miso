@@ -38,7 +38,7 @@ fn failed_skill_receipt_keeps_error_and_sanitizes_untrusted_arguments() {
         )
         .unwrap();
     session.finalize_assistant_turn().unwrap();
-    let text = line_texts(&render_session_lines(&session).lines).join("\n");
+    let text = line_texts(&render_session_lines(&session).to_vec()).join("\n");
     assert!(text.contains("Skill review"));
     assert!(text.contains("badargs"));
     assert!(text.contains("unknown_skill"));
@@ -91,7 +91,7 @@ fn skill_receipts_show_name_arguments_and_source_without_body_for_both_origins()
     session.turns_mut_for_test().push(user);
     let replay = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
     let rendered = render_session_lines(&replay);
-    let text = line_texts(&rendered.lines).join("\n");
+    let text = line_texts(&rendered.to_vec()).join("\n");
     assert!(!text.contains("SECRET FULL"));
     assert!(!text.contains('\u{1b}'));
     assert_eq!(text.matches("source: /deleted/review").count(), 2);
@@ -158,7 +158,7 @@ fn todo_history_shows_acknowledgements_and_errors_without_checklist_bodies() {
         session.settle_provider_tool(id, result).unwrap();
         session.finalize_assistant_turn().unwrap();
         let rendered = render_session_lines(&session)
-            .lines
+            .to_vec()
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
@@ -246,7 +246,7 @@ fn delegated_assignment_and_imported_failure_show_their_origin() {
         }),
     );
     let child_text = render_session_lines(&child)
-        .lines
+        .to_vec()
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
@@ -255,7 +255,7 @@ fn delegated_assignment_and_imported_failure_show_their_origin() {
     assert!(child_text.contains("provider unavailable"));
     assert!(root.import_child_result(&child));
     let root_text = render_session_lines(&root)
-        .lines
+        .to_vec()
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
@@ -292,7 +292,7 @@ fn unaccepted_user_turn_blocks_stable_prefix_until_done() {
             0,
         );
         assert_eq!(rendered.stable_line_count, 0);
-        assert!(!rendered.lines.is_empty());
+        assert!(rendered.len() > 0);
         session.turns_mut_for_test().remove(0);
         let after = render_session_lines_with_style_and_tick(
             &session,
@@ -317,7 +317,7 @@ fn finalized_user_and_assistant_turns_render_as_stable_lines() {
     let rendered = render_session_lines(&session);
 
     assert_eq!(
-        line_texts(&rendered.lines),
+        line_texts(&rendered.to_vec()),
         ["> hello", "", "⏺ hi", "  there"]
     );
     assert_eq!(rendered.stable_line_count, 4);
@@ -344,7 +344,7 @@ fn finalized_exchanges_are_separated_by_blank_lines() {
     let rendered = render_session_lines(&session);
 
     assert_eq!(
-        line_texts(&rendered.lines),
+        line_texts(&rendered.to_vec()),
         [
             "> hello",
             "",
@@ -370,7 +370,7 @@ fn multi_item_user_turns_render_in_submission_order() {
     let rendered = render_session_lines(&session);
 
     assert_eq!(
-        line_texts(&rendered.lines),
+        line_texts(&rendered.to_vec()),
         ["> first", "> ", "> second", "> ", "> third"]
     );
     assert_eq!(rendered.stable_line_count, 5);
@@ -387,7 +387,7 @@ fn streaming_assistant_trailing_partial_line_is_not_stable() {
     let rendered = render_session_lines(&session);
 
     assert_eq!(
-        line_texts(&rendered.lines),
+        line_texts(&rendered.to_vec()),
         ["⏺ complete one", "  complete two", "  partial"]
     );
     assert_eq!(rendered.stable_line_count, 2);
@@ -407,15 +407,16 @@ fn streaming_response_separator_stays_with_unstable_partial() {
     let rendered = render_session_lines(&session);
 
     assert_eq!(
-        line_texts(&rendered.lines),
+        line_texts(&rendered.to_vec()),
         ["> hello", "", "⏺ Hello! How can I help?"]
     );
     assert_eq!(rendered.stable_line_count, 1);
 
-    let plan = plan_line_commit(&rendered, 0, 1);
+    let plan = plan_line_commit(&rendered, 0);
+    let tail = visible_tail(&rendered, plan.next_committed_line_count, 1);
 
     assert_eq!(line_texts(&plan.newly_committed), ["> hello"]);
-    assert_eq!(line_texts(&plan.visible_tail), ["⏺ Hello! How can I help?"]);
+    assert_eq!(line_texts(&tail), ["⏺ Hello! How can I help?"]);
 }
 
 #[test]
@@ -428,7 +429,7 @@ fn rendered_lines_are_sanitized() {
 
     let rendered = render_session_lines(&session);
 
-    assert_eq!(line_texts(&rendered.lines), ["⏺ safeunsafe"]);
+    assert_eq!(line_texts(&rendered.to_vec()), ["⏺ safeunsafe"]);
     assert_eq!(rendered.stable_line_count, 1);
 }
 
@@ -441,14 +442,15 @@ fn commit_plan_commits_all_stable_lines_immediately() {
     ));
     let rendered = render_session_lines(&session);
 
-    let plan = plan_line_commit(&rendered, 0, 2);
+    let plan = plan_line_commit(&rendered, 0);
+    let tail = visible_tail(&rendered, plan.next_committed_line_count, 2);
 
     assert_eq!(
         line_texts(&plan.newly_committed),
         ["⏺ one", "  two", "  three", "  four"]
     );
     assert_eq!(plan.next_committed_line_count, 4);
-    assert!(plan.visible_tail.is_empty());
+    assert!(tail.is_empty());
 }
 
 #[test]
@@ -459,7 +461,7 @@ fn commit_plan_never_moves_cursor_backward() {
         .push(assistant_turn(TurnStatus::Finalized, &["one\ntwo"]));
     let rendered = render_session_lines(&session);
 
-    let plan = plan_line_commit(&rendered, 2, 10);
+    let plan = plan_line_commit(&rendered, 2);
 
     assert!(plan.newly_committed.is_empty());
     assert_eq!(plan.next_committed_line_count, 2);
@@ -467,8 +469,8 @@ fn commit_plan_never_moves_cursor_backward() {
 
 #[test]
 fn commit_plan_clips_the_viewport_but_retains_unstable_lines_for_later_commit() {
-    let mut rendered = RenderedSession {
-        lines: [
+    let mut rendered = RenderedSession::from_lines(
+        [
             "stable one",
             "stable two",
             "unstable one",
@@ -478,25 +480,26 @@ fn commit_plan_clips_the_viewport_but_retains_unstable_lines_for_later_commit() 
         .into_iter()
         .map(|line| Line::from(line.to_string()))
         .collect(),
-        stable_line_count: 2,
-        boundary: None,
-    };
+    );
+    rendered.stable_line_count = 2;
 
-    let plan = plan_line_commit(&rendered, 0, 1);
+    let plan = plan_line_commit(&rendered, 0);
+    let tail = visible_tail(&rendered, plan.next_committed_line_count, 1);
 
     assert_eq!(
         line_texts(&plan.newly_committed),
         ["stable one", "stable two"]
     );
     assert_eq!(plan.next_committed_line_count, 2);
-    assert_eq!(line_texts(&plan.visible_tail), ["partial"]);
-    rendered.stable_line_count = rendered.lines.len();
-    let accepted = plan_line_commit(&rendered, plan.next_committed_line_count, 1);
+    assert_eq!(line_texts(&tail), ["partial"]);
+    rendered.stable_line_count = rendered.len();
+    let accepted = plan_line_commit(&rendered, plan.next_committed_line_count);
+    let accepted_tail = visible_tail(&rendered, accepted.next_committed_line_count, 1);
     assert_eq!(
         line_texts(&accepted.newly_committed),
         ["unstable one", "unstable two", "partial"]
     );
-    assert!(accepted.visible_tail.is_empty());
+    assert!(accepted_tail.is_empty());
 }
 
 #[test]
@@ -508,7 +511,7 @@ fn interrupted_assistant_turns_are_stable() {
 
     let rendered = render_session_lines(&session);
 
-    assert_eq!(line_texts(&rendered.lines), ["⏺ cut off"]);
+    assert_eq!(line_texts(&rendered.to_vec()), ["⏺ cut off"]);
     assert_eq!(rendered.stable_line_count, 1);
 }
 
@@ -537,7 +540,7 @@ fn interrupted_assistant_tool_output_renders_with_assistant_history() {
     let rendered = render_session_lines(&session);
 
     assert_eq!(
-        line_texts(&rendered.lines),
+        line_texts(&rendered.to_vec()),
         [
             "⏺ assistant asks:",
             "",
@@ -565,7 +568,7 @@ fn pending_user_turns_after_streaming_tail_remain_visible_but_uncommitted() {
     let rendered = render_session_lines(&session);
 
     assert_eq!(
-        line_texts(&rendered.lines),
+        line_texts(&rendered.to_vec()),
         ["> first", "", "⏺ stable", "  partial", "", "> follow up"]
     );
     assert_eq!(rendered.stable_line_count, 3);
@@ -589,7 +592,7 @@ fn multi_item_pending_user_turns_after_streaming_tail_remain_visible_but_uncommi
     let rendered = render_session_lines(&session);
 
     assert_eq!(
-        line_texts(&rendered.lines),
+        line_texts(&rendered.to_vec()),
         [
             "> first",
             "",
@@ -619,12 +622,16 @@ fn pending_user_turns_after_empty_streaming_assistant_remain_uncommitted() {
 
     let rendered = render_session_lines(&session);
 
-    assert_eq!(line_texts(&rendered.lines), ["> first", "", "> follow up"]);
+    assert_eq!(
+        line_texts(&rendered.to_vec()),
+        ["> first", "", "> follow up"]
+    );
     assert_eq!(rendered.stable_line_count, 1);
 
-    let plan = plan_line_commit(&rendered, 0, 1);
+    let plan = plan_line_commit(&rendered, 0);
+    let tail = visible_tail(&rendered, plan.next_committed_line_count, 1);
     assert_eq!(line_texts(&plan.newly_committed), ["> first"]);
-    assert_eq!(line_texts(&plan.visible_tail), ["> follow up"]);
+    assert_eq!(line_texts(&tail), ["> follow up"]);
 }
 
 #[test]
@@ -642,7 +649,7 @@ fn later_assistant_deltas_stay_above_later_pending_user_turns() {
 
     let rendered = render_session_lines(&session);
     assert_eq!(
-        line_texts(&rendered.lines),
+        line_texts(&rendered.to_vec()),
         ["> first", "", "⏺ stable", "  partial", "", "> follow up"]
     );
 
@@ -657,7 +664,7 @@ fn later_assistant_deltas_stay_above_later_pending_user_turns() {
 
     let rendered = render_session_lines(&session);
     assert_eq!(
-        line_texts(&rendered.lines),
+        line_texts(&rendered.to_vec()),
         [
             "> first",
             "",
@@ -678,7 +685,7 @@ fn consecutive_response_items_merge_into_one_answer_block() {
 
     let rendered = render_session_lines(&session);
 
-    assert_eq!(line_texts(&rendered.lines), ["⏺ hello world"]);
+    assert_eq!(line_texts(&rendered.to_vec()), ["⏺ hello world"]);
     assert_eq!(rendered.stable_line_count, 1);
 }
 
@@ -1159,7 +1166,7 @@ fn streaming_response_stable_count_matches_wrapped_answer_indent() {
 
     assert_eq!(rendered.stable_line_count, 2);
     assert_eq!(
-        line_texts(&rendered.lines),
+        line_texts(&rendered.to_vec()),
         ["⏺ 1234567 ", "  89      ", "  partial "]
     );
 }
@@ -1214,12 +1221,12 @@ fn live_shell_output_is_rendered_without_persisting_streams() {
     );
 
     assert!(
-        line_texts(&rendered.lines)
+        line_texts(&rendered.to_vec())
             .iter()
             .any(|line| line.contains("stdout"))
     );
     assert!(
-        line_texts(&rendered.lines)
+        line_texts(&rendered.to_vec())
             .iter()
             .any(|line| line.contains("stderr"))
     );
@@ -1257,12 +1264,12 @@ fn runtime_tool_progress_uses_generic_fallback() {
     );
 
     assert!(
-        line_texts(&rendered.lines)
+        line_texts(&rendered.to_vec())
             .iter()
             .any(|line| line.contains("stdout"))
     );
     assert!(
-        line_texts(&rendered.lines)
+        line_texts(&rendered.to_vec())
             .iter()
             .any(|line| line.contains("stderr"))
     );
@@ -1292,9 +1299,9 @@ fn restored_shell_result_renders_like_the_persisted_session() {
         ))],
     ));
 
-    let persisted_lines = line_texts(&render_session_lines(&session).lines);
+    let persisted_lines = line_texts(&render_session_lines(&session).to_vec());
     let restored = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
-    let restored_lines = line_texts(&render_session_lines(&restored).lines);
+    let restored_lines = line_texts(&render_session_lines(&restored).to_vec());
 
     assert_eq!(restored_lines, persisted_lines);
     assert!(
@@ -1323,7 +1330,7 @@ fn malformed_shell_result_has_safe_fallback() {
 
     let rendered = render_session_lines(&session);
     assert!(
-        line_texts(&rendered.lines)
+        line_texts(&rendered.to_vec())
             .iter()
             .any(|line| line.contains("bad result"))
     );
@@ -1712,7 +1719,7 @@ fn representative_session_renders_user_cards_and_answer_in_order() {
 
     let theme = default_theme();
     let rendered = render_session_lines_with_style(&session, &theme, 60);
-    let texts = trimmed_line_texts(&rendered.lines);
+    let texts = trimmed_line_texts(&rendered.to_vec());
 
     assert!(texts[0].starts_with("> Fix the failing auth tests and explain what changed."));
     assert_eq!(texts[1], "");
@@ -1735,9 +1742,9 @@ fn representative_session_renders_user_cards_and_answer_in_order() {
     assert_eq!(texts[23], "");
     assert!(texts[24].starts_with("⏺ Fixed. Optional-session routes no longer reject requests"));
     assert!(texts[25].ends_with("checking auth."));
-    assert_eq!(line_background(&rendered.lines[20]), None);
-    assert_eq!(first_span_style(&rendered.lines[20]), theme.diff_delete);
-    assert_eq!(first_span_style(&rendered.lines[21]), theme.diff_add);
+    assert_eq!(line_background(&rendered.to_vec()[20]), None);
+    assert_eq!(first_span_style(&rendered.to_vec()[20]), theme.diff_delete);
+    assert_eq!(first_span_style(&rendered.to_vec()[21]), theme.diff_add);
 }
 fn question_history(result: Result<serde_json::Value, crate::tool::ToolError>) -> Session {
     let common = crate::tool::ToolResult::from_execution(
@@ -1770,7 +1777,7 @@ fn question_history_replays_structured_answers_without_registration() {
         "b":{"kind":"none", "note":"café\u{1b}[31m outside"}, "c":{"kind":"skipped"}
     }})));
     let restored = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
-    let text = line_texts(&render_session_lines(&restored).lines).join("\n");
+    let text = line_texts(&render_session_lines(&restored).to_vec()).join("\n");
     for expected in [
         "Which language?",
         "Rust",
@@ -1819,7 +1826,7 @@ fn question_history_distinguishes_dismissal_interruption_and_failure() {
         ),
     ] {
         let session = question_history(result);
-        let text = line_texts(&render_session_lines(&session).lines).join("\n");
+        let text = line_texts(&render_session_lines(&session).to_vec()).join("\n");
         assert!(text.contains(expected), "{text}");
         assert!(text.contains("Which language?"));
         assert!(!text.contains("Use existing code"));
@@ -1829,7 +1836,7 @@ fn question_history_distinguishes_dismissal_interruption_and_failure() {
 #[test]
 fn question_history_preserves_generic_fallback_for_unknown_results() {
     let session = question_history(Ok(serde_json::json!({"future":"unknown result"})));
-    let text = line_texts(&render_session_lines(&session).lines).join("\n");
+    let text = line_texts(&render_session_lines(&session).to_vec()).join("\n");
     assert!(text.contains("unknown result"));
 }
 
@@ -1878,6 +1885,29 @@ fn a_finished_turn_is_not_reprojected_when_only_the_in_flight_turn_changes() {
 }
 
 #[test]
+fn an_unchanged_turn_shares_its_segment_across_renders() {
+    let theme = default_theme();
+    let mut cache = TurnRenderCache::default();
+    let mut session = long_session_with_streaming_tail();
+
+    let first = render_session_cached(&session, &theme, 40, 0, &HashMap::new(), true, &mut cache);
+    session.append_response_text(" line grows");
+    let second = render_session_cached(&session, &theme, 40, 0, &HashMap::new(), true, &mut cache);
+
+    let last = first.segments.len() - 1;
+    for index in 0..last {
+        assert!(
+            std::sync::Arc::ptr_eq(&first.segments[index], &second.segments[index]),
+            "segment {index} was copied"
+        );
+    }
+    assert!(!std::sync::Arc::ptr_eq(
+        &first.segments[last],
+        &second.segments[last]
+    ));
+}
+
+#[test]
 fn cached_output_is_identical_to_uncached_output() {
     let theme = default_theme();
     let mut cache = TurnRenderCache::default();
@@ -1909,5 +1939,9 @@ fn cached_output_is_identical_to_uncached_output() {
 }
 
 fn line_texts_of(rendered: &RenderedSession) -> Vec<String> {
-    rendered.lines.iter().map(|line| line.to_string()).collect()
+    rendered
+        .to_vec()
+        .iter()
+        .map(|line| line.to_string())
+        .collect()
 }

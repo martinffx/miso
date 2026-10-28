@@ -2,18 +2,15 @@ use crate::agent::protocol::Command;
 use crate::ui::realm::file_reference::FileReference;
 use crate::ui::realm::footer::GitSnapshot;
 use crate::ui::realm::slash::PickerKind;
-use crate::ui::realm::text::SafeText;
 use tokio::sync::mpsc;
 use tuirealm::application::Application;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Id {
-    Activity,
     Composer,
     Approval,
     Question,
     Permissions,
-    Stream,
     Status,
     ModeLine,
     GlobalEvents,
@@ -83,6 +80,12 @@ pub enum UiMsg {
     InspectKey(tuirealm::event::KeyEvent),
     Interrupt(InterruptSource),
     Tick,
+    /// The Agent published a new Session.
+    SessionChanged,
+    /// The Agent is gone: its published Session will not change again.
+    AgentClosed,
+    /// A background task queued a `UiMsg` on the background channel.
+    BackgroundReady,
     /// A background git probe finished. `None` means it failed or timed out, and the
     /// previous Git Snapshot stays on screen.
     GitProbeFinished(Option<GitSnapshot>),
@@ -114,19 +117,63 @@ impl TurnSummary {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct RenderProjection {
-    pub live_text: SafeText,
-    pub committed_line_count: usize,
+/// Where background work (git probe, file search) posts its `UiMsg`. Every send also pokes a
+/// watch channel, which a `WatchPort` turns into `AppEvent::Background` so the UI wakes to drain it.
+#[derive(Debug, Clone)]
+pub struct BackgroundSender {
+    tx: mpsc::UnboundedSender<UiMsg>,
+    notify: std::sync::Arc<tokio::sync::watch::Sender<()>>,
+}
+
+impl BackgroundSender {
+    pub fn new(tx: mpsc::UnboundedSender<UiMsg>) -> Self {
+        Self {
+            tx,
+            notify: std::sync::Arc::new(tokio::sync::watch::channel(()).0),
+        }
+    }
+
+    /// The receiver whose changes mean a message is waiting.
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<()> {
+        self.notify.subscribe()
+    }
+
+    pub fn send(&self, msg: UiMsg) {
+        if self.tx.send(msg).is_ok() {
+            self.notify.send_replace(());
+        }
+    }
 }
 
 pub type AgentCommandSink = mpsc::UnboundedSender<Command>;
-pub type RealmApp = Application<Id, UiMsg, tuirealm::event::NoUserEvent>;
+pub type RealmApp = Application<Id, UiMsg, AppEvent>;
+
+/// The wakes the UI receives besides keys and Ticks. Payload-free: the data is read from the
+/// `SessionView` or the background channel, so a burst of sends is one wake of the latest value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppEvent {
+    SessionChanged,
+    AgentClosed,
+    Background,
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::protocol::Command;
+
+    #[test]
+    fn a_background_send_queues_the_message_and_wakes_the_subscriber() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let sender = BackgroundSender::new(tx);
+        let wake = sender.subscribe();
+        assert!(!wake.has_changed().unwrap());
+
+        sender.send(UiMsg::Redraw);
+
+        assert!(wake.has_changed().unwrap());
+        assert_eq!(rx.try_recv().unwrap(), UiMsg::Redraw);
+    }
 
     #[test]
     fn only_streaming_and_awaiting_are_active() {
@@ -162,15 +209,8 @@ mod tests {
 
     #[test]
     fn component_ids_cover_initial_realm_components() {
-        let ids = [
-            Id::Activity,
-            Id::Approval,
-            Id::Composer,
-            Id::Stream,
-            Id::Status,
-            Id::GlobalEvents,
-        ];
-        assert_eq!(ids.len(), 6);
+        let ids = [Id::Approval, Id::Composer, Id::Status, Id::GlobalEvents];
+        assert_eq!(ids.len(), 4);
     }
 
     #[test]

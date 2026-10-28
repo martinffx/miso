@@ -1,7 +1,7 @@
-use crate::ui::realm::types::UiMsg;
+use crate::ui::realm::types::{AppEvent, UiMsg};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, NoUserEvent};
+use tuirealm::event::Event;
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -34,12 +34,15 @@ impl Component for GlobalEvents {
     }
 }
 
-impl AppComponent<UiMsg, NoUserEvent> for GlobalEvents {
-    fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, AppEvent> for GlobalEvents {
+    fn on(&mut self, ev: &Event<AppEvent>) -> Option<UiMsg> {
         match ev {
             Event::Keyboard(key) => Some(UiMsg::InspectKey(*key)),
             Event::Tick => Some(UiMsg::Tick),
             Event::WindowResize(_, _) => Some(UiMsg::Redraw),
+            Event::User(AppEvent::SessionChanged) => Some(UiMsg::SessionChanged),
+            Event::User(AppEvent::AgentClosed) => Some(UiMsg::AgentClosed),
+            Event::User(AppEvent::Background) => Some(UiMsg::BackgroundReady),
             _ => None,
         }
     }
@@ -64,6 +67,24 @@ mod tests {
         assert_eq!(
             component.on(&Event::WindowResize(80, 24)),
             Some(UiMsg::Redraw)
+        );
+    }
+
+    #[test]
+    fn maps_user_events_to_their_messages() {
+        let mut component = GlobalEvents::new();
+
+        assert_eq!(
+            component.on(&Event::User(AppEvent::SessionChanged)),
+            Some(UiMsg::SessionChanged)
+        );
+        assert_eq!(
+            component.on(&Event::User(AppEvent::AgentClosed)),
+            Some(UiMsg::AgentClosed)
+        );
+        assert_eq!(
+            component.on(&Event::User(AppEvent::Background)),
+            Some(UiMsg::BackgroundReady)
         );
     }
 }

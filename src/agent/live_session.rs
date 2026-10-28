@@ -43,6 +43,12 @@ impl SessionView {
         self.0.borrow().clone()
     }
 
+    /// A receiver of the published Sessions, for waiting on changes. It is a clone of this
+    /// view's own receiver, so it starts with the same changes unseen.
+    pub fn subscribe(&self) -> watch::Receiver<Session> {
+        self.0.clone()
+    }
+
     /// Resolves once a published Session satisfies `pred` (true), or once the `LiveSession`
     /// is gone without one doing so (false).
     pub async fn wait_for(&mut self, pred: impl FnMut(&Session) -> bool) -> bool {

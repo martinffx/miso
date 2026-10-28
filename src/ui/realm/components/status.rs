@@ -1,11 +1,11 @@
 use crate::ui::realm::text::SafeText;
-use crate::ui::realm::types::UiMsg;
+use crate::ui::realm::types::{AppEvent, UiMsg};
 use ratatui::style::Style;
 use ratatui::text::Text;
 use ratatui::widgets::Paragraph;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, NoUserEvent};
+use tuirealm::event::Event;
 use tuirealm::props::{AttrValue, AttrValueRef, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -70,8 +70,8 @@ impl Component for StatusLine {
     }
 }
 
-impl AppComponent<UiMsg, NoUserEvent> for StatusLine {
-    fn on(&mut self, _ev: &Event<NoUserEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, AppEvent> for StatusLine {
+    fn on(&mut self, _ev: &Event<AppEvent>) -> Option<UiMsg> {
         None
     }
 }

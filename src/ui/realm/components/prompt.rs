@@ -4,6 +4,7 @@
 //! keyed by `K` and map the [`PanelOutcome`] it returns back to commands. It never marks a tab
 //! sent; the adapters set [`TabState`] from the prompt queue.
 
+use crate::ui::realm::types::AppEvent;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, NoUserEvent};
+use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute};
 
 /// Source of the current time. `Model` hands its own to the panels, so tests move time for all of them at once.
@@ -317,8 +318,8 @@ impl Component for PromptKeys {
     }
 }
 
-impl AppComponent<crate::ui::realm::types::UiMsg, NoUserEvent> for PromptKeys {
-    fn on(&mut self, event: &Event<NoUserEvent>) -> Option<crate::ui::realm::types::UiMsg> {
+impl AppComponent<crate::ui::realm::types::UiMsg, AppEvent> for PromptKeys {
+    fn on(&mut self, event: &Event<AppEvent>) -> Option<crate::ui::realm::types::UiMsg> {
         event
             .as_keyboard()
             .map(|key| crate::ui::realm::types::UiMsg::PromptKey(*key))
@@ -707,7 +708,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     }
 
     fn edit_note(&mut self, key: &KeyEvent) {
-        self.editor.on(&Event::<NoUserEvent>::Keyboard(*key));
+        self.editor.on(&Event::<AppEvent>::Keyboard(*key));
         let note = Composer::text_from_state(self.editor.state()).unwrap_or_default();
         if let Some(draft) = self.draft_mut()
             && draft.note != note
