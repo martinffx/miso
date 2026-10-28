@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. The `AgentEvent` contract is superseded by [ADR-0011](0011-session-as-persistent-shared-state.md): the Agent now reaches the UI by publishing its Session, and the UI holds a read-only view of it. The rest stands.
+Accepted. The `AgentEvent` contract is superseded by [ADR-0011](0011-session-as-persistent-shared-state.md): the Agent now reaches the UI by publishing its Session, and the UI holds a read-only view of it. The per-frame observation of that Session is superseded by [ADR-0013](0013-lazy-typed-views-over-the-published-session.md). The rest stands.
 
 ## Context
 
@@ -10,7 +10,7 @@ Miso is three components with different reasons to change: the UI renders and ta
 
 ## Decision
 
-**The UI is an Elm-style loop.** Input becomes a `UiMsg` (`src/ui/realm/types.rs`), `Model::update` (`src/ui/realm/model.rs`) is the one place UI state changes in response to it, and `view` renders from that state. Each frame the model also observes the published Session through its `SessionView` and applies it to its state; the UI never writes the Session. Anything the UI wants done in the world leaves `update` as a `Command`.
+**The UI is an Elm-style loop.** Input becomes a `UiMsg` (`src/ui/realm/types.rs`), `Model::update` (`src/ui/realm/model.rs`) is the one place UI state changes in response to it, and `view` renders from that state. Publishes of the Session arrive as `UiMsg::SessionChanged`; `sync_transcript` runs once after the update batch, before `view`; the UI never writes the Session. Anything the UI wants done in the world leaves `update` as a `Command`.
 
 **The Agent is an event-driven actor that owns the Session.** It receives `Command`s (`src/agent/protocol.rs`) over a channel created in `MisoApp` and publishes its Session to the UI. State changes settle through reducers (for example `src/agent/loop_task/scheduler_reducer.rs`) so a transition is a function of the current Session and one event. IO (provider streams, the session store, shell, the filesystem) stays at the edges of the loop. This ADR does not require the Agent loop to become a single reducer; it requires that the Agent keeps owning the Session and keeps reaching the UI only by publishing the Session.
 

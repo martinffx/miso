@@ -105,6 +105,7 @@ Binding decisions live in `docs/adr/`; this is the short form.
 - **Make impossible states impossible.** Replace correlated `Option`/`bool` fields with an enum whose variants are the real states; let the type carry the rule instead of a runtime guard. ([ADR-0003](docs/adr/0003-type-driven-simplification-and-file-size.md))
 - **Test at the edges, test behaviour.** Drive a component through its public inputs and outputs, fake only its external dependencies (provider, store, terminal, filesystem, clock), and assert on events, frames, records and commands, never on private fields. ([ADR-0003](docs/adr/0003-type-driven-simplification-and-file-size.md))
 - **Event-driven, with a hard UI / Agent / Provider split.** The UI is an Elm-style loop (`UiMsg` → `update` → `view`). The Agent owns the Session: the UI sends it `Command`s and reads the published Session through a `SessionView`. The Agent reaches models only through `trait Provider`. The UI never imports providers; nothing below the UI imports it. ([ADR-0008](docs/adr/0008-event-driven-layered-architecture.md))
+- **Sameness and lazy views.** A Session changes only by copy-on-write and `Same` detects it by pointer, so no-ops publish nothing ([ADR-0012](docs/adr/0012-change-detection-by-structural-sharing.md)). Views take typed props from O(1) selectors and skip update when props are `Same`; publishes arrive as `UiMsg::SessionChanged` ([ADR-0013](docs/adr/0013-lazy-typed-views-over-the-published-session.md)).
 - **Domain modelling.** Miso is one bounded context whose glossary is split by module (see the Documentation Map). Define each term once, in the `CONTEXT.md` of the module that owns it. Name types and functions with glossary terms, never the `_Avoid_` words, and update the owning `CONTEXT.md` in the same change. `CONTEXT.md` is a glossary only, with no implementation detail. Write an ADR only when a decision is hard to reverse, surprising without context, and a real trade-off.
 - **File size is a signal, not a rule.** About 800 production lines is a prompt to look for an unencoded state machine, not a reason to split arbitrarily. ([ADR-0003](docs/adr/0003-type-driven-simplification-and-file-size.md))
 
@@ -138,7 +139,7 @@ If the config file is missing or the theme is unrecognized, the `default` theme 
 Miso is one bounded context; its glossary is split across the files below by owning module. A term is defined once, in the file that owns it.
 
 - `README.md` - human-facing project overview, commands, and configuration
-- `docs/adr/` - binding design decisions: type-driven modelling and testing (0003), shell permissions (0004, 0005), scope (0007), architecture (0008), inline viewport (0009), stateless provider calls (0010)
+- `docs/adr/` - binding design decisions: type-driven modelling and testing (0003), shell permissions (0004, 0005), scope (0007), architecture (0008), inline viewport (0009), stateless provider calls (0010), session as shared state (0011), change detection by structural sharing (0012), lazy typed views (0013)
 - `CONTEXT.md` - canonical product language and session model
 - `src/agent/CONTEXT.md` - session, turn, item, and event language
 - `src/auth/CONTEXT.md` - credential source and auth storage language

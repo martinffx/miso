@@ -2312,6 +2312,49 @@ fn keys_batched_behind_a_type_through_follow_it_into_the_composer() {
 }
 
 #[test]
+fn keys_batched_behind_a_closing_permissions_key_follow_it_into_the_composer() {
+    use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+    let mut harness = UiHarness::new();
+    harness.root(session_with_rules(&["make *"]));
+    harness.open_permissions();
+    assert_eq!(harness.focus(), Some(Id::Permissions));
+
+    let key = |code| UiMsg::PermissionsKey(KeyEvent::new(code, KeyModifiers::NONE));
+    harness.model.process_realm_messages(vec![
+        key(Key::Esc),
+        key(Key::Char('d')),
+        key(Key::Char('x')),
+    ]);
+
+    assert!(!harness.model.permissions_open());
+    assert_eq!(harness.model.composer_text(), "dx");
+    assert_eq!(
+        harness.commands(),
+        vec![],
+        "no rule is removed by keys that arrive after the panel closed"
+    );
+}
+
+#[test]
+fn a_permissions_key_without_a_page_is_dropped_not_recursed() {
+    use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+    let mut harness = UiHarness::new();
+    harness.root(session_with_rules(&["make *"]));
+    harness.open_permissions();
+    harness.model.permissions = None;
+    assert_eq!(harness.focus(), Some(Id::Permissions));
+
+    harness
+        .model
+        .process_realm_messages(vec![UiMsg::PermissionsKey(KeyEvent::new(
+            Key::Char('d'),
+            KeyModifiers::NONE,
+        ))]);
+
+    assert_eq!(harness.model.composer_text(), "");
+}
+
+#[test]
 fn control_modified_decision_keys_send_no_command() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
@@ -2462,7 +2505,7 @@ fn permissions_command_opens_the_panel_with_startup_sources() {
 
     harness.open_permissions();
 
-    assert!(harness.model.permissions_open);
+    assert!(harness.model.permissions_open());
     assert_eq!(harness.focus(), Some(Id::Permissions));
     let frame = harness.frame();
     for shown in [
@@ -2542,7 +2585,7 @@ fn escape_closes_the_panel_and_returns_focus_to_the_composer() {
 
     harness.key(tuirealm::event::Key::Esc);
 
-    assert!(!harness.model.permissions_open);
+    assert!(!harness.model.permissions_open());
     assert!(!harness.model.app.mounted(&Id::Permissions));
     assert_eq!(harness.focus(), Some(Id::Composer));
     let frame = harness.frame();
@@ -2647,7 +2690,7 @@ fn permissions_panel_is_available_while_streaming() {
     harness.root(Session::default());
     harness.model.turn = TurnSummary::Streaming;
     harness.open_permissions();
-    assert!(harness.model.permissions_open);
+    assert!(harness.model.permissions_open());
 }
 
 #[test]
@@ -10154,6 +10197,140 @@ fn the_prompt_panel_stays_armed_across_frames_when_the_session_is_unchanged() {
 }
 
 #[test]
+fn an_accepted_submission_clears_the_composer_once_when_the_same_session_is_published_twice() {
+    let (mut model, mut rx) = sink_model();
+    let id = submit_pasted(&mut model, &mut rx, "hello");
+    model.accept_published(id, crate::agent::protocol::AcceptedSubmission::UserTurn);
+    assert_eq!(model.composer_text(), "");
+
+    type_text(&mut model, "next");
+    model.update(UiMsg::SessionChanged);
+    model.observe_agent();
+    // A new Session version with the same outcome goes through the slice guard and is_awaiting.
+    publish_unrelated_change(&mut model);
+
+    assert_eq!(model.composer_text(), "next");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn a_restoration_is_inserted_once_across_later_publishes() {
+    let (mut model, mut rx) = sink_model();
+    let mut restored = Session::default();
+    let turn_id = restored
+        .create_pending_user_turn(UserMessage::new("again"))
+        .unwrap();
+    restored.reject_user_turn(turn_id).unwrap();
+    let session_id = restored.id();
+
+    model.publish(restored.clone());
+    assert_eq!(model.composer_text(), "again");
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Command::AcknowledgeRestoration {
+            session_id,
+            turn_ids: vec![turn_id]
+        }
+    );
+
+    // The Agent has not yet cleared the restoration: the same list arrives again, in a new
+    // version of the Session and in an unrelated one.
+    model.update_published(|session| session.live_mut().set_mode("plan"));
+    republish_unrelated(&mut model, 2);
+    model.publish(restored);
+    assert_eq!(model.composer_text(), "again");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn a_new_session_id_resets_the_prompt_and_the_transcript() {
+    let mut harness = UiHarness::new();
+    let mut old = Session::default();
+    old.turns_mut_for_test()
+        .push(assistant_turn("old words", TurnStatus::Finalized));
+    let root = harness.root(old);
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "old call")]);
+    let frame = harness.frame();
+    assert!(frame.contains("old call"), "{frame}");
+    assert_eq!(harness.focus(), Some(Id::Approval));
+
+    let mut new = Session::default();
+    new.turns_mut_for_test()
+        .push(assistant_turn("new words", TurnStatus::Finalized));
+    harness.root(new);
+
+    let frame = harness.frame();
+    assert!(!frame.contains("old call"), "{frame}");
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    // The new Session's turn reaches scrollback exactly once, however often it is drawn.
+    harness.frame();
+    let committed = |harness: &UiHarness| {
+        harness
+            .model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .inserted
+            .iter()
+            .flatten()
+            .filter(|line| line_texts(std::slice::from_ref(line))[0].contains("new words"))
+            .count()
+    };
+    assert_eq!(committed(&harness), 1);
+}
+
+#[test]
+fn the_prompt_stays_armed_across_an_unrelated_child_publish() {
+    use std::time::Duration;
+    let clock = FakeClock::new();
+    let mut harness = UiHarness::with_clock(clock.clock());
+    harness
+        .model
+        .permission_prompt
+        .set_dwell(Duration::from_millis(300));
+    let root = harness.root(Session::default());
+    let child = harness.child(root, viewport_child(&Session::default(), "Reviewer"));
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
+    harness.frame();
+    clock.advance(Duration::from_millis(300));
+
+    harness.update_child(child, |session| {
+        session
+            .turns_mut_for_test()
+            .push(assistant_turn("working", TurnStatus::Finalized));
+    });
+    harness.frame();
+
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(harness.commands().len(), 1);
+}
+
+#[test]
+fn an_approval_decided_in_a_child_retires_the_prompt_once() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    let item = uuid::Uuid::new_v4();
+    let child = harness.waiting_child(vec![simple_call(item, "child call")]);
+    assert_eq!(harness.focus(), Some(Id::Approval));
+
+    harness.clear_waiting(child);
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    let frame = harness.frame();
+    assert!(!frame.contains("child call"), "{frame}");
+
+    // Later publishes neither bring it back nor retire anything twice.
+    harness.update_child(child, |session| {
+        session
+            .turns_mut_for_test()
+            .push(assistant_turn("done", TurnStatus::Finalized));
+    });
+    harness.model.update(UiMsg::SessionChanged);
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert!(!harness.frame().contains("child call"));
+    assert!(harness.commands().is_empty());
+}
+
+#[test]
 fn a_prompt_in_a_published_session_is_shown_without_any_event() {
     let (mut model, _rx) = drained_model();
     let base = Session::default();
@@ -10365,10 +10542,10 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/permissions");
     model.accept_published(id, AcceptedSubmission::Builtin(Builtin::OpenPermissions));
-    assert!(model.permissions_open);
-    model.permissions_open = false;
+    assert!(model.permissions_open());
+    model.close_permissions();
     republish_unrelated(&mut model, 3);
-    assert!(!model.permissions_open);
+    assert!(!model.permissions_open());
 
     // /exit quits once.
     let (mut model, mut rx) = sink_model();
@@ -10721,6 +10898,43 @@ fn a_preparation_failure_notice_survives_a_turn_append() {
     append_assistant_turn(&mut model, "next");
 
     assert_eq!(activity_text(&model), shown);
+}
+
+#[test]
+fn live_error_wins_over_a_preparation_failure_arriving_in_the_same_publish() {
+    let mut model = idle_model();
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other("boom".into()));
+        session
+            .live_mut()
+            .set_preparation_failures(preparation_failure());
+    });
+    assert_eq!(activity_text(&model), "error: boom");
+
+    append_assistant_turn(&mut model, "next");
+
+    assert_eq!(activity_text(&model), "error: boom");
+}
+
+#[test]
+fn live_error_still_shows_when_a_child_publishes_a_preparation_failure() {
+    let mut model = idle_model();
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other("boom".into()))
+    });
+    assert_eq!(activity_text(&model), "error: boom");
+
+    let mut child = Session::default();
+    child
+        .live_mut()
+        .set_preparation_failures(preparation_failure());
+    model.publish_child(child);
+
+    assert_eq!(activity_text(&model), "error: boom");
 }
 
 #[test]

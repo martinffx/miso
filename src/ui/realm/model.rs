@@ -23,9 +23,7 @@ use crate::ui::realm::agents::{InspectAction, session_needs_tick_reprojection};
 use crate::ui::realm::components::composer::COMPOSER_CMD_RESET_CURSOR;
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
-use crate::ui::realm::components::permissions::{
-    PERMISSIONS_DATA_ATTR, PERMISSIONS_THEME_ATTR, PermissionsData, PermissionsPanel,
-};
+use crate::ui::realm::components::permissions::{PermissionsKeys, PermissionsPanel};
 use crate::ui::realm::components::prompt::{
     Clock, PromptEvent, PromptKeys, is_focus_prompt_key, system_clock,
 };
@@ -58,8 +56,8 @@ use crate::ui::realm::types::{
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{
     Activity, ActivityProps, ActivityView, AgentBlocksView, ChecklistProps, ChecklistView,
-    InspectorView, ModeLineProps, ModeLineView, StatusBarProps, StatusBarView, StreamSection,
-    StreamSectionView, SyncInputs,
+    InspectorView, ModeLineProps, ModeLineView, PermissionsData, PermissionsSources,
+    PermissionsView, StatusBarProps, StatusBarView, StreamSection, StreamSectionView, SyncInputs,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
@@ -67,6 +65,8 @@ use tuirealm::command::Cmd;
 use tuirealm::listener::EventListenerCfg;
 use tuirealm::props::{AttrValue, Attribute, PropPayload, PropValue};
 use tuirealm::subscription::{EventClause, Sub, SubClause};
+
+use session_delta::SessionDelta;
 
 const MIN_STREAM_HEIGHT: u16 = 1;
 /// Most rows the permission prompt may take above the composer.
@@ -509,8 +509,15 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     question_prompt: QuestionPrompt,
     /// The question the prompt shows, and whether its reply is already on its way.
     question_shown: Option<(QuestionId, ItemState)>,
-    /// Whether the permissions panel is mounted and taking the frame.
-    permissions_open: bool,
+    /// The permissions panel, mounted and taking the frame while it is `Some`.
+    permissions: Option<PermissionsPage>,
+}
+
+/// An open permissions panel: its entry state, its view and the startup rules it shows.
+struct PermissionsPage {
+    panel: PermissionsPanel,
+    view: Component<PermissionsView>,
+    sources: Arc<PermissionsSources>,
 }
 
 struct ModelOpts<T = RealmTerminal> {
@@ -668,7 +675,7 @@ impl<T: MisoTerminal> Model<T> {
             startup_banner_inserted: false,
             question_prompt: QuestionPrompt::new(opts.theme.clone(), opts.clock.clone()),
             question_shown: None,
-            permissions_open: false,
+            permissions: None,
         };
         model.refresh_themed_components();
         Ok(model)
@@ -747,7 +754,7 @@ impl<T: MisoTerminal> Model<T> {
             question_prompt: QuestionPrompt::new(opts.theme.clone(), opts.clock.clone())
                 .without_dwell(),
             question_shown: None,
-            permissions_open: false,
+            permissions: None,
         };
         model.refresh_themed_components();
         Ok(model)
@@ -891,7 +898,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn disarm_exit(&mut self) {
-        let _ = self.exit.disarm();
+        self.exit.disarm();
     }
 
     /// The props of the Activity Row: the turn and the UI state around it.
@@ -931,17 +938,21 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    fn turn_inputs_changed(old: &Session, new: &Session) -> bool {
-        let (old_live, new_live) = (old.live(), new.live());
-        old.id() != new.id()
-            || !crate::identity::same_vec_by(old.turns(), new.turns(), Arc::ptr_eq)
-            || !old_live.error().cloned().same(&new_live.error().cloned())
-            || !old_live
-                .submission()
-                .cloned()
-                .same(&new_live.submission().cloned())
-            || !crate::identity::same_map(old_live.prompt_failures(), new_live.prompt_failures())
-            || old_live.preparation_epoch() != new_live.preparation_epoch()
+    /// Shows the Agent's last error over the turn. A rejected model switch leaves the old model
+    /// in force, so a newly seen error also drops the pending model.
+    fn show_live_error(&mut self, session: &Session) {
+        let Some(error) = session.live().error() else {
+            return;
+        };
+        if !self
+            .handled_error
+            .as_ref()
+            .is_some_and(|handled| Arc::ptr_eq(handled, error))
+        {
+            self.handled_error = Some(Arc::clone(error));
+            self.pending_model = None;
+        }
+        self.set_turn(TurnSummary::Error(error.to_string()));
     }
 
     fn turn_from_session(session: &Session) -> TurnSummary {
@@ -1028,8 +1039,11 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// Applies the published Session when it is new or changed. The re-projection and the prompt
-    /// rebuild are not free, so an unchanged Session (a repeated event) is ignored.
+    /// Applies the published Session when it is new or changed. An unchanged Session (a repeated
+    /// event) is ignored; otherwise each effect runs only when the slice it reads is not the same
+    /// as in the Session before, so a publish that moves one slice repeats none of the others.
+    /// `live.error` is re-asserted only when the turn inputs change or a preparation failure was
+    /// reported, so a UI-set turn such as Ctrl-C is not overwritten by an unrelated publish.
     pub(crate) fn on_session_changed(&mut self) {
         let Some(view) = &self.view else {
             return;
@@ -1042,26 +1056,77 @@ impl<T: MisoTerminal> Model<T> {
         {
             return;
         }
-        let previous = self.latest_session.clone();
-        self.apply_session_snapshot(session.clone());
-        // A publish that changes none of what the turn derives from (a child's progress, a
-        // delta of another Session) must not release a held interruption.
-        if previous
-            .as_ref()
-            .is_none_or(|old| Self::turn_inputs_changed(old, &session))
-        {
+        let previous = self.latest_session.replace(session.clone());
+        let delta = SessionDelta {
+            old: previous.as_ref(),
+            new: &session,
+        };
+
+        let mut picker_stale = false;
+        if delta.replaced() {
+            picker_stale |= self.reset_for_new_session();
+        }
+        if delta.replaced() || (delta.todos_changed() && session.todos().is_empty()) {
+            self.todo_view = Default::default();
+        }
+        // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
+        // model already in force, which changes no Session slice.
+        if self.pending_model.as_ref() == Some(&session.settings().model) {
+            self.pending_model = None;
+        }
+        if delta.children_changed() {
+            picker_stale |= self.agents.sync(session.live().children());
+        }
+        if delta.turns_changed() || delta.children_changed() {
+            picker_stale |= self.agents.record_delivered_results(&session);
+            self.refresh_prompts();
+        }
+        if picker_stale {
+            self.refresh_agent_picker();
+        }
+
+        let turn_inputs = delta.turn_inputs_changed();
+        if turn_inputs {
             self.derive_turn(&session);
         }
-        self.apply_live_state(&session);
+        if delta.restorations_changed() {
+            self.buffer_restorations(&session);
+        }
+        let reported = delta.preparation_changed() && self.report_preparation_failures_of(&session);
+        if turn_inputs || reported {
+            self.show_live_error(&session);
+        }
+        if delta.prompt_failures_changed() {
+            self.apply_session_prompt_failures(&session);
+        }
+        if delta.submission_changed() {
+            self.apply_submission(&session);
+        }
         self.redraw = true;
     }
 
-    /// Reads the live-only state the Agent published: the mode, the restored user turns, the
-    /// preparation failures and the last error. The mode and error are rendered from the value;
-    /// restorations are keyed by turn id and failures are acted on when the list changes (the list is emptied on the next submit), so a skipped or repeated
-    /// version neither loses nor duplicates them.
-    fn apply_live_state(&mut self, session: &Session) {
-        let live = session.live();
+    /// A new Session starts with no prompt, no children and no failure on show. Returns whether
+    /// the agent picker listed children that are gone.
+    fn reset_for_new_session(&mut self) -> bool {
+        self.failure_notice = None;
+        let had_children = self.agents.has_children();
+        let was_inspecting = self.agents.clear();
+        self.interrupted = false;
+        self.prompt_focused = false;
+        self.prompt_queue.clear();
+        self.applied_prompt = AppliedPrompt::default();
+        self.question_prompt.forget_all();
+        self.show_prompt(None);
+        if was_inspecting {
+            let _ = self.app.active(&Id::Composer);
+        }
+        self.stream.reset();
+        had_children
+    }
+
+    /// Buffers the restored user turns not yet inserted, then puts them in the composer. They are
+    /// keyed by turn id, so a skipped or repeated version neither loses nor duplicates them.
+    fn buffer_restorations(&mut self, session: &Session) {
         let session_id = session.id();
         let fresh: Vec<RestoredUserTurn> = session
             .pending_restorations()
@@ -1081,10 +1146,16 @@ impl<T: MisoTerminal> Model<T> {
             self.buffered_restorations.push((session_id, fresh));
             self.flush_restorations();
         }
+    }
 
-        // Each batch has its own epoch, so an identical batch after a resubmit is shown again
-        // and a skipped version loses nothing. A child's batches are read from its nested Session.
-        for owner in std::iter::once(session).chain(live.children().iter().map(|(_, child)| child))
+    /// Shows the preparation failures of the root and of each child that are new. Each batch has
+    /// its own epoch, so an identical batch after a resubmit is shown again and a skipped version
+    /// loses nothing. A child's batches are read from its nested Session. Returns whether any was
+    /// shown.
+    fn report_preparation_failures_of(&mut self, session: &Session) -> bool {
+        let mut reported = false;
+        for owner in
+            std::iter::once(session).chain(session.live().children().iter().map(|(_, child)| child))
         {
             let live = owner.live();
             let failures = live.preparation_failures();
@@ -1095,24 +1166,16 @@ impl<T: MisoTerminal> Model<T> {
                     .insert(owner.id(), live.preparation_epoch());
                 let failures: Vec<_> = failures.iter().cloned().collect();
                 self.report_preparation_failures(&failures);
+                reported = true;
             }
         }
+        reported
+    }
 
-        if let Some(error) = live.error() {
-            if !self
-                .handled_error
-                .as_ref()
-                .is_some_and(|handled| Arc::ptr_eq(handled, error))
-            {
-                self.handled_error = Some(Arc::clone(error));
-                // A rejected model switch leaves the old model in force.
-                self.pending_model = None;
-            }
-            self.set_turn(TurnSummary::Error(error.to_string()));
-        }
-
-        // The root's refusal of a child's approval and the child's own rejection can name the
-        // same prompt; the root's entry is the one acted on.
+    /// The root's refusal of a child's approval and the child's own rejection can name the same
+    /// prompt; the root's entry is the one acted on.
+    fn apply_session_prompt_failures(&mut self, session: &Session) {
+        let live = session.live();
         let mut failures = std::collections::HashMap::new();
         for (key, failure) in live.prompt_failures().iter().chain(
             live.children()
@@ -1122,8 +1185,11 @@ impl<T: MisoTerminal> Model<T> {
             failures.entry(*key).or_insert(failure);
         }
         self.apply_prompt_failures(&failures);
+    }
 
-        if let Some(outcome) = live.submission()
+    /// Settles the submission the UI is waiting on once its outcome is published.
+    fn apply_submission(&mut self, session: &Session) {
+        if let Some(outcome) = session.live().submission()
             && self.is_awaiting(outcome.id)
         {
             match &outcome.result {
@@ -1217,47 +1283,6 @@ impl<T: MisoTerminal> Model<T> {
         self.set_turn(TurnSummary::Error(message));
     }
 
-    pub(crate) fn apply_session_snapshot(&mut self, session: Session) {
-        let is_new_session = self
-            .latest_session
-            .as_ref()
-            .is_some_and(|latest| latest.id() != session.id());
-
-        if is_new_session || session.todos().is_empty() {
-            self.todo_view = Default::default();
-        }
-
-        let mut picker_stale = false;
-        if is_new_session {
-            self.failure_notice = None;
-            let had_children = self.agents.has_children();
-            let was_inspecting = self.agents.clear();
-            picker_stale |= had_children;
-            self.interrupted = false;
-            self.prompt_focused = false;
-            self.prompt_queue.clear();
-            self.applied_prompt = AppliedPrompt::default();
-            self.question_prompt.forget_all();
-            self.show_prompt(None);
-            if was_inspecting {
-                let _ = self.app.active(&Id::Composer);
-            }
-            self.stream.reset();
-        }
-
-        if self.pending_model.as_ref() == Some(&session.settings().model) {
-            self.pending_model = None;
-        }
-        let children_changed = self.agents.sync(session.live().children());
-        picker_stale |= self.agents.record_delivered_results(&session);
-        self.latest_session = Some(session.clone());
-        self.refresh_prompts();
-        self.refresh_permissions_panel();
-        if children_changed || picker_stale {
-            self.refresh_agent_picker();
-        }
-    }
-
     /// Plans the Stream Section and commits newly stable lines to scrollback. The loop runs it once
     /// per iteration, after the update batch and before `view()`. It is memoised on what shapes the
     /// plan, so repeating it replans nothing, and it runs outside `update` because the width, the
@@ -1348,6 +1373,7 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::PermissionsRemove(rule) => {
                 self.send_agent_command_or_error(Command::RemoveSessionShellRule(rule));
             }
+            UiMsg::PermissionsKey(key) => self.permissions_key(key),
             UiMsg::PermissionsClose => self.close_permissions(),
             UiMsg::Tick => self.tick(),
             UiMsg::SessionChanged => self.on_session_changed(),
@@ -1420,7 +1446,7 @@ impl<T: MisoTerminal> Model<T> {
     fn restore_input_focus(&mut self) {
         let target = if self.prompt_active() && self.prompt_focused {
             self.prompt_focus_id()
-        } else if self.permissions_open {
+        } else if self.permissions_open() {
             Id::Permissions
         } else {
             if self.agents.is_inspecting() {
@@ -1857,7 +1883,7 @@ impl<T: MisoTerminal> Model<T> {
             Some(PromptEvent::TypeThrough) => {
                 // Over the Permissions page or the inspector the composer is not on screen, and
                 // handing the key to what is would turn it into a command there.
-                if self.permissions_open || self.agents.is_inspecting() {
+                if self.permissions_open() || self.agents.is_inspecting() {
                     self.redraw = true;
                     return;
                 }
@@ -1900,11 +1926,15 @@ impl<T: MisoTerminal> Model<T> {
         self.redraw = true;
     }
 
-    /// What the permissions panel shows: the startup Default and Config rules, and the Session
-    /// rules of the root session as last reported by the agent.
-    fn permissions_data(&self) -> PermissionsData {
+    fn permissions_open(&self) -> bool {
+        self.permissions.is_some()
+    }
+
+    /// The startup Default and Config rules and paths, formatted once when the panel opens so the
+    /// per-frame selector only clones `Arc`s.
+    fn permissions_sources(&self) -> Arc<PermissionsSources> {
         let overview = &self.selection_metadata.permissions;
-        PermissionsData {
+        Arc::new(PermissionsSources {
             defaults: overview.defaults.clone(),
             config: overview.config.clone(),
             config_path: overview.config_path.display().to_string(),
@@ -1913,57 +1943,61 @@ impl<T: MisoTerminal> Model<T> {
                 .iter()
                 .map(|path| path.display().to_string())
                 .collect(),
-            session: self
-                .latest_session
-                .as_ref()
-                .map(|session| session.shell_rules().iter().cloned().collect())
-                .unwrap_or_default(),
-        }
+        })
     }
 
-    fn refresh_permissions_panel(&mut self) {
-        if !self.permissions_open {
+    /// The Session rules of the root session as last reported by the agent.
+    fn session_shell_rules(&self) -> crate::agent::shell_permissions::ShellRules {
+        self.latest_session
+            .as_ref()
+            .map(|session| session.shell_rules().clone())
+            .unwrap_or_default()
+    }
+
+    fn permissions_key(&mut self, key: tuirealm::event::KeyEvent) {
+        // The key was routed here when its tick began. If an earlier key of the same tick closed
+        // the panel, it belongs to whoever has the keyboard now.
+        if self.permissions.is_none() || self.app.focus() != Some(&Id::Permissions) {
+            // With no page but the focus still on the panel, forwarding would re-enter here
+            // through the PermissionsKeys component, so the key is dropped.
+            if self.app.focus() != Some(&Id::Permissions) {
+                self.forward_key_to_focus(key);
+            }
             return;
         }
-        if let Ok(data) = serde_json::to_string(&self.permissions_data()) {
-            let _ = self.app.attr(
-                &Id::Permissions,
-                Attribute::Custom(PERMISSIONS_DATA_ATTR),
-                AttrValue::String(data),
-            );
+        let session = self.session_shell_rules();
+        if let Some(page) = self.permissions.as_mut()
+            && let Some(msg) = page.panel.on_key(&key, &session)
+        {
+            self.update(msg);
         }
-        self.redraw = true;
     }
 
     fn open_permissions(&mut self) {
-        if self.permissions_open || self.awaiting.is_some() {
+        if self.permissions_open() || self.awaiting.is_some() {
             return;
         }
         self.close_picker();
-        if let Err(error) = self.app.mount(
-            Id::Permissions,
-            Box::new(PermissionsPanel::new()),
-            Vec::new(),
-        ) {
+        if let Err(error) = self
+            .app
+            .mount(Id::Permissions, Box::new(PermissionsKeys), Vec::new())
+        {
             self.turn = TurnSummary::Error(error.to_string());
             return;
         }
-        self.permissions_open = true;
-        let _ = self.app.attr(
-            &Id::Permissions,
-            Attribute::Custom(PERMISSIONS_THEME_ATTR),
-            AttrValue::String(self.theme_name.clone()),
-        );
-        self.refresh_permissions_panel();
+        self.permissions = Some(PermissionsPage {
+            panel: PermissionsPanel::new(),
+            view: Component::new(PermissionsView::default()),
+            sources: self.permissions_sources(),
+        });
         self.restore_input_focus();
         self.redraw = true;
     }
 
     fn close_permissions(&mut self) {
-        if !self.permissions_open {
+        if self.permissions.take().is_none() {
             return;
         }
-        self.permissions_open = false;
         let _ = self.app.umount(&Id::Permissions);
         self.restore_input_focus();
         self.redraw = true;
@@ -2739,11 +2773,6 @@ impl<T: MisoTerminal> Model<T> {
         self.permission_prompt.set_theme(self.theme.clone());
         self.question_prompt.set_theme(self.theme.clone());
         let _ = self.app.attr(
-            &Id::Permissions,
-            Attribute::Custom(PERMISSIONS_THEME_ATTR),
-            AttrValue::String(theme_name.clone()),
-        );
-        let _ = self.app.attr(
             &Id::Composer,
             Attribute::Custom(COMPOSER_THEME_ATTR),
             AttrValue::String(theme_name),
@@ -2821,7 +2850,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn tick(&mut self) {
         self.status_tick = self.status_tick.wrapping_add(1);
-        let _ = self.exit.expire(self.now());
+        self.exit.expire(self.now());
         self.redraw = true;
     }
 
@@ -3130,7 +3159,7 @@ impl<T: MisoTerminal> Model<T> {
             self.stream.live_line_count(),
         );
         self.last_metrics = Some(metrics);
-        let permissions_open = self.permissions_open;
+        let permissions_open = self.permissions_open();
         // A permission prompt squeezed below a usable height cannot show the command it asks
         // about, so it takes the whole frame and the command can be read. A question only
         // needs its first line, so it stays in its band. While the composer keeps the keyboard
@@ -3148,10 +3177,23 @@ impl<T: MisoTerminal> Model<T> {
         self.stream_view.set_props(self.stream.props(&self.theme));
         self.activity_view.set_props(self.activity_props());
         self.status_view.set_props(self.status_props());
+        if self.permissions.is_some() {
+            let session = self.session_shell_rules();
+            let theme = self.theme.clone();
+            if let Some(page) = self.permissions.as_mut() {
+                let data = PermissionsData {
+                    sources: Arc::clone(&page.sources),
+                    session,
+                };
+                let props = page.panel.props(data, theme);
+                page.view.set_props(props);
+            }
+        }
         self.mode_line_view.set_props(self.mode_line_props());
         let stream_view = &mut self.stream_view;
         let activity_view = &mut self.activity_view;
         let status_view = &mut self.status_view;
+        let permissions_view = self.permissions.as_mut().map(|page| &mut page.view);
         let mode_line_view = &mut self.mode_line_view;
         let checklist_view = &mut self.checklist_view;
         let agent_blocks = &mut self.agent_blocks;
@@ -3175,7 +3217,9 @@ impl<T: MisoTerminal> Model<T> {
                 let rows = prompt_rows.min(area.height / 2);
                 let page = Rect::new(area.x, area.y, area.width, area.height - rows);
                 let bottom = Rect::new(area.x, area.bottom() - rows, area.width, rows);
-                app.view(&Id::Permissions, frame, page);
+                if let Some(view) = permissions_view {
+                    view.draw(page, frame);
+                }
                 if rows > 0 {
                     if question_active {
                         question.view(frame, bottom);
@@ -3570,5 +3614,6 @@ impl<T: MisoTerminal> Model<T> {
     }
 }
 
+mod session_delta;
 #[cfg(test)]
 mod tests;

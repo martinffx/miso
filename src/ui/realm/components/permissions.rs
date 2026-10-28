@@ -1,226 +1,63 @@
 //! The `/permissions` panel: every effective shell Permission Rule, grouped by where it comes
 //! from. Session rules are editable; Config and Default rules are read-only, with the Config
 //! rules annotated by the file they came from.
+//!
+//! [`PermissionsPanel`] is a plain struct the Model owns: it keeps the selection and the rule
+//! being typed, and maps keys to messages. The rules come from the latest Session each time, so a
+//! rule the Agent adds shows without reopening the panel. [`PermissionsKeys`] is the mounted
+//! component that gives the panel a place in the focus order and forwards its keys.
 
-use crate::agent::shell_permissions::PermissionRule;
+use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::ui::realm::components::prompt::is_focus_prompt_key;
-use crate::ui::realm::text::{sanitize_terminal_text, wrapped_rows};
 use crate::ui::realm::types::{AppEvent, UiMsg};
-use crate::ui::theme::{UiTheme, default_theme, resolve};
-use ratatui::text::{Line, Text};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
-use serde::{Deserialize, Serialize};
+use crate::ui::theme::UiTheme;
+use crate::ui::views::{PermissionsData, PermissionsProps};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, KeyModifiers};
+use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
-use tuirealm::state::{State, StateValue};
+use tuirealm::state::State;
 
-pub const PERMISSIONS_DATA_ATTR: &str = "miso.permissions.data";
-pub const PERMISSIONS_THEME_ATTR: &str = "miso.permissions.theme";
-
-/// Everything the panel shows. Rules are typed, so the panel never holds a malformed one; the
-/// JSON form only carries it across the component attribute boundary.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PermissionsData {
-    pub defaults: Vec<PermissionRule>,
-    pub config: Vec<PermissionRule>,
-    pub config_path: String,
-    /// Read-only workspaces from `[permissions] read_roots`.
-    pub read_roots: Vec<String>,
-    pub session: Vec<PermissionRule>,
-}
-
-pub struct PermissionsPanel {
-    data: PermissionsData,
+#[derive(Debug, Default)]
+pub(crate) struct PermissionsPanel {
     /// Index into the Session rules; Config and Default rows are never selectable.
     selected: usize,
     /// The text being typed while adding a rule.
     adding: Option<String>,
     error: Option<String>,
-    scroll: u16,
-    theme: UiTheme,
 }
 
 impl PermissionsPanel {
-    pub fn new() -> Self {
-        Self {
-            data: PermissionsData::default(),
-            selected: 0,
-            adding: None,
-            error: None,
-            scroll: 0,
-            theme: default_theme(),
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// What the view draws: the rules as given, with this panel's entry state. The stored
+    /// selection is clamped to the rules now in force, so shrinking and then growing them does
+    /// not move the highlight back.
+    pub(crate) fn props(&mut self, data: PermissionsData, theme: UiTheme) -> PermissionsProps {
+        self.selected = self
+            .selected
+            .min(data.session.iter().count().saturating_sub(1));
+        PermissionsProps {
+            selected: self.selected,
+            adding: self.adding.clone(),
+            error: self.error.clone(),
+            data,
+            theme,
         }
     }
 
-    /// The lines to show, and the index of the selected Session row among them.
-    fn lines(&self) -> (Vec<Line<'static>>, Option<usize>) {
-        let mut lines = vec![
-            Line::styled(
-                "Shell permission rules apply to this session and its Subagent Runs.",
-                self.theme.secondary,
-            ),
-            Line::default(),
-            Line::styled("Session rules (editable)", self.theme.primary_bold),
-        ];
-        let mut selected_line = None;
-        if self.data.session.is_empty() {
-            lines.push(Line::styled("    (none)", self.theme.secondary));
-        }
-        for (index, rule) in self.data.session.iter().enumerate() {
-            let chosen = index == self.selected && self.adding.is_none();
-            if chosen {
-                selected_line = Some(lines.len());
-            }
-            lines.push(Line::styled(
-                format!(
-                    "  {} {}",
-                    if chosen { ">" } else { " " },
-                    sanitize_terminal_text(&rule.to_string())
-                ),
-                if chosen {
-                    self.theme.accent_bold
-                } else {
-                    self.theme.pre_text
-                },
-            ));
-        }
-        lines.push(Line::default());
-
-        let config_heading = if self.data.config_path.is_empty() {
-            "Config rules (read-only)".to_string()
-        } else {
-            format!(
-                "Config rules (read-only, from {})",
-                sanitize_terminal_text(&self.data.config_path)
-            )
-        };
-        self.section(&mut lines, &config_heading, &self.data.config);
-        lines.push(Line::default());
-        self.section(&mut lines, "Default rules (read-only)", &self.data.defaults);
-        lines.push(Line::default());
-        lines.push(Line::styled(
-            "Read-only workspaces (from miso.toml)",
-            self.theme.primary_bold,
-        ));
-        if self.data.read_roots.is_empty() {
-            lines.push(Line::styled("    (none)", self.theme.secondary));
-        }
-        lines.extend(self.data.read_roots.iter().map(|root| {
-            Line::styled(
-                format!("    {}", sanitize_terminal_text(root)),
-                self.theme.secondary,
-            )
-        }));
-        lines.push(Line::default());
-
-        if let Some(error) = &self.error {
-            lines.push(Line::styled(
-                sanitize_terminal_text(error),
-                self.theme.accent_bold,
-            ));
-        }
-        let footer = match &self.adding {
-            Some(text) => format!(
-                "Add rule: {}_   (Enter: add | Esc: cancel)",
-                sanitize_terminal_text(text)
-            ),
-            None if self.data.session.is_empty() => "A: add rule | Esc: close".to_string(),
-            None => "Up/Down: select | A: add rule | D: remove selected | Esc: close".to_string(),
-        };
-        lines.push(Line::styled(footer, self.theme.secondary));
-        (lines, selected_line)
-    }
-
-    fn section(&self, lines: &mut Vec<Line<'static>>, heading: &str, rules: &[PermissionRule]) {
-        lines.push(Line::styled(heading.to_string(), self.theme.primary_bold));
-        if rules.is_empty() {
-            lines.push(Line::styled("    (none)", self.theme.secondary));
-        }
-        lines.extend(rules.iter().map(|rule| {
-            Line::styled(
-                format!("    {}", sanitize_terminal_text(&rule.to_string())),
-                self.theme.secondary,
-            )
-        }));
-    }
-}
-
-impl Default for PermissionsPanel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Component for PermissionsPanel {
-    fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(self.theme.accent_bold)
-            .title(" Permissions ");
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-
-        // Keep the selected row on screen.
-        let (lines, selected_line) = self.lines();
-        // Rows on screen, not lines: a long rule or path wraps onto several.
-        if let Some(line) = selected_line.filter(|line| *line < lines.len()) {
-            let start = wrapped_rows(&lines[..line], inner.width);
-            let end = wrapped_rows(&lines[..=line], inner.width);
-            if start < self.scroll {
-                self.scroll = start;
-            } else if inner.height > 0 && end > self.scroll.saturating_add(inner.height) {
-                self.scroll = end.saturating_sub(inner.height);
-            }
-        }
-        frame.render_widget(
-            Paragraph::new(Text::from(lines))
-                .wrap(Wrap { trim: false })
-                .scroll((self.scroll, 0)),
-            inner,
-        );
-    }
-
-    fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
-        None
-    }
-
-    fn attr(&mut self, attr: Attribute, value: AttrValue) {
-        if attr == Attribute::Custom(PERMISSIONS_THEME_ATTR)
-            && let AttrValue::String(theme_name) = value
-        {
-            self.theme = resolve(&theme_name);
-            return;
-        }
-        if attr == Attribute::Custom(PERMISSIONS_DATA_ATTR)
-            && let AttrValue::String(value) = value
-            && let Ok(data) = serde_json::from_str::<PermissionsData>(&value)
-        {
-            self.selected = self.selected.min(data.session.len().saturating_sub(1));
-            self.data = data;
-        }
-    }
-
-    fn state(&self) -> State {
-        State::Single(StateValue::String(self.data.session.len().to_string()))
-    }
-
-    fn perform(&mut self, cmd: Cmd) -> CmdResult {
-        CmdResult::Invalid(cmd)
-    }
-}
-
-impl AppComponent<UiMsg, AppEvent> for PermissionsPanel {
-    fn on(&mut self, event: &Event<AppEvent>) -> Option<UiMsg> {
-        let key = event.as_keyboard()?;
-
+    /// Map a key to the message it asks for, given the Session rules now in force.
+    pub(crate) fn on_key(&mut self, key: &KeyEvent, session: &ShellRules) -> Option<UiMsg> {
         // Ctrl-O hands the keyboard to a prompt that is waiting; it never becomes rule text.
         if is_focus_prompt_key(key) {
             return Some(UiMsg::FocusPrompt);
         }
+        let last = session.iter().count().saturating_sub(1);
+        self.selected = self.selected.min(last);
 
         if let Some(text) = self.adding.as_mut() {
             return match key.code {
@@ -263,7 +100,7 @@ impl AppComponent<UiMsg, AppEvent> for PermissionsPanel {
                 None
             }
             Key::Down => {
-                self.selected = (self.selected + 1).min(self.data.session.len().saturating_sub(1));
+                self.selected = (self.selected + 1).min(last);
                 None
             }
             Key::Char('a' | 'A') => {
@@ -271,10 +108,9 @@ impl AppComponent<UiMsg, AppEvent> for PermissionsPanel {
                 self.error = None;
                 None
             }
-            Key::Char('d' | 'D') | Key::Delete => self
-                .data
-                .session
-                .get(self.selected)
+            Key::Char('d' | 'D') | Key::Delete => session
+                .iter()
+                .nth(self.selected)
                 .cloned()
                 .map(UiMsg::PermissionsRemove),
             _ => None,
@@ -282,11 +118,40 @@ impl AppComponent<UiMsg, AppEvent> for PermissionsPanel {
     }
 }
 
+/// Forwards keys to the model while the permissions panel has the keyboard. The panel lives in
+/// the model, which draws it; this only gives it a place in the focus order.
+pub(crate) struct PermissionsKeys;
+
+impl Component for PermissionsKeys {
+    fn view(&mut self, _frame: &mut Frame, _area: Rect) {}
+
+    fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
+        None
+    }
+
+    fn attr(&mut self, _attr: Attribute, _value: AttrValue) {}
+
+    fn state(&self) -> State {
+        State::None
+    }
+
+    fn perform(&mut self, cmd: Cmd) -> CmdResult {
+        CmdResult::Invalid(cmd)
+    }
+}
+
+impl AppComponent<UiMsg, AppEvent> for PermissionsKeys {
+    fn on(&mut self, event: &Event<AppEvent>) -> Option<UiMsg> {
+        event.as_keyboard().map(|key| UiMsg::PermissionsKey(*key))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tuirealm::component::AppComponent;
-    use tuirealm::event::KeyEvent;
+    use crate::ui::theme::UiTheme;
+    use crate::ui::views::PermissionsSources;
+    use std::sync::Arc;
 
     fn key(code: Key) -> Event<AppEvent> {
         Event::Keyboard(KeyEvent {
@@ -299,27 +164,53 @@ mod tests {
         PermissionRule::try_from(text.to_owned()).unwrap()
     }
 
-    fn panel(session: &[&str]) -> PermissionsPanel {
-        let mut panel = PermissionsPanel::new();
-        panel.attr(
-            Attribute::Custom(PERMISSIONS_DATA_ATTR),
-            AttrValue::String(
-                serde_json::to_string(&PermissionsData {
-                    defaults: vec![rule("ls *"), rule("pwd")],
-                    config: vec![rule("cargo test *")],
-                    config_path: "/home/u/.config/miso/miso.toml".into(),
-                    read_roots: vec!["/home/u/code/other-repo".into()],
-                    session: session.iter().map(|text| rule(text)).collect(),
-                })
-                .unwrap(),
-            ),
-        );
-        panel
+    /// A panel together with the Session rules the Model would hand it.
+    struct Fixture {
+        panel: PermissionsPanel,
+        session: ShellRules,
+        sources: Arc<PermissionsSources>,
+    }
+
+    impl Fixture {
+        fn on(&mut self, event: &Event<AppEvent>) -> Option<UiMsg> {
+            let key = event.as_keyboard().unwrap();
+            self.panel.on_key(key, &self.session)
+        }
+
+        fn set_session(&mut self, session: &[&str]) {
+            self.session =
+                ShellRules::try_from(session.iter().map(|t| rule(t)).collect::<Vec<_>>()).unwrap();
+        }
+
+        fn props(&mut self) -> PermissionsProps {
+            self.panel.props(
+                PermissionsData {
+                    sources: Arc::clone(&self.sources),
+                    session: self.session.clone(),
+                },
+                UiTheme::default(),
+            )
+        }
+    }
+
+    fn panel(session: &[&str]) -> Fixture {
+        let mut fixture = Fixture {
+            panel: PermissionsPanel::new(),
+            session: ShellRules::default(),
+            sources: Arc::new(PermissionsSources {
+                defaults: vec![rule("ls *"), rule("pwd")],
+                config: vec![rule("cargo test *")],
+                config_path: "/home/u/.config/miso/miso.toml".into(),
+                read_roots: vec!["/home/u/code/other-repo".into()],
+            }),
+        };
+        fixture.set_session(session);
+        fixture
     }
 
     #[test]
     fn read_only_workspaces_are_listed_after_the_default_rules() {
-        let text = rendered(&panel(&[]));
+        let text = rendered(&mut panel(&[]));
         let defaults = text.find("Default rules (read-only)").expect(&text);
         let roots = text
             .find("Read-only workspaces (from miso.toml)")
@@ -328,9 +219,8 @@ mod tests {
         assert!(text.contains("/home/u/code/other-repo"), "{text}");
     }
 
-    fn rendered(panel: &PermissionsPanel) -> String {
-        panel
-            .lines()
+    fn rendered(panel: &mut Fixture) -> String {
+        crate::ui::views::permissions_lines(&panel.props())
             .0
             .iter()
             .map(ToString::to_string)
@@ -338,7 +228,7 @@ mod tests {
             .join("\n")
     }
 
-    fn type_text(panel: &mut PermissionsPanel, text: &str) {
+    fn type_text(panel: &mut Fixture, text: &str) {
         for ch in text.chars() {
             panel.on(&key(Key::Char(ch)));
         }
@@ -347,7 +237,7 @@ mod tests {
     #[test]
     fn permissions_panel_groups_sources_and_locks_readonly() {
         let mut panel = panel(&["make *", "just build"]);
-        let text = rendered(&panel);
+        let text = rendered(&mut panel);
 
         let session = text.find("Session rules (editable)").expect(&text);
         let config = text
@@ -364,7 +254,7 @@ mod tests {
         panel.on(&key(Key::Down));
         panel.on(&key(Key::Down));
         panel.on(&key(Key::Down));
-        let text = rendered(&panel);
+        let text = rendered(&mut panel);
         assert!(text.contains("> just build"), "{text}");
         assert!(
             !text.contains("> cargo test *") && !text.contains("> ls *"),
@@ -379,7 +269,7 @@ mod tests {
         let mut only_readonly = self::panel(&[]);
         assert_eq!(only_readonly.on(&key(Key::Char('d'))), None);
         assert_eq!(only_readonly.on(&key(Key::Delete)), None);
-        let text = rendered(&only_readonly);
+        let text = rendered(&mut only_readonly);
         assert!(text.contains("(none)"), "{text}");
         assert!(!text.contains("D: remove"), "{text}");
     }
@@ -389,14 +279,17 @@ mod tests {
         let mut panel = panel(&["make *", "just build"]);
 
         assert_eq!(panel.on(&key(Key::Char('a'))), None);
-        assert!(rendered(&panel).contains("Add rule: _"));
+        assert!(rendered(&mut panel).contains("Add rule: _"));
         type_text(&mut panel, "npm  run *");
-        assert!(rendered(&panel).contains("Add rule: npm  run *_"));
+        assert!(rendered(&mut panel).contains("Add rule: npm  run *_"));
         assert_eq!(
             panel.on(&key(Key::Enter)),
             Some(UiMsg::PermissionsAdd(rule("npm run *")))
         );
-        assert!(!rendered(&panel).contains("Add rule:"), "back to browsing");
+        assert!(
+            !rendered(&mut panel).contains("Add rule:"),
+            "back to browsing"
+        );
 
         panel.on(&key(Key::Down));
         assert_eq!(
@@ -411,7 +304,7 @@ mod tests {
         panel.on(&key(Key::Char('a')));
         type_text(&mut panel, "cargo * test");
         assert_eq!(panel.on(&key(Key::Enter)), None);
-        let text = rendered(&panel);
+        let text = rendered(&mut panel);
         assert!(text.contains("final standalone word"), "{text}");
         assert!(
             text.contains("Add rule: cargo * test_"),
@@ -423,7 +316,7 @@ mod tests {
             panel.on(&key(Key::Backspace));
         }
         assert_eq!(panel.on(&key(Key::Enter)), None);
-        assert!(rendered(&panel).contains("blank"));
+        assert!(rendered(&mut panel).contains("blank"));
 
         type_text(&mut panel, "make");
         assert_eq!(
@@ -438,7 +331,7 @@ mod tests {
         panel.on(&key(Key::Char('a')));
         type_text(&mut panel, "partial");
         assert_eq!(panel.on(&key(Key::Esc)), None, "cancels the entry only");
-        assert!(!rendered(&panel).contains("Add rule:"));
+        assert!(!rendered(&mut panel).contains("Add rule:"));
         assert_eq!(panel.on(&key(Key::Esc)), Some(UiMsg::PermissionsClose));
     }
 
@@ -448,7 +341,7 @@ mod tests {
         panel.on(&key(Key::Char('a')));
         type_text(&mut panel, "add dir");
         // `a` and `d` were text, not commands.
-        assert!(rendered(&panel).contains("Add rule: add dir_"));
+        assert!(rendered(&mut panel).contains("Add rule: add dir_"));
     }
 
     #[test]
@@ -456,17 +349,20 @@ mod tests {
         let mut panel = panel(&["a", "b", "c"]);
         panel.on(&key(Key::Down));
         panel.on(&key(Key::Down));
-        assert!(rendered(&panel).contains("> c"));
-        panel.attr(
-            Attribute::Custom(PERMISSIONS_DATA_ATTR),
-            AttrValue::String(
-                serde_json::to_string(&PermissionsData {
-                    session: vec![rule("a")],
-                    ..PermissionsData::default()
-                })
-                .unwrap(),
-            ),
-        );
-        assert!(rendered(&panel).contains("> a"));
+        assert!(rendered(&mut panel).contains("> c"));
+        panel.set_session(&["a"]);
+        assert!(rendered(&mut panel).contains("> a"));
+    }
+
+    #[test]
+    fn the_selection_does_not_jump_back_when_the_rules_shrink_then_grow() {
+        let mut panel = panel(&["a", "b", "c"]);
+        panel.on(&key(Key::Down));
+        panel.on(&key(Key::Down));
+        panel.set_session(&["a"]);
+        assert!(rendered(&mut panel).contains("> a"));
+        panel.set_session(&["a", "b", "c"]);
+        let text = rendered(&mut panel);
+        assert!(text.contains("> a") && !text.contains("> c"), "{text}");
     }
 }

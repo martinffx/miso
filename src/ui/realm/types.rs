@@ -50,6 +50,8 @@ pub enum UiMsg {
     PermissionsAdd(crate::agent::shell_permissions::PermissionRule),
     /// Remove exactly this rule from the root Session.
     PermissionsRemove(crate::agent::shell_permissions::PermissionRule),
+    /// A key for the permissions panel while it has the keyboard.
+    PermissionsKey(tuirealm::event::KeyEvent),
     PermissionsClose,
     ComposerChanged(usize),
     OpenPicker(PickerKind),

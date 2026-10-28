@@ -34,7 +34,8 @@ pub(crate) struct AgentBlocksProps {
     pub children: imbl::Vector<(Uuid, Session)>,
     /// Running children the user hid.
     pub hidden: imbl::HashSet<Uuid>,
-    /// Children whose result already landed in the root's turns.
+    /// Children whose result already landed in the root's turns, or that were first seen already
+    /// settled.
     pub delivered: imbl::HashSet<Uuid>,
     pub width: u16,
     /// Zero unless some child is still running, so idle ticks change nothing.

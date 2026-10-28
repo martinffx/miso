@@ -919,10 +919,8 @@ mod tests {
         assert!(!publish(&mut views, &mut root, child));
     }
 
-    // -- delivery transitions -------------------------------------------
-
     /// The rows of the inspector drawn at 80x24, or `None` if it is not open.
-    fn inspector_rows(views: &mut AgentViews) -> Option<Vec<String>> {
+    fn inspector_rows(views: &AgentViews) -> Option<Vec<String>> {
         use ratatui::{Terminal, backend::TestBackend};
         let props = views.inspector_props(80, 0, &UiTheme::default())?;
         let mut inspector = Component::new(InspectorView::default());
@@ -952,6 +950,8 @@ mod tests {
         rows.into_iter().rfind(|row| !row.is_empty())
     }
 
+    // -- delivery transitions -------------------------------------------
+
     #[test]
     fn delivery_advances_running_to_awaiting_delivery_to_delivered() {
         let mut root = Session::new();
@@ -962,7 +962,7 @@ mod tests {
         publish(&mut views, &mut root, running.clone());
         assert!(viewport_text(&views, &root, &UiTheme::default()).contains("general"));
 
-        // Running -> AwaitingDelivery: the child's own snapshot settles,
+        // Running -> settled but undelivered: the child's own snapshot settles,
         // but the root hasn't shown the result yet, so it stays visible.
         let settled = with_outcome(
             &running,
@@ -977,7 +977,7 @@ mod tests {
             "a settled-but-undelivered child must still show"
         );
 
-        // AwaitingDelivery -> Delivered: the root's own snapshot now
+        // Settled -> delivered: the root's own snapshot now
         // carries the `DelegatedResult` turn.
         let mut delivered_root = root.clone();
         assert!(delivered_root.import_child_result(&settled));
@@ -1013,7 +1013,7 @@ mod tests {
         assert!(!viewport_text(&views, &root, &UiTheme::default()).contains("general"));
 
         // A later version of the same settled child must not move it back to
-        // `AwaitingDelivery` (and so back into the live viewport).
+        // undelivered (and so back into the live viewport).
         let mut resent = settled;
         resent
             .live_mut()
@@ -1117,21 +1117,21 @@ mod tests {
         let action = views.inspect_key(key_event(Key::Right));
 
         assert_eq!(action, InspectAction::None);
-        let rows = inspector_rows(&mut views).expect("inspector is open");
+        let rows = inspector_rows(&views).expect("inspector is open");
         assert!(rows[0].contains("second-agent"));
     }
 
-    // -- inspector_frame --------------------------------------------------
+    // -- inspector rows --------------------------------------------------
 
     #[test]
-    fn inspector_frame_is_none_when_nothing_is_open() {
-        let mut views = AgentViews::default();
+    fn inspector_rows_is_none_when_nothing_is_open() {
+        let views = AgentViews::default();
 
-        assert!(inspector_rows(&mut views).is_none());
+        assert!(inspector_rows(&views).is_none());
     }
 
     #[test]
-    fn inspector_frame_surfaces_a_stored_error_for_a_known_child() {
+    fn inspector_rows_surfaces_a_stored_error_for_a_known_child() {
         let mut root = Session::new();
         let mut child = child_with_outcome(&root, "general", None);
         let id = child.id();
@@ -1270,10 +1270,10 @@ mod tests {
         );
     }
 
-    // -- viewport_lines -----------------------------------------------------
+    // -- viewport rows -----------------------------------------------------
 
     #[test]
-    fn viewport_lines_is_empty_for_zero_width_or_height() {
+    fn viewport_rows_is_empty_for_zero_width_or_height() {
         let views = AgentViews::default();
         let root = Session::new();
         let theme = UiTheme::default();
@@ -1283,7 +1283,7 @@ mod tests {
     }
 
     #[test]
-    fn viewport_lines_orders_running_children_by_launch_and_skips_hidden() {
+    fn viewport_rows_orders_running_children_by_launch_and_skips_hidden() {
         let mut root = Session::new();
         let theme = UiTheme::default();
         let first = child_with_outcome(&root, "first-agent", None);
