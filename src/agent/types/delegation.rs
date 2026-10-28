@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::TurnId;
@@ -59,7 +60,7 @@ pub(crate) enum SessionKind {
         )]
         model: Option<ModelId>,
     },
-    Delegated(Box<DelegationMetadata>),
+    Delegated(Arc<DelegationMetadata>),
 }
 
 fn stored_model_or_none<'de, D>(deserializer: D) -> Result<Option<ModelId>, D::Error>

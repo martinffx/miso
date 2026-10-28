@@ -38,7 +38,7 @@ fn identity_color_survives_import_and_legacy_records_default_to_automatic() {
     assert!(parent.import_child_result(&restored));
     let encoded = serde_json::to_value(&parent).unwrap();
     let restored = Session::from_value_for_test(encoded).unwrap();
-    let Turn::DelegatedResult(turn) = &restored.turns[0] else {
+    let Turn::DelegatedResult(turn) = &*restored.turns[0] else {
         panic!()
     };
     assert_eq!(turn.attribution().color, Some(AgentColor::Purple));
@@ -81,6 +81,7 @@ fn child_delivery_selects_only_pending_and_accepts_only_selected() {
     let deliveries: Vec<_> = parent
         .turns()
         .iter()
+        .map(|turn| &**turn)
         .filter_map(|t| match t {
             Turn::DelegatedResult(t) => Some(t.attribution().delivery),
             _ => None,
@@ -117,14 +118,14 @@ fn cancelled_result_selected_later_moves_after_intervening_turns() {
     parent.append_response_text("later reply");
     parent.finalize_assistant_turn().unwrap();
     assert_eq!(parent.turns().len(), 2);
-    assert!(matches!(&parent.turns()[0], Turn::DelegatedResult(_)));
+    assert!(matches!(&*parent.turns()[0], Turn::DelegatedResult(_)));
 
     // Now the result becomes visible. It must be appended after the turn the
     // model already replied to, not spliced back into its original position.
     parent.select_child_results(true);
     assert_eq!(parent.turns().len(), 2);
-    assert!(matches!(&parent.turns()[0], Turn::Assistant(_)));
-    let Turn::DelegatedResult(result_turn) = &parent.turns()[1] else {
+    assert!(matches!(&*parent.turns()[0], Turn::Assistant(_)));
+    let Turn::DelegatedResult(result_turn) = &*parent.turns()[1] else {
         panic!("expected the child result turn last");
     };
     assert_eq!(
@@ -160,7 +161,7 @@ fn delegation_metadata_and_delivery_round_trip() {
             ResultDeliveryState::Submitting,
             ResultDeliveryState::Accepted,
         ] {
-            let Turn::DelegatedResult(turn) = &mut parent.turns[0] else {
+            let Turn::DelegatedResult(turn) = Arc::make_mut(&mut parent.turns[0]) else {
                 panic!()
             };
             let attribution = &mut turn.attribution;
@@ -199,7 +200,7 @@ fn child_results_deduplicate_and_preserve_parent_ownership() {
     assert!(parent.import_child_result(&child));
     assert!(!parent.import_child_result(&child));
     assert_eq!(parent.turns.len(), 1);
-    let Turn::DelegatedResult(turn) = &parent.turns[0] else {
+    let Turn::DelegatedResult(turn) = &*parent.turns[0] else {
         panic!()
     };
     assert_eq!(turn.attribution().outcome.response(), "Unable to answer");
@@ -221,7 +222,7 @@ fn imported_results_never_become_active_continuations_or_interruption_targets() 
         },
     );
     parent.import_child_result(&child);
-    assert!(matches!(parent.turns[0], Turn::DelegatedResult(_)));
+    assert!(matches!(*parent.turns[0], Turn::DelegatedResult(_)));
     let before = parent.clone();
     assert!(!parent.has_active_assistant_turn());
     assert!(!parent.has_assistant_continuation_ready());
@@ -261,12 +262,12 @@ fn imported_result_does_not_hide_or_interrupt_local_work() {
     assert!(parent.resume_assistant_continuation());
     parent.append_response_text(" response");
     parent.interrupt_assistant_turn();
-    let Turn::Assistant(local) = &parent.turns[0] else {
+    let Turn::Assistant(local) = &*parent.turns[0] else {
         panic!()
     };
     assert_eq!(local.response_text(), "root response");
     assert_eq!(local.status(), TurnStatus::Interrupted);
-    let Turn::DelegatedResult(imported) = &parent.turns[1] else {
+    let Turn::DelegatedResult(imported) = &*parent.turns[1] else {
         panic!()
     };
     assert_eq!(imported.attribution().outcome.response(), "partial");

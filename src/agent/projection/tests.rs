@@ -6,6 +6,7 @@ use crate::agent::types::{
 use crate::prompt::PromptMode;
 use chrono::{DateTime, Utc};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use uuid::Uuid;
 
 fn skill_snapshot(name: &str, directory: &str, body: &str, args: &str, assistant: bool) -> Turn {
@@ -14,7 +15,7 @@ fn skill_snapshot(name: &str, directory: &str, body: &str, args: &str, assistant
     let Turn::User(user) = &mut turn else {
         unreachable!()
     };
-    let tool = &mut user.tool_items_mut_for_test()[0];
+    let tool = Arc::make_mut(&mut user.tool_items_mut_for_test()[0]);
     tool.name = "skill".into();
     tool.input = serde_json::json!({"name":name,"arguments":args}).to_string();
     tool.source_sha256 = Some(format!("{:x}", sha2::Sha256::digest(body)));
@@ -79,7 +80,7 @@ fn skill_projection_references_unchanged_bodies_across_origins_with_current_argu
     );
     assert_eq!(serde_json::to_string(&session).unwrap(), original);
     // A projection with no predecessor must include its first body in full.
-    assert!(projected_outputs(vec![session.turns()[1].clone()])[0].contains("UNIQUE BODY A"));
+    assert!(projected_outputs(vec![(*session.turns()[1]).clone()])[0].contains("UNIQUE BODY A"));
     // No serde replay here: this fixture deliberately places user-context
     // tool items in assistant turns to exercise cross-origin dedup, which is
     // not a legal stored Session and is rejected at `Session`'s parse boundary.
@@ -164,7 +165,10 @@ fn todo_runtime_context_uses_current_state_even_when_history_differs() {
             &restored,
             &test_registry(),
         );
-        assert_eq!(prompt.runtime_context().todos, restored.todos());
+        assert_eq!(
+            prompt.runtime_context().todos,
+            restored.todos().iter().cloned().collect::<Vec<_>>()
+        );
         assert_eq!(prompt.system_context().rendered(), "stable instructions\n");
         assert_eq!(
             prompt
@@ -406,13 +410,13 @@ fn snapshots_require_matching_options_output_and_whole_file_hash() {
     let Turn::User(user) = &mut offset else {
         unreachable!()
     };
-    user.tool_items_mut_for_test()[0].input =
+    Arc::make_mut(&mut user.tool_items_mut_for_test()[0]).input =
         r#"{"path":"file","offset":2,"limit":2000}"#.to_string();
     let mut limit = snapshot_turn("file", Some("b"), "A", UserTurnStatus::Done);
     let Turn::User(user) = &mut limit else {
         unreachable!()
     };
-    user.tool_items_mut_for_test()[0].input =
+    Arc::make_mut(&mut user.tool_items_mut_for_test()[0]).input =
         r#"{"path":"file","offset":2,"limit":100}"#.to_string();
     assert_eq!(
         projected_outputs(vec![
@@ -537,7 +541,7 @@ fn user_snapshots_project_as_ordered_native_pairs_without_rereading() {
             let input =
                 format!(r#"{{"path":"missing-{index}-{sequence}.txt","offset":1,"limit":2000}}"#);
             let output = format!("stored snapshot {index}-{sequence}\n{}", "x".repeat(25_000));
-            user.tool_items_mut_for_test().push(
+            user.tool_items_mut_for_test().push_back(Arc::new(
                 ToolItem::fixture(
                     "read",
                     input.clone(),
@@ -548,7 +552,7 @@ fn user_snapshots_project_as_ordered_native_pairs_without_rereading() {
                     )),
                 )
                 .with_origin(ToolItemOrigin::user_context(call_id.clone())),
-            );
+            ));
             if matches!(status, UserTurnStatus::Done | UserTurnStatus::Submitting) {
                 expected.push(PromptTurn::ToolCall {
                     call_id: call_id.clone(),
@@ -1111,7 +1115,10 @@ fn projection_preserves_skills_limits_and_current_todos_together() {
         &test_registry(),
         &limits,
     );
-    assert_eq!(projection.runtime_context().todos, session.todos());
+    assert_eq!(
+        projection.runtime_context().todos,
+        session.todos().iter().cloned().collect::<Vec<_>>()
+    );
     assert!(projection.turns().iter().any(|turn| matches!(
         turn, PromptTurn::ToolOutput { output, .. }
             if output.contains("Stored instructions") && output.contains("args")

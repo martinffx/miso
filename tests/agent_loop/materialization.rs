@@ -1,10 +1,10 @@
 use crate::common::*;
 use futures::StreamExt;
 use futures::stream;
+use miso::agent::live_session::StartupSessionMode;
 use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::projection::{PromptProjection, PromptTurn};
-use miso::agent::protocol::{AgentEvent, Command};
-use miso::agent::session_runtime::StartupSessionMode;
+use miso::agent::protocol::Command;
 use miso::agent::types::{CallSettings, Turn, TurnStatus, UserMessage, UserTurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
@@ -20,7 +20,6 @@ use uuid::Uuid;
 #[tokio::test]
 async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("context.txt"), "context\n").unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -30,7 +29,6 @@ async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(agent_task_with_modes(
         cmd_rx,
-        event_tx,
         BlockingStartupProvider,
         settings,
         session,
@@ -50,33 +48,44 @@ async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
         })
         .unwrap();
 
-    assert_eq!(
-        event_rx.recv().await.unwrap(),
-        AgentEvent::SubmissionAccepted {
-            submission_id,
-            accepted: miso::agent::protocol::AcceptedSubmission::UserTurn,
-        }
-    );
-    let materializing = next_snapshot(&mut event_rx).await;
-    let persisted = store.read(materializing.id()).unwrap();
+    wait_for_submission_accepted(submission_id).await;
+    // The read finishes quickly, so wait for its stable end: the turn is past materialization
+    // with the file's output attached.
+    let settled = wait_for_snapshot(2000, |session| {
+        session.turns().front().is_some_and(|turn| {
+            matches!(
+                user_turn_status(turn),
+                Some(UserTurnStatus::Ready | UserTurnStatus::Submitting | UserTurnStatus::Done)
+            ) && turn
+                .as_user()
+                .is_some_and(|user| !user.tool_items().is_empty())
+        })
+    })
+    .await;
+    flush_store(&store).await;
+    let persisted = store.read(settled.id()).unwrap();
 
     drop(cmd_tx);
     let _ = handle.await;
 
+    let Turn::User(user) = &*settled.turns()[0] else {
+        panic!("expected user turn")
+    };
+    assert_eq!(user.tool_items()[0].output(), Some("1: context"));
+    // The submission was accepted before the read, and the stored turn holds the submitted
+    // text, has left Pending and carries the same read.
+    let stored = &persisted.session.turns()[0];
+    assert_eq!(user_turn_text(stored).as_deref(), Some("Use @context.txt"));
+    assert_ne!(user_turn_status(stored), Some(UserTurnStatus::Pending));
     assert_eq!(
-        user_turn_status(&materializing.turns()[0]),
-        Some(UserTurnStatus::Materializing)
-    );
-    assert_eq!(
-        user_turn_status(&persisted.session.turns()[0]),
-        Some(UserTurnStatus::Materializing)
+        stored.as_user().unwrap().tool_items()[0].output(),
+        Some("1: context")
     );
 }
 
 #[tokio::test]
 async fn file_materialization_settles_to_a_durable_ready_turn() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("first.txt"), "first\n").unwrap();
     fs::write(workspace.path().join("second.txt"), "second\n").unwrap();
@@ -87,7 +96,6 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(agent_task_with_modes(
         cmd_rx,
-        event_tx,
         BlockingStartupProvider,
         settings,
         session,
@@ -106,17 +114,26 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
             text: "Use @first.txt then @second.txt".into(),
         })
         .unwrap();
-    wait_for_submission_accepted(&mut event_rx, submission_id).await;
-    let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().first().and_then(user_turn_status) == Some(UserTurnStatus::Ready)
+    wait_for_submission_accepted(submission_id).await;
+    // A ready turn is picked for the provider call at once, so the view may show it submitted.
+    let ready = wait_for_snapshot(500, |session| {
+        matches!(
+            session
+                .turns()
+                .front()
+                .map(|turn| &**turn)
+                .and_then(user_turn_status),
+            Some(UserTurnStatus::Ready | UserTurnStatus::Submitting | UserTurnStatus::Done)
+        )
     })
     .await;
+    flush_store(&store).await;
     let persisted = store.read(ready.id()).unwrap().session;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    let Turn::User(user) = &ready.turns()[0] else {
+    let Turn::User(user) = &*ready.turns()[0] else {
         panic!("expected user turn")
     };
     assert_eq!(
@@ -126,7 +143,7 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
             .collect::<Vec<_>>(),
         vec![Some("1: first"), Some("1: second")]
     );
-    let Turn::User(persisted_user) = &persisted.turns()[0] else {
+    let Turn::User(persisted_user) = &*persisted.turns()[0] else {
         panic!("expected persisted user turn")
     };
     assert_eq!(persisted_user.tool_items(), user.tool_items());
@@ -136,7 +153,6 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
 #[tokio::test]
 async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let workspace = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
@@ -145,7 +161,6 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(agent_task_with_modes(
         cmd_rx,
-        event_tx,
         BlockingStartupProvider,
         settings,
         session,
@@ -164,46 +179,38 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
             text: "keep this text and missing @does-not-exist.txt".into(),
         })
         .unwrap();
-    wait_for_submission_accepted(&mut event_rx, submission_id).await;
+    wait_for_submission_accepted(submission_id).await;
 
-    let materializing = next_snapshot(&mut event_rx).await;
-    assert_eq!(
-        materializing.turns().first().and_then(user_turn_status),
-        Some(UserTurnStatus::Materializing)
-    );
-    let turn_id = materializing.open_accumulation_turn_id().unwrap();
-    let removed = next_snapshot(&mut event_rx).await;
-    assert!(removed.turns().is_empty());
-    let rejection = event_rx.recv().await.unwrap();
+    // The failed read removes the turn at once; the stable end state is no turn, its text
+    // restored and the failure published.
+    let failed = wait_for_published(5000, |session| {
+        session.turns().is_empty()
+            && !session.pending_restorations().is_empty()
+            && !session.live().preparation_failures().is_empty()
+    })
+    .await;
+    let removed = failed.clone();
 
+    // The Session has no turns, so it is not written again. Until the UI acknowledges the
+    // restoration a record may remain to hold it; the acknowledgment removes it.
+    acknowledge_restorations_and_assert_no_empty_root(&cmd_tx, &removed, &store).await;
     drop(cmd_tx);
     let _ = handle.await;
 
+    assert!(!removed.pending_restorations().is_empty());
+    let restorations = removed.pending_restorations();
+    assert_eq!(restorations.len(), 1);
+    assert_ne!(restorations[0].turn_id, Uuid::nil());
     assert_eq!(
-        store.read(removed.id()).unwrap().session,
-        removed.durable_snapshot()
+        restorations[0].items,
+        vec!["keep this text and missing @does-not-exist.txt"]
     );
-    match rejection {
-        AgentEvent::UserTurnsRestored {
-            turns, failures, ..
-        } => {
-            assert_eq!(turns.len(), 1);
-            assert_eq!(turns[0].turn_id, turn_id);
-            let items = &turns[0].items;
-            assert_eq!(
-                items,
-                &vec!["keep this text and missing @does-not-exist.txt"]
-            );
-            assert_eq!(failures.len(), 1);
-        }
-        event => panic!("expected rejection after removal snapshot, got {event:?}"),
-    }
+    assert_eq!(failed.live().preparation_failures().len(), 1);
 }
 
 #[tokio::test]
 async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![ProviderEvent::Done {
@@ -216,9 +223,7 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
     let settings = CallSettings::default();
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
     let submission_id = Uuid::new_v4();
 
     cmd_tx
@@ -228,17 +233,12 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
         })
         .unwrap();
 
-    assert_eq!(
-        event_rx.recv().await.unwrap(),
-        AgentEvent::SubmissionAccepted {
-            submission_id,
-            accepted: miso::agent::protocol::AcceptedSubmission::UserTurn,
-        }
-    );
-    let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
+    wait_for_submission_accepted(submission_id).await;
+    let ready = wait_for_snapshot(500, |session| {
         session
             .turns()
-            .first()
+            .front()
+            .map(|turn| &**turn)
             .and_then(user_turn_status)
             .is_some_and(|status| status != UserTurnStatus::Pending)
     })
@@ -252,6 +252,7 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
         user_turn_status(&ready.turns()[0]),
         Some(UserTurnStatus::Pending)
     );
+    flush_store(&store).await;
     assert_ne!(
         user_turn_status(&store.read(ready.id()).unwrap().session.turns()[0]),
         Some(UserTurnStatus::Pending)
@@ -259,46 +260,8 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
 }
 
 #[tokio::test]
-async fn enqueue_checkpoint_failure_emits_no_acceptance_or_provider_call() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-    let observations = ProviderObservations::default();
-    let provider = ScriptedProvider::new(vec![], observations.clone());
-    let state = tempfile::tempdir().unwrap();
-    let invalid_store_root = state.path().join("not-a-directory");
-    fs::write(&invalid_store_root, "occupied").unwrap();
-    let store = session_store(&invalid_store_root);
-    let settings = CallSettings::default();
-    let (runtime, session) =
-        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, provider, settings, session, runtime,
-    ));
-    let submission_id = Uuid::new_v4();
-
-    cmd_tx
-        .send(Command::SubmitComposer {
-            submission_id,
-            text: "recoverable text".into(),
-        })
-        .unwrap();
-
-    let event = event_rx.recv().await.unwrap();
-    let result = handle.await.unwrap();
-
-    assert!(
-        matches!(event, AgentEvent::SubmissionFailed {submission_id: id, ..} if id == submission_id)
-    );
-    assert!(result.is_err());
-    assert!(event_rx.try_recv().is_err());
-    assert!(observations.prompts.lock().unwrap().is_empty());
-    drop(cmd_tx);
-}
-
-#[tokio::test]
 async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("context.txt"), "context\n").unwrap();
     let observations = ProviderObservations::default();
@@ -315,7 +278,6 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(agent_task_with_modes(
         cmd_rx,
-        event_tx,
         provider,
         settings,
         session,
@@ -334,11 +296,12 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
             text: "initial".into(),
         })
         .unwrap();
-    wait_for_submission_accepted(&mut event_rx, initial_submission).await;
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+    wait_for_submission_accepted(initial_submission).await;
+    let _ = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
+            .map(|turn| &**turn)
             .and_then(assistant_turn_text)
             .as_deref()
             == Some("partial")
@@ -352,9 +315,14 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
             text: "first steering".into(),
         })
         .unwrap();
-    wait_for_submission_accepted(&mut event_rx, first_steering).await;
-    let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Ready)
+    wait_for_submission_accepted(first_steering).await;
+    let ready = wait_for_snapshot(500, |session| {
+        session
+            .turns()
+            .get(2)
+            .map(|turn| &**turn)
+            .and_then(user_turn_status)
+            == Some(UserTurnStatus::Ready)
     })
     .await;
     let open_turn_id = ready.open_accumulation_turn_id().unwrap();
@@ -366,13 +334,23 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
             text: "add @context.txt".into(),
         })
         .unwrap();
-    wait_for_submission_accepted(&mut event_rx, second_steering).await;
-    let materializing = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Materializing)
+    wait_for_submission_accepted(second_steering).await;
+    let materializing = wait_for_snapshot(500, |session| {
+        session
+            .turns()
+            .get(2)
+            .map(|turn| &**turn)
+            .and_then(user_turn_status)
+            == Some(UserTurnStatus::Materializing)
     })
     .await;
-    let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Ready)
+    let ready = wait_for_snapshot(500, |session| {
+        session
+            .turns()
+            .get(2)
+            .map(|turn| &**turn)
+            .and_then(user_turn_status)
+            == Some(UserTurnStatus::Ready)
     })
     .await;
 
@@ -389,7 +367,11 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
         Some("first steering\n\nadd @context.txt")
     );
     assert_eq!(
-        ready.turns().get(1).and_then(assistant_turn_status),
+        ready
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status),
         Some(TurnStatus::Streaming)
     );
     assert_eq!(observations.prompts.lock().unwrap().len(), 1);
@@ -439,7 +421,6 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     }
 
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let seen_settings = Arc::new(Mutex::new(Vec::new()));
     let stream_count = Arc::new(Mutex::new(0));
     let settings = CallSettings::with_model("openai/gpt-before".parse().unwrap());
@@ -450,7 +431,6 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
-        event_tx,
         RecordingProvider {
             seen_settings: seen_settings.clone(),
             stream_count: stream_count.clone(),
@@ -467,26 +447,39 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
         })
         .unwrap();
 
-    let streaming = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
+    let streaming = wait_for_snapshot(500, |session| {
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Streaming)
             && session
                 .turns()
                 .get(1)
+                .map(|turn| &**turn)
                 .and_then(assistant_turn_text)
                 .as_deref()
                 == Some("partial")
     })
     .await;
+    flush_store(&store).await;
     let initial_record = store.read(streaming.id()).unwrap();
 
     cmd_tx
         .send(Command::SetModel("openai/gpt-after".parse().unwrap()))
         .unwrap();
     tokio::task::yield_now().await;
+    flush_store(&store).await;
     let after_set_model = store.read(streaming.id()).unwrap();
     cmd_tx.send(Command::Cancel).unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+    let _ = wait_for_snapshot(500, |session| {
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
     })
     .await;
 
@@ -496,13 +489,21 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
             text: "second".into(),
         })
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 4).await;
+    let _ = wait_for_snapshot(500, |session| session.turns().len() == 4).await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
     let seen = seen_settings.lock().unwrap().clone();
-    assert_eq!(after_set_model.updated_at, initial_record.updated_at);
+    // The pick is saved with the Session, so a resume reopens on it.
+    assert_eq!(
+        miso::agent::live_session::stored_model(&initial_record.session),
+        Some(&"openai/gpt-before".parse().unwrap())
+    );
+    assert_eq!(
+        miso::agent::live_session::stored_model(&after_set_model.session),
+        Some(&"openai/gpt-after".parse().unwrap())
+    );
     assert_eq!(
         seen,
         vec!["gpt-before".to_string(), "gpt-after".to_string()]
@@ -512,7 +513,6 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
 #[tokio::test]
 async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("context.txt"), "context").unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -522,7 +522,6 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
         StartupSessionMode::New,
         CallSettings::default(),
     );
-    let session_id = session.id();
     // Queue commands before polling the loop so cancellation wins over read starts.
     for text in ["read @context.txt", "and explain it"] {
         cmd_tx
@@ -535,7 +534,6 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
     cmd_tx.send(Command::Cancel).unwrap();
     let handle = tokio::spawn(agent_task_with_modes(
         cmd_rx,
-        event_tx,
         BlockingStartupProvider,
         CallSettings::default(),
         session,
@@ -546,19 +544,14 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
         workspace.path().to_path_buf(),
         ToolLimits::default(),
     ));
-    let restored = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while let Some(event) = event_rx.recv().await {
-            if let AgentEvent::UserTurnsRestored { turns, .. } = event {
-                return turns
-                    .into_iter()
-                    .flat_map(|turn| turn.items)
-                    .collect::<Vec<_>>();
-            }
-        }
-        panic!("missing restoration")
-    })
-    .await;
-    let stored = store.read(session_id).unwrap().session;
+    let restored_session =
+        wait_for_published(2000, |session| !session.pending_restorations().is_empty()).await;
+    let restored = restored_session
+        .pending_restorations()
+        .iter()
+        .flat_map(|turn| turn.items.clone())
+        .collect::<Vec<_>>();
+    acknowledge_restorations_and_assert_no_empty_root(&cmd_tx, &restored_session, &store).await;
     // Queue another read to verify the drained scheduler can be reused.
     cmd_tx
         .send(Command::SubmitComposer {
@@ -566,21 +559,16 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
             text: "again @context.txt".into(),
         })
         .unwrap();
-    let ready = wait_for_snapshot(&mut event_rx, 500, |s| s.has_ready_user_turn()).await;
+    let ready = wait_for_snapshot(500, has_unanswered_user_turn).await;
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
-    assert_eq!(
-        restored.unwrap(),
-        vec!["read @context.txt", "and explain it"]
-    );
-    assert!(stored.turns().is_empty());
+    assert_eq!(restored, vec!["read @context.txt", "and explain it"]);
     assert_eq!(ready.turns().len(), 1);
 }
 
 #[tokio::test]
 async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("context.txt"), "context").unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -591,16 +579,16 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
         CallSettings::default(),
     );
     let session_id = session.id();
+    let submission_id = Uuid::new_v4();
     cmd_tx
         .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
+            submission_id,
             text: "read @context.txt".into(),
         })
         .unwrap();
     cmd_tx.send(Command::Shutdown).unwrap();
     agent_task_with_modes(
         cmd_rx,
-        event_tx,
         BlockingStartupProvider,
         CallSettings::default(),
         session,
@@ -613,17 +601,25 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     )
     .await
     .unwrap();
+    let published = last_published();
+    let outcome = published
+        .live()
+        .submission()
+        .expect("the submission was answered");
+    assert_eq!(outcome.id, submission_id);
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result);
+    flush_store(&store).await;
     let stored = store.read(session_id).unwrap().session;
     assert_eq!(
-        stored.turns().first().and_then(user_turn_status),
+        stored
+            .turns()
+            .front()
+            .map(|turn| &**turn)
+            .and_then(user_turn_status),
         Some(UserTurnStatus::Materializing)
     );
-    while let Ok(event) = event_rx.try_recv() {
-        assert!(!matches!(
-            event,
-            AgentEvent::UserTurnsRestored { .. } | AgentEvent::SubmissionFailed { .. }
-        ));
-    }
+    assert!(stored.pending_restorations().is_empty());
+    flush_store(&store).await;
     let (recovered_runtime, recovered) = start_runtime_with_settings(
         store,
         StartupSessionMode::Resume(session_id),
@@ -631,11 +627,9 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     );
     assert!(recovered.turns().is_empty());
     let (resume_tx, resume_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(64);
     resume_tx.send(Command::Shutdown).unwrap();
     agent_task(
         resume_rx,
-        events_tx,
         BlockingStartupProvider,
         CallSettings::default(),
         recovered,
@@ -643,12 +637,10 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     )
     .await
     .unwrap();
-    assert!(matches!(
-        events_rx.recv().await,
-        Some(AgentEvent::SessionSnapshot(_))
-    ));
+    let snapshot = last_published();
     assert!(
-        matches!(events_rx.recv().await, Some(AgentEvent::UserTurnsRestored { turns, .. }) if turns.len() == 1 && turns[0].items == vec!["read @context.txt"])
+        snapshot.pending_restorations().len() == 1
+            && snapshot.pending_restorations()[0].items == vec!["read @context.txt"]
     );
 }
 
@@ -683,7 +675,6 @@ impl Provider for GatedStartupProvider {
 #[tokio::test]
 async fn ready_batches_remain_immutable_while_new_materialization_settles_during_startup() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("context.txt"), "context").unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -701,7 +692,6 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
     let release = Arc::new(Notify::new());
     let handle = tokio::spawn(agent_task_with_modes(
         cmd_rx,
-        event_tx,
         GatedStartupProvider {
             observations: observations.clone(),
             release: release.clone(),
@@ -716,11 +706,9 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
         workspace.path().to_path_buf(),
         ToolLimits::default(),
     ));
-    let submitting = wait_for_snapshot(&mut event_rx, 500, |s| {
-        s.submitting_user_turn_ids().len() == 2
-    })
-    .await;
+    let submitting = wait_for_snapshot(500, |s| s.submitting_user_turn_ids().len() == 2).await;
     assert_eq!(submitting.submitting_user_turn_ids(), selected);
+    flush_store(&store).await;
     assert_eq!(
         store
             .read(submitting.id())
@@ -736,15 +724,20 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
             text: "later @context.txt".into(),
         })
         .unwrap();
-    let ready = wait_for_snapshot(&mut event_rx, 500, |s| {
-        s.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Ready)
+    let ready = wait_for_snapshot(500, |s| {
+        s.turns()
+            .get(2)
+            .map(|turn| &**turn)
+            .and_then(user_turn_status)
+            == Some(UserTurnStatus::Ready)
     })
     .await;
     assert_eq!(ready.submitting_user_turn_ids(), selected);
     release.notify_one();
-    let accepted = wait_for_snapshot(&mut event_rx, 500, |s| {
+    let accepted = wait_for_snapshot(500, |s| {
         s.turns()
             .iter()
+            .map(|turn| &**turn)
             .filter(|t| matches!(t, Turn::Assistant(_)))
             .count()
             == 1
@@ -753,14 +746,21 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
     assert_eq!(
-        accepted.turns()[0..2]
+        accepted
+            .turns()
             .iter()
+            .take(2)
+            .map(|turn| &**turn)
             .map(user_turn_status)
             .collect::<Vec<_>>(),
         vec![Some(UserTurnStatus::Done); 2]
     );
     assert_eq!(
-        accepted.turns().get(2).and_then(user_turn_status),
+        accepted
+            .turns()
+            .get(2)
+            .map(|turn| &**turn)
+            .and_then(user_turn_status),
         Some(UserTurnStatus::Ready)
     );
     assert_eq!(
@@ -779,7 +779,6 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
 #[tokio::test]
 async fn startup_failure_preserves_materialization_and_readiness_retries_the_exact_turns() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("context.txt"), "context").unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -797,7 +796,6 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
     let release = Arc::new(Notify::new());
     let handle = tokio::spawn(agent_task_with_modes(
         cmd_rx,
-        event_tx,
         GatedStartupProvider {
             observations: observations.clone(),
             release: release.clone(),
@@ -823,35 +821,42 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
         })
         .unwrap();
     release.notify_one();
-    let rolled_back = wait_for_error_and_snapshot(&mut event_rx, 500, |s| {
-        s.turns().first().and_then(user_turn_status) == Some(UserTurnStatus::Ready)
-            && s.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Materializing)
+    let rolled_back = wait_for_error_and_snapshot(500, |s| {
+        // The later turn's read settles quickly, so only its existence is awaited here; that
+        // the first two turns went back to Ready is shown by the retry prompt below.
+        s.turns().len() == 3
     })
     .await;
-    let retry = wait_for_snapshot(&mut event_rx, 500, |s| {
-        s.turns().get(3).and_then(assistant_turn_text).as_deref() == Some("retry accepted")
+    let retry = wait_for_snapshot(500, |s| {
+        s.turns()
+            .get(3)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_text)
+            .as_deref()
+            == Some("retry accepted")
     })
     .await;
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
-    let Turn::User(first_user) = &retry.turns()[0] else {
+    let Turn::User(first_user) = &*retry.turns()[0] else {
         panic!("expected user")
     };
-    let Turn::User(later_user) = &retry.turns()[2] else {
+    let Turn::User(later_user) = &*retry.turns()[2] else {
         panic!("expected user")
     };
-    let Turn::User(rolled_back_user) = &rolled_back.turns()[2] else {
+    let Turn::User(rolled_back_user) = &*rolled_back.turns()[2] else {
         panic!("expected user")
     };
     assert_eq!(first_user.id(), first);
-    assert!(matches!(&retry.turns()[1], Turn::User(user) if user.id() == second));
-    assert!(
-        matches!(&rolled_back.turns()[1], Turn::User(user) if user.id() == second && user.status() == UserTurnStatus::Ready)
-    );
+    assert!(matches!(&*retry.turns()[1], Turn::User(user) if user.id() == second));
+    assert!(matches!(&*rolled_back.turns()[1], Turn::User(user) if user.id() == second));
     assert_eq!(later_user.id(), rolled_back_user.id());
     assert_eq!(
-        retry.turns()[0..3]
+        retry
+            .turns()
             .iter()
+            .take(3)
+            .map(|turn| &**turn)
             .map(user_turn_status)
             .collect::<Vec<_>>(),
         vec![Some(UserTurnStatus::Done); 3]

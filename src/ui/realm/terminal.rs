@@ -267,13 +267,6 @@ impl RealmTerminal {
         }
         Ok(remainder)
     }
-
-    fn pop_keyboard_enhancement_flags(&mut self) -> io::Result<()> {
-        if !self.kbd_enhanced {
-            return Ok(());
-        }
-        ratatui::crossterm::execute!(self.terminal.backend_mut(), PopKeyboardEnhancementFlags)
-    }
 }
 
 impl MisoTerminal for RealmTerminal {
@@ -437,16 +430,35 @@ impl MisoTerminal for RealmTerminal {
         }
         let inspection_result = self.set_inspection(false);
         let viewport_result = self.finish_viewport();
-        let keyboard_result = self.pop_keyboard_enhancement_flags();
-        let cursor_result = self.terminal.show_cursor();
-        let raw_mode_result = terminal::disable_raw_mode();
+        // `set_inspection(false)` already left the alternate screen.
+        let modes_result = restore_terminal_modes(false, self.kbd_enhanced);
         self.restored = true;
-        inspection_result
-            .and(viewport_result)
-            .and(keyboard_result)
-            .and(cursor_result)
-            .and(raw_mode_result)
+        inspection_result.and(viewport_result).and(modes_result)
     }
+}
+
+/// Gives the shell its terminal modes back, whatever state the UI was in: optionally leaves the
+/// alternate screen and pops the keyboard-enhancement flags, then shows the cursor and disables
+/// raw mode. Every step is attempted; the first error is returned. It touches no `RealmTerminal`
+/// state, so a signal handler can call it too.
+pub fn restore_terminal_modes(
+    leave_alternate_screen: bool,
+    pop_keyboard_flags: bool,
+) -> io::Result<()> {
+    let mut out = io::stdout();
+    let alternate = if leave_alternate_screen {
+        ratatui::crossterm::execute!(out, terminal::LeaveAlternateScreen)
+    } else {
+        Ok(())
+    };
+    let keyboard = if pop_keyboard_flags {
+        ratatui::crossterm::execute!(out, PopKeyboardEnhancementFlags)
+    } else {
+        Ok(())
+    };
+    let cursor = ratatui::crossterm::execute!(out, ratatui::crossterm::cursor::Show);
+    let raw_mode = terminal::disable_raw_mode();
+    alternate.and(keyboard).and(cursor).and(raw_mode)
 }
 
 impl Drop for RealmTerminal {

@@ -7,21 +7,20 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use crate::agent::live_session::SessionView;
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
-use crate::agent::protocol::{
-    AgentEvent, Command, Decision, DecisionRejection, FileReferenceFailureReason,
-};
+use crate::agent::protocol::{Command, Decision, DecisionRejection, FileReferenceFailureReason};
 use crate::agent::protocol::{ProviderEntry, UiPicker};
-use crate::agent::protocol::{QuestionEvent, QuestionId, QuestionResponse};
+use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
-    Item, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn, UserTurnStatus,
+    Item, PromptFailure, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn,
+    UserTurnStatus,
 };
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
-use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
-use crate::ui::realm::agents::{ChildChange, InspectAction};
+use crate::ui::realm::agents::InspectAction;
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::{
@@ -44,8 +43,8 @@ use crate::ui::realm::file_reference::{
 use crate::ui::realm::footer::{ExitConfirmation, GitSnapshot, mode_line, status_bar_line};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
 use crate::ui::realm::projection::{
-    CommitBoundary, committed_prefix_line_count, plan_line_commit,
-    render_session_lines_with_live_shell_output, render_session_lines_with_style_and_tick,
+    CommitBoundary, TurnRenderCache, committed_prefix_line_count, plan_line_commit,
+    render_session_cached, render_session_lines_with_style_and_tick,
 };
 use crate::ui::realm::prompts::{
     ApprovalCall, ItemState, Owner, PromptHead, PromptQueue, WaitingQuestion, waiting_sessions,
@@ -66,6 +65,7 @@ use ratatui::text::Text;
 use tui_realm_textarea::TEXTAREA_CURSOR_STYLE;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::command::Cmd;
+use tuirealm::event::NoUserEvent;
 use tuirealm::listener::EventListenerCfg;
 use tuirealm::props::{AttrValue, Attribute, PropPayload, PropValue};
 use tuirealm::subscription::{EventClause, Sub, SubClause};
@@ -271,10 +271,10 @@ fn theme_name_for(theme: &UiTheme, configured_name: &str) -> String {
 /// needs a fresh tick each frame; false otherwise, so a cache keyed on this
 /// (rather than the raw tick counter) stays valid across idle ticks.
 pub(super) fn session_needs_tick_reprojection(session: &Session) -> bool {
-    session.turns().iter().any(|turn| match turn {
+    session.turns().iter().any(|turn| match &**turn {
         crate::agent::types::Turn::Assistant(assistant) => assistant.items().iter().any(|item| {
             matches!(
-                item,
+                &**item,
                 Item::Reasoning(thinking) if thinking.status() == ReasoningItemStatus::Running
             )
         }),
@@ -469,7 +469,12 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     app: RealmApp,
     terminal: Option<T>,
     command_sink: Option<AgentCommandSink>,
-    agent_events: Option<AgentEventSource>,
+    /// The Session the Agent publishes; the root Session comes from here, never from events.
+    view: Option<SessionView>,
+    #[cfg(test)]
+    publisher: Option<TestPublisher>,
+    #[cfg(test)]
+    snapshot_applications: usize,
     latest_session: Option<Session>,
     agents: super::agents::AgentViews,
     permission_prompt: PermissionPrompt,
@@ -490,9 +495,18 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     agent_disconnected: bool,
     buffered_restorations: Vec<(uuid::Uuid, Vec<RestoredUserTurn>)>,
     inserted_restorations: HashSet<(uuid::Uuid, uuid::Uuid)>,
+    /// The last preparation failures shown, so a published list is acted on once.
+    handled_preparation: std::collections::HashMap<uuid::Uuid, u64>,
+    /// The failure message on show, kept across Session versions until the next submit.
+    failure_notice: Option<String>,
+    /// The prompt failures already acted on, by prompt; see `apply_prompt_failures`.
+    handled_prompt_failures:
+        std::collections::HashMap<crate::agent::types::PromptKey, Arc<PromptFailure>>,
     projection: RenderProjection,
     committed_boundary: Option<CommittedBoundary>,
     render_cache: Option<SessionRenderCache>,
+    /// Finished turns of the last render, so only turns whose `Arc` changed are projected.
+    turn_cache: TurnRenderCache,
     stream_line_count: usize,
     turn: TurnSummary,
     status_tick: usize,
@@ -505,11 +519,16 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     clock: Clock,
     exit: ExitConfirmation,
     quit: bool,
+    /// Set by the process when a signal ends the run; the UI then quits whatever is unsent.
+    external_quit: Option<Arc<std::sync::atomic::AtomicBool>>,
     redraw: bool,
     theme: UiTheme,
     theme_name: String,
     selection_metadata: StartupSelectionMetadata,
     pending_model: Option<ModelId>,
+    /// The Agent error already acted on, so a later frame that still carries it does not clear a
+    /// newer `pending_model` again.
+    handled_error: Option<Arc<crate::agent::protocol::AgentError>>,
     active_picker: Option<ActivePicker>,
     file_references: Vec<FileReference>,
     agent_catalog: Option<Arc<crate::agent::definitions::AgentCatalog>>,
@@ -525,8 +544,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     question_shown: Option<(QuestionId, ItemState)>,
     /// Whether the permissions panel is mounted and taking the frame.
     permissions_open: bool,
-    shell_output: std::collections::HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
-    shell_output_projection_dirty: bool,
 }
 
 struct SessionRenderCache {
@@ -536,9 +553,8 @@ struct SessionRenderCache {
     rendered: Arc<crate::ui::realm::projection::RenderedSession>,
 }
 
-/// Whether `replan_latest_session`'s cache needs rebuilding: true when the
-/// shell-output projection was marked dirty, when there is no cache yet, or
-/// when the content width, theme, or thinking tick it was built for no
+/// Whether `replan_latest_session`'s cache needs rebuilding: true when there
+/// is no cache yet, or when the content width, theme, or thinking tick it was built for no
 /// longer matches (screen *height* and other cosmetic state deliberately
 /// don't invalidate the cache). Exercising this directly, rather than only
 /// by counting rebuilds through a full `Model` via a `#[cfg(test)]` counter,
@@ -549,17 +565,50 @@ fn session_render_cache_stale(
     width: u16,
     theme: &UiTheme,
     thinking_tick: usize,
-    shell_output_dirty: bool,
 ) -> bool {
-    shell_output_dirty
-        || cache.is_none_or(|cache| {
-            cache.width != width || &cache.theme != theme || cache.thinking_tick != thinking_tick
+    cache.is_none_or(|cache| {
+        cache.width != width || &cache.theme != theme || cache.thinking_tick != thinking_tick
+    })
+}
+
+/// The live output of every running tool, derived from the progress the Agent published.
+fn live_shell_output(
+    session: &Session,
+) -> std::collections::HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>> {
+    let progress = session.live().tool_progress();
+    if progress.is_empty() {
+        return Default::default();
+    }
+    session
+        .turns()
+        .iter()
+        .filter_map(|turn| match &**turn {
+            Turn::Assistant(assistant) => Some(assistant.items()),
+            _ => None,
         })
+        .flatten()
+        .filter_map(|item| match &**item {
+            Item::Tool(tool) if tool.status() == ToolItemStatus::Running => {
+                let progress = progress.get(&tool.id())?;
+                let chunks = (tool.name() == "shell")
+                    .then(|| {
+                        progress
+                            .data
+                            .as_ref()
+                            .and_then(|data| data.get("chunks"))
+                            .and_then(|value| serde_json::from_value(value.clone()).ok())
+                    })
+                    .flatten()
+                    .unwrap_or_else(|| vec![ShellOutputChunk::Stdout(progress.text.clone())]);
+                Some((tool.id(), chunks))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 struct ModelOpts<T = RealmTerminal> {
     command_sink: Option<AgentCommandSink>,
-    agent_events: Option<AgentEventSource>,
     terminal: Option<T>,
     theme: UiTheme,
     selection_metadata: StartupSelectionMetadata,
@@ -570,13 +619,11 @@ struct ModelOpts<T = RealmTerminal> {
 impl ModelOpts<RealmTerminal> {
     fn runtime(
         command_sink: AgentCommandSink,
-        agent_events: AgentEventReceiver,
         theme: UiTheme,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
         Ok(Self {
             command_sink: Some(command_sink),
-            agent_events: Some(AgentEventSource::new(agent_events)),
             terminal: Some(RealmTerminal::new()?),
             theme,
             selection_metadata,
@@ -590,7 +637,6 @@ impl<T> ModelOpts<T> {
     fn test(theme: UiTheme) -> Self {
         Self {
             command_sink: None,
-            agent_events: None,
             terminal: None,
             theme,
             selection_metadata: StartupSelectionMetadata::default(),
@@ -612,30 +658,27 @@ impl<T> ModelOpts<T> {
         self.command_sink = Some(command_sink);
         self
     }
-
-    fn with_agent_events(mut self, agent_events: AgentEventSource) -> Self {
-        self.agent_events = Some(agent_events);
-        self
-    }
 }
 
 impl Model<RealmTerminal> {
     pub fn new_with_io(
         command_sink: AgentCommandSink,
-        agent_events: AgentEventReceiver,
+        view: SessionView,
         theme: UiTheme,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
-        Self::new(ModelOpts::runtime(
-            command_sink,
-            agent_events,
-            theme,
-            selection_metadata,
-        )?)
+        let mut model = Self::new(ModelOpts::runtime(command_sink, theme, selection_metadata)?)?;
+        model.view = Some(view);
+        Ok(model)
     }
 }
 
 impl<T: MisoTerminal> Model<T> {
+    /// Makes the run loop quit once `flag` is set, discarding any unsent draft.
+    pub fn set_external_quit(&mut self, flag: Arc<std::sync::atomic::AtomicBool>) {
+        self.external_quit = Some(flag);
+    }
+
     pub fn set_agent_catalog(&mut self, catalog: Arc<crate::agent::definitions::AgentCatalog>) {
         self.agent_catalog = Some(catalog);
     }
@@ -650,7 +693,11 @@ impl<T: MisoTerminal> Model<T> {
                 .map_err(|err| io::Error::other(err.to_string()))?,
             terminal: opts.terminal,
             command_sink: opts.command_sink,
-            agent_events: opts.agent_events,
+            view: None,
+            #[cfg(test)]
+            publisher: None,
+            #[cfg(test)]
+            snapshot_applications: 0,
             latest_session: None,
             agents: Default::default(),
             permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone()),
@@ -665,9 +712,13 @@ impl<T: MisoTerminal> Model<T> {
             agent_disconnected: false,
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
+            handled_preparation: std::collections::HashMap::new(),
+            failure_notice: None,
+            handled_prompt_failures: std::collections::HashMap::new(),
             projection: RenderProjection::default(),
             committed_boundary: None,
             render_cache: None,
+            turn_cache: TurnRenderCache::default(),
             stream_line_count: 0,
             turn: TurnSummary::Idle,
             status_tick: 0,
@@ -680,11 +731,13 @@ impl<T: MisoTerminal> Model<T> {
             clock: opts.clock.clone(),
             exit: ExitConfirmation::Disarmed,
             quit: false,
+            external_quit: None,
             redraw: true,
             theme: opts.theme.clone(),
             theme_name,
             selection_metadata: opts.selection_metadata,
             pending_model: None,
+            handled_error: None,
             active_picker: None,
             file_references: Vec::new(),
             agent_catalog: None,
@@ -698,8 +751,6 @@ impl<T: MisoTerminal> Model<T> {
             question_prompt: QuestionPrompt::new(opts.theme.clone(), opts.clock.clone()),
             question_shown: None,
             permissions_open: false,
-            shell_output: std::collections::HashMap::new(),
-            shell_output_projection_dirty: false,
         };
         model.refresh_themed_components();
         Ok(model)
@@ -707,6 +758,7 @@ impl<T: MisoTerminal> Model<T> {
 
     #[cfg(test)]
     fn new_test(opts: ModelOpts<T>) -> ApplicationResult<Self> {
+        let test_publisher = TestPublisher::new();
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
@@ -715,7 +767,10 @@ impl<T: MisoTerminal> Model<T> {
             app: Self::validation_app()?,
             terminal: opts.terminal,
             command_sink: opts.command_sink,
-            agent_events: opts.agent_events,
+            // Attached by the first `publish`, so a Model that never publishes sees no Session.
+            view: None,
+            publisher: Some(test_publisher),
+            snapshot_applications: 0,
             latest_session: None,
             agents: Default::default(),
             permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone())
@@ -731,9 +786,13 @@ impl<T: MisoTerminal> Model<T> {
             agent_disconnected: false,
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
+            handled_preparation: std::collections::HashMap::new(),
+            failure_notice: None,
+            handled_prompt_failures: std::collections::HashMap::new(),
             projection: RenderProjection::default(),
             committed_boundary: None,
             render_cache: None,
+            turn_cache: TurnRenderCache::default(),
             stream_line_count: 0,
             turn: TurnSummary::Idle,
             status_tick: 0,
@@ -746,11 +805,13 @@ impl<T: MisoTerminal> Model<T> {
             clock: opts.clock.clone(),
             exit: ExitConfirmation::Disarmed,
             quit: false,
+            external_quit: None,
             redraw: true,
             theme: opts.theme.clone(),
             theme_name,
             selection_metadata: opts.selection_metadata,
             pending_model: None,
+            handled_error: None,
             active_picker: None,
             file_references: Vec::new(),
             agent_catalog: None,
@@ -765,8 +826,6 @@ impl<T: MisoTerminal> Model<T> {
                 .without_dwell(),
             question_shown: None,
             permissions_open: false,
-            shell_output: std::collections::HashMap::new(),
-            shell_output_projection_dirty: false,
         };
         model.refresh_themed_components();
         Ok(model)
@@ -783,7 +842,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn app_with_composer(
         composer: Composer,
-        listener_cfg: EventListenerCfg<AgentEvent>,
+        listener_cfg: EventListenerCfg<NoUserEvent>,
     ) -> ApplicationResult<RealmApp> {
         let mut app: RealmApp = Application::init(listener_cfg);
         app.mount(Id::Composer, Box::new(composer), Vec::new())?;
@@ -807,16 +866,16 @@ impl<T: MisoTerminal> Model<T> {
         Ok(app)
     }
 
-    fn global_event_subscriptions() -> Vec<Sub<Id, AgentEvent>> {
+    fn global_event_subscriptions() -> Vec<Sub<Id, NoUserEvent>> {
         vec![
             Sub::new(EventClause::Tick, SubClause::Always),
             Sub::new(EventClause::WindowResize, SubClause::Always),
         ]
     }
 
-    fn event_listener_config() -> EventListenerCfg<AgentEvent> {
-        // Agent events are drained through the model loop bridge; tui-realm owns
-        // terminal input and ticks here, without the old custom input task.
+    fn event_listener_config() -> EventListenerCfg<NoUserEvent> {
+        // The Agent is read through the `SessionView` each frame; tui-realm owns terminal
+        // input and ticks here, without the old custom input task.
         EventListenerCfg::default()
             .crossterm_input_listener(Duration::from_millis(16), 8)
             .tick_interval(Duration::from_millis(250))
@@ -935,7 +994,7 @@ impl<T: MisoTerminal> Model<T> {
         if session.is_in_flight()
             || session.has_pending_user_turn()
             || session.has_submitting_user_turn()
-            || session.turns().iter().any(|turn| matches!(turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing))
+            || session.turns().iter().any(|turn| matches!(&**turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing))
         {
             TurnSummary::Streaming
         } else if session.has_active_assistant_turn() {
@@ -1027,57 +1086,242 @@ impl<T: MisoTerminal> Model<T> {
         sent
     }
 
-    pub fn drain_agent_events(&mut self) -> usize {
-        let drain = self
-            .agent_events
-            .as_mut()
-            .map(AgentEventSource::drain_ready)
-            .unwrap_or_default();
-        let drained = drain.events.len();
+    /// Applies what the Agent published since the last frame, and notices once it is gone.
+    pub fn observe_agent(&mut self) {
+        self.sync_session();
 
-        // Agent events enter through the model loop bridge for now. tui-realm
-        // user events remain the app-facing shape via UiMsg::Agent.
-        for event in drain.events {
-            self.update(UiMsg::Agent(event));
+        if self.agent_disconnected || !self.view.as_ref().is_some_and(SessionView::is_closed) {
+            return;
+        }
+        self.agent_disconnected = true;
+        self.finish_failed_submission();
+        // Unlocks the shown question: a reply sent but never answered would stay locked.
+        if let Some((id, _)) = self.question_shown {
+            self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
+        }
+        if (self.composer_text().is_empty()
+            || crate::command::registry::is_quit(&self.composer_text()))
+            && !self.question_active()
+        {
+            self.quit = true;
+        } else {
+            if !matches!(self.turn, TurnSummary::Error(_)) {
+                self.set_turn(TurnSummary::Error(
+                    AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
+                ));
+            }
+            // `agent_disconnected` changed even when the turn was already an error.
+            self.refresh_activity();
+        }
+    }
+
+    /// Applies the published Session when it is new or its revision moved. The UI draws every
+    /// frame, but the re-projection and the prompt rebuild are not free per frame.
+    pub(crate) fn sync_session(&mut self) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        let session = view.observe();
+        if self.latest_session.as_ref().is_some_and(|latest| {
+            latest.id() == session.id() && latest.live().revision() == session.live().revision()
+        }) {
+            return;
+        }
+        self.set_turn(Self::turn_from_session(&session));
+        self.apply_session_snapshot(session.clone());
+        self.apply_live_state(&session);
+        self.refresh_activity();
+        self.refresh_status();
+        self.redraw = true;
+    }
+
+    /// Reads the live-only state the Agent published: the mode, the restored user turns, the
+    /// preparation failures and the last error. The mode and error are rendered from the value;
+    /// restorations are keyed by turn id and failures are acted on when the list changes (the list is emptied on the next submit), so a skipped or repeated
+    /// version neither loses nor duplicates them.
+    fn apply_live_state(&mut self, session: &Session) {
+        let live = session.live();
+        // `sync_session` reset the turn from the Session; a failure stays on show until the
+        // next submit.
+        if let Some(notice) = self.failure_notice.clone() {
+            self.set_turn(TurnSummary::Error(notice));
+        }
+        if !live.mode().is_empty() && live.mode() != self.selection_metadata.current_mode {
+            self.selection_metadata.current_mode = live.mode().to_owned();
+            self.refresh_mode_line();
         }
 
-        if drain.disconnected {
-            self.agent_events = None;
-            self.agent_disconnected = true;
-            self.finish_failed_submission();
-            if let Some((id, _)) = self.question_shown {
-                self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
-            }
-            if (self.composer_text().is_empty()
-                || crate::command::registry::is_quit(&self.composer_text()))
-                && !self.question_active()
+        let session_id = session.id();
+        let fresh: Vec<RestoredUserTurn> = session
+            .pending_restorations()
+            .iter()
+            .filter(|turn| {
+                !self
+                    .inserted_restorations
+                    .contains(&(session_id, turn.turn_id))
+                    && !self.buffered_restorations.iter().any(|(id, buffered)| {
+                        *id == session_id
+                            && buffered.iter().any(|other| other.turn_id == turn.turn_id)
+                    })
+            })
+            .cloned()
+            .collect();
+        if !fresh.is_empty() {
+            self.buffered_restorations.push((session_id, fresh));
+            self.flush_restorations();
+        }
+
+        // Each batch has its own epoch, so an identical batch after a resubmit is shown again
+        // and a skipped version loses nothing. A child's batches are read from its nested Session.
+        for owner in std::iter::once(session).chain(live.children().iter().map(|(_, child)| child))
+        {
+            let live = owner.live();
+            let failures = live.preparation_failures();
+            if !failures.is_empty()
+                && self.handled_preparation.get(&owner.id()) != Some(&live.preparation_epoch())
             {
-                self.quit = true;
-            } else {
-                if !matches!(self.turn, TurnSummary::Error(_)) {
-                    self.set_turn(TurnSummary::Error(
-                        AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
-                    ));
-                }
-                // `agent_disconnected` changed even when the turn was already an error.
-                self.refresh_activity();
+                self.handled_preparation
+                    .insert(owner.id(), live.preparation_epoch());
+                let failures: Vec<_> = failures.iter().cloned().collect();
+                self.report_preparation_failures(&failures);
             }
         }
 
-        drained
+        if let Some(error) = live.error() {
+            if !self
+                .handled_error
+                .as_ref()
+                .is_some_and(|handled| Arc::ptr_eq(handled, error))
+            {
+                self.handled_error = Some(Arc::clone(error));
+                // A rejected model switch leaves the old model in force.
+                self.pending_model = None;
+                self.refresh_status();
+            }
+            self.set_turn(TurnSummary::Error(error.to_string()));
+        }
+
+        // The root's refusal of a child's approval and the child's own rejection can name the
+        // same prompt; the root's entry is the one acted on.
+        let mut failures = std::collections::HashMap::new();
+        for (key, failure) in live.prompt_failures().iter().chain(
+            live.children()
+                .iter()
+                .flat_map(|(_, child)| child.live().prompt_failures().iter()),
+        ) {
+            failures.entry(*key).or_insert(failure);
+        }
+        self.apply_prompt_failures(&failures);
+
+        if let Some(outcome) = live.submission()
+            && self.is_awaiting(outcome.id)
+        {
+            match &outcome.result {
+                Ok(accepted) => self.finish_accepted_submission(accepted.clone()),
+                Err(error) => {
+                    self.finish_failed_submission();
+                    self.show_failure(error.to_string());
+                    self.redraw = true;
+                }
+            }
+        }
+    }
+
+    /// Offers a prompt again for each decision or reply the Agent did not apply. An entry is acted
+    /// on once, when its pointer differs from the one handled, so frames that see the same entry
+    /// again, or skip versions, neither repeat nor lose it.
+    fn apply_prompt_failures(
+        &mut self,
+        failures: &std::collections::HashMap<crate::agent::types::PromptKey, &Arc<PromptFailure>>,
+    ) {
+        self.handled_prompt_failures
+            .retain(|key, _| failures.contains_key(key));
+        for (key, failure) in failures {
+            if self
+                .handled_prompt_failures
+                .get(key)
+                .is_some_and(|handled| Arc::ptr_eq(handled, failure))
+            {
+                continue;
+            }
+            self.handled_prompt_failures
+                .insert(*key, Arc::clone(failure));
+            match &***failure {
+                PromptFailure::Decision(reason) => {
+                    self.decision_rejected(key.tool_item_id, *reason)
+                }
+                PromptFailure::Question(error) => self.fail_question(
+                    QuestionId {
+                        session_id: key.session_id,
+                        tool_item_id: key.tool_item_id,
+                    },
+                    &error.to_string(),
+                ),
+            }
+        }
+    }
+
+    /// Shows why a user turn's context could not be prepared.
+    fn report_preparation_failures(
+        &mut self,
+        failures: &[crate::agent::protocol::PreparationFailure],
+    ) {
+        if failures.is_empty() {
+            return;
+        }
+        self.show_failure(
+            failures
+                .iter()
+                .map(|failure| {
+                    format!(
+                        "{}: {}",
+                        failure.token,
+                        match failure.reason {
+                            FileReferenceFailureReason::UnknownSkill => "unknown skill",
+                            FileReferenceFailureReason::InvalidSkill => "invalid skill package",
+                            FileReferenceFailureReason::SkillInvocationDisabled =>
+                                "skill invocation disabled",
+                            FileReferenceFailureReason::SkillLoadFailed => "skill load failed",
+                            FileReferenceFailureReason::InvalidPath => "invalid path",
+                            FileReferenceFailureReason::OutsideWorkspace => "outside workspace",
+                            FileReferenceFailureReason::MissingFile => "file not found",
+                            FileReferenceFailureReason::NotAFile => "not a file",
+                            FileReferenceFailureReason::InvalidUtf8 => "not UTF-8 text",
+                            FileReferenceFailureReason::TooLarge => "file too large",
+                            FileReferenceFailureReason::ReadFailed => "read failed",
+                            FileReferenceFailureReason::CallLimitExceeded =>
+                                "too many context requests",
+                            FileReferenceFailureReason::AggregateLimitExceeded =>
+                                "combined context output too large",
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+        );
+    }
+
+    /// Shows a failure message and keeps it on show across Session versions until the next submit.
+    fn show_failure(&mut self, message: String) {
+        self.failure_notice = Some(message.clone());
+        self.set_turn(TurnSummary::Error(message));
     }
 
     pub(crate) fn apply_session_snapshot(&mut self, session: Session) {
+        #[cfg(test)]
+        {
+            self.snapshot_applications += 1;
+        }
         let is_new_session = self
             .latest_session
             .as_ref()
             .is_some_and(|latest| latest.id() != session.id());
 
         let completed_todos = |session: &Session| {
-            session.turns().iter().filter_map(|turn| match turn {
+            session.turns().iter().filter_map(|turn| match &**turn {
                 Turn::Assistant(assistant) => Some(assistant.items()),
                 _ => None,
-            }).flatten().filter(|item| matches!(item,
+            }).flatten().filter(|item| matches!(&***item,
                 Item::Tool(tool) if tool.name() == "todo" && tool.status() == ToolItemStatus::Completed
             )).count()
         };
@@ -1091,6 +1335,7 @@ impl<T: MisoTerminal> Model<T> {
         }
 
         if is_new_session {
+            self.failure_notice = None;
             let was_inspecting = self.agents.clear();
             self.prompt_return_focus = None;
             self.prompt_focused = false;
@@ -1113,20 +1358,13 @@ impl<T: MisoTerminal> Model<T> {
         if self.pending_model.as_ref() == Some(&session.settings().model) {
             self.pending_model = None;
         }
+        self.agents.sync(session.live().children());
         self.agents.record_delivered_results(&session);
         self.latest_session = Some(session.clone());
         self.refresh_prompts();
         self.refresh_permissions_panel();
         self.refresh_agent_picker();
-        self.shell_output.retain(|tool_item_id, _| {
-            session.turns().iter().any(|turn| matches!(turn,
-                Turn::Assistant(assistant) if assistant.items().iter().any(|item| matches!(item,
-                    Item::Tool(tool) if tool.id() == *tool_item_id && tool.status() == ToolItemStatus::Running
-                ))
-            ))
-        });
         self.replan_session(&session);
-        self.shell_output_projection_dirty = false;
     }
 
     fn replan_latest_session(&mut self) {
@@ -1144,24 +1382,24 @@ impl<T: MisoTerminal> Model<T> {
             width,
             &self.theme,
             thinking_tick,
-            self.shell_output_projection_dirty,
         ) {
             self.render_cache = Some(SessionRenderCache {
                 width,
                 theme: self.theme.clone(),
                 thinking_tick,
-                rendered: Arc::new(render_session_lines_with_live_shell_output(
+                rendered: Arc::new(render_session_cached(
                     session,
                     &self.theme,
                     width,
                     thinking_tick,
-                    &self.shell_output,
+                    &live_shell_output(session),
+                    true,
+                    &mut self.turn_cache,
                 )),
             });
         }
         let rendered = Arc::clone(&self.render_cache.as_ref().unwrap().rendered);
         self.apply_rendered_session(&rendered);
-        self.shell_output_projection_dirty = false;
     }
 
     fn latest_session_needs_tick_reprojection(&self) -> bool {
@@ -1177,12 +1415,14 @@ impl<T: MisoTerminal> Model<T> {
         } else {
             0
         };
-        let rendered = Arc::new(render_session_lines_with_live_shell_output(
+        let rendered = Arc::new(render_session_cached(
             session,
             &self.theme,
             width,
             thinking_tick,
-            &self.shell_output,
+            &live_shell_output(session),
+            true,
+            &mut self.turn_cache,
         ));
         self.apply_rendered_session(&rendered);
         self.render_cache = Some(SessionRenderCache {
@@ -1345,8 +1585,12 @@ impl<T: MisoTerminal> Model<T> {
                         .unwrap_or((80, 24));
                     let metrics = self.todo_layout_metrics(width, height, self.stream_line_count);
                     if let Some(session) = &self.latest_session {
-                        self.todo_view
-                            .page(down, session.todos(), width, metrics.todo_height);
+                        self.todo_view.page(
+                            down,
+                            &session.todos().iter().cloned().collect::<Vec<_>>(),
+                            width,
+                            metrics.todo_height,
+                        );
                     }
                     self.redraw = true;
                 }
@@ -1403,140 +1647,6 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::CycleMode => self.cycle_mode(),
             UiMsg::Redraw => self.redraw = true,
             UiMsg::Interrupt(source) => self.interrupt(source),
-            UiMsg::Agent(AgentEvent::SessionEvent {
-                root_session_id,
-                session_id,
-                event,
-            }) => {
-                self.apply_owned_event(root_session_id, session_id, *event);
-            }
-            UiMsg::Agent(AgentEvent::SessionSnapshot(session)) => {
-                self.set_turn(Self::turn_from_session(&session));
-                self.apply_session_snapshot(session);
-                self.refresh_activity();
-                self.refresh_status();
-                self.redraw = true;
-            }
-            UiMsg::Agent(AgentEvent::ToolProgress {
-                tool_item_id,
-                progress,
-            }) => {
-                let running_tool = self.latest_session.as_ref().and_then(|session| {
-                    session.turns().iter().find_map(|turn| match turn {
-                        Turn::Assistant(assistant) => {
-                            assistant.items().iter().find_map(|item| match item {
-                                Item::Tool(tool)
-                                    if tool.id() == tool_item_id
-                                        && tool.status() == ToolItemStatus::Running =>
-                                {
-                                    Some(tool)
-                                }
-                                _ => None,
-                            })
-                        }
-                        _ => None,
-                    })
-                });
-                if let Some(tool) = running_tool {
-                    let chunks = (tool.name() == "shell")
-                        .then(|| {
-                            progress
-                                .data
-                                .as_ref()
-                                .and_then(|data| data.get("chunks"))
-                                .and_then(|value| serde_json::from_value(value.clone()).ok())
-                        })
-                        .flatten()
-                        .unwrap_or_else(|| {
-                            vec![crate::agent::shell::ShellOutputChunk::Stdout(progress.text)]
-                        });
-                    self.shell_output.insert(tool_item_id, chunks);
-                    self.shell_output_projection_dirty = true;
-                    self.redraw = true;
-                }
-            }
-            UiMsg::Agent(AgentEvent::ModeChanged(mode_id)) => {
-                self.selection_metadata.current_mode = mode_id;
-                self.refresh_mode_line();
-                self.redraw = true;
-            }
-            UiMsg::Agent(AgentEvent::SubmissionAccepted {
-                submission_id,
-                accepted,
-            }) => {
-                if self.is_awaiting(submission_id) {
-                    self.finish_accepted_submission(accepted);
-                }
-            }
-            UiMsg::Agent(AgentEvent::SubmissionFailed {
-                submission_id,
-                error,
-            }) => {
-                if self.is_awaiting(submission_id) {
-                    self.finish_failed_submission();
-                    self.update(UiMsg::Agent(AgentEvent::Error(error)));
-                }
-            }
-            UiMsg::Agent(AgentEvent::UserTurnsRestored {
-                session_id,
-                turns,
-                failures,
-            }) => {
-                self.buffered_restorations.push((session_id, turns));
-                self.flush_restorations();
-                if !failures.is_empty() {
-                    self.set_turn(TurnSummary::Error(
-                        failures
-                            .iter()
-                            .map(|failure| {
-                                format!(
-                                    "{}: {}",
-                                    failure.token,
-                                    match failure.reason {
-                                        FileReferenceFailureReason::UnknownSkill => "unknown skill",
-                                        FileReferenceFailureReason::InvalidSkill =>
-                                            "invalid skill package",
-                                        FileReferenceFailureReason::SkillInvocationDisabled =>
-                                            "skill invocation disabled",
-                                        FileReferenceFailureReason::SkillLoadFailed =>
-                                            "skill load failed",
-                                        FileReferenceFailureReason::InvalidPath => "invalid path",
-                                        FileReferenceFailureReason::OutsideWorkspace =>
-                                            "outside workspace",
-                                        FileReferenceFailureReason::MissingFile => "file not found",
-                                        FileReferenceFailureReason::NotAFile => "not a file",
-                                        FileReferenceFailureReason::InvalidUtf8 => "not UTF-8 text",
-                                        FileReferenceFailureReason::TooLarge => "file too large",
-                                        FileReferenceFailureReason::ReadFailed => "read failed",
-                                        FileReferenceFailureReason::CallLimitExceeded =>
-                                            "too many context requests",
-                                        FileReferenceFailureReason::AggregateLimitExceeded =>
-                                            "combined context output too large",
-                                    }
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("; "),
-                    ));
-                }
-                self.redraw = true;
-            }
-            UiMsg::Agent(AgentEvent::Error(err)) => {
-                // A rejected model switch leaves the old model in force.
-                self.pending_model = None;
-                self.refresh_status();
-                self.set_turn(TurnSummary::Error(err.to_string()));
-                self.redraw = true;
-            }
-            UiMsg::Agent(AgentEvent::DecisionRejected {
-                tool_item_id,
-                reason,
-            }) => {
-                self.decision_rejected(tool_item_id, reason);
-            }
-            // The root consumes this before it reaches the UI.
-            UiMsg::Agent(AgentEvent::RememberRules(_)) => {}
-            UiMsg::Agent(AgentEvent::Question(event)) => self.question_event(event),
             #[cfg(test)]
             UiMsg::Quit => self.quit = true,
         }
@@ -1555,11 +1665,8 @@ impl<T: MisoTerminal> Model<T> {
             DecisionRejection::RulesRefused => {
                 "the rules for this call could not be added: the decision was not applied"
             }
-            DecisionRejection::SaveFailed => {
-                "session persistence failed: the decision was not applied"
-            }
         };
-        self.set_turn(TurnSummary::Error(message.to_owned()));
+        self.show_failure(message.to_owned());
         self.redraw = true;
     }
 
@@ -1614,20 +1721,12 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// A reply the agent could not apply leaves the question waiting; let the user answer again.
-    fn question_event(&mut self, event: QuestionEvent) {
-        let QuestionEvent::Failed { id, error } = event;
-        self.fail_question(id, &error.to_string());
-    }
-
     /// Offers question `id` again with `error`, keeping what the user answered.
     fn fail_question(&mut self, id: QuestionId, error: &str) {
         self.prompt_queue.reject(id.tool_item_id);
         self.question_prompt.fail(&id, error);
         if self.question_shown.is_none_or(|(shown, _)| shown != id) {
-            self.set_turn(TurnSummary::Error(format!(
-                "the answer could not be saved: {error}"
-            )));
+            self.show_failure(format!("the answer was not applied: {error}"));
         }
         self.refresh_prompts();
         self.redraw = true;
@@ -1777,7 +1876,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn is_materializing(&self) -> bool {
-        self.latest_session.as_ref().is_some_and(|session| session.turns().iter().any(|turn| matches!(turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing)))
+        self.latest_session.as_ref().is_some_and(|session| session.turns().iter().any(|turn| matches!(&**turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing)))
     }
 
     /// History keys only apply to a free Composer: not while a submission is
@@ -1859,44 +1958,11 @@ impl<T: MisoTerminal> Model<T> {
             id: submission_id,
             source,
         });
+        self.failure_notice = None;
         self.set_composer_locked(true);
         self.refresh_activity();
         self.refresh_status();
         self.redraw = true;
-    }
-
-    fn apply_owned_event(&mut self, root: uuid::Uuid, owner: uuid::Uuid, event: AgentEvent) {
-        if self.latest_session.as_ref().map(Session::id) != Some(root) {
-            return;
-        }
-        match event {
-            AgentEvent::SessionEvent { .. } => {}
-            AgentEvent::DecisionRejected {
-                tool_item_id,
-                reason,
-            } if owner != root => {
-                self.decision_rejected(tool_item_id, reason);
-            }
-            event if owner == root => {
-                if matches!(&event, AgentEvent::SessionSnapshot(session) if session.id() != owner) {
-                    return;
-                }
-                self.update(UiMsg::Agent(event));
-            }
-            event => {
-                let is_snapshot = matches!(event, AgentEvent::SessionSnapshot(_));
-                match self.agents.apply_child(owner, event) {
-                    ChildChange::Ignored => {}
-                    ChildChange::Updated => {
-                        if is_snapshot {
-                            self.refresh_agent_picker();
-                            self.refresh_prompts();
-                        }
-                        self.redraw = true;
-                    }
-                }
-            }
-        }
     }
 
     /// Derives what is waiting on the user from the latest root and child snapshots and shows
@@ -1905,7 +1971,9 @@ impl<T: MisoTerminal> Model<T> {
         let waiting = self
             .latest_session
             .as_ref()
-            .map(|root| waiting_sessions(root, self.agents.sessions()))
+            .map(|root| {
+                waiting_sessions(root, root.live().children().iter().map(|(_, child)| child))
+            })
             .unwrap_or_default();
         self.prompt_queue.observe(waiting);
         let head = self.prompt_queue.head();
@@ -3176,7 +3244,15 @@ impl<T: MisoTerminal> Model<T> {
         self.view()?;
 
         while !self.quit {
-            self.drain_agent_events();
+            if self
+                .external_quit
+                .as_ref()
+                .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+            {
+                self.quit = true;
+                break;
+            }
+            self.observe_agent();
             self.drain_background_messages();
             let messages = self
                 .app
@@ -3334,14 +3410,14 @@ impl<T: MisoTerminal> Model<T> {
         let terminal_height = terminal_size.1;
         let metrics =
             self.todo_layout_metrics(terminal_size.0, terminal_height, self.stream_line_count);
-        let todos = self
+        let todos: Vec<_> = self
             .latest_session
             .as_ref()
-            .map(Session::todos)
+            .map(|session| session.todos().iter().cloned().collect())
             .unwrap_or_default();
         let todo_lines = self
             .todo_view
-            .lines(todos, terminal_size.0, metrics.todo_height, &theme);
+            .lines(&todos, terminal_size.0, metrics.todo_height, &theme);
         let permissions_open = self.permissions_open;
         // A permission prompt squeezed below a usable height cannot show the command it asks
         // about, so it takes the whole frame and the command can be read. A question only
@@ -3423,10 +3499,10 @@ impl<T: MisoTerminal> Model<T> {
         height: u16,
         stream_line_count: usize,
     ) -> LayoutMetrics {
-        let todos = self
+        let todos: Vec<_> = self
             .latest_session
             .as_ref()
-            .map(Session::todos)
+            .map(|session| session.todos().iter().cloned().collect())
             .unwrap_or_default();
         let base = Self::layout_metrics(
             self.composer_line_count,
@@ -3434,7 +3510,7 @@ impl<T: MisoTerminal> Model<T> {
             height,
             self.activity_visible(),
             self.active_picker.as_ref(),
-            self.todo_view.desired_height(todos, width),
+            self.todo_view.desired_height(&todos, width),
         );
         let available = height.saturating_sub(
             base.composer_height
@@ -3465,7 +3541,7 @@ impl<T: MisoTerminal> Model<T> {
             height.saturating_sub(agents_height + prompt_height),
             self.activity_visible(),
             self.active_picker.as_ref(),
-            self.todo_view.desired_height(todos, width),
+            self.todo_view.desired_height(&todos, width),
         );
         metrics.agents_height = agents_height;
         metrics.prompt_height = prompt_height;
@@ -3643,6 +3719,102 @@ impl<T: MisoTerminal> Model<T> {
             status: chunks[7],
             mode_line: chunks[8],
         }
+    }
+}
+
+/// Stands in for the Agent in tests: a real `LiveSession` over a throwaway store, so a
+/// published Session carries the revision the UI gates on.
+#[cfg(test)]
+struct TestPublisher {
+    live: crate::agent::live_session::LiveSession,
+    view: SessionView,
+    _dir: tempfile::TempDir,
+}
+
+#[cfg(test)]
+impl TestPublisher {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let project =
+            crate::project::Project::from_cwd(std::path::Path::new("/tmp/projects/miso")).unwrap();
+        let store = crate::session_store::SessionStore::new(dir.path().into(), project);
+        let (live, view) = crate::agent::live_session::LiveSession::start(
+            store,
+            crate::agent::live_session::StartupSessionMode::New,
+        )
+        .unwrap();
+        Self {
+            live,
+            view,
+            _dir: dir,
+        }
+    }
+}
+
+#[cfg(test)]
+impl<T: MisoTerminal> Model<T> {
+    /// Publishes `session` as the Agent would, without letting the UI observe it yet.
+    fn publish_unsynced(&mut self, session: Session) {
+        let publisher = self.publisher.as_mut().expect("test model has a publisher");
+        if publisher.live.session().id() != session.id() {
+            // A new Session starts without the previous one's live state, as `/clear` does.
+            publisher
+                .live
+                .update(|current| current.live_mut().reset_for_new_session());
+        }
+        publisher.live.publish(&session);
+        let view = publisher.view.clone();
+        self.view.get_or_insert(view);
+    }
+
+    /// The Agent goes away: its Live Session is dropped, so the view reports itself closed.
+    fn disconnect_agent(&mut self) {
+        let publisher = self.publisher.take().expect("test model has a publisher");
+        self.view.get_or_insert(publisher.view.clone());
+    }
+
+    /// The root lists a new version of a child's Session in its published live state.
+    pub(crate) fn publish_child(&mut self, child: Session) {
+        self.update_published(|root| root.live_mut().put_child(child));
+    }
+
+    /// Changes the published Session in place, as the Agent's `LiveSession::update` does, and
+    /// applies it.
+    pub(crate) fn update_published(&mut self, f: impl FnOnce(&mut Session)) {
+        self.update_published_unsynced(f);
+        self.sync_session();
+    }
+
+    /// Like `update_published`, without letting the UI observe the change yet.
+    fn update_published_unsynced(&mut self, f: impl FnOnce(&mut Session)) {
+        let publisher = self.publisher.as_mut().expect("test model has a publisher");
+        publisher.live.update(f);
+        let view = publisher.view.clone();
+        self.view.get_or_insert(view);
+    }
+
+    /// The Agent accepts a submission: records the outcome in the published Session.
+    pub(crate) fn accept_published(
+        &mut self,
+        id: uuid::Uuid,
+        accepted: crate::agent::protocol::AcceptedSubmission,
+    ) {
+        self.update_published(|session| session.live_mut().set_submission(id, Ok(accepted)));
+    }
+
+    /// The Agent rejects a submission: records the outcome in the published Session.
+    pub(crate) fn fail_published(
+        &mut self,
+        id: uuid::Uuid,
+        error: crate::agent::protocol::AgentError,
+    ) {
+        self.update_published(|session| session.live_mut().set_submission(id, Err(error)));
+    }
+
+    /// Publishes `session` and applies it, the way one loop iteration does.
+    pub(crate) fn publish(&mut self, session: Session) {
+        self.publish_unsynced(session);
+        self.sync_session();
     }
 }
 

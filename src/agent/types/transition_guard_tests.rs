@@ -116,7 +116,10 @@ fn invalid_checklists_are_refused_and_leave_the_current_one() {
         ));
     }
 
-    assert_eq!(session.todos(), [item("keep", TodoStatus::Todo)]);
+    assert_eq!(
+        session.todos().iter().cloned().collect::<Vec<_>>(),
+        [item("keep", TodoStatus::Todo)]
+    );
     assert_session_valid(&session);
 }
 
@@ -127,14 +130,20 @@ fn end_times_are_clamped_to_the_turn_start() {
     let user = session
         .create_pending_user_turn(UserMessage::new("first"))
         .unwrap();
-    session.turns[0].as_user_mut().unwrap().started_at = future;
+    Arc::make_mut(&mut session.turns[0])
+        .as_user_mut()
+        .unwrap()
+        .started_at = future;
     session
         .append_to_user_turn(user, UserMessage::new("more"))
         .unwrap();
     assert_eq!(session.turns[0].as_user().unwrap().ended_at, future);
 
     session.start_assistant_turn().unwrap();
-    session.turns[1].as_assistant_mut().unwrap().started_at = future;
+    Arc::make_mut(&mut session.turns[1])
+        .as_assistant_mut()
+        .unwrap()
+        .started_at = future;
     session.finalize_assistant_turn().unwrap();
     assert_eq!(
         session.turns[1].as_assistant().unwrap().ended_at(),
@@ -142,7 +151,10 @@ fn end_times_are_clamped_to_the_turn_start() {
     );
 
     session.start_assistant_turn().unwrap();
-    session.turns[2].as_assistant_mut().unwrap().started_at = future;
+    Arc::make_mut(&mut session.turns[2])
+        .as_assistant_mut()
+        .unwrap()
+        .started_at = future;
     session.interrupt_assistant_turn();
     assert_eq!(
         session.turns[2].as_assistant().unwrap().ended_at(),

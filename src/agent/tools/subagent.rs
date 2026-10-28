@@ -508,6 +508,7 @@ mod tests {
                     .is_err()
             );
             if let Some(id) = child {
+                f.owner.flush_children().await;
                 assert!(
                     f.store
                         .read_child(f.owner.delegating_session_id, id)
@@ -596,6 +597,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(result.data.unwrap()["status"], "cancelling");
+        f.owner.flush_children().await;
         assert!(
             f.store
                 .read_child(f.owner.delegating_session_id, id)

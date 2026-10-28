@@ -5,9 +5,9 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use crate::agent::definitions::AgentCatalog;
+use crate::agent::live_session::{LiveSession, LiveSessionError, SessionView, StartupSessionMode};
 use crate::agent::loop_task::agent_task_with_subagents;
-use crate::agent::protocol::{AgentError, AgentEvent, Command};
-use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError};
+use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::types::{CallSettings, Session};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
@@ -15,10 +15,9 @@ use crate::config::{Config, ToolLimits};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
-use crate::session_store::SessionStoreError;
+use crate::session_store::{SessionStore, SessionStoreError};
 use crate::ui::realm::{
-    AgentCommandSink, AgentEventReceiver, ModeCatalogEntry, Model, PermissionsOverview,
-    StartupSelectionMetadata,
+    AgentCommandSink, ModeCatalogEntry, Model, PermissionsOverview, StartupSelectionMetadata,
 };
 use crate::ui::theme::UiTheme;
 
@@ -33,8 +32,8 @@ impl MisoApp {
             theme,
             provider,
             initial_settings,
-            session_runtime,
-            session,
+            session_store,
+            startup_mode,
             config,
             prompt_modes,
             instruction_set,
@@ -86,8 +85,8 @@ impl MisoApp {
             agent: MisoAgent::new(
                 provider,
                 initial_settings,
-                session_runtime,
-                session,
+                session_store,
+                startup_mode,
                 prompt_modes,
                 config.mode.clone(),
                 instruction_set,
@@ -107,14 +106,15 @@ impl MisoApp {
 
     pub async fn run(self) -> io::Result<()> {
         let (agent_cmd_tx, agent_cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (agent_event_tx, agent_event_rx) = tokio::sync::mpsc::channel(64);
         let shutdown_tx = agent_cmd_tx.clone();
+        let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signals = shutdown_on_signals(shutdown_tx.clone(), quit.clone(), hard_exit)?;
 
-        let agent_handle = self.agent.spawn(agent_cmd_rx, agent_event_tx);
-        let ui_result = self.ui.run(agent_cmd_tx, agent_event_rx).await;
+        let (view, agent_handle) = self.agent.spawn(agent_cmd_rx);
+        let ui_result = self.ui.run(agent_cmd_tx, view, quit).await;
 
         let _ = shutdown_tx.send(Command::Shutdown);
-        match agent_handle.await {
+        match finish_agent(signals, agent_handle).await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
                 tracing::error!(error = %err, "agent task failed");
@@ -139,8 +139,8 @@ pub struct MisoAppInputs<'a> {
     pub theme: UiTheme,
     pub provider: ActiveProvider,
     pub initial_settings: CallSettings,
-    pub session_runtime: SessionRuntime,
-    pub session: Session,
+    pub session_store: SessionStore,
+    pub startup_mode: StartupSessionMode,
     pub config: &'a Config,
     pub prompt_modes: PromptModeRegistry,
     pub instruction_set: InstructionSet,
@@ -163,15 +163,16 @@ impl MisoUi {
     pub async fn run(
         self,
         command_sink: AgentCommandSink,
-        agent_events: AgentEventReceiver,
+        view: SessionView,
+        quit: Arc<std::sync::atomic::AtomicBool>,
     ) -> io::Result<()> {
         let theme = self.theme;
         let selection_metadata = self.selection_metadata;
         let catalog = self.catalog;
         tokio::task::spawn_blocking(move || {
-            let mut model =
-                Model::new_with_io(command_sink, agent_events, theme, selection_metadata)?;
+            let mut model = Model::new_with_io(command_sink, view, theme, selection_metadata)?;
             model.set_agent_catalog(catalog);
+            model.set_external_quit(quit);
             model.run()
         })
         .await
@@ -183,7 +184,9 @@ pub struct MisoAgent {
     provider: ActiveProvider,
     initial_settings: CallSettings,
     initial_session: Session,
-    session_runtime: SessionRuntime,
+    live_session: LiveSession,
+    /// What the UI reads: the Session `live_session` publishes.
+    view: SessionView,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
@@ -211,8 +214,8 @@ impl MisoAgent {
     pub fn new(
         provider: ActiveProvider,
         initial_settings: CallSettings,
-        session_runtime: SessionRuntime,
-        initial_session: Session,
+        session_store: SessionStore,
+        startup_mode: StartupSessionMode,
         prompt_modes: PromptModeRegistry,
         initial_mode_id: String,
         instruction_set: InstructionSet,
@@ -226,6 +229,10 @@ impl MisoAgent {
         auth_path: PathBuf,
         max_children: usize,
     ) -> io::Result<Self> {
+        let (live_session, view) =
+            LiveSession::start(session_store, startup_mode).map_err(map_live_session_error)?;
+        let mut initial_session = live_session.session().clone();
+        initial_session.replace_settings(initial_settings.clone());
         let (shell_permissions, rule_writer) = ShellPermissions::new(
             config_shell_rules,
             initial_session.shell_rules().clone(),
@@ -235,7 +242,8 @@ impl MisoAgent {
             provider,
             initial_settings,
             initial_session,
-            session_runtime,
+            live_session,
+            view,
             prompt_modes,
             initial_mode_id,
             instruction_set,
@@ -258,12 +266,14 @@ impl MisoAgent {
         self
     }
 
+    /// Starts the Agent loop and hands back what the UI reads. The Agent keeps no view of its
+    /// own: it exits once the UI drops this one.
     fn spawn(
         self,
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
-        event_tx: tokio::sync::mpsc::Sender<AgentEvent>,
-    ) -> JoinHandle<Result<(), AgentError>> {
-        tokio::spawn(async move {
+    ) -> (SessionView, JoinHandle<Result<(), AgentError>>) {
+        let view = self.view;
+        let handle = tokio::spawn(async move {
             let registry = crate::agent::loop_task::runtime_tools(
                 self.workspace_root,
                 self.shell,
@@ -280,13 +290,12 @@ impl MisoAgent {
             );
             agent_task_with_subagents(
                 command_rx,
-                event_tx,
                 provider,
                 providers,
                 self.auth_path,
                 self.initial_settings,
                 self.initial_session,
-                self.session_runtime,
+                self.live_session,
                 self.prompt_modes,
                 self.initial_mode_id,
                 self.instruction_set,
@@ -299,15 +308,100 @@ impl MisoAgent {
                 self.skills,
             )
             .await
-        })
+        });
+        (view, handle)
     }
 }
 
-/// Maps a startup session error to the `io::Error` `main` reports.
-pub fn map_session_runtime_error(err: SessionRuntimeError) -> io::Error {
+/// Turns SIGHUP (terminal closed) and SIGTERM into `Command::Shutdown`, so each loop saves its
+/// last published Session and exits, and tells the UI to quit even with an unsent draft. A second
+/// signal means the shutdown is stuck: `hard_exit` runs. The handlers are registered before this
+/// returns, so a signal that arrives right after cannot take the default action.
+#[cfg(unix)]
+fn shutdown_on_signals(
+    commands: tokio::sync::mpsc::UnboundedSender<Command>,
+    quit: Arc<std::sync::atomic::AtomicBool>,
+    hard_exit: impl FnOnce() + Send + 'static,
+) -> io::Result<JoinHandle<()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(tokio::spawn(async move {
+        tokio::select! {
+            _ = hangup.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        let _ = commands.send(Command::Shutdown);
+        quit.store(true, std::sync::atomic::Ordering::SeqCst);
+        // The handlers stay installed, so a second signal arrives here instead of killing us.
+        tokio::select! {
+            _ = hangup.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        hard_exit();
+    }))
+}
+
+#[cfg(not(unix))]
+fn shutdown_on_signals(
+    _commands: tokio::sync::mpsc::UnboundedSender<Command>,
+    _quit: Arc<std::sync::atomic::AtomicBool>,
+    _hard_exit: impl FnOnce() + Send + 'static,
+) -> io::Result<JoinHandle<()>> {
+    Ok(tokio::spawn(async {}))
+}
+
+/// Waits for the Agent to finish shutting down. The signal forwarder stays alive meanwhile, so a
+/// second SIGTERM/SIGHUP still reaches `hard_exit` while a hung Agent is awaited; tokio never
+/// restores default signal handling, so aborting the forwarder earlier would swallow it.
+async fn finish_agent<T>(
+    signals: JoinHandle<()>,
+    agent: impl std::future::Future<Output = T>,
+) -> T {
+    let result = agent.await;
+    signals.abort();
+    result
+}
+
+/// How long `hard_exit` waits for the terminal to be given back before leaving anyway.
+const HARD_EXIT_RESTORE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Leaves at once, after giving the terminal back.
+fn hard_exit() {
+    hard_exit_with(
+        || {
+            let _ = crate::ui::realm::restore_terminal_modes(true, true);
+        },
+        HARD_EXIT_RESTORE_TIMEOUT,
+        || std::process::exit(1),
+    );
+}
+
+/// Runs `restore` on its own thread and exits after it finishes or `timeout`, whichever comes
+/// first: restoring takes std's stdout lock, which a UI thread stuck in a write may never release.
+fn hard_exit_with(
+    restore: impl FnOnce() + Send + 'static,
+    timeout: std::time::Duration,
+    exit: impl FnOnce(),
+) {
+    let (done, finished) = std::sync::mpsc::channel();
+    // If the thread cannot be created there is nothing to wait for; exit anyway.
+    if std::thread::Builder::new()
+        .spawn(move || {
+            restore();
+            let _ = done.send(());
+        })
+        .is_ok()
+    {
+        let _ = finished.recv_timeout(timeout);
+    }
+    exit();
+}
+
+fn map_live_session_error(err: LiveSessionError) -> io::Error {
     match err {
-        SessionRuntimeError::Store(store_err) => map_session_store_error(store_err),
-        SessionRuntimeError::NoStoredSessionForProject { .. } => {
+        LiveSessionError::Store(store_err) => map_session_store_error(store_err),
+        LiveSessionError::NoStoredSessionForProject { .. } => {
             io::Error::new(io::ErrorKind::NotFound, err.to_string())
         }
     }
@@ -329,11 +423,9 @@ fn map_session_store_error(err: SessionStoreError) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::session_runtime::StartupSessionMode;
     use crate::auth::SecretValue;
     use crate::project::Project;
     use crate::provider::openai::OpenAiProvider;
-    use crate::session_store::SessionStore;
     use std::num::NonZeroUsize;
     use std::path::Path;
 
@@ -344,8 +436,95 @@ mod tests {
         )
     }
 
-    fn started_session() -> (SessionRuntime, Session) {
-        SessionRuntime::start(session_store(), StartupSessionMode::New).unwrap()
+    /// Signals are process-wide, so the tests that raise them must not overlap.
+    #[cfg(unix)]
+    static SIGNAL_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_second_signal_exits_hard_while_the_agent_is_still_shutting_down() {
+        let _serial = SIGNAL_TESTS.lock().await;
+        let (commands, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (hard, hard_exited) = tokio::sync::oneshot::channel();
+        let forwarder = shutdown_on_signals(commands, quit.clone(), move || {
+            let _ = hard.send(());
+        })
+        .unwrap();
+        // SAFETY: raising a signal in this process has no memory-safety preconditions.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
+            .await
+            .expect("the first signal reaches the agent");
+        assert!(quit.load(std::sync::atomic::Ordering::SeqCst));
+
+        // The UI has returned; the agent shutdown never completes.
+        let (_release, hung) = tokio::sync::oneshot::channel::<()>();
+        let waiting = tokio::spawn(finish_agent(forwarder, async move {
+            let _ = hung.await;
+        }));
+        tokio::task::yield_now().await;
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        tokio::time::timeout(std::time::Duration::from_secs(2), hard_exited)
+            .await
+            .expect("a second signal exits hard during agent shutdown")
+            .unwrap();
+        waiting.abort();
+    }
+
+    #[test]
+    fn hard_exit_leaves_within_the_timeout_when_restoring_the_terminal_blocks() {
+        let (exited, exit_seen) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        hard_exit_with(
+            || std::thread::sleep(std::time::Duration::from_secs(30)),
+            std::time::Duration::from_millis(50),
+            move || exited.send(()).unwrap(),
+        );
+        exit_seen.try_recv().expect("exit was called");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn hard_exit_restores_the_terminal_before_leaving() {
+        let (order, seen) = std::sync::mpsc::channel();
+        let restored = order.clone();
+        hard_exit_with(
+            move || restored.send("restore").unwrap(),
+            std::time::Duration::from_secs(5),
+            move || order.send("exit").unwrap(),
+        );
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["restore", "exit"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn signals_shut_the_agent_down_quit_the_ui_and_a_second_one_exits_hard() {
+        let _serial = SIGNAL_TESTS.lock().await;
+        for signal in [libc::SIGTERM, libc::SIGHUP] {
+            let (commands, mut received) = tokio::sync::mpsc::unbounded_channel();
+            let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (hard, hard_exited) = tokio::sync::oneshot::channel();
+            let forwarder = shutdown_on_signals(commands, quit.clone(), move || {
+                let _ = hard.send(());
+            })
+            .unwrap();
+            // The handlers are registered, so the signal is caught instead of ending the test.
+            // SAFETY: raising a signal in this process has no memory-safety preconditions.
+            assert_eq!(unsafe { libc::raise(signal) }, 0);
+            let command = tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
+                .await
+                .expect("the signal reaches the agent as a command");
+            assert!(matches!(command, Some(Command::Shutdown)), "{command:?}");
+            assert!(quit.load(std::sync::atomic::Ordering::SeqCst));
+
+            assert_eq!(unsafe { libc::raise(signal) }, 0);
+            tokio::time::timeout(std::time::Duration::from_secs(2), hard_exited)
+                .await
+                .expect("a second signal exits hard")
+                .unwrap();
+            forwarder.await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -416,22 +595,17 @@ mod tests {
             ),
             ..Config::default()
         };
-        let (session_runtime, session) = SessionRuntime::start(
-            SessionStore::new(
-                state.path().into(),
-                Project::from_cwd(workspace.path()).unwrap(),
-            ),
-            StartupSessionMode::New,
-        )
-        .unwrap();
         let app = MisoApp::new(MisoAppInputs {
             theme: crate::ui::theme::default_theme(),
             provider: ActiveProvider::OpenAi(
                 OpenAiProvider::for_api_key_at(SecretValue::from("test"), server.uri()).unwrap(),
             ),
             initial_settings: CallSettings::default(),
-            session_runtime,
-            session,
+            session_store: SessionStore::new(
+                state.path().into(),
+                Project::from_cwd(workspace.path()).unwrap(),
+            ),
+            startup_mode: StartupSessionMode::New,
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
@@ -445,8 +619,7 @@ mod tests {
         .unwrap();
         let root_id = app.agent.initial_session.id();
         let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-        let task = app.agent.spawn(command_rx, event_tx);
+        let (view, task) = app.agent.spawn(command_rx);
         command_tx
             .send(Command::SubmitComposer {
                 submission_id: uuid::Uuid::new_v4(),
@@ -468,41 +641,36 @@ mod tests {
                 "app must advertise {name}"
             );
         }
+        // Everything the UI shows, children included, is read from the published Session.
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            let mut completed_children = std::collections::HashSet::new();
+            let mut view = view;
             let mut delivered = false;
             let mut question_completed = false;
-            while let Some(event) = event_rx.recv().await {
-                if let AgentEvent::SessionEvent { session_id, event, .. } = event
-                    && let AgentEvent::SessionSnapshot(session) = *event {
-                    if session_id != root_id && session.delegation().is_some_and(|d| d.is_settled()) {
-                        completed_children.insert(session_id);
-                    }
-                    if session_id == root_id {
-                        // The root's question waits in its snapshot until it is answered:
-                        // decline it as soon as it is listed, then wait for it to settle.
-                        if let Some((tool_item_id, _)) = session.asked_questions().into_iter().next() {
-                            command_tx.send(Command::QuestionResponse(crate::agent::protocol::QuestionResponse {
-                                id: crate::agent::protocol::QuestionId { session_id: root_id, tool_item_id },
-                                reply: crate::agent::question::QuestionReply::Declined {},
-                            })).unwrap();
-                        }
-                        question_completed |= session.turns().iter().any(|turn| matches!(turn,
-                            Turn::Assistant(turn) if turn.items().iter().any(|item| matches!(item,
-                                crate::agent::types::Item::Tool(tool)
-                                    if tool.name() == "question" && tool.status() == crate::agent::types::ToolItemStatus::Completed))));
-                        let results = session.turns().iter().filter(|turn| matches!(turn,
-                            Turn::DelegatedResult(turn) if turn.attribution().delivery == ResultDeliveryState::Accepted)).count();
-                        let continued = session.turns().iter().any(|turn| matches!(turn,
-                            Turn::Assistant(turn) if turn.response_text().contains("root continues")));
-                        delivered |= results == 2 && continued;
-                    }
+            let mut children_settled = false;
+            assert!(view.wait_for(|session| {
+                // The root's question waits in its Session until it is answered:
+                // decline it as soon as it is listed, then wait for it to settle.
+                if let Some((tool_item_id, _)) = session.asked_questions().into_iter().next() {
+                    command_tx.send(Command::QuestionResponse(crate::agent::protocol::QuestionResponse {
+                        id: crate::agent::protocol::QuestionId { session_id: root_id, tool_item_id },
+                        reply: crate::agent::question::QuestionReply::Declined {},
+                    })).unwrap();
                 }
-                if completed_children.len() == 2 && delivered && question_completed { break; }
-            }
-            assert_eq!(completed_children.len(), 2);
-            assert!(delivered);
-            assert!(question_completed);
+                question_completed |= session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn,
+                    Turn::Assistant(turn) if turn.items().iter().any(|item| matches!(&**item,
+                        crate::agent::types::Item::Tool(tool)
+                            if tool.name() == "question" && tool.status() == crate::agent::types::ToolItemStatus::Completed))));
+                let results = session.turns().iter().map(|turn| &**turn).filter(|turn| matches!(turn,
+                    Turn::DelegatedResult(turn) if turn.attribution().delivery == ResultDeliveryState::Accepted)).count();
+                let continued = session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn,
+                    Turn::Assistant(turn) if turn.response_text().contains("root continues")));
+                delivered |= results == 2 && continued;
+                // The root lists both children, nested in its live state, once they settle.
+                children_settled |= session.live().children().iter()
+                    .filter(|(_, child)| child.delegation().is_some_and(|d| d.is_settled()))
+                    .count() == 2;
+                delivered && question_completed && children_settled
+            }).await);
         }).await.expect("app must finish both delegated assignments");
         let mut child_requests = 0;
         while let Ok(request) = requests_rx.try_recv() {
@@ -524,7 +692,6 @@ mod tests {
         assert_eq!(child_requests, 2);
         command_tx.send(Command::Shutdown).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while event_rx.recv().await.is_some() {}
             task.await.unwrap().unwrap();
         })
         .await
@@ -553,19 +720,14 @@ mod tests {
         let workspace_root = project.workspace_root(&launch).to_path_buf();
         let state = tempfile::tempdir().unwrap();
         let config = Config::default();
-        let (session_runtime, session) = SessionRuntime::start(
-            SessionStore::new(state.path().to_path_buf(), project),
-            StartupSessionMode::New,
-        )
-        .unwrap();
         let app = MisoApp::new(MisoAppInputs {
             theme: crate::ui::theme::default_theme(),
             provider: ActiveProvider::OpenAi(
                 OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
             ),
             initial_settings: CallSettings::default(),
-            session_runtime,
-            session,
+            session_store: SessionStore::new(state.path().to_path_buf(), project),
+            startup_mode: StartupSessionMode::New,
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
@@ -618,15 +780,14 @@ mod tests {
             ..Config::default()
         };
 
-        let (session_runtime, session) = started_session();
         let app = MisoApp::new(MisoAppInputs {
             theme: crate::ui::theme::default_theme(),
             provider,
             initial_settings: CallSettings::with_model(
                 "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
             ),
-            session_runtime,
-            session,
+            session_store: session_store(),
+            startup_mode: StartupSessionMode::New,
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
@@ -679,15 +840,14 @@ mod tests {
             ..Config::default()
         };
 
-        let (session_runtime, session) = started_session();
         let app = MisoApp::new(MisoAppInputs {
             theme: crate::ui::theme::default_theme(),
             provider,
             initial_settings: CallSettings::with_model(
                 "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
             ),
-            session_runtime,
-            session,
+            session_store: session_store(),
+            startup_mode: StartupSessionMode::New,
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
@@ -727,13 +887,11 @@ mod tests {
             reasoning_effort: Some(crate::agent::types::Effort::High),
         };
 
-        let (session_runtime, _) = started_session();
-        let session = Session::with_settings(settings.clone());
         let agent = MisoAgent::new(
             provider,
             settings,
-            session_runtime,
-            session,
+            session_store(),
+            StartupSessionMode::New,
             PromptModeRegistry::built_in(),
             "code".to_string(),
             InstructionSet::default(),
@@ -772,12 +930,11 @@ mod tests {
             crate::prompt::PromptMode::new("review", "Review", "review system").unwrap(),
         ]);
 
-        let (session_runtime, session) = started_session();
         let agent = MisoAgent::new(
             provider,
             CallSettings::default(),
-            session_runtime,
-            session,
+            session_store(),
+            StartupSessionMode::New,
             modes,
             "review".to_string(),
             InstructionSet::default(),
@@ -808,12 +965,11 @@ mod tests {
             "global",
         )]);
 
-        let (session_runtime, session) = started_session();
         let agent = MisoAgent::new(
             provider,
             CallSettings::default(),
-            session_runtime,
-            session,
+            session_store(),
+            StartupSessionMode::New,
             PromptModeRegistry::built_in(),
             "code".to_string(),
             instructions.clone(),
@@ -839,12 +995,11 @@ mod tests {
         );
         let workspace_root = std::path::PathBuf::from("/tmp/projects/miso");
 
-        let (session_runtime, session) = started_session();
         let agent = MisoAgent::new(
             provider,
             CallSettings::default(),
-            session_runtime,
-            session,
+            session_store(),
+            StartupSessionMode::New,
             PromptModeRegistry::built_in(),
             "code".to_string(),
             InstructionSet::default(),

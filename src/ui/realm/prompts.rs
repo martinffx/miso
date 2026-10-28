@@ -238,6 +238,42 @@ mod tests {
     }
 
     #[test]
+    fn children_wait_in_launch_order_when_read_from_the_roots_live_state() {
+        // Fixed ids that are not in launch order when sorted by value.
+        let ids = [0x40_u128, 0x10, 0x30, 0x20].map(uuid::Uuid::from_u128);
+        let mut root = Session::default();
+        for id in ids {
+            let (mut child, _) = waiting_session(1);
+            child.set_id_for_test(id);
+            root.live_mut().put_child(child);
+        }
+
+        let owners: Vec<Owner> =
+            waiting_sessions(&root, root.live().children().iter().map(|(_, child)| child))
+                .iter()
+                .map(|waiting| waiting.owner)
+                .collect();
+
+        assert_eq!(owners, ids.map(Owner::Child));
+    }
+
+    #[test]
+    fn a_child_stops_waiting_once_its_session_no_longer_lists_the_call() {
+        let (mut child, ids) = waiting_session(1);
+        let mut root = Session::default();
+        root.live_mut().put_child(child.clone());
+        let waiting = |root: &Session| {
+            waiting_sessions(root, root.live().children().iter().map(|(_, c)| c)).len()
+        };
+        assert_eq!(waiting(&root), 1);
+
+        child.approve_provider_tool(ids[0], Approver::Auto).unwrap();
+        root.live_mut().put_child(child);
+
+        assert_eq!(waiting(&root), 0);
+    }
+
+    #[test]
     fn a_streaming_turn_has_nothing_waiting() {
         let mut root = Session::default();
         root.start_assistant_turn().unwrap();

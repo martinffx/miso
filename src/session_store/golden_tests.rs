@@ -73,7 +73,7 @@ fn root_session_with_turns_round_trips() {
     // items (call_id set, provider_item_id absent) — the "read"/"skill"
     // shapes `ToolItem`'s origin enum (miso-0ff.22) must keep distinguishing
     // from provider-correlated items.
-    let Turn::User(user) = &turns[0] else {
+    let Turn::User(user) = &*turns[0] else {
         panic!("turn 0 must be a user turn");
     };
     assert_eq!(user.status(), UserTurnStatus::Done);
@@ -91,15 +91,15 @@ fn root_session_with_turns_round_trips() {
     // Turn 1: a Streaming assistant turn (ended_at: null) with an open,
     // Running provider tool item — the exact shape `AssistantTurn.ended_at`
     // (miso-0ff.21) must keep encoding without a status/ended_at mismatch.
-    let Turn::Assistant(streaming) = &turns[1] else {
+    let Turn::Assistant(streaming) = &*turns[1] else {
         panic!("turn 1 must be an assistant turn");
     };
     assert_eq!(streaming.status(), TurnStatus::Streaming);
     assert_eq!(streaming.ended_at(), None);
     assert_eq!(streaming.items().len(), 11);
-    assert!(matches!(streaming.items()[0], Item::Response(_)));
-    assert!(matches!(streaming.items()[1], Item::Reasoning(_)));
-    let Item::Tool(running_shell) = &streaming.items()[2] else {
+    assert!(matches!(*streaming.items()[0], Item::Response(_)));
+    assert!(matches!(*streaming.items()[1], Item::Reasoning(_)));
+    let Item::Tool(running_shell) = &*streaming.items()[2] else {
         panic!("expected a running shell tool item");
     };
     assert_eq!(running_shell.status(), ToolItemStatus::Running);
@@ -111,7 +111,7 @@ fn root_session_with_turns_round_trips() {
     // didn't previously cover (Pending/AwaitingApproval/Approved) — the
     // actual wire-format safety net for the `ToolItemLifecycle` fold
     // (miso-0ff.27), since that's the part of the shape the swap touches.
-    let Item::Tool(pending_shell) = &streaming.items()[3] else {
+    let Item::Tool(pending_shell) = &*streaming.items()[3] else {
         panic!("expected a pending shell tool item");
     };
     assert_eq!(pending_shell.status(), ToolItemStatus::Pending);
@@ -119,7 +119,7 @@ fn root_session_with_turns_round_trips() {
     assert_eq!(pending_shell.call_id(), "call_shell_pending");
     assert!(pending_shell.result().is_none());
 
-    let Item::Tool(awaiting_approval_shell) = &streaming.items()[4] else {
+    let Item::Tool(awaiting_approval_shell) = &*streaming.items()[4] else {
         panic!("expected an awaiting-approval shell tool item");
     };
     assert_eq!(
@@ -137,7 +137,7 @@ fn root_session_with_turns_round_trips() {
     assert!(awaiting_approval_shell.approval().is_some());
     assert!(awaiting_approval_shell.result().is_none());
 
-    let Item::Tool(approved_shell) = &streaming.items()[5] else {
+    let Item::Tool(approved_shell) = &*streaming.items()[5] else {
         panic!("expected an approved shell tool item");
     };
     assert_eq!(approved_shell.status(), ToolItemStatus::Approved);
@@ -149,10 +149,10 @@ fn root_session_with_turns_round_trips() {
     // The remaining open shapes: a prepared ungated call, a call approved by the user with a
     // note (waiting for a slot, then running), and a running call that needed no approval.
     // The note's wire shape is pinned by the lossless round trip above.
-    let open = &streaming.items()[6..10];
+    let open: Vec<_> = streaming.items().iter().skip(6).take(4).collect();
     let statuses: Vec<ToolItemStatus> = open
         .iter()
-        .map(|item| match item {
+        .map(|item| match &***item {
             Item::Tool(tool) => tool.status(),
             Item::Response(_) | Item::Reasoning(_) => panic!("expected only tool items"),
         })
@@ -168,7 +168,7 @@ fn root_session_with_turns_round_trips() {
     );
     let tools: Vec<_> = open
         .iter()
-        .map(|item| match item {
+        .map(|item| match &***item {
             Item::Tool(tool) => tool,
             Item::Response(_) | Item::Reasoning(_) => unreachable!(),
         })
@@ -190,7 +190,7 @@ fn root_session_with_turns_round_trips() {
     // provider-correlated tool items covering shell/read/write/edit/skill —
     // exactly the ToolKind set the plan calls out, each Completed via
     // `ToolResult`'s output variant (miso-0ff.20).
-    let Turn::Assistant(finalized) = &turns[2] else {
+    let Turn::Assistant(finalized) = &*turns[2] else {
         panic!("turn 2 must be an assistant turn");
     };
     assert_eq!(finalized.status(), TurnStatus::Finalized);
@@ -198,7 +198,7 @@ fn root_session_with_turns_round_trips() {
     let tool_names: Vec<&str> = finalized
         .items()
         .iter()
-        .filter_map(|item| match item {
+        .filter_map(|item| match &**item {
             Item::Tool(tool) => Some(tool.name()),
             Item::Response(_) | Item::Reasoning(_) => None,
         })
@@ -208,7 +208,7 @@ fn root_session_with_turns_round_trips() {
         vec!["shell", "read", "write", "edit", "skill", "question"]
     );
     for item in finalized.items() {
-        if let Item::Tool(tool) = item {
+        if let Item::Tool(tool) = &**item {
             assert_eq!(tool.status(), ToolItemStatus::Completed);
             assert!(tool.result().is_some());
         }
@@ -217,7 +217,7 @@ fn root_session_with_turns_round_trips() {
     // Turn 3: an Interrupted assistant turn whose tool items cover every
     // terminal `ToolResult`/`ToolStatus` variant this fixture is meant to
     // pin down for miso-0ff.20.
-    let Turn::Assistant(interrupted) = &turns[3] else {
+    let Turn::Assistant(interrupted) = &*turns[3] else {
         panic!("turn 3 must be an assistant turn");
     };
     assert_eq!(interrupted.status(), TurnStatus::Interrupted);
@@ -225,7 +225,7 @@ fn root_session_with_turns_round_trips() {
     let statuses: Vec<ToolItemStatus> = interrupted
         .items()
         .iter()
-        .map(|item| match item {
+        .map(|item| match &**item {
             Item::Tool(tool) => tool.status(),
             Item::Response(_) | Item::Reasoning(_) => panic!("expected only tool items"),
         })
@@ -241,7 +241,7 @@ fn root_session_with_turns_round_trips() {
             ToolItemStatus::Interrupted,
         ]
     );
-    let Item::Tool(cancelled) = &interrupted.items()[3] else {
+    let Item::Tool(cancelled) = &*interrupted.items()[3] else {
         panic!("expected the cancelled tool item last");
     };
     assert_eq!(cancelled.provider_item_id(), Some("fc_shell_cancelled"));
@@ -249,7 +249,7 @@ fn root_session_with_turns_round_trips() {
 
     // A call cancelled while it still waited for a decision keeps the prompt it was gated on
     // (`Clearance::Unanswered`), unlike one cancelled before it was prepared.
-    let Item::Tool(unanswered) = &interrupted.items()[4] else {
+    let Item::Tool(unanswered) = &*interrupted.items()[4] else {
         panic!("expected the call cancelled while waiting");
     };
     assert_eq!(unanswered.provider_item_id(), Some("fc_shell_unanswered"));
@@ -259,23 +259,23 @@ fn root_session_with_turns_round_trips() {
 
     // The question lifecycles: a call waiting for the user (open turn), one the user answered
     // and one an interrupt withdrew. A question is never prepared, run or approved.
-    let Item::Tool(withdrawn) = &interrupted.items()[5] else {
+    let Item::Tool(withdrawn) = &*interrupted.items()[5] else {
         panic!("expected the withdrawn question last");
     };
     assert_eq!(withdrawn.name(), "question");
     assert_eq!(withdrawn.status(), ToolItemStatus::Interrupted);
     // A question never ran, so a withdrawal has no partial output.
     assert_eq!(withdrawn.output(), None);
-    let Item::Tool(asked) = &streaming.items()[10] else {
+    let Item::Tool(asked) = &*streaming.items()[10] else {
         panic!("expected the waiting question last in the streaming turn");
     };
     assert_eq!(asked.status(), ToolItemStatus::Running);
     assert!(asked.result().is_none());
     assert!(asked.question_request().is_some());
-    let Turn::Assistant(finalized_turn) = &turns[2] else {
+    let Turn::Assistant(finalized_turn) = &*turns[2] else {
         panic!("turn 2 must be an assistant turn");
     };
-    let Item::Tool(answered) = finalized_turn.items().last().unwrap() else {
+    let Item::Tool(answered) = &**finalized_turn.items().last().unwrap() else {
         panic!("expected the answered question last");
     };
     assert_eq!(answered.status(), ToolItemStatus::Completed);
@@ -285,7 +285,7 @@ fn root_session_with_turns_round_trips() {
     );
 
     // Turn 4: a DelegatedResult turn, never root assistant speech.
-    let Turn::DelegatedResult(delegated) = &turns[4] else {
+    let Turn::DelegatedResult(delegated) = &*turns[4] else {
         panic!("turn 4 must be a delegated-result turn");
     };
     let attribution = delegated.attribution();
@@ -394,10 +394,10 @@ fn root_session_with_model_round_trips() {
         model.as_ref().map(ToString::to_string).as_deref(),
         Some("openrouter/moonshotai/kimi-k3")
     );
-    let Turn::Assistant(assistant) = &record.session.turns()[1] else {
+    let Turn::Assistant(assistant) = &*record.session.turns()[1] else {
         panic!("turn 1 must be an assistant turn");
     };
-    let Item::Reasoning(reasoning) = &assistant.items()[0] else {
+    let Item::Reasoning(reasoning) = &*assistant.items()[0] else {
         panic!("item 0 must be a reasoning item");
     };
     assert_eq!(

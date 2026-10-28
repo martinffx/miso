@@ -349,6 +349,16 @@ From implementation:
   Add `provider: openrouter` to keep inheriting an OpenRouter slug.
 - (f) While a switch resolves, child-scoped commands are routed to the child, root decisions and
   answers are rejected in their typed form, and `/quit` is accepted.
+- (g) Merged with ADR-0011 (the Agent publishes a persistent Session; `AgentEvent` and `SessionRuntime`
+  are gone). A switch is saved by the background saver like any other change, so there is no
+  synchronous "persist, then swap" step and no persist-failure branch; a failed resolution still
+  changes nothing. The Model ID lives in `SessionKind::Root.model`, which `Session::durable_eq`
+  compares, so a model-only change is saved. A mid-stream `/model` pick therefore writes the record.
+- (h) Startup keeps main's shape: `main` calls `LiveSession::validate_startup`, which also returns the
+  stored Model ID, overlays it with `overlay_session_model`, builds the provider, and
+  `MisoAgent::new` starts the Live Session. The record is read twice, not once.
+- (i) The UI clears `pending_model` when a new Agent error is published (miso-4mp), tracked by the
+  error's `Arc` pointer so a later frame carrying the same error does not clear a newer pick.
 
 ## Open Questions
 

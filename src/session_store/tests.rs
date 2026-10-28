@@ -124,7 +124,7 @@ fn todo_storage_rejects_malformed_present_lists() {
 
 #[test]
 fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
-    use crate::agent::session_runtime::{SessionRuntime, StartupSessionMode};
+    use crate::agent::live_session::{LiveSession, StartupSessionMode};
     use crate::tool::{ApprovalRequest, GateRequest};
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
@@ -186,7 +186,7 @@ fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
         assert!(store.read(record.id()).is_err(), "{status}, {field}");
         assert!(store.latest().is_err());
         assert!(
-            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(record.id())).is_err()
+            LiveSession::start(store.clone(), StartupSessionMode::Resume(record.id())).is_err()
         );
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
@@ -263,7 +263,7 @@ fn session_record_deserializes_legacy_user_turns_without_tool_items() {
     }))
     .unwrap();
 
-    let Turn::User(user) = &record.session.turns()[0] else {
+    let Turn::User(user) = &*record.session.turns()[0] else {
         panic!("expected user turn");
     };
     assert!(user.tool_items().is_empty());
@@ -945,4 +945,38 @@ fn children_skip_old_format_files() {
     .unwrap();
 
     assert_eq!(store.children(parent).unwrap(), vec![child]);
+}
+
+#[test]
+fn only_a_records_first_write_is_synced() {
+    assert!(needs_sync(false));
+    assert!(!needs_sync(true));
+}
+
+#[cfg(unix)]
+#[test]
+fn write_syncs_the_file_and_directory_only_on_a_records_first_write() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let root = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(root.path().to_path_buf(), project());
+    let record = session_record(Utc::now());
+    let syncs = || store.syncs.load(SeqCst);
+
+    store.write(&record).unwrap();
+    assert_eq!(syncs(), 2);
+    store.write(&record).unwrap();
+    assert_eq!(syncs(), 2);
+    store.remove(record.id()).unwrap();
+    store.write(&record).unwrap();
+    assert_eq!(syncs(), 4);
+}
+
+#[test]
+fn a_record_survives_its_first_write_and_a_rewrite() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(root.path().to_path_buf(), project());
+    let record = session_record(Utc::now());
+    store.write(&record).unwrap();
+    store.write(&record).unwrap();
+    assert_eq!(store.read(record.id()).unwrap(), record);
 }

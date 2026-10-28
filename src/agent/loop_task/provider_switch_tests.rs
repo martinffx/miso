@@ -3,7 +3,7 @@ use super::harness::{HoldTool, LoopHarness};
 use super::root_subagent_tests::ChildProvider;
 use super::submission_tests::{finished_call, pending_approval};
 use super::*;
-use crate::agent::types::{Turn, TurnStatus};
+use crate::agent::types::{PromptFailure, Turn, TurnStatus};
 use crate::provider::types::{ProviderEvent, StopReason};
 use crate::tool::Tool;
 use std::sync::Mutex;
@@ -187,45 +187,74 @@ fn submit(harness: &LoopHarness, text: &str) -> SubmissionId {
 }
 
 async fn snapshot_with_model(harness: &mut LoopHarness, wanted: &ModelId) -> Session {
-    match harness
-        .events_until(
-            |event| matches!(event, AgentEvent::SessionSnapshot(s) if s.settings().model == *wanted),
-        )
+    harness
+        .session_until(|session| session.settings().model == *wanted)
         .await
-    {
-        AgentEvent::SessionSnapshot(session) => session,
-        _ => unreachable!(),
-    }
 }
 
+/// The text of the Agent's error, once it publishes one.
 async fn error_text(harness: &mut LoopHarness) -> String {
-    match harness
-        .events_until(|event| matches!(event, AgentEvent::Error(_)))
+    harness
+        .session_until(|session| session.live().error().is_some())
         .await
-    {
-        AgentEvent::Error(error) => error.to_string(),
-        _ => unreachable!(),
-    }
+        .live()
+        .error()
+        .unwrap()
+        .to_string()
+}
+
+/// Waits until the answer to submission `id` is published.
+async fn outcome_of(
+    harness: &mut LoopHarness,
+    id: SubmissionId,
+) -> Result<AcceptedSubmission, AgentError> {
+    let session = harness
+        .session_until(|session| {
+            session
+                .live()
+                .submission()
+                .is_some_and(|outcome| outcome.id == id)
+        })
+        .await;
+    session.live().submission().unwrap().result.clone()
 }
 
 /// Submits `text` and waits until its answer is finalized.
 async fn run_turn(harness: &mut LoopHarness, text: &str) {
+    let before = harness.view().observe().turns().len();
     submit(harness, text);
     harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SessionSnapshot(s)
-                if matches!(s.turns().last(), Some(Turn::Assistant(t)) if t.status() == TurnStatus::Finalized))
+        .session_until(|session| {
+            session.turns().len() >= before + 2
+                && matches!(session.turns().last().map(|turn| &**turn),
+                    Some(Turn::Assistant(t)) if t.status() == TurnStatus::Finalized)
         })
         .await;
 }
 
-fn stored_model(harness: &LoopHarness) -> Option<ModelId> {
-    let record = harness.store.read(harness.id).unwrap();
-    crate::agent::session_runtime::stored_model(&record.session).cloned()
+async fn stored_model(harness: &LoopHarness) -> Option<ModelId> {
+    let session = harness.record(harness.id).await;
+    crate::agent::live_session::stored_model(&session).cloned()
 }
 
 fn calls(log: &CallLog) -> Vec<(&'static str, ModelId)> {
     log.lock().unwrap().clone()
+}
+
+/// Waits until the Agent rejects the decision for `tool_item_id`, whichever Session owns it.
+async fn decision_rejected(harness: &mut LoopHarness, tool_item_id: uuid::Uuid) {
+    harness
+        .session_until(|session| {
+            session
+                .live()
+                .prompt_failures()
+                .iter()
+                .any(|(key, failure)| {
+                    key.tool_item_id == tool_item_id
+                        && matches!(&**failure, PromptFailure::Decision(_))
+                })
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -251,10 +280,10 @@ async fn the_snapshot_and_the_store_carry_the_new_model_id() {
         inert_child(),
     );
     run_turn(&mut s.harness, "hello").await;
-    assert_ne!(stored_model(&s.harness), Some(picked.clone()));
+    assert_ne!(stored_model(&s.harness).await, Some(picked.clone()));
     s.harness.send(Command::SetModel(picked.clone()));
     snapshot_with_model(&mut s.harness, &picked).await;
-    assert_eq!(stored_model(&s.harness), Some(picked));
+    assert_eq!(stored_model(&s.harness).await, Some(picked));
 }
 
 #[tokio::test]
@@ -262,13 +291,13 @@ async fn a_failed_resolution_changes_nothing_and_reports_the_error() {
     let picked = model("openrouter/moonshotai/kimi-k3");
     let mut s = switching(Behaviour::Answer, Resolution::Fails, inert_child());
     run_turn(&mut s.harness, "hello").await;
-    let before = stored_model(&s.harness);
+    let before = stored_model(&s.harness).await;
     s.harness.send(Command::SetModel(picked));
     assert_eq!(
         error_text(&mut s.harness).await,
         "could not switch to openrouter: credentials unavailable"
     );
-    assert_eq!(stored_model(&s.harness), before);
+    assert_eq!(stored_model(&s.harness).await, before);
     run_turn(&mut s.harness, "again").await;
     let calls = calls(&s.log);
     assert_eq!(calls.len(), 2);
@@ -328,9 +357,9 @@ async fn a_cross_provider_switch_while_streaming_is_refused_without_resolving() 
     );
     submit(&s.harness, "hello");
     s.harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SessionSnapshot(s)
-                if matches!(s.turns().last(), Some(Turn::Assistant(t)) if t.response_text() == "partial"))
+        .session_until(|session| {
+            matches!(session.turns().last().map(|turn| &**turn),
+                Some(Turn::Assistant(t)) if t.response_text() == "partial")
         })
         .await;
     assert_cross_provider_refused_then_same_provider_applies(&mut s).await;
@@ -347,9 +376,7 @@ async fn a_cross_provider_switch_with_an_approval_pending_is_refused_without_res
     );
     submit(&s.harness, "run it");
     s.harness
-        .events_until(
-            |event| matches!(event, AgentEvent::SessionSnapshot(s) if !s.awaiting_approvals().is_empty()),
-        )
+        .session_until(|session| !session.awaiting_approvals().is_empty())
         .await;
     assert_cross_provider_refused_then_same_provider_applies(&mut s).await;
 }
@@ -361,7 +388,7 @@ async fn shutdown_during_a_stalled_resolution_exits_with_the_session_unchanged()
         .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
     s.harness.send(Command::Shutdown);
-    let session = s.harness.finish().await.unwrap();
+    let session = s.harness.run_ended().await.unwrap();
     assert_eq!(session.settings().model.provider(), ProviderKind::OpenAi);
     assert!(s.harness.store.read(s.harness.id).is_err());
 }
@@ -373,11 +400,7 @@ async fn cancel_abandons_a_stalled_resolution_and_other_commands_are_refused_mea
         .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
     let refused = submit(&s.harness, "hello");
-    s.harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SubmissionFailed { submission_id, .. } if *submission_id == refused)
-        })
-        .await;
+    assert!(outcome_of(&mut s.harness, refused).await.is_err());
     s.harness.send(Command::Cancel);
     run_turn(&mut s.harness, "hello").await;
     assert_eq!(calls(&s.log).len(), 1);
@@ -398,15 +421,7 @@ async fn a_child_decision_sent_during_a_stalled_resolution_is_answered_not_dropp
             decision: Decision::Approve { note: None },
         }),
     });
-    s.harness
-        .events_until(|event| {
-            matches!(
-                event,
-                AgentEvent::SessionEvent { event, .. }
-                    if matches!(**event, AgentEvent::DecisionRejected { tool_item_id: id, .. } if id == tool_item_id)
-            )
-        })
-        .await;
+    decision_rejected(&mut s.harness, tool_item_id).await;
 }
 
 #[tokio::test]
@@ -420,11 +435,7 @@ async fn a_root_decision_sent_during_a_stalled_resolution_is_rejected_so_it_can_
         tool_item_id,
         decision: Decision::Approve { note: None },
     });
-    s.harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::DecisionRejected { tool_item_id: id, .. } if *id == tool_item_id)
-        })
-        .await;
+    decision_rejected(&mut s.harness, tool_item_id).await;
 }
 
 #[tokio::test]
@@ -434,17 +445,12 @@ async fn quit_is_accepted_during_a_stalled_resolution() {
         .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
     let quit = submit(&s.harness, "/quit");
-    s.harness
-        .events_until(|event| {
-            matches!(
-                event,
-                AgentEvent::SubmissionAccepted { submission_id, accepted: AcceptedSubmission::Builtin(Builtin::Exit) }
-                    if *submission_id == quit
-            )
-        })
-        .await;
+    assert_eq!(
+        outcome_of(&mut s.harness, quit).await.unwrap(),
+        AcceptedSubmission::Builtin(Builtin::Exit)
+    );
     s.harness.send(Command::Shutdown);
-    s.harness.finish().await.unwrap();
+    s.harness.run_ended().await.unwrap();
 }
 
 #[tokio::test]
@@ -480,11 +486,7 @@ async fn clear_keeps_the_switched_model_id() {
     s.harness.send(Command::SetModel(picked.clone()));
     snapshot_with_model(&mut s.harness, &picked).await;
     let id = submit(&s.harness, "/clear");
-    s.harness
-        .events_until(|event| {
-            matches!(event, AgentEvent::SubmissionAccepted { submission_id, .. } if *submission_id == id)
-        })
-        .await;
+    outcome_of(&mut s.harness, id).await.unwrap();
     run_turn(&mut s.harness, "hello").await;
     assert_eq!(calls(&s.log), vec![("switched", picked)]);
 }
@@ -499,5 +501,6 @@ async fn a_switch_on_an_empty_session_with_no_record_writes_nothing() {
     );
     s.harness.send(Command::SetModel(picked.clone()));
     snapshot_with_model(&mut s.harness, &picked).await;
+    s.harness.flush().await;
     assert!(s.harness.store.latest().unwrap().is_none());
 }

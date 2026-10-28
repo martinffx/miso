@@ -1,9 +1,9 @@
-use crate::agent::types::{ApprovalNote, ItemId, RestoredUserTurn, Session, TurnId, UserMessage};
+use crate::agent::types::{ApprovalNote, ItemId, TurnId, UserMessage};
 use crate::config::ModelId;
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
 
-/// Correlates a Composer submission with its durable acceptance.
+/// Correlates a Composer submission with its acceptance.
 pub type SubmissionId = Uuid;
 
 /// Identifies a questionnaire independently of the currently displayed Session.
@@ -17,13 +17,6 @@ pub struct QuestionId {
 pub struct QuestionResponse {
     pub id: QuestionId,
     pub reply: crate::agent::question::QuestionReply,
-}
-
-/// One-off question notifications. What is waiting is read from the session snapshot; this only
-/// reports a reply that could not be applied, which leaves the question waiting.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum QuestionEvent {
-    Failed { id: QuestionId, error: AgentError },
 }
 
 /// A concise user-context preparation failure safe to send to the UI.
@@ -125,8 +118,6 @@ pub enum DecisionRejection {
     AlreadyDecided,
     /// No call with that id is waiting for a decision, here or in any child.
     NotWaiting,
-    /// The decision could not be saved, so it was not applied.
-    SaveFailed,
     /// The call offers no rules to remember, or the session refused them (rule limit).
     RulesRefused,
 }
@@ -184,58 +175,10 @@ pub enum SubmissionError {
 /// How the Agent accepted a submission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcceptedSubmission {
-    /// Ordinary input or a Skill request, durably stored as a User Turn.
+    /// Ordinary input or a Skill request, enqueued as a User Turn.
     UserTurn,
     /// A built-in completed without creating a User Turn.
     Builtin(Builtin),
-}
-
-/// Events sent from the agent to the UI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentEvent {
-    /// Attribute an event to a runtime and its root ownership scope.
-    SessionEvent {
-        root_session_id: Uuid,
-        session_id: Uuid,
-        event: Box<AgentEvent>,
-    },
-    Question(QuestionEvent),
-    /// The full session state, sent on every change.
-    SessionSnapshot(Session),
-    /// Latest bounded, ephemeral progress from any registered tool.
-    ToolProgress {
-        tool_item_id: ItemId,
-        progress: crate::tool::context::ToolProgress,
-    },
-    /// The active runtime prompt Mode changed for future provider calls.
-    ModeChanged(String),
-    /// The submission was accepted: input was durably stored, or a built-in ran.
-    SubmissionAccepted {
-        submission_id: SubmissionId,
-        accepted: AcceptedSubmission,
-    },
-    /// A submission could not be durably accepted.
-    SubmissionFailed {
-        submission_id: SubmissionId,
-        error: AgentError,
-    },
-    /// Ordered text to restore after rejection, cancellation, or recovery.
-    UserTurnsRestored {
-        session_id: Uuid,
-        turns: Vec<RestoredUserTurn>,
-        failures: Vec<PreparationFailure>,
-    },
-    /// A manual decision on this call was not applied. Never sent for a decision a permission
-    /// rule made.
-    DecisionRejected {
-        tool_item_id: ItemId,
-        reason: DecisionRejection,
-    },
-    /// A child loop asks the root to store the rules its user-approved call offered. The root
-    /// consumes it in `forward_child_event`; it never reaches the UI.
-    RememberRules(Vec<crate::agent::shell_permissions::PermissionRule>),
-    /// Something went wrong.
-    Error(AgentError),
 }
 
 /// Errors that can occur in the agent loop.
@@ -318,78 +261,6 @@ mod tests {
 
         assert_eq!(tool_item_id, Uuid::nil());
         assert_eq!(response.content, "hello");
-    }
-
-    #[test]
-    fn agent_event_variants_exist() {
-        let _ = AgentEvent::SessionSnapshot(Session::default());
-        let _ = AgentEvent::ToolProgress {
-            tool_item_id: Uuid::nil(),
-            progress: crate::tool::context::ToolProgress {
-                text: "output".into(),
-                data: None,
-            },
-        };
-        let _ = AgentEvent::ModeChanged("plan".to_string());
-        let _ = AgentEvent::SubmissionAccepted {
-            submission_id: Uuid::nil(),
-            accepted: AcceptedSubmission::UserTurn,
-        };
-        let _ = AgentEvent::UserTurnsRestored {
-            session_id: Uuid::nil(),
-            turns: vec![RestoredUserTurn {
-                turn_id: Uuid::nil(),
-                items: vec!["hello".to_string()],
-            }],
-            failures: vec![FileReferenceFailure {
-                token: "@missing.rs".to_string(),
-                reason: FileReferenceFailureReason::MissingFile,
-            }],
-        };
-        let _ = AgentEvent::UserTurnsRestored {
-            session_id: Uuid::nil(),
-            turns: vec![RestoredUserTurn {
-                turn_id: Uuid::nil(),
-                items: vec!["hello".to_string()],
-            }],
-            failures: vec![],
-        };
-        let _ = AgentEvent::Error(AgentError::Other("test".to_string()));
-    }
-
-    #[test]
-    fn submission_acceptance_preserves_submission_id() {
-        let submission_id = Uuid::new_v4();
-        let event = AgentEvent::SubmissionAccepted {
-            submission_id,
-            accepted: AcceptedSubmission::UserTurn,
-        };
-
-        assert!(matches!(
-            event,
-            AgentEvent::SubmissionAccepted { submission_id: id, .. } if id == submission_id
-        ));
-    }
-
-    #[test]
-    fn rejection_carries_tokens_and_closed_reasons_without_file_content() {
-        let failure = FileReferenceFailure {
-            token: "@missing.rs".to_string(),
-            reason: FileReferenceFailureReason::MissingFile,
-        };
-        let event = AgentEvent::UserTurnsRestored {
-            session_id: Uuid::nil(),
-            turns: vec![RestoredUserTurn {
-                turn_id: Uuid::nil(),
-                items: vec!["read @missing.rs".to_string()],
-            }],
-            failures: vec![failure.clone()],
-        };
-
-        assert!(matches!(
-            event,
-            AgentEvent::UserTurnsRestored { failures, .. } if failures == vec![failure]
-        ));
     }
 
     #[test]

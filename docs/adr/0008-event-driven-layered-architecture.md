@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. The `AgentEvent` contract is superseded by [ADR-0011](0011-session-as-persistent-shared-state.md): the Agent now reaches the UI by publishing its Session, and the UI holds a read-only view of it. The rest stands.
 
 ## Context
 
@@ -10,13 +10,13 @@ Miso is three components with different reasons to change: the UI renders and ta
 
 ## Decision
 
-**The UI is an Elm-style loop.** Input and Agent events become a `UiMsg` (`src/ui/realm/types.rs`), `Model::update` (`src/ui/realm/model.rs`) is the one place UI state changes, and `view` renders from that state. The UI holds a projection of the Session, never the Session itself. Anything the UI wants done in the world leaves `update` as a `Command`.
+**The UI is an Elm-style loop.** Input becomes a `UiMsg` (`src/ui/realm/types.rs`), `Model::update` (`src/ui/realm/model.rs`) is the one place UI state changes in response to it, and `view` renders from that state. Each frame the model also observes the published Session through its `SessionView` and applies it to its state; the UI never writes the Session. Anything the UI wants done in the world leaves `update` as a `Command`.
 
-**The Agent is an event-driven actor that owns the Session.** It receives `Command`s and emits `AgentEvent`s (`src/agent/protocol.rs`) over channels created in `MisoApp`. State changes settle through reducers (for example `src/agent/loop_task/scheduler_reducer.rs`) so a transition is a function of the current Session and one event. IO (provider streams, the session store, shell, the filesystem) stays at the edges of the loop. This ADR does not require the Agent loop to become a single reducer; it requires that the Agent keeps owning the Session and keeps talking to the UI only through the protocol.
+**The Agent is an event-driven actor that owns the Session.** It receives `Command`s (`src/agent/protocol.rs`) over a channel created in `MisoApp` and publishes its Session to the UI. State changes settle through reducers (for example `src/agent/loop_task/scheduler_reducer.rs`) so a transition is a function of the current Session and one event. IO (provider streams, the session store, shell, the filesystem) stays at the edges of the loop. This ADR does not require the Agent loop to become a single reducer; it requires that the Agent keeps owning the Session and keeps reaching the UI only by publishing the Session.
 
 **The layers are separated by direction of dependency:**
 
-- UI and Agent communicate only through `Command` and `AgentEvent`. The UI does not call Agent methods or hold Agent state, and the Agent does not import `crate::ui`.
+- The UI reaches the Agent only through `Command` and `SessionView`. The UI does not call Agent methods or hold Agent state, and the Agent does not import `crate::ui`.
 - The Agent reaches a model service only through `trait Provider` (`src/provider/trait_def.rs`). The UI does not import `crate::provider`.
 - Providers take Miso types in and return Miso types out. Wire formats are parsed into `ProviderEvent`s once, inside the provider (ADR-0003, parse, don't validate), and nothing downstream sees them.
 - Providers may use the Agent's domain types (`PromptProjection`, `CallSettings`) but never `crate::ui`.
@@ -27,6 +27,6 @@ Enforced in code review, like ADR-0003.
 
 ## Consequences
 
-Each component can be tested through its own boundary: the UI by feeding `UiMsg`s and asserting on frames, the Agent by sending `Command`s and asserting on `AgentEvent`s with a fake provider, the Provider by feeding recorded wire streams. Adding a new client or provider means implementing one side of an existing contract.
+Each component can be tested through its own boundary: the UI by feeding `UiMsg`s and asserting on frames, the Agent by sending `Command`s and asserting on the published Session with a fake provider, the Provider by feeding recorded wire streams. Adding a new client or provider means implementing one side of an existing contract.
 
 The cost is indirection: a UI action that needs the Agent takes a round trip over a channel, and every new capability needs a protocol variant before either side can use it. The Agent loop is still large and has several `select!` sites; this ADR leaves that alone and only fixes who owns state and which way messages flow.

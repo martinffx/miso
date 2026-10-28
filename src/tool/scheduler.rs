@@ -345,7 +345,7 @@ impl Scheduler {
         );
     }
 
-    /// Called only after the Agent has durably decided the call and received its start command.
+    /// Called only after the Agent has decided the call and received its start command.
     pub(crate) fn release_approval(&mut self, item_id: ItemId, approved: bool) -> bool {
         let Some(state) = self.invocations.get_mut(&item_id) else {
             return false;

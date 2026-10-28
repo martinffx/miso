@@ -100,11 +100,25 @@ struct DirectoryScan {
 pub struct SessionStore {
     root: PathBuf,
     project: Project,
+    /// Test seam: how many fsyncs `write` issued.
+    #[cfg(test)]
+    syncs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl SessionStore {
     pub fn new(root: PathBuf, project: Project) -> Self {
-        Self { root, project }
+        Self {
+            root,
+            project,
+            #[cfg(test)]
+            syncs: Default::default(),
+        }
+    }
+
+    fn sync(&self, file: &std::fs::File) -> io::Result<()> {
+        #[cfg(test)]
+        self.syncs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        file.sync_all()
     }
 
     pub fn from_config_root(config_root: PathBuf, project: Project) -> Self {
@@ -158,16 +172,32 @@ impl SessionStore {
         create_private_directory(parent)?;
         repair_private_directory(parent)?;
         reject_symlink(&path)?;
-        let json = serde_json::to_string_pretty(record)?;
+        let json = serde_json::to_vec(record)?;
         let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        temporary.write_all(json.as_bytes())?;
+        temporary.write_all(&json)?;
         repair_private_file(temporary.path())?;
-        temporary.as_file().sync_all()?;
+        let sync = needs_sync(path.exists());
+        if sync {
+            // Fails the write only here, before the rename: no record is in place yet.
+            self.sync(temporary.as_file())?;
+        }
         temporary.persist(&path).map_err(|error| error.error)?;
         repair_private_file(&path)?;
+        // The record is already in place, so a directory sync failure is only logged.
         #[cfg(unix)]
-        fs::File::open(parent)?.sync_all()?;
+        if sync && let Err(error) = std::fs::File::open(parent).and_then(|dir| self.sync(&dir)) {
+            tracing::warn!(%error, "could not sync the session directory");
+        }
         Ok(())
+    }
+
+    /// Removes a root Session's record. A missing record is not an error.
+    pub(crate) fn remove(&self, session_id: Uuid) -> Result<(), SessionStoreError> {
+        match std::fs::remove_file(self.session_path(session_id)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub(crate) fn checkpoint_recovery(
@@ -367,6 +397,12 @@ impl SessionStore {
     }
 }
 
+/// Only a record's first write is synced, so a new Session is never left empty or torn after a
+/// power cut. A rewrite stays unsynced: losing it leaves the older version (ADR-0011).
+fn needs_sync(record_exists: bool) -> bool {
+    !record_exists
+}
+
 #[cfg(unix)]
 fn create_private_directory(path: &std::path::Path) -> Result<(), io::Error> {
     use std::os::unix::fs::DirBuilderExt;
@@ -495,10 +531,10 @@ fn parse_record(contents: &str) -> Result<SessionRecord, SessionStoreError> {
 fn check_persistable(record: &SessionRecord) -> Result<(), SessionStoreError> {
     if record.session.turns().iter().any(|turn| {
         matches!(
-            turn,
+            &**turn,
             crate::agent::types::Turn::Assistant(assistant)
                 if assistant.status() == crate::agent::types::TurnStatus::Streaming
-                    && !assistant.items().iter().any(|item| matches!(item, crate::agent::types::Item::Tool(_)))
+                    && !assistant.items().iter().any(|item| matches!(&**item, crate::agent::types::Item::Tool(_)))
         )
     }) {
         return Err(SessionStoreError::Validation(

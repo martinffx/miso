@@ -3,17 +3,21 @@ use super::*;
 use crate::config::ProviderKind;
 use chrono::Duration;
 
+fn arcs<T: Clone>(values: Vec<T>) -> imbl::Vector<Arc<T>> {
+    values.into_iter().map(Arc::new).collect()
+}
+
 fn user_turn(status: UserTurnStatus) -> Turn {
     let now = Utc::now();
     Turn::User(UserTurn {
         id: Uuid::new_v4(),
         started_at: now,
         ended_at: now,
-        items: vec![UserItem {
+        items: arcs(vec![UserItem {
             skill_request: None,
             text: "hello".to_string(),
-        }],
-        tool_items: Vec::new(),
+        }]),
+        tool_items: imbl::Vector::new(),
         status,
     })
 }
@@ -42,7 +46,7 @@ fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
     Turn::Assistant(AssistantTurn {
         id: Uuid::new_v4(),
         started_at,
-        items,
+        items: arcs(items),
         status: status.at(started_at),
     })
 }
@@ -50,7 +54,7 @@ fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
 fn response_item(text: &str) -> Item {
     Item::Response(ResponseItem {
         id: Uuid::new_v4(),
-        text: text.to_string(),
+        text: text.into(),
     })
 }
 
@@ -177,7 +181,7 @@ fn skill_messages_preserve_requests_on_initial_and_steering_items() {
             UserMessage::with_skill("/skill:review @src", request.clone()),
         )
         .unwrap();
-    let Turn::User(user) = &session.turns[0] else {
+    let Turn::User(user) = &*session.turns[0] else {
         panic!("expected user turn");
     };
     assert_eq!(user.items[0].text, "/review @src");
@@ -239,7 +243,7 @@ fn create_pending_user_turn_creates_pending_user_turn() {
     assert_eq!(session.pending_user_turn_id(), Some(turn_id));
     assert_eq!(session.turns.len(), 1);
     assert_eq!(user_turn_items(&session.turns[0]), Some(vec!["hello"]));
-    let Turn::User(user) = &session.turns[0] else {
+    let Turn::User(user) = &*session.turns[0] else {
         panic!("expected user turn");
     };
     assert_eq!(user.started_at(), user.ended_at());
@@ -251,32 +255,33 @@ fn session_serde_omits_runtime_settings() {
     let base = Utc::now();
     let session = Session {
         kind: SessionKind::root(),
-        todos: Vec::new(),
+        todos: imbl::Vector::new(),
         id: Uuid::new_v4(),
-        turns: vec![
+        turns: arcs(vec![
             Turn::User(UserTurn {
                 id: Uuid::new_v4(),
                 started_at: base,
                 ended_at: base,
-                items: vec![UserItem {
+                items: arcs(vec![UserItem {
                     skill_request: None,
                     text: "hello".to_string(),
-                }],
-                tool_items: Vec::new(),
+                }]),
+                tool_items: imbl::Vector::new(),
                 status: UserTurnStatus::Done,
             }),
             Turn::Assistant(AssistantTurn {
                 id: Uuid::new_v4(),
                 started_at: base,
-                items: vec![response_item("world")],
+                items: arcs(vec![response_item("world")]),
                 status: AssistantTurnStatus::Finalized {
                     ended_at: base + Duration::seconds(1),
                 },
             }),
-        ],
+        ]),
         settings: CallSettings::with_model("openai/gpt-5.5".parse().unwrap()),
         accumulation: Accumulation::Closed,
-        pending_restorations: Vec::new(),
+        pending_restorations: imbl::Vector::new(),
+        live: LiveState::default(),
     };
 
     let json = serde_json::to_string(&session).unwrap();
@@ -315,7 +320,7 @@ fn session_without_a_kind_is_rejected() {
 #[test]
 fn session_kind_round_trips_every_variant() {
     use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
-    let delegated = SessionKind::Delegated(Box::new(DelegationMetadata::new(
+    let delegated = SessionKind::Delegated(Arc::new(DelegationMetadata::new(
         Uuid::new_v4(),
         "spawn-1".into(),
         "general".into(),
@@ -556,7 +561,7 @@ fn snapshot_attachment_leaves_turn_unchanged_when_any_snapshot_is_invalid() {
         session.attach_user_turn_snapshots(turn_id, vec![user_read_tool_item("read_1"), invalid]);
 
     assert_eq!(result, Err(UserTurnUpdateError::InvalidUserSnapshot));
-    let Turn::User(user) = &session.turns[0] else {
+    let Turn::User(user) = &*session.turns[0] else {
         panic!("expected user turn");
     };
     assert!(user.tool_items.is_empty());
@@ -577,7 +582,7 @@ fn snapshot_attachment_rejects_duplicate_call_ids_atomically() {
     );
 
     assert_eq!(result, Err(UserTurnUpdateError::InvalidUserSnapshot));
-    let Turn::User(user) = &session.turns[0] else {
+    let Turn::User(user) = &*session.turns[0] else {
         panic!("expected user turn");
     };
     assert!(user.tool_items.is_empty());
@@ -602,7 +607,7 @@ fn snapshot_attachment_rejects_call_ids_already_in_session_history() {
     let result = session.attach_user_turn_snapshots(second, vec![user_read_tool_item("read_1")]);
 
     assert_eq!(result, Err(UserTurnUpdateError::InvalidUserSnapshot));
-    let Turn::User(user) = &session.turns[1] else {
+    let Turn::User(user) = &*session.turns[1] else {
         panic!("expected user turn");
     };
     assert!(user.tool_items.is_empty());
@@ -642,7 +647,7 @@ fn recovery_removes_materializing_turns_and_returns_their_items_in_order() {
     let first_id = first_user.id;
     let second_id = second_user.id;
     let mut session = Session {
-        turns: vec![first, user_turn(UserTurnStatus::Ready), second],
+        turns: arcs(vec![first, user_turn(UserTurnStatus::Ready), second]),
         ..Session::default()
     };
 
@@ -689,10 +694,10 @@ fn invalid_batch_does_not_partially_transition_submitting_turns() {
 #[test]
 fn validate_rejects_multiple_pending_user_turns() {
     let session = Session {
-        turns: vec![
+        turns: arcs(vec![
             user_turn(UserTurnStatus::Pending),
             user_turn(UserTurnStatus::Pending),
-        ],
+        ]),
         ..Session::default()
     };
 
@@ -705,10 +710,10 @@ fn validate_rejects_multiple_pending_user_turns() {
 #[test]
 fn validate_accepts_multiple_submitting_user_turns() {
     let session = Session {
-        turns: vec![
+        turns: arcs(vec![
             user_turn(UserTurnStatus::Submitting),
             user_turn(UserTurnStatus::Submitting),
-        ],
+        ]),
         ..Session::default()
     };
 
@@ -761,15 +766,15 @@ fn validate_accepts_completed_user_owned_read_tool_items() {
 fn validate_rejects_duplicate_user_owned_tool_call_ids() {
     let now = Utc::now();
     let session = Session {
-        turns: vec![Turn::User(UserTurn {
+        turns: arcs(vec![Turn::User(UserTurn {
             id: Uuid::new_v4(),
             started_at: now,
             ended_at: now,
-            items: vec![UserItem {
+            items: arcs(vec![UserItem {
                 skill_request: None,
                 text: "hello".to_string(),
-            }],
-            tool_items: vec![
+            }]),
+            tool_items: arcs(vec![
                 ToolItem::fixture(
                     "read",
                     "{}",
@@ -790,9 +795,9 @@ fn validate_rejects_duplicate_user_owned_tool_call_ids() {
                     )),
                 )
                 .with_origin(ToolItemOrigin::user_context("user_read_1")),
-            ],
+            ]),
             status: UserTurnStatus::Ready,
-        })],
+        })]),
         ..Session::default()
     };
 
@@ -806,24 +811,24 @@ fn validate_rejects_duplicate_user_owned_tool_call_ids() {
 fn validate_rejects_duplicate_tool_call_ids_across_user_turns() {
     let now = Utc::now();
     let session = Session {
-        turns: vec![
+        turns: arcs(vec![
             Turn::User(UserTurn {
                 id: Uuid::new_v4(),
                 started_at: now,
                 ended_at: now,
-                items: vec![],
-                tool_items: vec![user_read_tool_item("call_1")],
+                items: imbl::Vector::new(),
+                tool_items: arcs(vec![user_read_tool_item("call_1")]),
                 status: UserTurnStatus::Done,
             }),
             Turn::User(UserTurn {
                 id: Uuid::new_v4(),
                 started_at: now,
                 ended_at: now,
-                items: vec![],
-                tool_items: vec![user_read_tool_item("call_1")],
+                items: imbl::Vector::new(),
+                tool_items: arcs(vec![user_read_tool_item("call_1")]),
                 status: UserTurnStatus::Done,
             }),
-        ],
+        ]),
         ..Session::default()
     };
 
@@ -837,17 +842,17 @@ fn validate_rejects_duplicate_tool_call_ids_across_user_turns() {
 fn validate_rejects_duplicate_tool_call_ids_across_user_and_assistant_turns() {
     let now = Utc::now();
     let session = Session {
-        turns: vec![
+        turns: arcs(vec![
             Turn::User(UserTurn {
                 id: Uuid::new_v4(),
                 started_at: now,
                 ended_at: now,
-                items: vec![],
-                tool_items: vec![user_read_tool_item("call_1")],
+                items: imbl::Vector::new(),
+                tool_items: arcs(vec![user_read_tool_item("call_1")]),
                 status: UserTurnStatus::Done,
             }),
             assistant_turn(TurnStatus::Finalized, vec![provider_tool_item("call_1")]),
-        ],
+        ]),
         ..Session::default()
     };
 
@@ -913,17 +918,92 @@ fn durable_snapshot_drops_streamed_text_but_keeps_tool_checkpoints() {
         .unwrap();
     let durable = with_tool.durable_snapshot();
     let assistant = durable.turns()[0].as_assistant().unwrap();
-    assert!(matches!(assistant.items(), [Item::Tool(_)]));
+    assert!(matches!(
+        assistant
+            .items()
+            .iter()
+            .map(|item| &**item)
+            .collect::<Vec<_>>()[..],
+        [Item::Tool(_)]
+    ));
     durable.assert_round_trips_for_test();
+}
+
+#[test]
+fn durable_eq_sees_a_tool_change_in_a_streaming_turn_that_a_queued_user_turn_follows() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let tool_id = session
+        .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
+        .unwrap();
+    session.append_response_text("partial");
+    // A queued User Turn follows the Streaming turn, so the Streaming turn is mid-list.
+    session
+        .create_pending_user_turn(UserMessage::new("queued"))
+        .unwrap();
+    assert!(matches!(
+        session.turns().last().map(|turn| &**turn),
+        Some(Turn::User(_))
+    ));
+    assert_eq!(
+        session
+            .turns()
+            .iter()
+            .filter(|turn| turn
+                .as_assistant()
+                .is_some_and(|a| a.status() == TurnStatus::Streaming))
+            .count(),
+        1
+    );
+
+    let before = session.clone();
+    session.append_response_text(" more streamed text");
+    assert!(
+        session.durable_eq(&before),
+        "streamed text is not durable, even with a turn after it"
+    );
+
+    session
+        .prepare_provider_tool(
+            tool_id,
+            crate::tool::GateRequest::new(serde_json::json!({})),
+        )
+        .unwrap();
+    assert!(
+        !session.durable_eq(&before),
+        "a changed Tool Item is durable, even with a turn after it"
+    );
+
+    // The record builder agrees with `durable_eq` and passes the store's validation.
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::session_store::SessionStore::new(
+        dir.path().into(),
+        crate::project::Project::from_cwd(dir.path()).unwrap(),
+    );
+    let now = chrono::Utc::now();
+    let snapshot = session.durable_snapshot();
+    store
+        .write(&crate::session_store::SessionRecord::new(
+            None,
+            now,
+            now,
+            snapshot.clone(),
+        ))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&store.read(session.id()).unwrap().session).unwrap(),
+        serde_json::to_value(&snapshot).unwrap()
+    );
+    assert!(session.durable_eq(&session.clone()));
 }
 
 #[test]
 fn validate_accepts_multiple_done_user_turns() {
     let session = Session {
-        turns: vec![
+        turns: arcs(vec![
             user_turn(UserTurnStatus::Done),
             user_turn(UserTurnStatus::Done),
-        ],
+        ]),
         ..Session::default()
     };
 
@@ -933,10 +1013,10 @@ fn validate_accepts_multiple_done_user_turns() {
 #[test]
 fn validate_rejects_multiple_streaming_assistant_turns() {
     let session = Session {
-        turns: vec![
+        turns: arcs(vec![
             assistant_turn(TurnStatus::Streaming, vec![]),
             assistant_turn(TurnStatus::Streaming, vec![]),
-        ],
+        ]),
         ..Session::default()
     };
 
@@ -949,10 +1029,10 @@ fn validate_rejects_multiple_streaming_assistant_turns() {
 #[test]
 fn validate_rejects_multiple_awaiting_assistant_turns() {
     let session = Session {
-        turns: vec![
+        turns: arcs(vec![
             assistant_turn(TurnStatus::AwaitingToolResponse, vec![]),
             assistant_turn(TurnStatus::AwaitingToolResponse, vec![]),
-        ],
+        ]),
         ..Session::default()
     };
 
@@ -965,10 +1045,10 @@ fn validate_rejects_multiple_awaiting_assistant_turns() {
 #[test]
 fn validate_rejects_mixed_active_assistant_turns() {
     let session = Session {
-        turns: vec![
+        turns: arcs(vec![
             assistant_turn(TurnStatus::Streaming, vec![]),
             assistant_turn(TurnStatus::AwaitingToolResponse, vec![]),
-        ],
+        ]),
         ..Session::default()
     };
 
@@ -989,10 +1069,10 @@ fn validate_accepts_domain_specific_failure_codes() {
     };
     tool.name = "shell".to_string();
     let session = Session {
-        turns: vec![assistant_turn(
+        turns: arcs(vec![assistant_turn(
             TurnStatus::Finalized,
             vec![Item::Tool(tool)],
-        )],
+        )]),
         ..Session::default()
     };
 
@@ -1007,10 +1087,10 @@ fn validate_rejects_open_shell_state_in_a_terminal_assistant_turn() {
     };
     tool.name = "shell".to_string();
     let session = Session {
-        turns: vec![assistant_turn(
+        turns: arcs(vec![assistant_turn(
             TurnStatus::Finalized,
             vec![Item::Tool(tool)],
-        )],
+        )]),
         ..Session::default()
     };
 
@@ -1032,7 +1112,7 @@ fn validate_accepts_denial_for_any_tool() {
     // A denial always carries the gate it was denied at.
     assert!(tool.approval().is_some() && tool.canonical_arguments().is_some());
     let session = Session {
-        turns: vec![assistant_turn(TurnStatus::Finalized, vec![item])],
+        turns: arcs(vec![assistant_turn(TurnStatus::Finalized, vec![item])]),
         ..Session::default()
     };
 
@@ -1047,7 +1127,7 @@ fn assistant_turn_start_append_finalize_and_in_flight_detection() {
     session.start_assistant_turn().unwrap();
     assert!(session.is_in_flight());
 
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
     assert_eq!(assistant.status(), TurnStatus::Streaming);
@@ -1058,7 +1138,7 @@ fn assistant_turn_start_append_finalize_and_in_flight_detection() {
     session.append_response_text(" world");
     session.finalize_assistant_turn().unwrap();
 
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
     assert_eq!(assistant.response_text(), "hello world");
@@ -1078,7 +1158,7 @@ fn interrupt_keeps_partial_text_even_when_pending_user_turns_follow() {
 
     session.interrupt_assistant_turn();
 
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
     assert_eq!(assistant.response_text(), "partial");
@@ -1093,7 +1173,7 @@ fn multiple_response_items_concatenate_without_separator() {
     let assistant = AssistantTurn {
         id: Uuid::new_v4(),
         started_at: Utc::now(),
-        items: vec![response_item("hello"), response_item(" world")],
+        items: arcs(vec![response_item("hello"), response_item(" world")]),
         status: AssistantTurnStatus::Finalized {
             ended_at: Utc::now(),
         },
@@ -1111,7 +1191,10 @@ fn complete_tool_item_updates_matching_output_and_status() {
     prepared.lifecycle =
         ToolItemLifecycle::Pending(ToolPreparation::Prepared(serde_json::json!({}))).into();
     let mut session = Session {
-        turns: vec![assistant_turn(TurnStatus::AwaitingToolResponse, vec![tool])],
+        turns: arcs(vec![assistant_turn(
+            TurnStatus::AwaitingToolResponse,
+            vec![tool],
+        )]),
         ..Session::default()
     };
 
@@ -1351,7 +1434,10 @@ fn append_tool_call_rejects_non_streaming_turns() {
 #[test]
 fn finalize_assistant_turn_rejects_awaiting_tool_response_turns() {
     let mut session = Session {
-        turns: vec![assistant_turn(TurnStatus::AwaitingToolResponse, vec![])],
+        turns: arcs(vec![assistant_turn(
+            TurnStatus::AwaitingToolResponse,
+            vec![],
+        )]),
         ..Session::default()
     };
 
@@ -1366,10 +1452,10 @@ fn finalize_assistant_turn_rejects_awaiting_tool_response_turns() {
 #[test]
 fn complete_tool_item_rejects_unknown_tool_item() {
     let mut session = Session {
-        turns: vec![assistant_turn(
+        turns: arcs(vec![assistant_turn(
             TurnStatus::AwaitingToolResponse,
             vec![response_item("assistant")],
-        )],
+        )]),
         ..Session::default()
     };
 
@@ -1382,7 +1468,10 @@ fn complete_tool_item_rejects_unknown_tool_item() {
 fn complete_tool_item_rejects_terminal_tool_item() {
     let (tool_id, tool) = tool_item(ToolItemStatus::Completed, Some("approved"));
     let mut session = Session {
-        turns: vec![assistant_turn(TurnStatus::AwaitingToolResponse, vec![tool])],
+        turns: arcs(vec![assistant_turn(
+            TurnStatus::AwaitingToolResponse,
+            vec![tool],
+        )]),
         ..Session::default()
     };
 
@@ -1395,7 +1484,10 @@ fn complete_tool_item_rejects_terminal_tool_item() {
 fn complete_tool_item_rejects_running_tool_item() {
     let (tool_id, tool) = tool_item(ToolItemStatus::Running, None);
     let mut session = Session {
-        turns: vec![assistant_turn(TurnStatus::AwaitingToolResponse, vec![tool])],
+        turns: arcs(vec![assistant_turn(
+            TurnStatus::AwaitingToolResponse,
+            vec![tool],
+        )]),
         ..Session::default()
     };
 
@@ -1409,10 +1501,10 @@ fn cancel_running_tool_items_marks_running_tools_cancelled() {
     let (running_id, running_tool) = tool_item(ToolItemStatus::Running, None);
     let (pending_id, pending_tool) = tool_item(ToolItemStatus::Pending, None);
     let mut session = Session {
-        turns: vec![assistant_turn(
+        turns: arcs(vec![assistant_turn(
             TurnStatus::Streaming,
             vec![running_tool, pending_tool],
-        )],
+        )]),
         ..Session::default()
     };
 
@@ -1435,16 +1527,16 @@ fn recover_awaiting_tool_response_turns_interrupts_and_cancels_open_tools_only()
     let (running_id, running_tool) = tool_item(ToolItemStatus::Running, None);
     let (completed_id, completed_tool) = tool_item(ToolItemStatus::Completed, Some("done"));
     let mut session = Session {
-        turns: vec![assistant_turn(
+        turns: arcs(vec![assistant_turn(
             TurnStatus::AwaitingToolResponse,
             vec![pending_tool, running_tool, completed_tool],
-        )],
+        )]),
         ..Session::default()
     };
 
     assert!(session.recover_awaiting_tool_response_turns());
 
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
     assert_eq!(assistant.status(), TurnStatus::Interrupted);
@@ -1470,7 +1562,7 @@ fn user_turn_text_joins_user_items_with_blank_lines() {
         id: Uuid::new_v4(),
         started_at: Utc::now(),
         ended_at: Utc::now(),
-        items: vec![
+        items: arcs(vec![
             UserItem {
                 skill_request: None,
                 text: "hello".to_string(),
@@ -1479,8 +1571,8 @@ fn user_turn_text_joins_user_items_with_blank_lines() {
                 skill_request: None,
                 text: " world".to_string(),
             },
-        ],
-        tool_items: Vec::new(),
+        ]),
+        tool_items: imbl::Vector::new(),
         status: UserTurnStatus::Done,
     };
 
@@ -1490,10 +1582,10 @@ fn user_turn_text_joins_user_items_with_blank_lines() {
 #[test]
 fn append_response_text_updates_streaming_assistant_before_later_user_turns() {
     let mut session = Session {
-        turns: vec![assistant_turn(
+        turns: arcs(vec![assistant_turn(
             TurnStatus::Streaming,
             vec![response_item("hello")],
-        )],
+        )]),
         ..Session::default()
     };
     session
@@ -1502,7 +1594,7 @@ fn append_response_text_updates_streaming_assistant_before_later_user_turns() {
 
     session.append_response_text(" world");
 
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
     assert_eq!(assistant.response_text(), "hello world");
@@ -1511,7 +1603,7 @@ fn append_response_text_updates_streaming_assistant_before_later_user_turns() {
 #[test]
 fn append_response_text_creates_new_response_after_non_response_items() {
     let mut session = Session {
-        turns: vec![assistant_turn(
+        turns: arcs(vec![assistant_turn(
             TurnStatus::Streaming,
             vec![
                 response_item("hello"),
@@ -1525,19 +1617,26 @@ fn append_response_text_creates_new_response_after_non_response_items() {
                     )),
                 )),
             ],
-        )],
+        )]),
         ..Session::default()
     };
 
     session.append_response_text(" world");
 
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
     assert_eq!(assistant.response_text(), "hello world");
-    assert!(matches!(assistant.items.last(), Some(Item::Response(_))));
     assert!(matches!(
-        assistant.items.as_slice(),
+        assistant.items.last().map(|item| &**item),
+        Some(Item::Response(_))
+    ));
+    assert!(matches!(
+        assistant
+            .items
+            .iter()
+            .map(|item| &**item)
+            .collect::<Vec<_>>()[..],
         [Item::Response(_), Item::Tool(_), Item::Response(_)]
     ));
 }
@@ -1551,21 +1650,21 @@ fn append_reasoning_summary_delta_creates_and_appends_distinct_reasoning_item() 
     session.append_response_text("answer");
     session.append_reasoning_summary_delta(Some("rs_2".to_string()), "think");
 
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
     assert_eq!(assistant.response_text(), "answer");
     assert_eq!(assistant.items.len(), 3);
-    let Item::Reasoning(reasoning) = &assistant.items[0] else {
+    let Item::Reasoning(reasoning) = &*assistant.items[0] else {
         panic!("expected reasoning item");
     };
     assert_eq!(reasoning.summary, "I ");
     assert_eq!(reasoning.provider_id.as_deref(), Some("rs_1"));
-    let Item::Response(response) = &assistant.items[1] else {
+    let Item::Response(response) = &*assistant.items[1] else {
         panic!("expected response item");
     };
     assert_eq!(response.text, "answer");
-    let Item::Reasoning(reasoning) = &assistant.items[2] else {
+    let Item::Reasoning(reasoning) = &*assistant.items[2] else {
         panic!("expected reasoning item");
     };
     assert_eq!(reasoning.summary, "think");
@@ -1574,10 +1673,10 @@ fn append_reasoning_summary_delta_creates_and_appends_distinct_reasoning_item() 
 #[test]
 fn append_reasoning_summary_delta_updates_streaming_assistant_before_later_user_turns() {
     let mut session = Session {
-        turns: vec![assistant_turn(
+        turns: arcs(vec![assistant_turn(
             TurnStatus::Streaming,
             vec![response_item("hello"), reasoning_item("I")],
-        )],
+        )]),
         ..Session::default()
     };
     session
@@ -1586,10 +1685,10 @@ fn append_reasoning_summary_delta_updates_streaming_assistant_before_later_user_
 
     session.append_reasoning_summary_delta(None, " think");
 
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
-    let Item::Reasoning(reasoning) = &assistant.items[1] else {
+    let Item::Reasoning(reasoning) = &*assistant.items[1] else {
         panic!("expected reasoning item");
     };
     assert_eq!(reasoning.summary, "I think");
@@ -1603,10 +1702,10 @@ fn start_reasoning_item_creates_empty_running_reasoning_item() {
 
     session.start_reasoning_item(Some("rs_1".to_string()));
 
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
-    let Item::Reasoning(reasoning) = &assistant.items[0] else {
+    let Item::Reasoning(reasoning) = &*assistant.items[0] else {
         panic!("expected reasoning item");
     };
 
@@ -1623,7 +1722,7 @@ fn start_reasoning_item_deduplicates_running_provider_id() {
     session.start_reasoning_item(Some("rs_1".to_string()));
     session.start_reasoning_item(Some("rs_1".to_string()));
 
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
 
@@ -1639,10 +1738,10 @@ fn append_reasoning_summary_delta_updates_started_reasoning_by_provider_id() {
     session.append_response_text("answer");
     session.append_reasoning_summary_delta(Some("rs_1".to_string()), "checked");
 
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
-    let Item::Reasoning(reasoning) = &assistant.items[0] else {
+    let Item::Reasoning(reasoning) = &*assistant.items[0] else {
         panic!("expected reasoning item");
     };
 
@@ -1662,10 +1761,10 @@ fn complete_reasoning_item_stores_encrypted_content_for_replay() {
         Some("encrypted".to_string()),
     );
 
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
-    let Item::Reasoning(reasoning) = &assistant.items[0] else {
+    let Item::Reasoning(reasoning) = &*assistant.items[0] else {
         panic!("expected reasoning item");
     };
 
@@ -2168,10 +2267,10 @@ fn only_a_question_call_can_be_asked_and_a_stored_one_must_be_a_question() {
 
     // A Question lifecycle on another tool is rejected when a stored session is parsed.
     let (mut stored, id) = session_asking(QUESTION_INPUT);
-    let Some(Turn::Assistant(turn)) = stored.turns.last_mut() else {
+    let Some(Turn::Assistant(turn)) = stored.turns.back_mut().map(Arc::make_mut) else {
         unreachable!()
     };
-    let Item::Tool(tool) = &mut turn.items[0] else {
+    let Item::Tool(tool) = Arc::make_mut(&mut turn.items[0]) else {
         unreachable!()
     };
     assert_eq!(tool.id, id);
@@ -2221,13 +2320,13 @@ fn completed_reasoning_is_tagged_with_the_session_provider() {
     session.complete_reasoning_item(Some("rs_1".into()), vec![], vec![], None);
     session.complete_reasoning_item(Some("rs_2".into()), vec!["late".into()], vec![], None);
 
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
     let providers: Vec<_> = assistant
         .items
         .iter()
-        .map(|item| match item {
+        .map(|item| match &**item {
             Item::Reasoning(reasoning) => reasoning.provider(),
             _ => panic!("expected reasoning items"),
         })
@@ -2258,4 +2357,153 @@ fn delegated_session_serializes_no_model() {
 
     assert!(json["kind"]["Delegated"].get("model").is_none());
     assert!(json["kind"].get("Root").is_none());
+}
+
+/// A Session of finished user/assistant turn pairs ending in a Streaming
+/// assistant turn, so a mutation has many untouched turns around it.
+fn session_with_many_turns(pairs: usize) -> Session {
+    let mut session = Session::default();
+    for index in 0..pairs {
+        session
+            .create_pending_user_turn(UserMessage::new(format!("question {index}")))
+            .unwrap();
+        let ready = session.pending_user_turn_id().unwrap();
+        session.mark_user_turn_ready(ready).unwrap();
+        let selected = session.select_ready_user_turns();
+        session.mark_submitting_user_turns_done(&selected).unwrap();
+        session.start_assistant_turn().unwrap();
+        session.append_response_text("answer");
+        if index + 1 < pairs {
+            session.finalize_assistant_turn().unwrap();
+        }
+    }
+    session
+}
+
+/// Every turn in `before[..untouched]` is the very same allocation in `after`.
+fn assert_turns_shared(before: &Session, after: &Session, untouched: usize) {
+    assert!(untouched > 0);
+    for index in 0..untouched {
+        assert!(
+            Arc::ptr_eq(&before.turns()[index], &after.turns()[index]),
+            "turn {index} was copied"
+        );
+    }
+}
+
+#[test]
+fn a_text_delta_leaves_every_untouched_turn_shared() {
+    let before = session_with_many_turns(50);
+    let mut after = before.clone();
+    after.append_response_text(" more");
+
+    assert_eq!(after.turns().len(), before.turns().len());
+    assert_turns_shared(&before, &after, before.turns().len() - 1);
+}
+
+#[test]
+fn importing_a_child_result_leaves_every_untouched_turn_shared() {
+    let mut before = session_with_many_turns(50);
+    before.finalize_assistant_turn().unwrap();
+    let mut child = Session::delegated(
+        CallSettings::default(),
+        DelegationMetadata::new(
+            before.id(),
+            "spawn".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "look".into(),
+            },
+            "L".into(),
+        ),
+    );
+    child
+        .settle_delegation(RunOutcome::Completed {
+            response: "done".into(),
+        })
+        .unwrap();
+
+    let mut after = before.clone();
+    assert!(after.import_child_result(&child));
+    assert_eq!(after.turns().len(), before.turns().len() + 1);
+    assert_turns_shared(&before, &after, before.turns().len());
+
+    // Delivering the result touches only the result turn.
+    let mut selected = after.clone();
+    selected.test_select_child_results(true);
+    assert_turns_shared(&after, &selected, after.turns().len() - 1);
+    let mut accepted = selected.clone();
+    assert!(accepted.test_accept_child_results());
+    assert_turns_shared(&selected, &accepted, selected.turns().len() - 1);
+}
+
+#[test]
+fn a_shell_rule_change_leaves_every_turn_shared() {
+    let before = session_with_many_turns(50);
+    let rule = crate::agent::shell_permissions::PermissionRule::try_from("make *".to_owned())
+        .expect("valid rule");
+    let mut after = before.clone();
+    after.add_shell_rules(std::slice::from_ref(&rule)).unwrap();
+    assert_turns_shared(&before, &after, before.turns().len());
+    assert!(after.remove_shell_rule(&rule).unwrap());
+    assert_turns_shared(&before, &after, before.turns().len());
+}
+
+#[test]
+fn asked_questions_parses_each_question_once_not_once_per_call() {
+    let (mut session, _) = session_asking(QUESTION_INPUT);
+    assert!(session.await_tool_response());
+
+    let before = crate::agent::question::parse_count_for_test();
+    for _ in 0..5 {
+        assert_eq!(session.asked_questions().len(), 1);
+    }
+    // A clone shares the parsed question rather than parsing again.
+    assert_eq!(session.clone().asked_questions().len(), 1);
+    assert_eq!(crate::agent::question::parse_count_for_test() - before, 1);
+}
+
+#[test]
+fn cancelling_or_withdrawing_with_nothing_open_keeps_the_open_turn_shared() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session.append_response_text("streaming");
+    let before = session.turns().back().cloned().unwrap();
+
+    assert!(!session.cancel_running_tool_items());
+    session.withdraw_asked_questions();
+
+    assert!(Arc::ptr_eq(&before, session.turns().back().unwrap()));
+}
+
+#[test]
+fn a_text_delta_after_a_tool_item_keeps_the_tool_item_shared() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session
+        .append_provider_tool_call("p", "c", "todo", "{}")
+        .unwrap();
+    let tool_before = session
+        .turns()
+        .back()
+        .and_then(|turn| turn.as_assistant())
+        .unwrap()
+        .items()
+        .back()
+        .cloned()
+        .unwrap();
+
+    session.append_response_text("after the tool");
+
+    let items = session
+        .turns()
+        .back()
+        .and_then(|turn| turn.as_assistant())
+        .unwrap()
+        .items()
+        .clone();
+    assert_eq!(items.len(), 2);
+    assert!(Arc::ptr_eq(&tool_before, &items[0]));
 }

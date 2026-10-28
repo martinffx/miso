@@ -1,8 +1,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::SystemTime;
 use uuid::Uuid;
 
+use super::Text;
 use super::tool_item::ToolItem;
 use super::{ItemId, TurnId};
 use crate::config::ProviderKind;
@@ -46,23 +48,64 @@ impl AssistantTurnStatus {
 pub struct AssistantTurn {
     pub(super) id: TurnId,
     pub(super) started_at: DateTime<Utc>,
-    pub(super) items: Vec<Item>,
+    pub(super) items: imbl::Vector<Arc<Item>>,
     pub(super) status: AssistantTurnStatus,
 }
 
 impl AssistantTurn {
     /// Cancels every tool item that has not settled.
     pub(super) fn cancel_open_tools(&mut self) {
-        for item in &mut self.items {
-            if let Item::Tool(tool) = item
-                && tool.lifecycle.is_open()
+        for index in 0..self.items.len() {
+            if matches!(&*self.items[index], Item::Tool(tool) if tool.lifecycle.is_open())
+                && let Item::Tool(tool) = Arc::make_mut(&mut self.items[index])
             {
                 tool.cancel();
             }
         }
     }
 
-    pub fn items(&self) -> &[Item] {
+    /// The last item when a delta can still extend it (a Response or a Running Reasoning),
+    /// copied on write. Any other last item is left shared and untouched, so a delta after a
+    /// Tool item does not copy it.
+    pub(super) fn last_item_mut(&mut self) -> Option<&mut Item> {
+        let extendable = match self.items.back().map(|item| &**item) {
+            Some(Item::Response(_)) => true,
+            Some(Item::Reasoning(reasoning)) => reasoning.status == ReasoningItemStatus::Running,
+            Some(Item::Tool(_)) | None => false,
+        };
+        if !extendable {
+            return None;
+        }
+        self.items.back_mut().map(Arc::make_mut)
+    }
+
+    /// The first tool item matching `pred`, copied on write.
+    pub(super) fn tool_mut(&mut self, pred: impl Fn(&ToolItem) -> bool) -> Option<&mut ToolItem> {
+        let index = self
+            .items
+            .iter()
+            .position(|item| matches!(&**item, Item::Tool(tool) if pred(tool)))?;
+        match Arc::make_mut(&mut self.items[index]) {
+            Item::Tool(tool) => Some(tool),
+            Item::Response(_) | Item::Reasoning(_) => None,
+        }
+    }
+
+    /// The most recent reasoning item matching `pred`, copied on write.
+    pub(super) fn reasoning_mut_rev(
+        &mut self,
+        pred: impl Fn(&ReasoningItem) -> bool,
+    ) -> Option<&mut ReasoningItem> {
+        let index = (0..self.items.len())
+            .rev()
+            .find(|&i| matches!(&*self.items[i], Item::Reasoning(r) if pred(r)))?;
+        match Arc::make_mut(&mut self.items[index]) {
+            Item::Reasoning(reasoning) => Some(reasoning),
+            Item::Response(_) | Item::Tool(_) => None,
+        }
+    }
+
+    pub fn items(&self) -> &imbl::Vector<Arc<Item>> {
         &self.items
     }
 
@@ -77,8 +120,8 @@ impl AssistantTurn {
     pub fn response_text(&self) -> String {
         self.items
             .iter()
-            .filter_map(|item| match item {
-                Item::Response(response) => Some(response.text.as_str()),
+            .filter_map(|item| match &**item {
+                Item::Response(response) => Some(response.text.to_string()),
                 Item::Reasoning(_) | Item::Tool(_) => None,
             })
             .collect()
@@ -87,7 +130,7 @@ impl AssistantTurn {
 
 #[cfg(test)]
 impl AssistantTurn {
-    pub(crate) fn items_mut_for_test(&mut self) -> &mut Vec<Item> {
+    pub(crate) fn items_mut_for_test(&mut self) -> &mut imbl::Vector<Arc<Item>> {
         &mut self.items
     }
 
@@ -100,7 +143,7 @@ impl AssistantTurn {
         Self {
             id: Uuid::new_v4(),
             started_at: at,
-            items,
+            items: items.into_iter().map(Arc::new).collect(),
             status: status.at(at),
         }
     }
@@ -116,7 +159,7 @@ pub enum Item {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponseItem {
     pub(super) id: ItemId,
-    pub(super) text: String,
+    pub(super) text: Text,
 }
 
 #[cfg(test)]
@@ -128,14 +171,22 @@ impl ResponseItem {
     pub(crate) fn for_test(text: &str) -> Self {
         Self {
             id: Uuid::new_v4(),
-            text: text.to_string(),
+            text: Text::from(text),
         }
     }
 }
 
 impl ResponseItem {
-    pub fn text(&self) -> &str {
-        &self.text
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub fn append_text_to(&self, out: &mut String) {
+        self.text.append_to(out);
+    }
+
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
+        self.text.as_cow()
     }
 }
 
@@ -143,7 +194,7 @@ impl ResponseItem {
 pub struct ReasoningItem {
     pub(super) id: ItemId,
     pub(super) provider_id: Option<String>,
-    pub(super) summary: String,
+    pub(super) summary: Text,
     pub(super) content: Vec<String>,
     pub(super) encrypted_content: Option<String>,
     /// The provider that produced this item; `None` for one saved before items were tagged.
@@ -177,7 +228,7 @@ impl ReasoningItem {
         Self {
             id: Uuid::new_v4(),
             provider_id: None,
-            summary: summary.into(),
+            summary: Text::from(summary.into()),
             content: Vec::new(),
             encrypted_content: None,
             provider: None,
@@ -187,8 +238,12 @@ impl ReasoningItem {
         }
     }
 
-    pub fn text(&self) -> &str {
-        &self.summary
+    pub fn is_empty(&self) -> bool {
+        self.summary.is_empty()
+    }
+
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
+        self.summary.as_cow()
     }
 
     pub fn provider_id(&self) -> Option<&str> {
@@ -197,7 +252,7 @@ impl ReasoningItem {
 
     pub fn summaries(&self) -> Vec<String> {
         (!self.summary.is_empty())
-            .then(|| self.summary.clone())
+            .then(|| self.summary.to_string())
             .into_iter()
             .collect()
     }

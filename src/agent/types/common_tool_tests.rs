@@ -168,10 +168,10 @@ fn session_violating_provider_arguments_rule() -> Session {
     let id = session
         .append_provider_tool_call("p", "c", "runtime", "{}")
         .unwrap();
-    let Some(Turn::Assistant(assistant)) = session.turns.last_mut() else {
+    let Some(Turn::Assistant(assistant)) = session.turns.back_mut().map(Arc::make_mut) else {
         unreachable!()
     };
-    let Item::Tool(tool) = &mut assistant.items[0] else {
+    let Item::Tool(tool) = Arc::make_mut(&mut assistant.items[0]) else {
         unreachable!()
     };
     assert_eq!(tool.id, id);
@@ -191,10 +191,10 @@ fn session_violating_denied_gate_rule() -> Session {
     session
         .append_provider_tool_call("p", "c", "runtime", "{}")
         .unwrap();
-    let Some(Turn::Assistant(assistant)) = session.turns.last_mut() else {
+    let Some(Turn::Assistant(assistant)) = session.turns.back_mut().map(Arc::make_mut) else {
         unreachable!()
     };
-    let Item::Tool(tool) = &mut assistant.items[0] else {
+    let Item::Tool(tool) = Arc::make_mut(&mut assistant.items[0]) else {
         unreachable!()
     };
     tool.lifecycle = ToolItemLifecycle::ungated_denial_for_test().into();

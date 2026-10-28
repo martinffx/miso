@@ -1,8 +1,7 @@
-use crate::agent::protocol::AgentEvent;
 use crate::ui::realm::types::UiMsg;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::Event;
+use tuirealm::event::{Event, NoUserEvent};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -35,8 +34,8 @@ impl Component for GlobalEvents {
     }
 }
 
-impl AppComponent<UiMsg, AgentEvent> for GlobalEvents {
-    fn on(&mut self, ev: &Event<AgentEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, NoUserEvent> for GlobalEvents {
+    fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         match ev {
             Event::Keyboard(key) => Some(UiMsg::InspectKey(*key)),
             Event::Tick => Some(UiMsg::Tick),
