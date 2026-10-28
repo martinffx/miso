@@ -123,7 +123,8 @@ fn provider_profiles_resolve_expected_model_catalogs() {
     assert!(openai.iter().all(|model| model.starts_with("openai/")));
 
     let openrouter = models_for_provider(OPENROUTER_PROVIDER);
-    assert_eq!(openrouter[0], "moonshotai/kimi-k3");
+    assert_eq!(openrouter[0], "moonshotai/kimi-k3.1-pro");
+    assert!(openrouter.contains(&"moonshotai/kimi-k3"));
     assert!(openrouter.contains(&"deepseek/deepseek-v4-pro-0813"));
     assert!(models_for_provider("unknown").is_empty());
 }
