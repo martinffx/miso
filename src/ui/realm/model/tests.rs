@@ -10064,16 +10064,16 @@ fn provider_chain_sends_the_exact_model_id() {
         "picking a provider sends nothing yet"
     );
     let rows = rendered_picker(&mut model).join("\n");
-    assert!(rows.contains("moonshotai/kimi-k3"), "{rows}");
+    assert!(rows.contains("moonshotai/kimi-k3.1-pro"), "{rows}");
     assert!(
-        !rows.contains("gpt-6"),
+        !rows.contains("gpt-6.1-sol"),
         "only the chosen provider's models:\n{rows}"
     );
 
     model.update(UiMsg::PickerSelect);
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::SetModel("openrouter/moonshotai/kimi-k3".parse().unwrap())
+        Command::SetModel("openrouter/moonshotai/kimi-k3.1-pro".parse().unwrap())
     );
     assert!(rx.try_recv().is_err());
 }
@@ -10123,7 +10123,7 @@ fn provider_chain_is_navigable_with_real_keys() {
     send_key(&mut model, Key::Enter);
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::SetModel("openrouter/moonshotai/kimi-k3".parse().unwrap())
+        Command::SetModel("openrouter/moonshotai/kimi-k3.1-pro".parse().unwrap())
     );
     assert!(rx.try_recv().is_err());
 
@@ -10193,8 +10193,9 @@ fn model_picker_lists_the_snapshots_provider_after_a_switch() {
     model.publish(snapshot_with_model("openrouter/moonshotai/kimi-k3"));
     model.update(UiMsg::OpenPicker(PickerKind::Models));
     let rows = rendered_picker(&mut model).join("\n");
-    assert!(rows.contains("z-ai/glm-5.3"), "{rows}");
-    assert!(!rows.contains("gpt-6"), "{rows}");
+    // The picker shows the first rows of the OpenRouter catalog, not OpenAI's.
+    assert!(rows.contains("anthropic/claude-opus-5.5"), "{rows}");
+    assert!(!rows.contains("gpt-6.1-sol"), "{rows}");
 }
 
 #[test]

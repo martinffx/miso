@@ -129,7 +129,8 @@ fn provider_profiles_resolve_expected_model_catalogs() {
     );
 
     let openrouter = models_for_provider(OPENROUTER_PROVIDER);
-    assert_eq!(openrouter[0].model(), "moonshotai/kimi-k3");
+    assert_eq!(openrouter[0].model(), "moonshotai/kimi-k3.1-pro");
+    assert!(openrouter.contains(&"openrouter/moonshotai/kimi-k3".parse().unwrap()));
     assert!(openrouter.contains(&"openrouter/deepseek/deepseek-v4-pro-0813".parse().unwrap()));
     assert!(models_for_provider("unknown").is_empty());
 }
