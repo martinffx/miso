@@ -4,6 +4,7 @@ use crate::agent::protocol::{
     AcceptedSubmission, AgentError, DecisionRejection, PreparationFailure, SubmissionId,
 };
 use crate::agent::types::{ItemId, Session};
+use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::tool::context::ToolProgress;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -34,8 +35,6 @@ pub struct SubmissionOutcome {
 /// Live-only state carried by a Session in a `#[serde(skip)]` field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveState {
-    /// Bumped on every `LiveSession::update`, so the UI can tell cheaply whether anything changed.
-    revision: u64,
     /// A copy of the loop's active mode id, set by the loop. Empty until the loop first publishes.
     mode: Arc<str>,
     /// The Agent's answer to the latest submission, replaced whole.
@@ -57,11 +56,44 @@ pub struct LiveState {
     children: imbl::Vector<(Uuid, Session)>,
 }
 
-impl LiveState {
-    pub fn revision(&self) -> u64 {
-        self.revision
+/// Live state is the same when every field is. The destructuring is exhaustive, so a new field
+/// must be handled.
+impl Same for LiveState {
+    fn same(&self, other: &Self) -> bool {
+        let LiveState {
+            mode,
+            submission,
+            error,
+            preparation_failures,
+            preparation_epoch,
+            tool_progress,
+            prompt_failures,
+            children,
+        } = self;
+        let LiveState {
+            mode: other_mode,
+            submission: other_submission,
+            error: other_error,
+            preparation_failures: other_preparation_failures,
+            preparation_epoch: other_preparation_epoch,
+            tool_progress: other_tool_progress,
+            prompt_failures: other_prompt_failures,
+            children: other_children,
+        } = other;
+        preparation_epoch == other_preparation_epoch
+            && mode.same(other_mode)
+            && submission.same(other_submission)
+            && error.same(other_error)
+            && same_vec(preparation_failures, other_preparation_failures)
+            && same_map(tool_progress, other_tool_progress)
+            && same_map(prompt_failures, other_prompt_failures)
+            && same_vec_by(children, other_children, |(id, a), (other_id, b)| {
+                id == other_id && a.same(b)
+            })
     }
+}
 
+impl LiveState {
     pub fn mode(&self) -> &str {
         &self.mode
     }
@@ -94,10 +126,6 @@ impl LiveState {
         &self.children
     }
 
-    pub(crate) fn bump_revision(&mut self) {
-        self.revision += 1;
-    }
-
     pub(crate) fn set_mode(&mut self, mode: &str) {
         if *self.mode != *mode {
             self.mode = Arc::from(mode);
@@ -109,11 +137,15 @@ impl LiveState {
     }
 
     pub(crate) fn prune_tool_progress(&mut self, tool_item_id: ItemId) {
-        self.tool_progress.remove(&tool_item_id);
+        if self.tool_progress.contains_key(&tool_item_id) {
+            self.tool_progress.remove(&tool_item_id);
+        }
     }
 
     pub(crate) fn clear_tool_progress(&mut self) {
-        self.tool_progress.clear();
+        if !self.tool_progress.is_empty() {
+            self.tool_progress.clear();
+        }
     }
 
     pub(crate) fn fail_prompt(&mut self, key: PromptKey, failure: PromptFailure) {
@@ -121,7 +153,9 @@ impl LiveState {
     }
 
     pub(crate) fn prune_prompt_failure(&mut self, key: PromptKey) {
-        self.prompt_failures.remove(&key);
+        if self.prompt_failures.contains_key(&key) {
+            self.prompt_failures.remove(&key);
+        }
     }
 
     /// Records the latest Session of a child: appended on first sight, so the order is the launch
@@ -136,15 +170,26 @@ impl LiveState {
                 if settled(&self.children[index].1) && !settled(&child) {
                     return;
                 }
-                self.prompt_failures.retain(|key, failure| {
-                    key.session_id != id
-                        || !matches!(**failure, PromptFailure::Decision(_))
-                        || child
+                let stale = |key: &PromptKey, failure: &Arc<PromptFailure>| {
+                    key.session_id == id
+                        && matches!(**failure, PromptFailure::Decision(_))
+                        && !child
                             .awaiting_approvals()
                             .iter()
                             .any(|tool| tool.id() == key.tool_item_id)
-                });
-                self.children[index].1 = child;
+                };
+                if self
+                    .prompt_failures
+                    .iter()
+                    .any(|(key, failure)| stale(key, failure))
+                {
+                    self.prompt_failures
+                        .retain(|key, failure| !stale(key, failure));
+                }
+                // A child that is the same as the stored one keeps the stored pointer.
+                if !self.children[index].1.same(&child) {
+                    self.children[index].1 = child;
+                }
             }
             None => self.children.push_back((id, child)),
         }
@@ -152,10 +197,11 @@ impl LiveState {
 
     /// Records an error against a child the root knows; an unknown child has nowhere to show it.
     pub(crate) fn fail_child(&mut self, id: Uuid, error: AgentError) {
-        if let Some((_, child)) = self.children.iter_mut().find(|(known, _)| *known == id) {
-            child.live_mut().set_error(error);
-            child.live_mut().bump_revision();
-        }
+        let Some(index) = self.children.iter().position(|(known, _)| *known == id) else {
+            return;
+        };
+        let child = &mut self.children[index].1;
+        child.live_mut().set_error(error);
     }
 
     pub(crate) fn set_submission(
@@ -187,15 +233,18 @@ impl LiveState {
     /// has no settling to prune it, so the next submit does.
     pub(crate) fn clear_submit_outcome(&mut self) {
         self.error = None;
-        self.preparation_failures.clear();
-        self.prompt_failures.clear();
+        if !self.preparation_failures.is_empty() {
+            self.preparation_failures.clear();
+        }
+        if !self.prompt_failures.is_empty() {
+            self.prompt_failures.clear();
+        }
     }
 
-    /// A fresh Session keeps the mode and the revision counter; everything else starts empty.
+    /// A fresh Session keeps the mode; everything else starts empty.
     pub(crate) fn reset_for_new_session(&mut self) {
-        let (revision, mode) = (self.revision, self.mode.clone());
+        let mode = self.mode.clone();
         *self = Self {
-            revision,
             mode,
             ..Self::default()
         };
@@ -260,16 +309,14 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_keeps_the_mode_and_the_revision_and_drops_the_rest() {
+    fn a_new_session_keeps_the_mode_and_drops_the_rest() {
         let mut live = LiveState::default();
         live.set_mode("plan");
-        live.bump_revision();
         live.set_error(AgentError::Other("boom".into()));
 
         live.reset_for_new_session();
 
         assert_eq!(live.mode(), "plan");
-        assert_eq!(live.revision(), 1);
         assert!(live.error().is_none());
     }
 
@@ -344,12 +391,12 @@ mod tests {
         live.put_child(second.clone());
         live.put_child(third.clone());
 
-        first.live_mut().bump_revision();
+        first.live_mut().set_error(AgentError::Other("boom".into()));
         live.put_child(first.clone());
 
         let order: Vec<Uuid> = live.children().iter().map(|(id, _)| *id).collect();
         assert_eq!(order, [first.id(), second.id(), third.id()]);
-        assert_eq!(live.children()[0].1.live().revision(), 1);
+        assert!(live.children()[0].1.live().error().is_some());
     }
 
     #[test]
@@ -385,7 +432,7 @@ mod tests {
         live.fail_child(child.id(), AgentError::Other("boom".into()));
         let (_, listed) = &live.children()[0];
         assert_eq!(listed.live().error().unwrap().to_string(), "boom");
-        assert_ne!(listed.live().revision(), child.live().revision());
+        assert!(!listed.same(&child));
     }
 
     #[test]

@@ -633,12 +633,7 @@ async fn provider_command_is_refused_during_startup_after_a_subagent_wake() {
             response: "answer".into(),
         },
     );
-    let (mut child_runtime, _) = LiveSession::start(
-        harness.store.clone(),
-        crate::agent::live_session::StartupSessionMode::New,
-    )
-    .unwrap();
-    child_runtime.persist(&child).unwrap();
+    super::harness::seed(&harness.store, &child);
     harness.finish_child(child);
     // The wake started a provider call whose stream has not begun.
     started.recv().await.unwrap();

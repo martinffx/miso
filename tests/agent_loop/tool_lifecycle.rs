@@ -778,7 +778,7 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         let workspace = tempfile::tempdir().unwrap();
         let marker = workspace.path().join("executions");
         let store = session_store(state.path());
-        let (mut runtime, mut session) = start_runtime(store.clone(), StartupSessionMode::New);
+        let (_runtime, mut session) = start_runtime(store.clone(), StartupSessionMode::New);
         let turn_id = session
             .create_pending_user_turn(UserMessage::new("old command"))
             .unwrap();
@@ -812,7 +812,9 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
             session.start_provider_tool_item(tool_item_id).unwrap();
         }
         assert!(session.await_tool_response());
-        runtime.persist(&session).unwrap();
+        store
+            .write(&stored_record(session.clone(), chrono::Utc::now()))
+            .unwrap();
         flush_store(&store).await;
         assert_eq!(
             store

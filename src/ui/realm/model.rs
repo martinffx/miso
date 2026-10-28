@@ -20,6 +20,7 @@ use crate::agent::types::{
 };
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
+use crate::identity::Same;
 use crate::ui::realm::agents::InspectAction;
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
@@ -473,8 +474,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     view: Option<SessionView>,
     #[cfg(test)]
     publisher: Option<TestPublisher>,
-    #[cfg(test)]
-    snapshot_applications: usize,
     latest_session: Option<Session>,
     agents: super::agents::AgentViews,
     permission_prompt: PermissionPrompt,
@@ -696,8 +695,6 @@ impl<T: MisoTerminal> Model<T> {
             view: None,
             #[cfg(test)]
             publisher: None,
-            #[cfg(test)]
-            snapshot_applications: 0,
             latest_session: None,
             agents: Default::default(),
             permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone()),
@@ -770,7 +767,6 @@ impl<T: MisoTerminal> Model<T> {
             // Attached by the first `publish`, so a Model that never publishes sees no Session.
             view: None,
             publisher: Some(test_publisher),
-            snapshot_applications: 0,
             latest_session: None,
             agents: Default::default(),
             permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone())
@@ -1115,16 +1111,18 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// Applies the published Session when it is new or its revision moved. The UI draws every
+    /// Applies the published Session when it is new or changed. The UI draws every
     /// frame, but the re-projection and the prompt rebuild are not free per frame.
     pub(crate) fn sync_session(&mut self) {
         let Some(view) = &self.view else {
             return;
         };
         let session = view.observe();
-        if self.latest_session.as_ref().is_some_and(|latest| {
-            latest.id() == session.id() && latest.live().revision() == session.live().revision()
-        }) {
+        if self
+            .latest_session
+            .as_ref()
+            .is_some_and(|latest| latest.same(&session))
+        {
             return;
         }
         self.set_turn(Self::turn_from_session(&session));
@@ -1308,10 +1306,6 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub(crate) fn apply_session_snapshot(&mut self, session: Session) {
-        #[cfg(test)]
-        {
-            self.snapshot_applications += 1;
-        }
         let is_new_session = self
             .latest_session
             .as_ref()
@@ -3723,7 +3717,7 @@ impl<T: MisoTerminal> Model<T> {
 }
 
 /// Stands in for the Agent in tests: a real `LiveSession` over a throwaway store, so a
-/// published Session carries the revision the UI gates on.
+/// published Session is the value the UI gates on.
 #[cfg(test)]
 struct TestPublisher {
     live: crate::agent::live_session::LiveSession,

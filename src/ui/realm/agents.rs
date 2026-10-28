@@ -1091,7 +1091,9 @@ mod tests {
         // A later version of the same settled child must not move it back to
         // `AwaitingDelivery` (and so back into the live viewport).
         let mut resent = settled;
-        resent.live_mut().bump_revision();
+        resent
+            .live_mut()
+            .set_error(AgentError::Other("later".into()));
         let change = publish(&mut views, &mut root, resent);
         assert!(change);
         assert!(
@@ -1357,7 +1359,9 @@ mod tests {
                 .borrow()
                 .is_some()
         );
-        child.live_mut().bump_revision();
+        child
+            .live_mut()
+            .set_error(AgentError::Other("changed".into()));
         publish(&mut views, &mut root, child);
         assert!(
             views

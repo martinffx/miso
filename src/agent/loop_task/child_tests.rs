@@ -1,4 +1,4 @@
-use super::harness::{ChannelProvider, HoldTool, LoopHarness};
+use super::harness::{ChannelProvider, HoldTool, LoopHarness, seed};
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
 use crate::agent::types::{
@@ -89,12 +89,12 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
             dir.path().to_path_buf(),
             Project::from_cwd(dir.path()).unwrap(),
         );
-        let (mut runtime, session_view) =
+        let (runtime, session_view) =
             LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         let flush = runtime.flush_handle();
         let mut session = session_view.observe();
         let parent = child_session(&mut session);
-        runtime.persist(&session).unwrap();
+        seed(&store, &session);
         let id = session.id();
         let prompts = Arc::new(Mutex::new(Vec::new()));
         let provider = Scripted {

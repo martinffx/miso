@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes the `AgentEvent` contract of [ADR-0008](0008-event-driven-layered-architecture.md) and amends the approval-durability sentence of [ADR-0001](0001-approved-unsandboxed-shell-execution.md).
+Accepted. Supersedes the `AgentEvent` contract of [ADR-0008](0008-event-driven-layered-architecture.md) and amends the approval-durability sentence of [ADR-0001](0001-approved-unsandboxed-shell-execution.md). Amended by [ADR-0012](0012-change-detection-by-structural-sharing.md): the Session publishes only when it changed, and a turnless root's existing record may hold Pending Restorations.
 
 ## Context
 
@@ -30,7 +30,7 @@ Accepted limitations:
 - Accepted no longer means stored. A submission can be accepted and then lost by a hard crash.
 - An approval is no longer durable before the call runs. After a crash, recovery never restores approval authority, so a call approved but not yet saved is asked again or cancelled.
 - Power loss or a kernel crash may lose the latest edits of a Session, because rewrites are not fsynced; the older version usually survives. A new Session's first record is synced, so it is never left empty or torn.
-- The saver never writes a root Session with no turns, but a recovery checkpoint can leave a turnless record on disk that holds Pending Restorations. Text a submission rejected on a Session with no turns is therefore not durable, and a rejected first submission deletes the stored record once the UI acknowledges its restoration, not before.
+- A root Session with no turns is never written as a new record. An existing record may be overwritten to hold Pending Restorations until the UI acknowledges them, then it is removed, and a recovery checkpoint can leave such a record on disk. Text a submission rejected on a Session with no turns is therefore not durable, and a rejected first submission deletes the stored record once the UI acknowledges its restoration, not before.
 - The UI sees only the latest value. Each outcome is acted on once, by id (submission), by `Arc` pointer (prompt failures) or by batch epoch (preparation failures), so skipped versions lose nothing.
 - Tests pinned to the dropped guarantees were deleted on purpose.
 - Test churn: tests that injected or matched `AgentEvent`s were rewritten to assert on the published Session. It exposes only the latest version, so an assertion on a transient intermediate state needs a stable end state or a gate that holds the state.

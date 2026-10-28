@@ -1,9 +1,10 @@
 use crate::agent::types::{CallSettings, RunOutcome, Session, SessionKind, TurnId};
 use crate::config::{Config, ModelId};
+use crate::identity::Same;
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
 pub use saver::FlushHandle;
-use saver::Saver;
+use saver::{Saved, Saver};
 use thiserror::Error;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -126,7 +127,7 @@ impl LiveSession {
         store: SessionStore,
         session: Session,
     ) -> Result<(Self, SessionView), LiveSessionError> {
-        Self::start_child_with(store, session, Self::persist)
+        Self::start_child_with(store, session, |saved, first| saved.write(first))
     }
 
     /// `start_child` with the first write injectable, so a test can heal a transient fault
@@ -134,15 +135,18 @@ impl LiveSession {
     fn start_child_with(
         store: SessionStore,
         session: Session,
-        first_write: impl FnOnce(&mut Self, &Session) -> Result<(), LiveSessionError>,
+        first_write: impl FnOnce(&mut Saved, &Session) -> Result<(), SessionStoreError>,
     ) -> Result<(Self, SessionView), LiveSessionError> {
-        let (mut live, view) = Self::with_session(store, None, session);
+        let (live, view) = Self::with_session(store, None, session);
         let first = live.session.clone();
-        if let Err(error) = first_write(&mut live, &first) {
+        let mut saved = live.saver.lock();
+        if let Err(error) = first_write(&mut saved, &first) {
             // The spawn fails, so Drop must not retry the write and leave a record behind.
-            live.saver.lock().abandon(first.live().revision());
-            return Err(error);
+            saved.mark_saved(&first);
+            drop(saved);
+            return Err(error.into());
         }
+        drop(saved);
         Ok((live, view))
     }
 
@@ -169,12 +173,16 @@ impl LiveSession {
         &self.session
     }
 
-    /// Mutates the Session, then publishes it with a bumped `live.revision`.
+    /// Mutates the Session and publishes it only if the closure changed it; a closure that
+    /// changes nothing publishes nothing and wakes neither the UI nor the saver.
     pub fn update<R>(&mut self, f: impl FnOnce(&mut Session) -> R) -> R {
+        let before = self.session.clone();
         let result = f(&mut self.session);
-        self.session.live_mut().bump_revision();
-        self.published.send_replace(self.session.clone());
-        self.saver.notify(&self.session);
+        if !before.same(&self.session) {
+            self.published.send_replace(self.session.clone());
+            self.saver.notify(&self.session);
+        }
+        debug_assert!(!before.same(&self.session) || before == self.session);
         result
     }
 
@@ -192,20 +200,18 @@ impl LiveSession {
         self.published.closed().await;
     }
 
-    pub fn persist(&mut self, session: &Session) -> Result<(), LiveSessionError> {
-        self.saver
-            .lock()
-            .write(session, self.session.live().revision())?;
-        Ok(())
-    }
-
     pub fn begin_new_session(&mut self, settings: CallSettings) -> Session {
+        let fresh = Session::with_settings(settings);
         {
             let mut saved = self.saver.lock();
-            saved.write_if_dirty(&self.session);
-            saved.reset_record(self.session.live().revision());
+            saved.write_latest();
+            saved.reset_record();
+            // Feed the fresh Session before releasing the lock: a saver wake in the gap before
+            // `publish` would otherwise see the old Session with no record and rewrite it.
+            self.saver.notify(&fresh);
         }
-        let fresh = Session::with_settings(settings);
+        #[cfg(test)]
+        self.saver.run_clear_gap();
         self.session.live_mut().reset_for_new_session();
         self.publish(&fresh);
         self.session.clone()
@@ -220,17 +226,31 @@ impl LiveSession {
         turn_ids: &[TurnId],
     ) -> Result<(), LiveSessionError> {
         if self.session.id() == session_id {
-            let mut acknowledged = self.session.clone();
-            acknowledged.acknowledge_restorations(turn_ids);
-            if acknowledged != self.session {
-                self.update(|current| current.acknowledge_restorations(turn_ids));
-            }
+            self.update(|current| current.acknowledge_restorations(turn_ids));
         } else {
-            let record = self.store.read(session_id)?;
-            let mut acknowledged = record.session.clone();
-            acknowledged.acknowledge_restorations(turn_ids);
-            if acknowledged != record.session {
-                self.store.checkpoint_recovery(&record, acknowledged)?;
+            let record = match self.store.read(session_id) {
+                Ok(record) => record,
+                // Acknowledged before and removed with its last restoration: nothing left to do.
+                Err(SessionStoreError::NotFound { .. }) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            if record
+                .session
+                .pending_restorations()
+                .iter()
+                .any(|turn| turn_ids.contains(&turn.turn_id))
+            {
+                let mut acknowledged = record.session.clone();
+                acknowledged.acknowledge_restorations(turn_ids);
+                // A turnless root is never resumable: once nothing is left to restore, as in
+                // the saver's own `write_latest`, its record goes.
+                if acknowledged.is_root_without_turns()
+                    && acknowledged.pending_restorations().is_empty()
+                {
+                    self.store.remove(session_id)?;
+                } else {
+                    self.store.checkpoint_recovery(&record, acknowledged)?;
+                }
             }
         }
         Ok(())
@@ -265,9 +285,8 @@ impl Drop for LiveSession {
     /// publishes; a closure that returns `Err` still publishes the valid steps it already applied.
     fn drop(&mut self) {
         self.saver.abort();
-        // The published Session, not the working copy (see above).
-        let published = self.published.borrow().clone();
-        self.saver.lock().write_if_dirty(&published);
+        // The latest published Session, not the working copy (see above).
+        self.saver.lock().write_latest();
     }
 }
 

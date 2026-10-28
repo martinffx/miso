@@ -1,4 +1,4 @@
-use super::harness::{HoldTool, LoopHarness};
+use super::harness::{HoldTool, LoopHarness, seed};
 use super::root_subagents::CoordinatorFactory;
 use super::*;
 use crate::agent::live_session::{SessionView, StartupSessionMode};
@@ -181,12 +181,12 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
     ] {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut runtime, mut session_view) =
+        let (runtime, mut session_view) =
             LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         let session = session_view.observe();
         let flush = runtime.flush_handle();
         let root = session.id();
-        runtime.persist(&session).unwrap();
+        seed(&store, &session);
         let catalog = Arc::new(AgentCatalog::default());
         let factory_store = store.clone();
         let factory_catalog = catalog.clone();
@@ -251,9 +251,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         };
         let child = terminal_child(root, outcome.clone());
         let child_id = child.id();
-        let (mut child_runtime, _) =
-            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
-        child_runtime.persist(&child).unwrap();
+        seed(&store, &child);
         if scenario == "cancel" {
             commands.send(Command::Cancel).unwrap();
         }
@@ -311,7 +309,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                         response: "second answer".into(),
                     },
                 );
-                child_runtime.persist(&second).unwrap();
+                seed(&store, &second);
                 let second_id = second.id();
                 child_tx
                     .send(ChildEvent::Finished {
@@ -574,9 +572,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
         },
     );
     let child_id = child.id();
-    let (mut child_runtime, _) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
-    child_runtime.persist(&child).unwrap();
+    seed(&store, &child);
     child_tx
         .send(ChildEvent::Finished {
             delegating_session_id: root,

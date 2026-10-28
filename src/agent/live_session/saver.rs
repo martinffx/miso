@@ -1,44 +1,49 @@
 //! Best-effort background saving for a `LiveSession`.
 //!
 //! The saver follows a private watch channel (never the public one, or `closed()` would wait
-//! on it forever). Every publish wakes it; it writes only when the durable part of the Session
-//! changed, and changes published during a write coalesce into the next one.
+//! on it forever). Every publish wakes it; it always writes the latest published Session, read
+//! under the saver lock, and only when the durable part changed, so a stale value can never be
+//! written over a newer one. Changes published during a write coalesce into the next one.
 
 use super::ActiveRecord;
 use crate::agent::types::Session;
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::Utc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+#[cfg(test)]
+use tokio::sync::Notify;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+
+/// Test seam: the loop signals `.0` after a wake and waits for `.1` before taking the lock.
+#[cfg(test)]
+pub(super) type WakeGap = Arc<Mutex<Option<(Arc<Notify>, Arc<Notify>)>>>;
+/// Test seam: runs in `begin_new_session` between the saver-lock release and the fresh publish.
+#[cfg(test)]
+pub(super) type ClearGap = Mutex<Option<Box<dyn FnOnce(&Saver) + Send>>>;
 
 /// What the loop and Drop share, behind one lock so two writes never interleave.
 pub(super) struct Saved {
     store: SessionStore,
     active_record: Option<ActiveRecord>,
     last_saved: Option<Session>,
-    /// The published revision that was current when `last_saved` was written. A publish at or
-    /// below it is never written, so a stale publish cannot overwrite a newer direct write.
-    saved_revision: Option<u64>,
+    /// Reads the saver's own view of the feed: what `write_latest` writes. Holding the receiver
+    /// behind a closure keeps `Session` out of the auto-trait (`Send`) walk over `LiveSession`,
+    /// which otherwise overflows the compiler's recursion limit in `subagents::launch`.
+    latest: Box<dyn Fn() -> Session + Send>,
     writes: u64,
 }
 
 impl Saved {
-    /// Forgets the record of the Session being replaced. Nothing published at or below
-    /// `revision` is written afterwards, so a queued snapshot of the old Session cannot
-    /// rewrite its record.
-    pub(super) fn reset_record(&mut self, revision: u64) {
+    /// Forgets the record of the Session being replaced. The caller feeds the fresh Session
+    /// before releasing the lock, so no later write sees the old one.
+    pub(super) fn reset_record(&mut self) {
         self.active_record = None;
         self.last_saved = None;
-        self.saved_revision = Some(revision);
     }
 
     /// Writes `session`'s durable snapshot, whatever was saved before.
-    pub(super) fn write(
-        &mut self,
-        session: &Session,
-        published_revision: u64,
-    ) -> Result<(), SessionStoreError> {
+    pub(super) fn write(&mut self, session: &Session) -> Result<(), SessionStoreError> {
         let now = Utc::now();
         let active_record = self.active_record.get_or_insert_with(|| ActiveRecord {
             created_at: now,
@@ -51,34 +56,34 @@ impl Saved {
             session.durable_snapshot(),
         ))?;
         self.last_saved = Some(session.clone());
-        self.saved_revision = Some(published_revision);
         self.writes += 1;
         Ok(())
     }
 
-    /// Writes unless nothing durable changed or the Session is an empty root. A failure is
-    /// logged and retried on the next change.
-    pub(super) fn write_if_dirty(&mut self, session: &Session) {
-        let revision = session.live().revision();
-        if self.saved_revision.is_some_and(|saved| revision <= saved) {
-            return;
-        }
+    /// Writes the latest published Session unless nothing durable changed or it is an empty
+    /// root. A failure is logged and retried on the next change.
+    pub(super) fn write_latest(&mut self) {
+        let session = (self.latest)();
         if session.is_root_without_turns() {
-            // A root that lost its last turn (a rejected first submission) must not stay
-            // resumable as the stale record it was last saved as, so the record goes once the
-            // UI has taken its restored text. Until then the record keeps that text.
-            if self.last_saved.is_some() && session.pending_restorations().is_empty() {
+            // A root with no turns is never written as a new record. One that lost its last
+            // turn (a rejected first submission) must not stay resumable as the stale record it
+            // was last saved as, so an existing record is rewritten to hold the Pending
+            // Restorations (a saver that coalesced past the rejection never leaves the stale
+            // turn) and removed once the UI has acknowledged them.
+            if self.last_saved.is_none() {
+                return;
+            }
+            if session.pending_restorations().is_empty() {
                 match self.store.remove(session.id()) {
                     Ok(()) => {
                         self.last_saved = None;
-                        self.saved_revision = Some(revision);
                     }
                     Err(error) => {
                         tracing::warn!(%error, session = %session.id(), "failed to remove an empty session record");
                     }
                 }
+                return;
             }
-            return;
         }
         if self
             .last_saved
@@ -93,20 +98,15 @@ impl Saved {
             tracing::warn!(session = %session.id(), "not saving an invalid session");
             return;
         }
-        if let Err(error) = self.write(session, revision) {
+        if let Err(error) = self.write(&session) {
             tracing::warn!(%error, session = %session.id(), "failed to save session");
         }
     }
 
-    /// Gives up on writing anything at or below `revision`, after a failed first write.
-    pub(super) fn abandon(&mut self, revision: u64) {
-        self.saved_revision = Some(revision);
-    }
-
-    /// Records that `session` is what the store holds, even a turnless root a recovery wrote.
+    /// Records that `session` is what the store holds: a turnless root a recovery wrote, or a
+    /// first write that failed and must not be retried.
     pub(super) fn mark_saved(&mut self, session: &Session) {
         self.last_saved = Some(session.clone());
-        self.saved_revision = Some(session.live().revision());
     }
 
     #[cfg(test)]
@@ -119,6 +119,10 @@ pub(super) struct Saver {
     shared: Arc<Mutex<Saved>>,
     feed: watch::Sender<Session>,
     task: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    pub(super) wake_gap: WakeGap,
+    #[cfg(test)]
+    pub(super) clear_gap: ClearGap,
 }
 
 impl Saver {
@@ -128,24 +132,50 @@ impl Saver {
         active_record: Option<ActiveRecord>,
         initial: &Session,
     ) -> Self {
+        let (feed, receiver) = watch::channel(initial.clone());
         let shared = Arc::new(Mutex::new(Saved {
             store,
             active_record,
             last_saved: None,
-            saved_revision: None,
+            latest: Box::new({
+                let receiver = receiver.clone();
+                move || receiver.borrow().clone()
+            }),
             writes: 0,
         }));
-        let (feed, receiver) = watch::channel(initial.clone());
-        let task = tokio::runtime::Handle::try_current()
-            .ok()
-            .map(|handle| handle.spawn(run(receiver, Arc::clone(&shared))));
-        Self { shared, feed, task }
+        #[cfg(test)]
+        let wake_gap = WakeGap::default();
+        let task = tokio::runtime::Handle::try_current().ok().map(|handle| {
+            handle.spawn(run(
+                receiver,
+                Arc::clone(&shared),
+                #[cfg(test)]
+                Arc::clone(&wake_gap),
+            ))
+        });
+        Self {
+            shared,
+            feed,
+            task,
+            #[cfg(test)]
+            wake_gap,
+            #[cfg(test)]
+            clear_gap: Mutex::new(None),
+        }
+    }
+
+    /// Runs the test hook for the gap after `begin_new_session` releases the lock.
+    #[cfg(test)]
+    pub(super) fn run_clear_gap(&self) {
+        let hook = self.clear_gap.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook(self);
+        }
     }
 
     pub(super) fn flush_handle(&self) -> FlushHandle {
         FlushHandle {
             shared: Arc::clone(&self.shared),
-            latest: self.feed.subscribe(),
         }
     }
 
@@ -172,16 +202,14 @@ impl Saver {
 #[derive(Clone)]
 pub struct FlushHandle {
     shared: Arc<Mutex<Saved>>,
-    latest: watch::Receiver<Session>,
 }
 
 impl FlushHandle {
     /// Returns once the latest published Session's durable state is written. Takes the saver's
     /// own lock, so it also waits out a write already in flight.
     pub async fn flush(&self) {
-        let session = self.latest.borrow().clone();
         let shared = Arc::clone(&self.shared);
-        let _ = tokio::task::spawn_blocking(move || lock(&shared).write_if_dirty(&session)).await;
+        let _ = tokio::task::spawn_blocking(move || lock(&shared).write_latest()).await;
     }
 }
 
@@ -189,10 +217,22 @@ fn lock(shared: &Mutex<Saved>) -> MutexGuard<'_, Saved> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-async fn run(mut receiver: watch::Receiver<Session>, shared: Arc<Mutex<Saved>>) {
+async fn run(
+    mut receiver: watch::Receiver<Session>,
+    shared: Arc<Mutex<Saved>>,
+    #[cfg(test)] wake_gap: WakeGap,
+) {
     while receiver.changed().await.is_ok() {
-        let session = receiver.borrow_and_update().clone();
+        receiver.borrow_and_update();
+        #[cfg(test)]
+        {
+            let gap = wake_gap.lock().unwrap().take();
+            if let Some((reached, proceed)) = gap {
+                reached.notify_one();
+                proceed.notified().await;
+            }
+        }
         let shared = Arc::clone(&shared);
-        let _ = tokio::task::spawn_blocking(move || lock(&shared).write_if_dirty(&session)).await;
+        let _ = tokio::task::spawn_blocking(move || lock(&shared).write_latest()).await;
     }
 }

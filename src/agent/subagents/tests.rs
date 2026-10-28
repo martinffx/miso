@@ -633,3 +633,83 @@ async fn concurrent_stop_lookups_for_the_same_unknown_id_both_resolve() {
     assert!(b.unwrap().is_err());
     owner.shutdown().await.unwrap();
 }
+/// A caller that goes away after the provider resolves but before the receipt is sent leaves a
+/// launched child nobody will run. Its Cancelled outcome must be on disk by the time the root
+/// hears about it, or the root would import a result the record does not hold.
+#[tokio::test]
+async fn a_cancelled_launch_is_on_disk_before_the_root_imports_the_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(&dir);
+    let store = config.store.clone();
+    let parent = config.delegating_session_id;
+    let caller: Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>> = Arc::default();
+    let hook = caller.clone();
+    let (owner, mut events) = SubagentCoordinator::start_with(config, move |_| {
+        // The caller goes away just as the provider resolves, before the receipt is sent.
+        if let Some(caller) = hook.lock().unwrap().take() {
+            caller.abort();
+        }
+        async { Ok(Arc::new(Pending)) }
+    });
+    let handle = owner.handle();
+    let launch = tokio::spawn(async move { handle.spawn(request(), context()).await });
+    *caller.lock().unwrap() = Some(launch.abort_handle());
+    let _ = launch.await;
+
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let ChildEvent::Finished {
+                child_session_id,
+                result,
+                ..
+            } = events.recv().await.unwrap()
+            {
+                break (child_session_id, result);
+            }
+        }
+    })
+    .await
+    .expect("the cancelled launch finishes");
+    let (child, result) = finished;
+    let settled = result.unwrap();
+    assert!(matches!(
+        settled.delegation().unwrap().outcome(),
+        Some(RunOutcome::Cancelled { .. })
+    ));
+    let stored = store.read_child(parent, child).unwrap().session;
+    assert!(matches!(
+        stored.delegation().unwrap().outcome(),
+        Some(RunOutcome::Cancelled { .. })
+    ));
+    owner.shutdown().await.unwrap();
+}
+/// The root sees a child as soon as it exists, and is told again only when the child changes.
+#[tokio::test]
+async fn the_forwarder_sends_the_first_session_at_once_and_never_repeats_an_unchanged_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (owner, mut events) =
+        SubagentCoordinator::start_with(config(&dir), |_| async { Ok(Arc::new(Pending)) });
+    let receipt = owner.handle().spawn(request(), context()).await.unwrap();
+
+    let first = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+        .await
+        .expect("the child's first Session is forwarded immediately")
+        .unwrap();
+    let ChildEvent::Session { session: first, .. } = first else {
+        panic!("expected the child's Session first");
+    };
+    assert_eq!(first.id(), receipt.child_session_id);
+
+    // The child is idle (its provider never answers), so nothing further changes: whatever
+    // follows must differ from what was already forwarded, and then the stream goes quiet.
+    let mut previous = first;
+    while let Ok(Some(event)) =
+        tokio::time::timeout(std::time::Duration::from_millis(200), events.recv()).await
+    {
+        if let ChildEvent::Session { session, .. } = event {
+            assert!(!session.same(&previous), "an unchanged child was forwarded");
+            previous = session;
+        }
+    }
+    owner.shutdown().await.unwrap();
+}

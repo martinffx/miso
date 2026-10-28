@@ -1,0 +1,609 @@
+//! `Same` for a Session: a clone is the same, and a change to any one field is not.
+
+use super::*;
+use crate::agent::protocol::{
+    AcceptedSubmission, AgentError, PreparationFailure, PreparationFailureReason,
+};
+use crate::agent::todo::{TodoItem, TodoStatus};
+use crate::identity::Same;
+use crate::tool::context::ToolProgress;
+
+fn root() -> Session {
+    Session::default()
+}
+
+/// A root whose stored Model ID already follows its settings, as `begin_new_session` builds one.
+/// The first model write to a `root()` stamps that ID, which is a change; later ones are not.
+fn stamped_root() -> Session {
+    Session::with_settings(CallSettings::default())
+}
+
+fn child(parent: &Session) -> Session {
+    Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            parent.id(),
+            "spawn".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "assignment".into(),
+            },
+            "label".into(),
+        ),
+    )
+}
+
+fn todo(content: &str) -> TodoItem {
+    TodoItem {
+        content: content.into(),
+        status: TodoStatus::Todo,
+    }
+}
+
+/// A root whose live maps hold entries, so imbl's `remove` and `retain` reach `make_mut` unless
+/// the mutator guards them. On an empty map they return first, and a missing guard goes unseen.
+fn with_live_entries() -> Session {
+    let mut busy = root();
+    busy.live_mut().set_tool_progress(
+        ItemId::new_v4(),
+        ToolProgress {
+            text: "p".into(),
+            data: None,
+        },
+    );
+    busy.live_mut().fail_prompt(
+        PromptKey {
+            session_id: Uuid::new_v4(),
+            tool_item_id: ItemId::new_v4(),
+        },
+        PromptFailure::Question(AgentError::Config("x".into())),
+    );
+    busy
+}
+
+type Edit = Box<dyn FnOnce(&mut Session)>;
+
+fn changed(edit: impl FnOnce(&mut Session)) -> (Session, Session) {
+    let before = root();
+    let mut after = before.clone();
+    edit(&mut after);
+    (before, after)
+}
+
+#[test]
+fn a_session_and_its_clone_are_same() {
+    let mut session = root();
+    session
+        .create_pending_user_turn(UserMessage::new("hi"))
+        .unwrap();
+    session.replace_todos(vec![todo("a")]).unwrap();
+    let child = child(&session);
+    session.live_mut().put_child(child);
+    session.live_mut().set_mode("plan");
+    session.live_mut().set_error(AgentError::Config("x".into()));
+    assert!(session.same(&session.clone()));
+}
+
+#[test]
+fn changing_any_single_field_makes_the_pair_not_same() {
+    let rule =
+        crate::agent::shell_permissions::PermissionRule::try_from("make *".to_owned()).unwrap();
+    let cases: Vec<(&str, Edit)> = vec![
+        (
+            "kind",
+            Box::new(move |s| s.add_shell_rules(&[rule]).unwrap()),
+        ),
+        (
+            "kind.model (the stored Model ID alone)",
+            Box::new(|s| {
+                let SessionKind::Root { model, .. } = &mut s.kind else {
+                    unreachable!("root() is a root");
+                };
+                *model = Some("openai/stored-only".parse().unwrap());
+            }),
+        ),
+        (
+            "todos",
+            Box::new(|s| s.replace_todos(vec![todo("a")]).unwrap()),
+        ),
+        (
+            "turns",
+            Box::new(|s| {
+                s.create_pending_user_turn(UserMessage::new("hi")).unwrap();
+            }),
+        ),
+        (
+            "pending_restorations",
+            Box::new(|s| {
+                s.pending_restorations.push_back(RestoredUserTurn {
+                    turn_id: TurnId::new_v4(),
+                    items: vec![],
+                })
+            }),
+        ),
+        (
+            "settings.model",
+            Box::new(|s| s.set_model("openai/other".parse().unwrap())),
+        ),
+        (
+            "settings.reasoning_effort",
+            Box::new(|s| {
+                s.replace_settings(CallSettings {
+                    reasoning_effort: Some(Effort::High),
+                    ..s.settings().clone()
+                })
+            }),
+        ),
+        (
+            "accumulation",
+            Box::new(|s| s.accumulation = Accumulation::Open(TurnId::new_v4())),
+        ),
+        ("live.mode", Box::new(|s| s.live_mut().set_mode("plan"))),
+        (
+            "live.submission",
+            Box::new(|s| {
+                s.live_mut()
+                    .set_submission(Uuid::new_v4(), Ok(AcceptedSubmission::UserTurn))
+            }),
+        ),
+        (
+            "live.error",
+            Box::new(|s| s.live_mut().set_error(AgentError::Config("x".into()))),
+        ),
+        (
+            "live.preparation_failures",
+            Box::new(|s| {
+                s.live_mut()
+                    .set_preparation_failures(vec![PreparationFailure {
+                        token: "t".into(),
+                        reason: PreparationFailureReason::MissingFile,
+                    }])
+            }),
+        ),
+        (
+            "live.tool_progress",
+            Box::new(|s| {
+                s.live_mut().set_tool_progress(
+                    ItemId::new_v4(),
+                    ToolProgress {
+                        text: "p".into(),
+                        data: None,
+                    },
+                )
+            }),
+        ),
+        (
+            "live.prompt_failures",
+            Box::new(|s| {
+                s.live_mut().fail_prompt(
+                    PromptKey {
+                        session_id: Uuid::new_v4(),
+                        tool_item_id: ItemId::new_v4(),
+                    },
+                    PromptFailure::Question(AgentError::Config("x".into())),
+                )
+            }),
+        ),
+        (
+            "live.children",
+            Box::new(|s| {
+                let c = child(s);
+                s.live_mut().put_child(c)
+            }),
+        ),
+    ];
+    for (field, edit) in cases {
+        let (before, after) = changed(edit);
+        assert!(!before.same(&after), "{field} changed but reads as same");
+        assert!(!after.same(&before), "{field} changed but reads as same");
+    }
+}
+
+#[test]
+fn a_session_with_another_id_is_not_same() {
+    assert!(!root().same(&root()));
+}
+
+#[test]
+fn a_delegated_kind_is_not_the_same_as_a_root() {
+    let parent = root();
+    let delegated = child(&parent);
+    assert!(!parent.same(&delegated));
+    assert!(delegated.same(&delegated.clone()));
+}
+
+#[test]
+fn equal_inline_sized_vectors_are_same_and_differing_ones_are_not() {
+    let mut first = root();
+    first
+        .create_pending_user_turn(UserMessage::new("hi"))
+        .unwrap();
+    // A rebuilt vector shares no allocation with the original, but holds the same turns.
+    let mut rebuilt = first.clone();
+    rebuilt.turns = first.turns.iter().cloned().collect();
+    assert!(first.turns.is_inline());
+    assert!(first.same(&rebuilt));
+
+    // The same text in a new turn is a different turn, so the pair reads as changed.
+    rebuilt.turns = [Arc::new(first.turns[0].as_ref().clone())]
+        .into_iter()
+        .collect();
+    assert!(!first.same(&rebuilt));
+}
+
+#[test]
+fn children_compare_recursively() {
+    let mut parent = root();
+    let first = child(&parent);
+    parent.live_mut().put_child(first.clone());
+    let unchanged = parent.clone();
+    assert!(parent.same(&unchanged));
+
+    let mut edited = first;
+    edited.live_mut().set_mode("plan");
+    let mut after = parent.clone();
+    after.live_mut().put_child(edited);
+    assert!(!parent.same(&after));
+}
+
+/// A Session streaming one pending provider tool call `fc_1`/`call_1`.
+fn with_pending_tool() -> (Session, ItemId) {
+    let mut session = root();
+    session.start_assistant_turn().unwrap();
+    let id = session
+        .append_provider_tool_call("fc_1", "call_1", "read", "{}")
+        .unwrap();
+    (session, id)
+}
+
+fn with_running_tool() -> (Session, ItemId) {
+    let (mut session, id) = with_pending_tool();
+    session
+        .prepare_provider_tool(id, crate::tool::GateRequest::new(serde_json::json!({})))
+        .unwrap();
+    session.start_provider_tool_item(id).unwrap();
+    (session, id)
+}
+
+fn with_user_turn(ready: bool) -> (Session, TurnId) {
+    let mut session = root();
+    let id = session
+        .create_pending_user_turn(UserMessage::new("hi"))
+        .unwrap();
+    if ready {
+        session.mark_user_turn_ready(id).unwrap();
+    }
+    (session, id)
+}
+
+fn settled_child() -> Session {
+    let mut child = child(&root());
+    child
+        .settle_delegation(RunOutcome::Failed {
+            error: "boom".into(),
+            incomplete_response: String::new(),
+        })
+        .unwrap();
+    child
+}
+
+#[test]
+fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
+    let rule =
+        crate::agent::shell_permissions::PermissionRule::try_from("make *".to_owned()).unwrap();
+    let mut with_rule = root();
+    with_rule
+        .add_shell_rules(std::slice::from_ref(&rule))
+        .unwrap();
+    let mut with_todo = root();
+    with_todo.replace_todos(vec![todo("a")]).unwrap();
+    let mut with_restoration = root();
+    for _ in 0..2 {
+        with_restoration
+            .pending_restorations
+            .push_back(RestoredUserTurn {
+                turn_id: TurnId::new_v4(),
+                items: vec![],
+            });
+    }
+    // Past the inline capacity, `retain` copies on write unless the mutator guards it.
+    assert!(!with_restoration.pending_restorations.is_inline());
+    let mut with_reasoning = root();
+    with_reasoning.start_assistant_turn().unwrap();
+    with_reasoning.start_reasoning_item(Some("rs_1".into()));
+    let (pending_tool, pending_id) = with_pending_tool();
+    let (running_tool, running_id) = with_running_tool();
+    let (pending_user, pending_user_id) = with_user_turn(false);
+    let (ready_user, ready_user_id) = with_user_turn(true);
+    let (mut materializing, materializing_id) = with_user_turn(false);
+    materializing
+        .start_user_turn_materialization(materializing_id)
+        .unwrap();
+    let mut parent_with_child = root();
+    let settled = settled_child();
+    parent_with_child.live_mut().put_child(settled.clone());
+    let unrelated = TurnId::new_v4();
+    let model = stamped_root().settings().model.clone();
+    let settings = stamped_root().settings().clone();
+    let cancelled =
+        || crate::tool::ToolResult::from_execution(Err(crate::tool::ToolError::cancelled()), false);
+    let completed = || crate::tool::ToolResult::from_execution(Ok("out".to_string().into()), false);
+
+    type Reject = Box<dyn FnOnce(&mut Session)>;
+    let cases: Vec<(&str, Session, Reject)> = vec![
+        (
+            "duplicate call id",
+            pending_tool.clone(),
+            Box::new(|s| {
+                assert!(
+                    s.append_provider_tool_call("fc_2", "call_1", "read", "{}")
+                        .is_err()
+                )
+            }),
+        ),
+        (
+            "empty provider item id",
+            pending_tool.clone(),
+            Box::new(|s| {
+                assert!(
+                    s.append_provider_tool_call("", "call_2", "read", "{}")
+                        .is_err()
+                )
+            }),
+        ),
+        (
+            "duplicate provider item id",
+            pending_tool.clone(),
+            Box::new(|s| {
+                assert!(
+                    s.append_provider_tool_call("fc_1", "call_2", "read", "{}")
+                        .is_err()
+                )
+            }),
+        ),
+        (
+            "start a running tool",
+            running_tool.clone(),
+            Box::new(move |s| assert!(s.start_provider_tool_item(running_id).is_err())),
+        ),
+        (
+            "start a pending tool",
+            pending_tool.clone(),
+            Box::new(move |s| assert!(s.start_provider_tool_item(pending_id).is_err())),
+        ),
+        (
+            "approve a pending tool",
+            pending_tool.clone(),
+            Box::new(move |s| {
+                assert!(
+                    s.approve_provider_tool(pending_id, Approver::Manual { note: None })
+                        .is_err()
+                )
+            }),
+        ),
+        (
+            "settle a pending tool as completed",
+            pending_tool.clone(),
+            Box::new(move |s| assert!(s.settle_provider_tool(pending_id, completed()).is_err())),
+        ),
+        (
+            "settle a running tool as cancelled",
+            running_tool.clone(),
+            Box::new(move |s| assert!(s.settle_provider_tool(running_id, cancelled()).is_err())),
+        ),
+        (
+            "ask a non-question tool",
+            pending_tool.clone(),
+            Box::new(move |s| assert!(s.ask_provider_question(pending_id).is_err())),
+        ),
+        (
+            "set input of a running tool",
+            running_tool.clone(),
+            Box::new(|s| {
+                assert!(
+                    s.set_provider_tool_item_input_by_provider_item_id("fc_1", "{}")
+                        .is_err()
+                )
+            }),
+        ),
+        (
+            "complete a running tool",
+            running_tool.clone(),
+            Box::new(move |s| {
+                assert!(
+                    s.complete_tool_item(running_id, UserMessage::new("x"))
+                        .is_err()
+                )
+            }),
+        ),
+        (
+            "start a running reasoning item again",
+            with_reasoning.clone(),
+            Box::new(|s| s.start_reasoning_item(Some("rs_1".into()))),
+        ),
+        (
+            "start materializing a materializing user turn",
+            materializing,
+            Box::new(move |s| {
+                assert!(s.start_user_turn_materialization(materializing_id).is_err());
+            }),
+        ),
+        (
+            "mark a ready user turn ready",
+            ready_user.clone(),
+            Box::new(move |s| assert!(s.mark_user_turn_ready(ready_user_id).is_err())),
+        ),
+        (
+            "attach snapshots to a pending user turn",
+            pending_user.clone(),
+            Box::new(move |s| {
+                let snapshot = ToolItem::fixture(
+                    "read",
+                    "{}",
+                    ToolItemStatus::Completed,
+                    Some(crate::agent::types::fixture_tool_result(
+                        ToolItemStatus::Completed,
+                        "done".to_string(),
+                    )),
+                )
+                .with_origin(ToolItemOrigin::user_context("read_1".to_string()));
+                assert!(
+                    s.attach_user_turn_snapshots(pending_user_id, vec![snapshot])
+                        .is_err()
+                )
+            }),
+        ),
+        (
+            "append to a closed user turn",
+            {
+                let mut submitting = ready_user.clone();
+                submitting.select_ready_user_turns();
+                submitting
+            },
+            Box::new(move |s| {
+                assert!(
+                    s.append_to_user_turn(ready_user_id, UserMessage::new("more"))
+                        .is_err()
+                )
+            }),
+        ),
+        (
+            "append to an unknown user turn",
+            pending_user,
+            Box::new(move |s| {
+                assert!(
+                    s.append_to_user_turn(unrelated, UserMessage::new("more"))
+                        .is_err()
+                )
+            }),
+        ),
+        (
+            "settle an already settled delegation",
+            settled.clone(),
+            Box::new(|s| {
+                assert!(
+                    s.settle_delegation(RunOutcome::Failed {
+                        error: "again".into(),
+                        incomplete_response: String::new(),
+                    })
+                    .is_err()
+                )
+            }),
+        ),
+        (
+            "replace todos with the same todos",
+            with_todo,
+            Box::new(|s| s.replace_todos(vec![todo("a")]).unwrap()),
+        ),
+        (
+            "add a rule already present",
+            with_rule,
+            Box::new(move |s| s.add_shell_rules(&[rule]).unwrap()),
+        ),
+        (
+            "set the same model",
+            stamped_root(),
+            Box::new(move |s| s.set_model(model)),
+        ),
+        (
+            "replace the settings with the same settings",
+            stamped_root(),
+            Box::new(move |s| s.replace_settings(settings)),
+        ),
+        (
+            "acknowledge a restoration that is not pending",
+            with_restoration,
+            Box::new(move |s| s.acknowledge_restorations(&[unrelated])),
+        ),
+        (
+            "an empty reasoning summary delta on a running item",
+            with_reasoning.clone(),
+            Box::new(|s| s.append_reasoning_summary_delta(Some("rs_1".into()), "")),
+        ),
+        (
+            "prune absent tool progress",
+            with_live_entries(),
+            Box::new(|s| s.live_mut().prune_tool_progress(ItemId::new_v4())),
+        ),
+        (
+            "prune an absent prompt failure",
+            with_live_entries(),
+            Box::new(|s| {
+                s.live_mut().prune_prompt_failure(PromptKey {
+                    session_id: Uuid::new_v4(),
+                    tool_item_id: ItemId::new_v4(),
+                })
+            }),
+        ),
+        (
+            "clear empty tool progress",
+            root(),
+            Box::new(|s| s.live_mut().clear_tool_progress()),
+        ),
+        (
+            "clear the submit outcome when there is none",
+            root(),
+            Box::new(|s| s.live_mut().clear_submit_outcome()),
+        ),
+        (
+            "fail an unknown child",
+            parent_with_child.clone(),
+            Box::new(|s| {
+                s.live_mut()
+                    .fail_child(Uuid::new_v4(), AgentError::Config("x".into()))
+            }),
+        ),
+        (
+            "a late running version of a settled child",
+            parent_with_child.clone(),
+            Box::new(move |s| {
+                let id = s.live().children()[0].1.id();
+                let mut stale = Session::delegated(
+                    Default::default(),
+                    s.live().children()[0]
+                        .1
+                        .delegation()
+                        .unwrap()
+                        .clone()
+                        .with_outcome(None),
+                );
+                stale.set_id_for_test(id);
+                s.live_mut().put_child(stale);
+            }),
+        ),
+        (
+            "put back the same child",
+            parent_with_child,
+            Box::new(move |s| s.live_mut().put_child(settled)),
+        ),
+    ];
+    for (name, before, reject) in cases {
+        let mut after = before.clone();
+        reject(&mut after);
+        assert!(before.same(&after), "{name} changed the Session");
+    }
+}
+
+#[test]
+fn an_empty_response_delta_leaves_the_session_same_and_adds_no_item() {
+    let item_count = |session: &Session| match session.turns().last().map(|turn| &**turn) {
+        Some(Turn::Assistant(assistant)) => assistant.items.len(),
+        _ => 0,
+    };
+    let (after_tool, _) = with_pending_tool();
+    let mut after_reasoning = root();
+    after_reasoning.start_assistant_turn().unwrap();
+    after_reasoning.start_reasoning_item(Some("rs_1".into()));
+    let mut no_item = root();
+    no_item.start_assistant_turn().unwrap();
+
+    for mut session in [after_tool, after_reasoning, no_item] {
+        let before = session.clone();
+        let items = item_count(&session);
+        session.append_response_text("");
+        assert!(session.same(&before));
+        assert_eq!(item_count(&session), items);
+    }
+}

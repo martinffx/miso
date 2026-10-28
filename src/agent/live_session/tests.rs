@@ -6,6 +6,7 @@ use crate::agent::types::{
 use crate::project::Project;
 use chrono::Duration;
 use std::path::Path;
+use std::sync::Arc;
 
 fn project() -> Project {
     Project::from_cwd(Path::new("/tmp/projects/miso")).unwrap()
@@ -74,6 +75,13 @@ fn record_for(session: Session, updated_at: DateTime<Utc>) -> SessionRecord {
     )
 }
 
+/// Seeds a record through the store, the way a previous run would have left it.
+fn seed(store: &SessionStore, session: &Session) {
+    store
+        .write(&record_for(session.clone(), Utc::now()))
+        .unwrap();
+}
+
 fn delegated(session: Session, parent: Uuid) -> Session {
     use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
     Session::delegated_from(
@@ -90,6 +98,17 @@ fn delegated(session: Session, parent: Uuid) -> Session {
             "Inspection".into(),
         ),
     )
+}
+
+#[test]
+fn a_seeded_root_with_no_turns_resumes_as_a_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().into(), project());
+    let root = Session::default();
+    assert!(root.turns().is_empty());
+    seed(&store, &root);
+    let (_, view) = LiveSession::start(store, StartupSessionMode::Resume(root.id())).unwrap();
+    assert_eq!(view.observe().id(), root.id());
 }
 
 #[test]
@@ -192,11 +211,11 @@ fn fresh_child_checkpoint_needs_no_human_turn_and_lookup_is_parent_scoped() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), project());
     let parent = Uuid::new_v4();
-    let (mut runtime, session_view) =
+    let (_runtime, session_view) =
         LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     let session = session_view.observe();
     let child = delegated(session, parent);
-    runtime.persist(&child).unwrap();
+    seed(&store, &child);
     let other_parent = Uuid::new_v4();
     let other = record_for(delegated(Session::new(), other_parent), Utc::now());
     store.write(&other).unwrap();
@@ -223,8 +242,8 @@ fn fresh_child_checkpoint_needs_no_human_turn_and_lookup_is_parent_scoped() {
     );
 }
 
-#[test]
-fn child_checkpoint_keeps_terminal_response_and_discards_uncommitted_streaming_text() {
+#[tokio::test]
+async fn child_checkpoint_keeps_terminal_response_and_discards_uncommitted_streaming_text() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), project());
     let parent = Uuid::new_v4();
@@ -234,7 +253,8 @@ fn child_checkpoint_keeps_terminal_response_and_discards_uncommitted_streaming_t
     let mut child = delegated(session, parent);
     child.start_assistant_turn().unwrap();
     child.append_response_text("uncommitted");
-    runtime.persist(&child).unwrap();
+    runtime.publish(&child);
+    runtime.flush().await;
     assert!(
         store
             .read_child(parent, child.id())
@@ -250,7 +270,8 @@ fn child_checkpoint_keeps_terminal_response_and_discards_uncommitted_streaming_t
             incomplete_response: "uncommitted".into(),
         })
         .unwrap();
-    runtime.persist(&child).unwrap();
+    runtime.publish(&child);
+    runtime.flush().await;
     assert_eq!(store.read_child(parent, child.id()).unwrap().session, child);
     assert_eq!(
         recover_children_in(&store, parent).unwrap()[0].session,
@@ -292,19 +313,19 @@ fn startup_reconciles_child_outcomes_and_deduplicates_after_restart() {
             crate::agent::types::ResultDeliveryState::Pending
         );
     }
-    let (mut runtime, session_view) =
+    let (_runtime, session_view) =
         LiveSession::start(store.clone(), StartupSessionMode::Resume(parent.id())).unwrap();
     let mut session = session_view.observe();
     session.select_child_results(true);
-    runtime.persist(&session).unwrap();
-    let (mut runtime, recovered_view) =
+    seed(&store, &session);
+    let (_runtime, recovered_view) =
         LiveSession::start(store.clone(), StartupSessionMode::Resume(parent.id())).unwrap();
     let mut recovered = recovered_view.observe();
     assert!(recovered.has_pending_child_results());
     assert!(!recovered.has_submitting_child_results());
     recovered.select_child_results(true);
     recovered.accept_child_results();
-    runtime.persist(&recovered).unwrap();
+    seed(&store, &recovered);
     let (_, accepted_view) =
         LiveSession::start(store, StartupSessionMode::Resume(parent.id())).unwrap();
     let accepted = accepted_view.observe();
@@ -427,7 +448,7 @@ fn todos_restore_on_continue_and_resume_without_history_replay() {
 fn todo_recovery_keeps_current_state_without_replaying_unfinished_calls() {
     let state = tempfile::tempdir().unwrap();
     let store = SessionStore::new(state.path().to_path_buf(), project());
-    let (mut runtime, session_view) =
+    let (_runtime, session_view) =
         LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     session
@@ -450,7 +471,7 @@ fn todo_recovery_keeps_current_state_without_replaying_unfinished_calls() {
         .unwrap();
     session.start_provider_tool_item(id).unwrap();
     session.await_tool_response();
-    runtime.persist(&session).unwrap();
+    seed(&store, &session);
     let (_, recovered_view) =
         LiveSession::start(store, StartupSessionMode::Resume(session.id())).unwrap();
     let recovered = recovered_view.observe();
@@ -638,22 +659,24 @@ fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
         .create_pending_user_turn(UserMessage::new("restore me"))
         .unwrap();
     session.reject_user_turn(turn_id).unwrap();
-    runtime.persist(&session).unwrap();
+    seed(&store, &session);
     let original = session.id();
-    let before = store.read(original).unwrap();
+    store.read(original).unwrap();
     let other = runtime.begin_new_session(CallSettings::default());
-    // The UI acknowledges a batch of the earlier Session after /clear.
+    // The UI acknowledges a batch of the earlier Session after /clear. It was a turnless
+    // root, so nothing is left to resume once the restorations are acknowledged.
     runtime
         .acknowledge_restorations(original, &[turn_id])
         .unwrap();
     runtime
         .acknowledge_restorations(original, &[turn_id])
         .unwrap();
-    let after = store.read(original).unwrap();
-    assert!(after.session.pending_restorations().is_empty());
-    assert_eq!(
-        after.updated_at, before.updated_at,
-        "ack must not change which session is latest"
+    assert!(
+        matches!(
+            store.read(original),
+            Err(SessionStoreError::NotFound { .. })
+        ),
+        "an acknowledged turnless root must not stay resumable"
     );
     assert_ne!(other.id(), original);
     // The live Session's acknowledgment goes through `update` and is saved with its turns.
@@ -686,7 +709,7 @@ fn failed_restoration_acknowledgment_for_an_earlier_session_keeps_the_record_rec
         .create_pending_user_turn(UserMessage::new("restore me"))
         .unwrap();
     session.reject_user_turn(turn_id).unwrap();
-    runtime.persist(&session).unwrap();
+    seed(&store, &session);
     let id = session.id();
     runtime.begin_new_session(CallSettings::default());
     let original_path = store.session_path(id);
@@ -770,8 +793,8 @@ fn resume_keeps_submitting_turns_distinct_and_ready_snapshots_unchanged() {
     );
 }
 
-#[test]
-fn persist_creates_record_on_first_boundary_and_preserves_created_at() {
+#[tokio::test]
+async fn the_saver_creates_the_record_on_first_boundary_and_preserves_created_at() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let (mut runtime, session_view) =
@@ -781,11 +804,14 @@ fn persist_creates_record_on_first_boundary_and_preserves_created_at() {
         .create_pending_user_turn(UserMessage::new("hello"))
         .unwrap();
 
-    runtime.persist(&session).unwrap();
+    runtime.publish(&session);
+    runtime.flush().await;
     let first = store.read(session.id()).unwrap();
 
     std::thread::sleep(std::time::Duration::from_millis(5));
-    runtime.persist(&session).unwrap();
+    session.set_model("openai/other/model".parse().unwrap());
+    runtime.publish(&session);
+    runtime.flush().await;
     let second = store.read(session.id()).unwrap();
 
     assert_eq!(first.created_at, second.created_at);
@@ -943,7 +969,7 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
 fn persist_and_recover_streaming_tool_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
-    let (mut runtime, session_view) =
+    let (_runtime, session_view) =
         LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     session.start_assistant_turn().unwrap();
@@ -951,7 +977,7 @@ fn persist_and_recover_streaming_tool_checkpoint() {
         .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
         .unwrap();
 
-    runtime.persist(&session).unwrap();
+    seed(&store, &session);
     let (_, resumed_view) =
         LiveSession::start(store, StartupSessionMode::Resume(session.id())).unwrap();
     let resumed = resumed_view.observe();
@@ -966,8 +992,8 @@ fn persist_and_recover_streaming_tool_checkpoint() {
     );
 }
 
-#[test]
-fn persist_drops_streaming_text_but_retains_tool_checkpoint() {
+#[tokio::test]
+async fn the_saver_drops_streaming_text_but_retains_tool_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let (mut runtime, session_view) =
@@ -979,7 +1005,8 @@ fn persist_drops_streaming_text_but_retains_tool_checkpoint() {
         .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
         .unwrap();
 
-    runtime.persist(&session).unwrap();
+    runtime.publish(&session);
+    runtime.flush().await;
     let stored = store.read(session.id()).unwrap();
 
     let Turn::Assistant(assistant) = stored.session.turns().back().map(|turn| &**turn).unwrap()
@@ -1018,35 +1045,106 @@ fn observe_returns_the_latest_published_session_after_a_burst() {
     let observed = view.observe();
     assert_eq!(observed.settings().model.model(), "model/24");
     assert_eq!(observed, *live.session());
-    assert_eq!(observed.live().revision(), 25);
+}
+
+fn progress() -> crate::tool::context::ToolProgress {
+    crate::tool::context::ToolProgress {
+        text: "working".into(),
+        data: None,
+    }
+}
+
+/// Whether a subscriber registered now would be woken by a publish.
+fn subscribe(live: &LiveSession) -> watch::Receiver<Session> {
+    live.published.subscribe()
 }
 
 #[test]
-fn update_bumps_revision_once_per_call() {
+fn a_real_change_publishes_exactly_once() {
     let (_dir, mut live, view) = new_live();
-    assert_eq!(view.observe().live().revision(), 0);
-    live.update(|_| {});
-    assert_eq!(view.observe().live().revision(), 1);
+    let mut woken = subscribe(&live);
+    let before = view.observe();
     live.update(|session| {
         session.set_model("openai/a/b".parse().unwrap());
         session.set_model("openai/c/d".parse().unwrap());
     });
-    assert_eq!(view.observe().live().revision(), 2);
+    assert!(woken.has_changed().unwrap());
+    woken.borrow_and_update();
+    assert!(!woken.has_changed().unwrap(), "one publish per update call");
+    let after = view.observe();
+    assert!(!before.same(&after));
+    assert_eq!(after.settings().model.model(), "c/d");
 }
 
 #[test]
-fn live_state_is_never_written_to_the_record() {
+fn a_no_op_update_publishes_nothing() {
+    let (_dir, mut live, view) = new_live();
+    let woken = subscribe(&live);
+    let before = view.observe();
+    live.update(|_| {});
+    let mode = live.session().live().mode().to_string();
+    live.update(|session| session.live_mut().set_mode(&mode));
+    assert!(!woken.has_changed().unwrap());
+    assert!(before.same(&view.observe()));
+}
+
+#[tokio::test]
+async fn no_op_updates_write_nothing_more() {
+    let (_dir, mut live, _view) = new_live();
+    live.update(|session| add_finished_user_turn(session, "hello"));
+    wait_for_writes(&live, 1).await;
+    for _ in 0..10 {
+        live.update(|_| {});
+    }
+    live.flush().await;
+    assert_eq!(live.write_count(), 1);
+}
+
+#[test]
+fn an_update_returning_err_without_a_change_publishes_nothing() {
+    let (_dir, mut live, view) = new_live();
+    let woken = subscribe(&live);
+    let before = view.observe();
+    let result: Result<(), &str> = live.update(|_| Err("nothing applied"));
+    assert!(result.is_err());
+    assert!(!woken.has_changed().unwrap());
+    assert!(before.same(&view.observe()));
+}
+
+#[test]
+fn an_update_returning_err_after_a_partial_change_still_publishes() {
+    let (_dir, mut live, view) = new_live();
+    let result: Result<(), &str> = live.update(|session| {
+        session.set_model("openai/a/b".parse().unwrap());
+        Err("failed after a step")
+    });
+    assert!(result.is_err());
+    assert_eq!(view.observe().settings().model.model(), "a/b");
+}
+
+#[test]
+fn a_live_only_change_publishes() {
+    let (_dir, mut live, view) = new_live();
+    let before = view.observe();
+    let id = Uuid::new_v4();
+    live.update(|session| session.live_mut().set_tool_progress(id, progress()));
+    assert!(!before.same(&view.observe()));
+}
+
+#[tokio::test]
+async fn live_state_is_never_written_to_the_record() {
     let (_dir, mut live, _view) = new_live();
     live.update(|session| {
         session
             .create_pending_user_turn(UserMessage::new("hi"))
             .unwrap()
     });
+    live.update(|session| session.live_mut().set_mode("plan-mode"));
     let session = live.session().clone();
-    assert_eq!(session.live().revision(), 1);
-    live.persist(&session).unwrap();
+    assert_eq!(session.live().mode(), "plan-mode");
+    live.flush().await;
     let stored = live.store().read(session.id()).unwrap().session;
-    assert_eq!(stored.live().revision(), 0);
+    assert_eq!(stored.live().mode(), "");
     assert!(
         !serde_json::to_string(&session)
             .unwrap()
@@ -1059,20 +1157,20 @@ async fn wait_for_resolves_when_the_predicate_becomes_true() {
     let (_dir, mut live, mut view) = new_live();
     let waiter = tokio::spawn(async move {
         let held = view
-            .wait_for(|session| session.live().revision() >= 3)
+            .wait_for(|session| session.settings().model.model() == "model/3")
             .await;
-        (held, view.observe().live().revision())
+        (held, view.observe().settings().model.model().to_string())
     });
-    for _ in 0..3 {
+    for index in 1..=3 {
         tokio::task::yield_now().await;
-        live.update(|_| {});
+        live.update(|session| session.set_model(format!("openai/model/{index}").parse().unwrap()));
     }
-    let (held, revision) = tokio::time::timeout(std::time::Duration::from_secs(3), waiter)
+    let (held, model) = tokio::time::timeout(std::time::Duration::from_secs(3), waiter)
         .await
         .expect("wait_for resolves")
         .unwrap();
     assert!(held);
-    assert!(revision >= 3);
+    assert_eq!(model, "model/3");
 }
 
 #[tokio::test]
@@ -1124,14 +1222,13 @@ fn begin_new_session_publishes_the_fresh_session() {
     let observed = view.observe();
     assert_ne!(observed.id(), old_id);
     assert_eq!(observed.id(), fresh.id());
-    assert!(observed.live().revision() > 0, "revision keeps counting");
 }
 
 #[tokio::test]
 async fn wait_for_reports_false_when_the_live_session_is_dropped_first() {
     let (_dir, live, mut view) = new_live();
     drop(live);
-    assert!(!view.wait_for(|session| session.live().revision() > 0).await);
+    assert!(!view.wait_for(|session| session.turns().len() > 5).await);
 }
 
 // Saver
@@ -1441,8 +1538,8 @@ fn a_failed_first_child_write_is_not_retried_on_drop() {
     std::fs::write(&target, "x").unwrap();
     std::os::unix::fs::symlink(&target, &path).unwrap();
 
-    let result = LiveSession::start_child_with(store.clone(), child.clone(), |live, first| {
-        let written = live.persist(first);
+    let result = LiveSession::start_child_with(store.clone(), child.clone(), |saved, first| {
+        let written = saved.write(first);
         // The failure was transient; a retry on drop would now succeed.
         std::fs::remove_file(&path).unwrap();
         written
@@ -1481,38 +1578,131 @@ async fn a_live_only_publish_keeps_a_recovered_record_until_its_restoration_is_a
 }
 
 #[tokio::test]
-async fn a_stale_snapshot_of_the_old_session_does_not_rewrite_its_record_after_clear() {
-    let (_dir, mut live, _view) = new_live();
+async fn a_saver_wake_after_clear_does_not_rewrite_the_old_record() {
+    let (_dir, mut live, view) = new_live();
     let id = live.session().id();
     live.update(|session| add_finished_user_turn(session, "kept"));
     live.flush().await;
+    tokio::time::sleep(SETTLE).await;
     let before = live.store().read(id).unwrap();
-    // A live-only change: durable state is unchanged, so the saver skips it.
-    live.update(|session| session.live_mut().bump_revision());
-    let stale = live.session().clone();
+    // A saver write lands in the gap between the lock release and the fresh publish.
+    *live.saver.clear_gap.lock().unwrap() = Some(Box::new(|saver| saver.lock().write_latest()));
     live.begin_new_session(CallSettings::default());
-    live.saver.lock().write_if_dirty(&stale);
+    live.flush().await;
     let after = live.store().read(id).unwrap();
     assert_eq!(after.created_at, before.created_at);
     assert_eq!(after.updated_at, before.updated_at);
+    assert_ne!(view.observe().id(), id);
+    assert!(live.store().read(view.observe().id()).is_err());
+}
+
+#[tokio::test]
+async fn a_late_queued_write_never_replaces_a_newer_published_session() {
+    let (_dir, mut live, _view) = new_live();
+    let id = live.session().id();
+    live.update(|session| add_finished_user_turn(session, "one"));
+    live.flush().await;
+    tokio::time::sleep(SETTLE).await;
+    let writes = live.write_count();
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let proceed = Arc::new(tokio::sync::Notify::new());
+    *live.saver.wake_gap.lock().unwrap() = Some((Arc::clone(&reached), Arc::clone(&proceed)));
+    live.update(|session| add_finished_user_turn(session, "two"));
+    // The saver woke for "two" and has not taken the lock; "three" is published first.
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the saver never woke for the second write");
+    live.update(|session| add_finished_user_turn(session, "three"));
+    // Park the saver's next wake so only the write for "two"'s wake lands before the read.
+    *live.saver.wake_gap.lock().unwrap() = Some((
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    ));
+    proceed.notify_one();
+    wait_for_writes(&live, writes + 1).await;
+    assert_eq!(live.store().read(id).unwrap().session.turns().len(), 3);
+}
+
+#[tokio::test]
+async fn a_turnless_root_is_only_rewritten_while_restorations_are_pending() {
+    // No record is created for a turnless root, even one holding restorations.
+    let (_dir, mut live, _view) = new_live();
+    let id = live.session().id();
+    live.update(|session| {
+        let turn = session
+            .create_pending_user_turn(UserMessage::new("@missing.txt"))
+            .unwrap();
+        session.reject_user_turn(turn).unwrap();
+    });
+    live.flush().await;
+    assert!(live.store().read(id).is_err());
+
+    // An existing record is rewritten to hold the restorations, then removed on acknowledgment.
+    let (_dir, mut live, _view) = new_live();
+    let id = live.session().id();
+    let rejected = live.update(|session| {
+        session
+            .create_pending_user_turn(UserMessage::new("@missing.txt"))
+            .unwrap()
+    });
+    live.flush().await;
+    assert_eq!(live.store().read(id).unwrap().session.turns().len(), 1);
+    live.update(|session| session.reject_user_turn(rejected).unwrap());
+    live.flush().await;
+    let rewritten = live.store().read(id).unwrap();
+    assert!(rewritten.session.turns().is_empty());
+    assert_eq!(rewritten.session.pending_restorations().len(), 1);
+
+    live.acknowledge_restorations(id, &[rejected]).unwrap();
+    live.flush().await;
+    assert!(live.store().read(id).is_err());
+}
+
+#[tokio::test]
+async fn live_only_changes_do_not_write() {
+    let (_dir, mut live, _view) = new_live();
+    live.update(|session| add_finished_user_turn(session, "hello"));
+    live.flush().await;
+    let writes = live.write_count();
+    live.update(|session| {
+        session
+            .live_mut()
+            .set_tool_progress(Uuid::new_v4(), progress())
+    });
+    live.flush().await;
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(live.write_count(), writes);
 }
 
 #[test]
-fn persist_writes_the_settings_model_to_the_record() {
+fn begin_new_session_and_drop_each_write_the_latest_published_session() {
+    let (_dir, mut live, view) = new_live();
+    let id = live.session().id();
+    let store = live.store().clone();
+    live.update(|session| add_finished_user_turn(session, "last words"));
+    let fresh = live.begin_new_session(CallSettings::default());
+    assert_ne!(fresh.id(), id);
+    assert_eq!(view.observe().id(), fresh.id());
+    assert_eq!(store.read(id).unwrap().session.turns().len(), 1);
+
+    live.update(|session| add_finished_user_turn(session, "unsaved"));
+    drop(live);
+    assert_eq!(store.read(fresh.id()).unwrap().session.turns().len(), 1);
+}
+
+#[tokio::test]
+async fn the_saver_writes_the_settings_model_to_the_record() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let (mut runtime, _) = LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     let model: crate::config::ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
-    let mut session = runtime.begin_new_session(CallSettings::with_model(model.clone()));
-    session
-        .create_pending_user_turn(UserMessage::new("hello"))
-        .unwrap();
+    let fresh = runtime.begin_new_session(CallSettings::with_model(model.clone()));
+    runtime.update(|session| add_finished_user_turn(session, "hello"));
+    runtime.flush().await;
 
-    runtime.persist(&session).unwrap();
-
-    let record = store.read(session.id()).unwrap();
+    let record = store.read(fresh.id()).unwrap();
     let SessionKind::Root { model: stored, .. } = record.session.kind() else {
-        panic!("a persisted root Session is a root record");
+        panic!("a saved root Session is a root record");
     };
     assert_eq!(stored.as_ref(), Some(&model));
 }
