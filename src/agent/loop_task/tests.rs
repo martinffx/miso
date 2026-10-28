@@ -950,15 +950,16 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
     );
 
     // An explicit `./` prefix is the escape hatch for a collision with an
-    // agent name: it must still schedule a real file read, transitioning the
-    // new turn through `Materializing` before any provider call could settle it.
+    // agent name: it must still schedule a real file read for the new turn.
     harness.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "also @./general".into(),
     });
-    // Reaching the Materializing state means the explicit ./ still scheduled the colliding file.
+    // The read's tool item is what the explicit ./ leaves on the turn. `Materializing` itself
+    // is transient: the loop can finish the read before a waiter is polled, so a wait for it
+    // times out intermittently.
     harness
-        .session_until(|session| matches!(session.turns().back().map(|turn| &**turn), Some(Turn::User(user)) if user.status() == UserTurnStatus::Materializing))
+        .session_until(|session| matches!(session.turns().back().map(|turn| &**turn), Some(Turn::User(user)) if !user.tool_items().is_empty()))
         .await;
 }
 
