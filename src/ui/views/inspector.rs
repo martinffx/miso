@@ -59,19 +59,25 @@ pub(crate) struct InspectorView {
 }
 
 impl InspectorView {
-    /// The scroll the last draw used, clamped to the transcript and the rows available.
-    pub(crate) fn scroll(&self) -> usize {
-        self.scroll
+    /// Lines the transcript (and the error under it) fills, whatever the window.
+    pub(crate) fn total(&self) -> usize {
+        self.rendered.as_ref().map_or(0, |rendered| rendered.len())
+            + usize::from(self.error.is_some())
+    }
+
+    /// Rows the transcript gets in a window `height` tall: the title and footer take two.
+    fn body_height(height: u16) -> usize {
+        usize::from(height.saturating_sub(2))
+    }
+
+    /// The greatest first row that still fills the body of a window `height` tall.
+    pub(crate) fn max_scroll(&self, height: u16) -> usize {
+        self.total().saturating_sub(Self::body_height(height))
     }
 
     #[cfg(test)]
     fn rendered_for_test(&self) -> Option<Arc<RenderedSession>> {
         self.rendered.clone()
-    }
-
-    fn total(&self) -> usize {
-        self.rendered.as_ref().map_or(0, |rendered| rendered.len())
-            + usize::from(self.error.is_some())
     }
 }
 
@@ -142,17 +148,18 @@ impl View for InspectorView {
         if area.height == 0 {
             return;
         }
-        let body_height = usize::from(area.height.saturating_sub(2));
+        let body_height = Self::body_height(area.height);
         let total = self.total();
-        self.scroll = self.scroll.min(total.saturating_sub(body_height));
-        let end = (self.scroll + body_height).min(total);
+        // Clamped for this draw only; the state that owns the scroll is not touched.
+        let scroll = self.scroll.min(self.max_scroll(area.height));
+        let end = (scroll + body_height).min(total);
         let rendered_len = self.rendered.as_ref().map_or(0, |rendered| rendered.len());
         let mut body = self
             .rendered
             .as_ref()
-            .map(|rendered| rendered.range(self.scroll..end))
+            .map(|rendered| rendered.range(scroll..end))
             .unwrap_or_default();
-        if end > rendered_len && self.scroll <= rendered_len {
+        if end > rendered_len && scroll <= rendered_len {
             body.extend(self.error.clone());
         }
         frame.render_widget(
@@ -244,7 +251,6 @@ mod tests {
         let shown = rows(&mut component, 6);
         assert!(shown[0].contains("reviewer label"));
         assert!(shown.iter().any(|row| row.contains("boom")));
-        assert!(component.view().scroll() < usize::MAX);
     }
 
     #[test]

@@ -21,7 +21,7 @@ use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
 use crate::ui::component::Component;
 use crate::ui::component::WatchPort;
-use crate::ui::realm::agents::{InspectAction, session_needs_tick_reprojection};
+use crate::ui::realm::agents::{InspectAction, InspectorMsg, session_needs_tick_reprojection};
 use crate::ui::realm::components::composer::COMPOSER_CMD_RESET_CURSOR;
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
@@ -30,6 +30,7 @@ use crate::ui::realm::components::prompt::{
     Clock, PromptEvent, PromptKeys, is_focus_prompt_key, system_clock,
 };
 use crate::ui::realm::components::question_prompt::QuestionPrompt;
+use crate::ui::realm::components::todos::{ChecklistMsg, ChecklistState};
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
     COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR,
@@ -53,7 +54,8 @@ use crate::ui::realm::slash::{
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::SafeText;
 use crate::ui::realm::types::{
-    AgentCommandSink, AppEvent, BackgroundSender, Id, InterruptSource, RealmApp, TurnSummary, UiMsg,
+    AgentCommandSink, AppEvent, BackgroundSender, DrawReport, Id, InterruptSource, RealmApp,
+    TurnSummary, UiMsg,
 };
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{
@@ -449,12 +451,10 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// What was last pushed to the prompt components, so a snapshot that leaves it unchanged
     /// does not reset their scroll or selection.
     applied_prompt: AppliedPrompt,
-    todo_view: crate::ui::realm::components::todos::TodoView,
+    checklist: ChecklistState,
     checklist_view: Component<ChecklistView>,
     agent_blocks: Component<AgentBlocksView>,
     inspector: Component<InspectorView>,
-    /// The checklist's replacement count the scroll was last reset for.
-    todo_replacements: u64,
     awaiting: Option<AwaitingSubmission>,
     /// Accepted Composer submissions for this Miso run, across Sessions.
     history: ComposerHistory,
@@ -473,8 +473,8 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     activity_view: Component<ActivityView>,
     status_view: Component<StatusBarView>,
     mode_line_view: Component<ModeLineView>,
-    /// The layout of the last `view()`, which `PageTodos` pages by.
-    last_metrics: Option<LayoutMetrics>,
+    /// The checklist height the last draw reported, which `PageTodos` pages by.
+    drawn_todo_height: Option<u16>,
     turn: TurnSummary,
     /// The Interrupted hold: the ordinal, among assistant turns, of the cancelled turn. Held
     /// until that turn settles; `None` when no interruption is being held.
@@ -491,7 +491,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     quit: bool,
     /// Set by the process when a signal ends the run; the UI then quits whatever is unsent.
     external_quit: Option<Arc<std::sync::atomic::AtomicBool>>,
-    redraw: bool,
     theme: UiTheme,
     theme_name: String,
     selection_metadata: StartupSelectionMetadata,
@@ -629,11 +628,10 @@ impl<T: MisoTerminal> Model<T> {
             prompt_focused: false,
             prompt_queue: Default::default(),
             applied_prompt: AppliedPrompt::default(),
-            todo_view: Default::default(),
+            checklist: Default::default(),
             checklist_view: Component::new(ChecklistView::default()),
             agent_blocks: Component::new(AgentBlocksView::default()),
             inspector: Component::new(InspectorView::default()),
-            todo_replacements: 0,
             awaiting: None,
             history: ComposerHistory::new(),
             agent_disconnected: false,
@@ -647,7 +645,7 @@ impl<T: MisoTerminal> Model<T> {
             activity_view: Component::new(ActivityView::default()),
             status_view: Component::new(StatusBarView::default()),
             mode_line_view: Component::new(ModeLineView::default()),
-            last_metrics: None,
+            drawn_todo_height: None,
             turn: TurnSummary::Idle,
             interrupt_hold: None,
             materializing: false,
@@ -660,7 +658,6 @@ impl<T: MisoTerminal> Model<T> {
             exit: ExitConfirmation::Disarmed,
             quit: false,
             external_quit: None,
-            redraw: true,
             theme: opts.theme.clone(),
             theme_name,
             selection_metadata: opts.selection_metadata,
@@ -707,11 +704,10 @@ impl<T: MisoTerminal> Model<T> {
             prompt_focused: false,
             prompt_queue: Default::default(),
             applied_prompt: AppliedPrompt::default(),
-            todo_view: Default::default(),
+            checklist: Default::default(),
             checklist_view: Component::new(ChecklistView::default()),
             agent_blocks: Component::new(AgentBlocksView::default()),
             inspector: Component::new(InspectorView::default()),
-            todo_replacements: 0,
             awaiting: None,
             history: ComposerHistory::new(),
             agent_disconnected: false,
@@ -725,7 +721,7 @@ impl<T: MisoTerminal> Model<T> {
             activity_view: Component::new(ActivityView::default()),
             status_view: Component::new(StatusBarView::default()),
             mode_line_view: Component::new(ModeLineView::default()),
-            last_metrics: None,
+            drawn_todo_height: None,
             turn: TurnSummary::Idle,
             interrupt_hold: None,
             materializing: false,
@@ -738,7 +734,6 @@ impl<T: MisoTerminal> Model<T> {
             exit: ExitConfirmation::Disarmed,
             quit: false,
             external_quit: None,
-            redraw: true,
             theme: opts.theme.clone(),
             theme_name,
             selection_metadata: opts.selection_metadata,
@@ -891,7 +886,6 @@ impl<T: MisoTerminal> Model<T> {
         // A failed or timed-out probe keeps the last snapshot on screen.
         if let Some(snapshot) = snapshot {
             self.git = Some(snapshot);
-            self.redraw = true;
         }
         if self.git_schedule.finished()
             && let Some(probe) = self.git_probe.clone()
@@ -1044,7 +1038,6 @@ impl<T: MisoTerminal> Model<T> {
             self.set_turn(TurnSummary::Error(
                 AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string(),
             ));
-            self.redraw = true;
         }
         sent
     }
@@ -1110,7 +1103,9 @@ impl<T: MisoTerminal> Model<T> {
             picker_stale |= self.reset_for_new_session();
         }
         if delta.replaced() || (delta.todos_changed() && session.todos().is_empty()) {
-            self.todo_view = Default::default();
+            self.checklist = Default::default();
+        } else if delta.todos_replaced() {
+            self.update_checklist(ChecklistMsg::ResetScroll);
         }
         // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
         // model already in force, which changes no Session slice.
@@ -1145,7 +1140,6 @@ impl<T: MisoTerminal> Model<T> {
         if delta.submission_changed() {
             self.apply_submission(&session);
         }
-        self.redraw = true;
     }
 
     /// A new Session starts with no prompt, no children and no failure on show. Returns whether
@@ -1240,7 +1234,6 @@ impl<T: MisoTerminal> Model<T> {
                 Err(error) => {
                     self.finish_failed_submission();
                     self.show_failure(error.to_string());
-                    self.redraw = true;
                 }
             }
         }
@@ -1326,14 +1319,101 @@ impl<T: MisoTerminal> Model<T> {
         self.set_turn(TurnSummary::Error(message));
     }
 
+    /// The post-update phase: prepares everything `view()` reads. The loop runs it once per
+    /// wake, after the update batch and before the draw. While an Agent Inspector is open the
+    /// root transcript is left alone.
+    pub(crate) fn sync(&mut self) {
+        if self.agents.is_inspecting() {
+            self.sync_inspector();
+            return;
+        }
+        self.sync_transcript();
+        self.sync_views();
+    }
+
+    /// Hands the Agent Inspector its props for the terminal's size.
+    fn sync_inspector(&mut self) {
+        let Some(terminal) = self.terminal.as_ref() else {
+            return;
+        };
+        let Ok((width, _)) = terminal.size() else {
+            return;
+        };
+        if let Some(props) = self
+            .agents
+            .inspector_props(width, self.status_tick, &self.theme)
+        {
+            self.inspector.set_props(props);
+        }
+    }
+
+    /// Hands every root view its props, so the draw only reads them.
+    fn sync_views(&mut self) {
+        let width = self
+            .terminal
+            .as_ref()
+            .and_then(|terminal| terminal.size().ok())
+            .map_or(24, |(width, _)| width);
+        self.sync_checklist();
+        self.sync_agent_blocks(width);
+        self.stream_view.set_props(self.stream.props(&self.theme));
+        self.activity_view.set_props(self.activity_props());
+        self.status_view.set_props(self.status_props());
+        if self.permissions.is_some() {
+            let session = self.session_shell_rules();
+            let theme = self.theme.clone();
+            if let Some(page) = self.permissions.as_mut() {
+                let data = PermissionsData {
+                    sources: Arc::clone(&page.sources),
+                    session,
+                };
+                let props = page.panel.props(data, theme);
+                page.view.set_props(props);
+            }
+        }
+        self.mode_line_view.set_props(self.mode_line_props());
+    }
+
+    /// Applies what a draw reported and returns whether that changed anything the next draw
+    /// shows (a clamped checklist or inspector scroll), which is when the loop draws once more.
+    fn apply_drawn(&mut self, report: DrawReport) -> bool {
+        let mut changed = false;
+        // `None` means no visible checklist, so there is no page for `PageTodos` to move.
+        self.drawn_todo_height = report.todo_height;
+        if let Some(rows) = report.todo_height {
+            let width = self.terminal_width();
+            changed |= self.update_checklist(ChecklistMsg::Drawn { width, rows });
+        }
+        if let Some(max_scroll) = report.inspector_max_scroll {
+            changed |= self
+                .agents
+                .update_inspector(InspectorMsg::Drawn { max_scroll });
+        }
+        changed
+    }
+
+    /// Prepares the views, draws, and applies what the draw reported. A report that changed the
+    /// Model gets one more draw; the second report is identical, so it never loops.
+    fn draw_frame(&mut self) -> io::Result<()> {
+        self.sync();
+        let report = self.view()?;
+        // The same reducer `update` runs for `UiMsg::Drawn`, called directly to learn if it changed.
+        if self.apply_drawn(report) {
+            self.sync();
+            let report = self.view()?;
+            if self.apply_drawn(report) {
+                // Only a resize between the two draws can do this; the next wake settles it.
+                tracing::debug!("the second draw's report still changed the Model");
+            }
+        }
+        Ok(())
+    }
+
     /// Plans the Stream Section and commits newly stable lines to scrollback. The loop runs it once
     /// per iteration, after the update batch and before `view()`. It is memoised on what shapes the
     /// plan, so repeating it replans nothing, and it runs outside `update` because the width, the
     /// inspector and the animation tick change without a publish.
-    pub(crate) fn sync_transcript(&mut self) {
-        if self.agents.is_inspecting() {
-            return;
-        }
+    fn sync_transcript(&mut self) {
         let Some(session) = self.latest_session.as_ref() else {
             return;
         };
@@ -1377,32 +1457,18 @@ impl<T: MisoTerminal> Model<T> {
                         .as_ref()
                         .is_some_and(|session| !session.todos().is_empty())
                 {
-                    self.todo_view.toggle();
-                    self.redraw = true;
+                    self.update_checklist(ChecklistMsg::Toggle);
                 }
             }
             UiMsg::PageTodos(down) => {
-                if self.todo_view.is_full() && !self.prompt_active() && self.active_picker.is_none()
+                // Nothing drawn yet means no page to move.
+                if let Some(rows) = self.drawn_todo_height
+                    && self.checklist.expanded()
+                    && !self.prompt_active()
+                    && self.active_picker.is_none()
                 {
-                    let (width, height) = self
-                        .terminal
-                        .as_ref()
-                        .and_then(|terminal| terminal.size().ok())
-                        .unwrap_or((80, 24));
-                    self.sync_checklist();
-                    self.sync_agent_blocks(width);
-                    let metrics = self.last_metrics.unwrap_or_else(|| {
-                        self.todo_layout_metrics(width, height, self.stream.live_line_count())
-                    });
-                    if let Some(session) = &self.latest_session {
-                        self.todo_view.page(
-                            down,
-                            &session.todos().iter().cloned().collect::<Vec<_>>(),
-                            width,
-                            metrics.todo_height,
-                        );
-                    }
-                    self.redraw = true;
+                    let width = self.terminal_width();
+                    self.update_checklist(ChecklistMsg::Page { down, width, rows });
                 }
             }
             UiMsg::QuestionReply(response) => self.reply_to_question(response),
@@ -1418,6 +1484,9 @@ impl<T: MisoTerminal> Model<T> {
             }
             UiMsg::PermissionsKey(key) => self.permissions_key(key),
             UiMsg::PermissionsClose => self.close_permissions(),
+            UiMsg::Drawn(report) => {
+                self.apply_drawn(report);
+            }
             UiMsg::Tick => self.tick(),
             UiMsg::SessionChanged => self.on_session_changed(),
             UiMsg::AgentClosed => self.on_agent_closed(),
@@ -1449,8 +1518,6 @@ impl<T: MisoTerminal> Model<T> {
                     self.close_picker();
                 } else if query_changed {
                     self.picker_backspace();
-                } else {
-                    self.redraw = true;
                 }
             }
             UiMsg::FileReferenceSearchFinished { generation, files } => {
@@ -1461,7 +1528,6 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::PickerSelect => self.picker_select(),
             UiMsg::PickerClose => self.close_picker(),
             UiMsg::CycleMode => self.cycle_mode(),
-            UiMsg::Redraw => self.redraw = true,
             UiMsg::Interrupt(source) => self.interrupt(source),
             #[cfg(test)]
             UiMsg::Quit => self.quit = true,
@@ -1483,7 +1549,6 @@ impl<T: MisoTerminal> Model<T> {
             }
         };
         self.show_failure(message.to_owned());
-        self.redraw = true;
     }
 
     fn restore_input_focus(&mut self) {
@@ -1538,7 +1603,6 @@ impl<T: MisoTerminal> Model<T> {
             self.show_failure(format!("the answer was not applied: {error}"));
         }
         self.refresh_prompts();
-        self.redraw = true;
     }
 
     /// Hides the question without an answer going to the agent, when none ever can.
@@ -1601,7 +1665,6 @@ impl<T: MisoTerminal> Model<T> {
     fn finish_failed_submission(&mut self) {
         self.take_awaiting();
         self.flush_restorations();
-        self.redraw = true;
     }
 
     fn finish_accepted_submission(&mut self, accepted: AcceptedSubmission) {
@@ -1640,7 +1703,6 @@ impl<T: MisoTerminal> Model<T> {
             AcceptedSubmission::Builtin(Builtin::Exit) => self.quit = true,
         }
         self.flush_restorations();
-        self.redraw = true;
     }
 
     // review-decision: restorations that arrive while Composer History is browsing are joined to the shown entry and the stashed draft is dropped — this only happens on Esc during a stream with queued steering turns. Reconsider if restorations can arrive outside that path.
@@ -1765,7 +1827,6 @@ impl<T: MisoTerminal> Model<T> {
         });
         self.failure_notice = None;
         self.set_composer_locked(true);
-        self.redraw = true;
     }
 
     /// Derives what is waiting on the user from the latest root and child snapshots and shows
@@ -1814,7 +1875,6 @@ impl<T: MisoTerminal> Model<T> {
                 self.prompt_focused = false;
                 self.restore_input_focus();
             }
-            self.redraw = true;
             return;
         };
         if !was_active {
@@ -1834,7 +1894,7 @@ impl<T: MisoTerminal> Model<T> {
                 // A new permission prompt resets the checklist to its compact view so the prompt
                 // has room; a question leaves it as it is.
                 if !self.approval_active() {
-                    self.todo_view = Default::default();
+                    self.checklist = Default::default();
                 }
                 let (Owner::Root(id) | Owner::Child(id)) = owner;
                 let name = self.agents.session_label(id).unwrap_or("Session");
@@ -1851,7 +1911,6 @@ impl<T: MisoTerminal> Model<T> {
             }
         }
         self.restore_input_focus();
-        self.redraw = true;
     }
 
     /// Rows the prompt on screen wants at `width`.
@@ -1927,7 +1986,6 @@ impl<T: MisoTerminal> Model<T> {
                 // Over the Permissions page or the inspector the composer is not on screen, and
                 // handing the key to what is would turn it into a command there.
                 if self.permissions_open() || self.agents.is_inspecting() {
-                    self.redraw = true;
                     return;
                 }
                 self.set_prompt_focus(false);
@@ -1935,7 +1993,6 @@ impl<T: MisoTerminal> Model<T> {
             }
             None => {}
         }
-        self.redraw = true;
     }
 
     /// Delivers `key` to the component that has the keyboard now, as input routing would have.
@@ -1966,7 +2023,6 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.prompt_focused = focused;
         self.restore_input_focus();
-        self.redraw = true;
     }
 
     fn permissions_open(&self) -> bool {
@@ -2034,7 +2090,6 @@ impl<T: MisoTerminal> Model<T> {
             sources: self.permissions_sources(),
         });
         self.restore_input_focus();
-        self.redraw = true;
     }
 
     fn close_permissions(&mut self) {
@@ -2043,7 +2098,6 @@ impl<T: MisoTerminal> Model<T> {
         }
         let _ = self.app.umount(&Id::Permissions);
         self.restore_input_focus();
-        self.redraw = true;
     }
 
     fn inspect_key(&mut self, key: tuirealm::event::KeyEvent) {
@@ -2063,24 +2117,16 @@ impl<T: MisoTerminal> Model<T> {
                 });
             }
         }
-        self.redraw = true;
     }
 
-    fn view_inspector(&mut self) -> io::Result<()> {
+    fn view_inspector(&mut self) -> io::Result<DrawReport> {
         use ratatui::widgets::Paragraph;
         let prompt_active = self.prompt_active();
         let question_active = self.question_active();
         let Some(terminal) = self.terminal.as_mut() else {
-            return Ok(());
+            return Ok(DrawReport::default());
         };
-        let (width, height) = terminal.size()?;
-        let Some(props) = self
-            .agents
-            .inspector_props(width, self.status_tick, &self.theme)
-        else {
-            return Ok(());
-        };
-        self.inspector.set_props(props);
+        let (_, height) = terminal.size()?;
         let permission = &mut self.permission_prompt;
         let question = &mut self.question_prompt;
         terminal.draw_with_height(height, |frame| {
@@ -2107,10 +2153,12 @@ impl<T: MisoTerminal> Model<T> {
                 }
             }
         })?;
-        self.agents
-            .set_inspector_scroll(self.inspector.view().scroll());
-        self.redraw = false;
-        Ok(())
+        // The extent of this draw: the greatest first row that still fills the body.
+        let max_scroll = self.inspector.view().max_scroll(height);
+        Ok(DrawReport {
+            inspector_max_scroll: Some(max_scroll),
+            ..DrawReport::default()
+        })
     }
 
     fn refresh_agent_picker(&mut self) {
@@ -2158,7 +2206,6 @@ impl<T: MisoTerminal> Model<T> {
             )
             .is_ok();
         self.composer_line_count = text.split('\n').count().max(1);
-        self.redraw = true;
         written
     }
 
@@ -2276,7 +2323,6 @@ impl<T: MisoTerminal> Model<T> {
         );
         self.set_composer_picker_active(kind);
         self.show_command_preview(CommandPreview::Query);
-        self.redraw = true;
     }
 
     fn file_picker_items(&self, query: &str) -> Vec<PickerItem> {
@@ -2434,7 +2480,6 @@ impl<T: MisoTerminal> Model<T> {
             .map(|picker| picker.query().to_string())
             .unwrap_or_default();
         self.refresh_file_picker(query);
-        self.redraw = true;
     }
 
     fn refresh_file_picker(&mut self, query: String) {
@@ -2479,7 +2524,6 @@ impl<T: MisoTerminal> Model<T> {
         if let Some(composer) = self.app.get_component_mut(&Id::Composer) {
             let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_RESET_CURSOR));
         }
-        self.redraw = true;
     }
 
     fn picker_append(&mut self, ch: char) {
@@ -2491,7 +2535,6 @@ impl<T: MisoTerminal> Model<T> {
             if matches!(ch, 'q' | '?') {
                 self.close_picker();
             }
-            self.redraw = true;
             return;
         }
         if ch == ' '
@@ -2508,7 +2551,6 @@ impl<T: MisoTerminal> Model<T> {
             {
                 self.refresh_agent_picker();
             }
-            self.redraw = true;
             return;
         }
         if self
@@ -2525,7 +2567,6 @@ impl<T: MisoTerminal> Model<T> {
                 "[DEBUG-file-ref] file picker append"
             );
             self.refresh_file_picker(query);
-            self.redraw = true;
             return;
         }
 
@@ -2533,7 +2574,6 @@ impl<T: MisoTerminal> Model<T> {
             picker.append_query(ch);
         }
         self.show_command_preview(CommandPreview::Query);
-        self.redraw = true;
     }
 
     fn picker_backspace(&mut self) {
@@ -2542,7 +2582,6 @@ impl<T: MisoTerminal> Model<T> {
         {
             // Backspacing past the `/` cancels like Escape and restores the draft.
             self.close_picker();
-            self.redraw = true;
             return;
         }
         if self
@@ -2559,7 +2598,6 @@ impl<T: MisoTerminal> Model<T> {
                 "[DEBUG-file-ref] file picker backspace"
             );
             self.refresh_file_picker(query);
-            self.redraw = true;
             return;
         }
 
@@ -2569,7 +2607,6 @@ impl<T: MisoTerminal> Model<T> {
             picker.pop_query();
         }
         self.show_command_preview(CommandPreview::Query);
-        self.redraw = true;
     }
 
     fn file_picker_paste(&mut self, text: String) {
@@ -2582,7 +2619,6 @@ impl<T: MisoTerminal> Model<T> {
         let mut query = picker.query().to_string();
         query.push_str(&text);
         self.refresh_file_picker(query);
-        self.redraw = true;
     }
 
     fn picker_move_next(&mut self) {
@@ -2592,7 +2628,6 @@ impl<T: MisoTerminal> Model<T> {
             picker.select_next();
         }
         self.show_command_preview(CommandPreview::Selection);
-        self.redraw = true;
     }
 
     fn picker_move_previous(&mut self) {
@@ -2602,7 +2637,6 @@ impl<T: MisoTerminal> Model<T> {
             picker.select_previous();
         }
         self.show_command_preview(CommandPreview::Selection);
-        self.redraw = true;
     }
 
     fn picker_select(&mut self) {
@@ -2611,7 +2645,6 @@ impl<T: MisoTerminal> Model<T> {
         }
         if matches!(self.active_picker, Some(ActivePicker::ProviderPicker(_))) {
             self.provider_switch_select();
-            self.redraw = true;
             return;
         }
         let kind = self.picker().map(PickerState::kind);
@@ -2656,7 +2689,6 @@ impl<T: MisoTerminal> Model<T> {
             | (Some(PickerKind::Themes), None)
             | (None, _) => {}
         }
-        self.redraw = true;
     }
 
     /// Opens the Provider Picker on the Agent's list of providers.
@@ -2681,7 +2713,6 @@ impl<T: MisoTerminal> Model<T> {
             ProviderPicker::ChooseProvider { state, entries },
         ));
         self.set_composer_picker_active(PickerKind::Providers);
-        self.redraw = true;
     }
 
     /// Enter in the `/provider` chain: a provider opens its models, a model is sent.
@@ -2791,7 +2822,6 @@ impl<T: MisoTerminal> Model<T> {
         let next_mode = self.selection_metadata.modes[next_index].id.clone();
 
         self.send_agent_command_or_error(Command::SetMode(next_mode));
-        self.redraw = true;
     }
 
     fn set_composer_picker_active(&mut self, kind: PickerKind) {
@@ -2894,7 +2924,6 @@ impl<T: MisoTerminal> Model<T> {
     fn tick(&mut self) {
         self.status_tick = self.status_tick.wrapping_add(1);
         self.exit.expire(self.now());
-        self.redraw = true;
     }
 
     fn composer_changed(&mut self, line_count: usize) {
@@ -2915,7 +2944,6 @@ impl<T: MisoTerminal> Model<T> {
         self.history.reconcile(&self.composer_text());
         self.disarm_exit();
         self.composer_line_count = line_count.max(1);
-        self.redraw = true;
     }
 
     fn interrupt(&mut self, source: InterruptSource) {
@@ -2928,7 +2956,6 @@ impl<T: MisoTerminal> Model<T> {
                 self.clear_composer();
                 self.disarm_exit();
             }
-            self.redraw = true;
             return;
         }
         // A prompt that has the keyboard but was never drawn did not get this key on purpose: it
@@ -2945,14 +2972,12 @@ impl<T: MisoTerminal> Model<T> {
                 .iter()
                 .any(|(_, state)| *state == ItemState::Open)
         {
-            self.redraw = true;
             return;
         }
         if prompt_decides && let Some((owner, calls)) = self.prompt_calls.clone() {
             match owner {
                 Owner::Root(_) => {
                     self.send_agent_command_or_error(Self::scoped_to(owner, Command::Cancel));
-                    self.redraw = true;
                     return;
                 }
                 // A child's prompt: deny every waiting call rather than cancelling the child;
@@ -2964,7 +2989,6 @@ impl<T: MisoTerminal> Model<T> {
                             self.decide(call.tool_item_id, Decision::Deny { note: None });
                         }
                     }
-                    self.redraw = true;
                     return;
                 }
             }
@@ -2982,7 +3006,6 @@ impl<T: MisoTerminal> Model<T> {
             );
         if has_active_work && !self.agent_disconnected {
             if self.command_sink.is_some() && !self.send_agent_command_or_error(Command::Cancel) {
-                self.redraw = true;
                 return;
             }
             self.interrupt_hold = Some(self.hold_ordinal());
@@ -3001,7 +3024,6 @@ impl<T: MisoTerminal> Model<T> {
                 self.exit.arm(now);
             }
         }
-        self.redraw = true;
     }
 
     pub fn process_realm_messages(&mut self, messages: Vec<UiMsg>) {
@@ -3039,8 +3061,7 @@ impl<T: MisoTerminal> Model<T> {
         self.request_git_probe();
         // A new receiver has already seen the Session it holds, so no event announces it.
         self.observe_agent();
-        self.sync_transcript();
-        self.view()?;
+        self.draw_frame()?;
 
         while !self.quit {
             if self
@@ -3055,15 +3076,16 @@ impl<T: MisoTerminal> Model<T> {
                 .app
                 .tick(Self::poll_strategy(self.prompt_active()))
                 .map_err(|err| io::Error::other(err.to_string()))?;
-            self.process_realm_messages(messages);
-            self.sync_transcript();
-
-            if self.redraw {
-                self.view()?;
-            }
+            self.wake(messages)?;
         }
 
         Ok(())
+    }
+
+    /// One event wake: apply the messages, bring the transcript up to date, draw.
+    fn wake(&mut self, messages: Vec<UiMsg>) -> io::Result<()> {
+        self.process_realm_messages(messages);
+        self.draw_frame()
     }
 
     fn insert_startup_banner_once(&mut self) {
@@ -3167,7 +3189,9 @@ impl<T: MisoTerminal> Model<T> {
             .flush_stable(&rendered, |lines| terminal.insert_history(lines));
     }
 
-    pub fn view(&mut self) -> io::Result<()> {
+    /// Draws one frame from the props `sync` handed over and reports what it showed; it
+    /// changes nothing on the Model.
+    pub fn view(&mut self) -> io::Result<DrawReport> {
         if let Some(terminal) = self.terminal.as_mut() {
             terminal.set_inspection(self.agents.is_inspecting())?;
         }
@@ -3189,19 +3213,16 @@ impl<T: MisoTerminal> Model<T> {
         let modal = self.modal_open();
         let theme = self.theme.clone();
         let Some(terminal) = self.terminal.as_ref() else {
-            return Ok(());
+            return Ok(DrawReport::default());
         };
 
         let terminal_size = terminal.size().unwrap_or((24, 24));
         let terminal_height = terminal_size.1;
-        self.sync_checklist();
-        self.sync_agent_blocks(terminal_size.0);
         let metrics = self.todo_layout_metrics(
             terminal_size.0,
             terminal_height,
             self.stream.live_line_count(),
         );
-        self.last_metrics = Some(metrics);
         let permissions_open = self.permissions_open();
         // A permission prompt squeezed below a usable height cannot show the command it asks
         // about, so it takes the whole frame and the command can be read. A question only
@@ -3217,22 +3238,6 @@ impl<T: MisoTerminal> Model<T> {
             metrics.viewport_height
         };
 
-        self.stream_view.set_props(self.stream.props(&self.theme));
-        self.activity_view.set_props(self.activity_props());
-        self.status_view.set_props(self.status_props());
-        if self.permissions.is_some() {
-            let session = self.session_shell_rules();
-            let theme = self.theme.clone();
-            if let Some(page) = self.permissions.as_mut() {
-                let data = PermissionsData {
-                    sources: Arc::clone(&page.sources),
-                    session,
-                };
-                let props = page.panel.props(data, theme);
-                page.view.set_props(props);
-            }
-        }
-        self.mode_line_view.set_props(self.mode_line_props());
         let stream_view = &mut self.stream_view;
         let activity_view = &mut self.activity_view;
         let status_view = &mut self.status_view;
@@ -3244,8 +3249,9 @@ impl<T: MisoTerminal> Model<T> {
         let permission = &mut self.permission_prompt;
         let question = &mut self.question_prompt;
         let Some(terminal) = self.terminal.as_mut() else {
-            return Ok(());
+            return Ok(DrawReport::default());
         };
+        let mut root_layout_drawn = false;
         terminal.draw_with_height(viewport_height, |frame| {
             if prompt_fills_frame {
                 if question_active {
@@ -3272,6 +3278,7 @@ impl<T: MisoTerminal> Model<T> {
                 }
                 return;
             }
+            root_layout_drawn = true;
             let areas = Self::layout_areas(frame.area(), metrics);
 
             stream_view.draw(areas.stream, frame);
@@ -3297,8 +3304,11 @@ impl<T: MisoTerminal> Model<T> {
             }
             mode_line_view.draw(areas.mode_line, frame);
         })?;
-        self.redraw = false;
-        Ok(())
+        Ok(DrawReport {
+            todo_height: (root_layout_drawn && metrics.todo_height > 0)
+                .then_some(metrics.todo_height),
+            inspector_max_scroll: None,
+        })
     }
 
     fn checklist_props(&self) -> ChecklistProps {
@@ -3308,27 +3318,29 @@ impl<T: MisoTerminal> Model<T> {
                 .as_ref()
                 .map(|session| session.todos().clone())
                 .unwrap_or_default(),
-            turns: self
-                .latest_session
-                .as_ref()
-                .map(|session| session.turns().clone())
-                .unwrap_or_default(),
-            expanded: self.todo_view.is_full(),
-            scroll: self.todo_view.scroll(),
+            expanded: self.checklist.expanded(),
+            scroll: self.checklist.scroll(),
             theme: self.theme.clone(),
         }
     }
 
-    /// Hands the checklist its props. Replacing or settling the todos resets the scroll, so the
-    /// props are handed over again with it.
+    /// The terminal's width, or the fallback `PageTodos` uses when there is no terminal.
+    fn terminal_width(&self) -> u16 {
+        self.terminal
+            .as_ref()
+            .and_then(|terminal| terminal.size().ok())
+            .map_or(80, |(width, _)| width)
+    }
+
+    /// Applies a checklist message against the current props; true when its state changed.
+    fn update_checklist(&mut self, msg: ChecklistMsg) -> bool {
+        let props = self.checklist_props();
+        self.checklist.update(&props, msg)
+    }
+
+    /// Hands the checklist its props.
     fn sync_checklist(&mut self) {
         self.checklist_view.set_props(self.checklist_props());
-        let replacements = self.checklist_view.view().replacements();
-        if replacements != self.todo_replacements {
-            self.todo_replacements = replacements;
-            self.todo_view.reset_scroll();
-            self.checklist_view.set_props(self.checklist_props());
-        }
     }
 
     fn todo_layout_metrics(
@@ -3615,12 +3627,17 @@ impl<T: MisoTerminal> Model<T> {
         self.update_published(|root| root.live_mut().put_child(child));
     }
 
+    /// Syncs, then draws one frame: the test stand-in for one loop wake.
+    pub(crate) fn draw(&mut self) {
+        self.draw_frame().unwrap();
+    }
+
     /// Changes the published Session in place, as the Agent's `LiveSession::update` does, and
     /// applies it.
     pub(crate) fn update_published(&mut self, f: impl FnOnce(&mut Session)) {
         self.update_published_unsynced(f);
         self.update(UiMsg::SessionChanged);
-        self.sync_transcript();
+        self.sync();
     }
 
     /// Like `update_published`, without letting the UI observe the change yet.
@@ -3653,7 +3670,7 @@ impl<T: MisoTerminal> Model<T> {
     pub(crate) fn publish(&mut self, session: Session) {
         self.publish_unsynced(session);
         self.update(UiMsg::SessionChanged);
-        self.sync_transcript();
+        self.sync();
     }
 }
 

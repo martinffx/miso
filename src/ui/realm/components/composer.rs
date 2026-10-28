@@ -421,14 +421,12 @@ impl Composer {
         );
     }
 
-    /// Counts a Tick; every `BLINK_TICKS` it flips the cursor. True when it flipped.
-    fn blink(&mut self) -> bool {
+    /// Counts a Tick; every `BLINK_TICKS` it flips the cursor.
+    fn blink(&mut self) {
         self.blink_ticks = self.blink_ticks.wrapping_add(1);
-        if !self.blink_ticks.is_multiple_of(BLINK_TICKS) {
-            return false;
+        if self.blink_ticks.is_multiple_of(BLINK_TICKS) {
+            self.set_cursor_visible(!self.cursor_visible);
         }
-        self.set_cursor_visible(!self.cursor_visible);
-        true
     }
 
     fn current_text(&self) -> String {
@@ -449,7 +447,7 @@ impl Composer {
         }
         if !input_fits(&text) {
             self.limit_error = true;
-            return Some(UiMsg::Redraw);
+            return None;
         }
         // Clearing is owned by the model after accepting the submit.
         Some(UiMsg::SubmitComposer(text))
@@ -680,7 +678,8 @@ impl Component for Composer {
 impl AppComponent<UiMsg, AppEvent> for Composer {
     fn on(&mut self, ev: &Event<AppEvent>) -> Option<UiMsg> {
         if matches!(ev, Event::Tick) {
-            return self.blink().then_some(UiMsg::Redraw);
+            self.blink();
+            return None;
         }
         if self.locked {
             return ev
@@ -700,7 +699,7 @@ impl AppComponent<UiMsg, AppEvent> for Composer {
             }
             let sanitized = sanitize_terminal_text(text);
             if !self.allow_insertion(sanitized.chars().count()) {
-                return Some(UiMsg::Redraw);
+                return None;
             }
             let previous_text = self.current_text();
             self.component.paste(&sanitized);
@@ -731,7 +730,7 @@ impl AppComponent<UiMsg, AppEvent> for Composer {
         if let Some(added) = added
             && !self.allow_insertion(added)
         {
-            return Some(UiMsg::Redraw);
+            return None;
         }
         if !self.plain_text && is_focus_prompt_key(key) {
             return Some(UiMsg::FocusPrompt);

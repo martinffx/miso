@@ -1,24 +1,18 @@
 //! The Checklist: the Session's todos, compact or expanded and scrolled.
 //!
-//! [`ChecklistProps`] carries the todos, the turns they were settled in and the UI state that
-//! shapes the rows; [`ChecklistView`] wraps [`TodoView`] and builds the rows once per height.
+//! [`ChecklistProps`] carries the todos and the UI state that shapes the rows; [`ChecklistView`] wraps [`TodoView`] and builds the rows once per height.
 
 use crate::agent::todo::TodoItem;
-use crate::agent::types::{Item, ToolItemStatus, Turn};
-use crate::identity::{Same, same_vec, same_vec_by};
+use crate::identity::{Same, same_vec};
 use crate::ui::component::View;
 use crate::ui::realm::types::TodoView;
 use crate::ui::theme::UiTheme;
 use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
 use std::cell::Cell;
-use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ChecklistProps {
     pub todos: imbl::Vector<TodoItem>,
-    /// Read for the number of completed `todo` tool calls: settling one resets the scroll even
-    /// when it replaces the todos with identical ones.
-    pub turns: imbl::Vector<Arc<Turn>>,
     pub expanded: bool,
     pub scroll: usize,
     pub theme: UiTheme,
@@ -27,7 +21,6 @@ pub(crate) struct ChecklistProps {
 impl Same for ChecklistProps {
     fn same(&self, other: &Self) -> bool {
         same_vec(&self.todos, &other.todos)
-            && same_vec_by(&self.turns, &other.turns, Arc::ptr_eq)
             && self.expanded == other.expanded
             && self.scroll == other.scroll
             && self.theme == other.theme
@@ -38,15 +31,10 @@ pub(crate) struct ChecklistView {
     todos: imbl::Vector<TodoItem>,
     theme: UiTheme,
     state: TodoView,
-    completed_calls: Option<usize>,
-    replacements: u64,
     /// The rows for the last area height, dropped when the props change.
     rows: Option<(u16, u16, Vec<Line<'static>>)>,
     /// The last `(width, height)` asked of [`Self::desired_height`], dropped when the props change.
     height_memo: Cell<Option<(u16, u16)>>,
-    /// Counts the times the height was derived, for tests.
-    #[cfg(test)]
-    height_derivations: Cell<usize>,
 }
 
 impl Default for ChecklistView {
@@ -55,12 +43,8 @@ impl Default for ChecklistView {
             todos: imbl::Vector::new(),
             theme: UiTheme::default(),
             state: TodoView::default(),
-            completed_calls: None,
-            replacements: 0,
             rows: None,
             height_memo: Cell::new(None),
-            #[cfg(test)]
-            height_derivations: Cell::new(0),
         }
     }
 }
@@ -73,47 +57,17 @@ impl ChecklistView {
         {
             return height;
         }
-        #[cfg(test)]
-        self.height_derivations
-            .set(self.height_derivations.get() + 1);
         let todos: Vec<_> = self.todos.iter().cloned().collect();
         let height = self.state.desired_height(&todos, width, &self.theme);
         self.height_memo.set(Some((width, height)));
         height
     }
-
-    /// Counts the todos being replaced or settled; the Model resets its scroll when it moves.
-    pub(crate) fn replacements(&self) -> u64 {
-        self.replacements
-    }
-}
-
-fn completed_todo_calls(turns: &imbl::Vector<Arc<Turn>>) -> usize {
-    turns
-        .iter()
-        .filter_map(|turn| match &**turn {
-            Turn::Assistant(assistant) => Some(assistant.items()),
-            _ => None,
-        })
-        .flatten()
-        .filter(|item| {
-            matches!(&***item,
-                Item::Tool(tool) if tool.name() == "todo" && tool.status() == ToolItemStatus::Completed)
-        })
-        .count()
 }
 
 impl View for ChecklistView {
     type Props = ChecklistProps;
 
     fn update(&mut self, props: &ChecklistProps) {
-        let completed = completed_todo_calls(&props.turns);
-        if self.completed_calls.is_some_and(|last| last != completed)
-            || (self.completed_calls.is_some() && self.todos != props.todos)
-        {
-            self.replacements += 1;
-        }
-        self.completed_calls = Some(completed);
         self.todos = props.todos.clone();
         self.theme = props.theme.clone();
         self.state = if props.expanded {
@@ -157,7 +111,6 @@ mod tests {
     fn props(todos: Vec<TodoItem>, expanded: bool, scroll: usize) -> ChecklistProps {
         ChecklistProps {
             todos: todos.into_iter().collect(),
-            turns: imbl::Vector::new(),
             expanded,
             scroll,
             theme: UiTheme::default(),
@@ -213,29 +166,25 @@ mod tests {
     }
 
     #[test]
-    fn replacing_todos_with_equal_ones_is_not_a_replacement_but_new_ones_are() {
+    fn a_scroll_past_the_end_shows_the_last_page() {
         let mut component = Component::new(ChecklistView::default());
-        let base = props(vec![todo("a", TodoStatus::Todo)], true, 0);
-        component.set_props(base.clone());
-        let mut scrolled = base.clone();
-        scrolled.scroll = 1;
-        component.set_props(scrolled);
-        assert_eq!(component.view().replacements(), 0);
-        component.set_props(props(vec![todo("b", TodoStatus::Todo)], true, 1));
-        assert_eq!(component.view().replacements(), 1);
+        let many = (0..6).map(|i| todo(&format!("t{i}"), TodoStatus::Todo));
+        component.set_props(props(many.collect(), true, 40));
+        assert_eq!(
+            rows(&mut component, 3),
+            ["Todos 0/6 · Full · PgUp/PgDn …", "○ t4", "○ t5"]
+        );
     }
 
     #[test]
-    fn an_idle_frame_with_unchanged_props_does_not_rederive_the_height() {
+    fn unchanged_props_are_not_a_change_and_give_the_same_height() {
         let mut component = Component::new(ChecklistView::default());
         let base = props(vec![todo("a", TodoStatus::Todo)], false, 0);
         component.set_props(base.clone());
         assert_eq!(component.view().desired_height(30), 2);
-        component.set_props(base);
+        assert!(!component.set_props(base));
         assert_eq!(component.view().desired_height(30), 2);
-        assert_eq!(component.view().height_derivations.get(), 1);
         assert_eq!(component.view().desired_height(10), 2);
-        assert_eq!(component.view().height_derivations.get(), 2);
     }
 
     #[test]

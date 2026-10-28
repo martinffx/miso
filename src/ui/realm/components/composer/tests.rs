@@ -28,7 +28,7 @@ fn oversized_restored_composer_can_shrink_but_not_submit_or_grow() {
         Attribute::Custom(COMPOSER_TEXT_ATTR),
         AttrValue::String("x".repeat(32_002)),
     );
-    assert!(matches!(composer.submit(), Some(UiMsg::Redraw)));
+    assert!(composer.submit().is_none());
     composer.on(&key(Key::Char('x')));
     assert_eq!(composer.current_text().len(), 32_002);
     composer.on(&key(Key::Backspace));

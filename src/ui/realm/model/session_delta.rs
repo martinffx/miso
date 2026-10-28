@@ -2,7 +2,7 @@
 //! of the Session is not the same as before, so the Model runs an effect only for the slices that
 //! moved.
 
-use crate::agent::types::Session;
+use crate::agent::types::{Item, Session, ToolItemStatus, Turn};
 use crate::identity::Same;
 use std::sync::Arc;
 
@@ -26,6 +26,18 @@ impl SessionDelta<'_> {
 
     pub(super) fn todos_changed(&self) -> bool {
         self.slice_moved(|a, b| crate::identity::same_vec(a.todos(), b.todos()))
+    }
+
+    /// The todos were replaced: their content differs, or a `todo` tool call settled (which
+    /// replaces them even with identical ones). A first Session replaces nothing.
+    pub(super) fn todos_replaced(&self) -> bool {
+        let Some(old) = self.old else {
+            return false;
+        };
+        old.id() == self.new.id()
+            && ((self.todos_changed() && old.todos() != self.new.todos())
+                || (self.turns_changed()
+                    && completed_todo_calls(old) != completed_todo_calls(self.new)))
     }
 
     pub(super) fn turns_changed(&self) -> bool {
@@ -98,6 +110,23 @@ impl SessionDelta<'_> {
             || self.root_prompt_failures_changed()
             || self.preparation_epoch_changed()
     }
+}
+
+/// How many `todo` tool calls have settled.
+fn completed_todo_calls(session: &Session) -> usize {
+    session
+        .turns()
+        .iter()
+        .filter_map(|turn| match &**turn {
+            Turn::Assistant(assistant) => Some(assistant.items()),
+            _ => None,
+        })
+        .flatten()
+        .filter(|item| {
+            matches!(&***item,
+                Item::Tool(tool) if tool.name() == "todo" && tool.status() == ToolItemStatus::Completed)
+        })
+        .count()
 }
 
 #[cfg(test)]
@@ -285,5 +314,27 @@ mod tests {
         assert!(!delta.preparation_changed());
         assert!(!delta.prompt_failures_changed());
         assert!(!delta.turn_inputs_changed());
+    }
+
+    #[test]
+    fn replaced_todos_are_a_replacement_but_a_first_session_and_a_model_change_are_not() {
+        use crate::agent::todo::{TodoItem, TodoStatus};
+        let old = Session::default();
+        let new = moved(&old, |s| {
+            s.todos_mut_for_test().push_back(TodoItem {
+                content: "write".into(),
+                status: TodoStatus::Todo,
+            })
+        });
+        assert!(delta(&old, &new).todos_replaced());
+        let first = SessionDelta {
+            old: None,
+            new: &new,
+        };
+        assert!(!first.todos_replaced());
+        let other = moved(&new, |s| s.set_model("openai/other".parse().unwrap()));
+        assert!(!delta(&new, &other).todos_replaced());
+        let replaced = Session::default();
+        assert!(!delta(&new, &replaced).todos_replaced());
     }
 }

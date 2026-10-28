@@ -9,8 +9,7 @@
 //! turns a keypress into an [`InspectAction`] without sending anything;
 //! [`AgentViews::inspector_props`] and [`AgentViews::blocks_props`] compute
 //! what to draw. `Model` (`model.rs`) keeps every side effect that follows:
-//! moving focus, sending commands, refreshing the agent picker, and
-//! requesting a redraw.
+//! moving focus, sending commands, and refreshing the agent picker.
 //!
 //! Every child known to the UI lives in a single `HashMap<Uuid, ChildView>`
 //! ([`AgentViews::children`]). Whether a child's result has been delivered is
@@ -37,7 +36,70 @@ use ratatui::{
 #[derive(Debug)]
 struct Inspector {
     session_id: uuid::Uuid,
+    state: InspectorState,
+}
+
+/// The inspector's own state: the one owner of its scroll. The draw clamps locally and never
+/// writes it; `max_scroll` is the extent the last draw reported.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InspectorState {
+    /// The first row wanted. `usize::MAX` is an `End` handled before any draw, which the first
+    /// `Drawn` resolves to the bottom.
     scroll: usize,
+    /// The greatest first row that still fills the body, as the last draw reported it; `None`
+    /// until the first draw.
+    max_scroll: Option<usize>,
+}
+
+/// What can happen to the inspector. Keys arrive as `UiMsg::InspectKey` and `inspect_key` maps
+/// them here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InspectorMsg {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    /// Resolved against the drawn extent, once there is one.
+    End,
+    /// A draw showed a transcript whose greatest first row is `max_scroll`.
+    Drawn {
+        max_scroll: usize,
+    },
+}
+
+impl InspectorState {
+    const PAGE: usize = 10;
+
+    /// Applies `msg` and returns whether the scroll changed, which is what the next draw shows.
+    /// A moved extent alone changes nothing visible.
+    pub(crate) fn update(&mut self, msg: InspectorMsg) -> bool {
+        let before = self.scroll;
+        match msg {
+            InspectorMsg::Up => self.scroll = self.shown().saturating_sub(1),
+            InspectorMsg::Down => self.scroll = self.clamp(self.shown().saturating_add(1)),
+            InspectorMsg::PageUp => self.scroll = self.shown().saturating_sub(Self::PAGE),
+            InspectorMsg::PageDown => {
+                self.scroll = self.clamp(self.shown().saturating_add(Self::PAGE));
+            }
+            InspectorMsg::Home => self.scroll = 0,
+            InspectorMsg::End => self.scroll = self.max_scroll.unwrap_or(usize::MAX),
+            InspectorMsg::Drawn { max_scroll } => {
+                self.max_scroll = Some(max_scroll);
+                self.scroll = self.scroll.min(max_scroll);
+            }
+        }
+        self.scroll != before
+    }
+
+    /// The row the last draw showed first.
+    fn shown(&self) -> usize {
+        self.clamp(self.scroll)
+    }
+
+    fn clamp(&self, row: usize) -> usize {
+        self.max_scroll.map_or(row, |max| row.min(max))
+    }
 }
 
 /// The last `count` non-blank lines of `rendered`, copying only as much of its end as needed.
@@ -247,7 +309,7 @@ impl AgentViews {
     pub(super) fn open_inspector(&mut self, session_id: uuid::Uuid) {
         self.inspector = Some(Inspector {
             session_id,
-            scroll: 0,
+            state: InspectorState::default(),
         });
     }
 
@@ -269,18 +331,23 @@ impl AgentViews {
             Key::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 return InspectAction::Cancel(session_id);
             }
-            Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End => {
-                if let Some(view) = self.inspector.as_mut() {
-                    match key.code {
-                        Key::Up => view.scroll = view.scroll.saturating_sub(1),
-                        Key::Down => view.scroll = view.scroll.saturating_add(1),
-                        Key::PageUp => view.scroll = view.scroll.saturating_sub(10),
-                        Key::PageDown => view.scroll = view.scroll.saturating_add(10),
-                        Key::Home => view.scroll = 0,
-                        Key::End => view.scroll = usize::MAX,
-                        _ => unreachable!(),
-                    }
-                }
+            Key::Up => {
+                self.update_inspector(InspectorMsg::Up);
+            }
+            Key::Down => {
+                self.update_inspector(InspectorMsg::Down);
+            }
+            Key::PageUp => {
+                self.update_inspector(InspectorMsg::PageUp);
+            }
+            Key::PageDown => {
+                self.update_inspector(InspectorMsg::PageDown);
+            }
+            Key::Home => {
+                self.update_inspector(InspectorMsg::Home);
+            }
+            Key::End => {
+                self.update_inspector(InspectorMsg::End);
             }
             Key::Left | Key::Right => {
                 let items = self.picker_items();
@@ -294,7 +361,7 @@ impl AgentViews {
                         && let Some(view) = self.inspector.as_mut()
                     {
                         view.session_id = id;
-                        view.scroll = 0;
+                        view.state = InspectorState::default();
                     }
                 }
             }
@@ -320,18 +387,18 @@ impl AgentViews {
         Some(InspectorProps {
             child: child.map(|view| view.session.clone()),
             outcome,
-            scroll: inspector.scroll,
+            scroll: inspector.state.scroll,
             width,
             tick: if animated { tick } else { 0 },
             theme: theme.clone(),
         })
     }
 
-    /// Stores the scroll the inspector view clamped to what it drew.
-    pub(super) fn set_inspector_scroll(&mut self, scroll: usize) {
-        if let Some(inspector) = self.inspector.as_mut() {
-            inspector.scroll = scroll;
-        }
+    /// Applies `msg` to the open inspector's state and returns whether it changed.
+    pub(super) fn update_inspector(&mut self, msg: InspectorMsg) -> bool {
+        self.inspector
+            .as_mut()
+            .is_some_and(|inspector| inspector.state.update(msg))
     }
 
     /// Items for the `/agents` picker: one per child, in launch order.

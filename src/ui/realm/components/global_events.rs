@@ -39,7 +39,6 @@ impl AppComponent<UiMsg, AppEvent> for GlobalEvents {
         match ev {
             Event::Keyboard(key) => Some(UiMsg::InspectKey(*key)),
             Event::Tick => Some(UiMsg::Tick),
-            Event::WindowResize(_, _) => Some(UiMsg::Redraw),
             Event::User(AppEvent::SessionChanged) => Some(UiMsg::SessionChanged),
             Event::User(AppEvent::AgentClosed) => Some(UiMsg::AgentClosed),
             Event::User(AppEvent::Background) => Some(UiMsg::BackgroundReady),
@@ -61,13 +60,10 @@ mod tests {
     }
 
     #[test]
-    fn maps_window_resize_to_redraw() {
+    fn a_window_resize_sends_no_message_because_every_wake_draws() {
         let mut component = GlobalEvents::new();
 
-        assert_eq!(
-            component.on(&Event::WindowResize(80, 24)),
-            Some(UiMsg::Redraw)
-        );
+        assert_eq!(component.on(&Event::WindowResize(80, 24)), None);
     }
 
     #[test]

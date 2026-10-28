@@ -98,9 +98,21 @@ pub enum UiMsg {
     /// A background git probe finished. `None` means it failed or timed out, and the
     /// previous Git Snapshot stays on screen.
     GitProbeFinished(Option<GitSnapshot>),
-    Redraw,
+    /// A draw finished: what it actually showed, for `update` to apply (ADR-0014).
+    Drawn(DrawReport),
     #[cfg(test)]
     Quit,
+}
+
+/// The facts only a real draw knows. Each field is `None` when the draw did not show that
+/// piece, so `DrawReport::default()` reports nothing and changes nothing when applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DrawReport {
+    /// Rows the checklist was given, the page size for `PageTodos`.
+    pub todo_height: Option<u16>,
+    /// The greatest first row of the Agent Inspector's transcript that still fills its body,
+    /// the extent its scroll is clamped to.
+    pub inspector_max_scroll: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -178,10 +190,10 @@ mod tests {
         let wake = sender.subscribe();
         assert!(!wake.has_changed().unwrap());
 
-        sender.send(UiMsg::Redraw);
+        sender.send(UiMsg::Tick);
 
         assert!(wake.has_changed().unwrap());
-        assert_eq!(rx.try_recv().unwrap(), UiMsg::Redraw);
+        assert_eq!(rx.try_recv().unwrap(), UiMsg::Tick);
     }
 
     #[test]
