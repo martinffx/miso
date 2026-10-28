@@ -18,7 +18,7 @@ async fn initial_settings_are_passed_to_provider() {
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(vec![], observations.clone());
 
-    let settings = CallSettings::with_model("gpt-test-model");
+    let settings = CallSettings::with_model("openai/gpt-test-model".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, session) =
@@ -39,7 +39,7 @@ async fn initial_settings_are_passed_to_provider() {
 
     let settings = observations.settings.lock().unwrap().clone();
     assert_eq!(settings.len(), 1);
-    assert_eq!(settings[0].model, "gpt-test-model".into());
+    assert_eq!(settings[0].model.model(), "gpt-test-model");
 }
 
 #[tokio::test]
@@ -100,7 +100,7 @@ async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() 
         }])],
         ProviderObservations::default(),
     );
-    let settings = CallSettings::with_model("gpt-before-clear");
+    let settings = CallSettings::with_model("openai/gpt-before-clear".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, session) =
@@ -143,7 +143,7 @@ async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() 
 #[tokio::test]
 async fn set_model_updates_session_settings_model() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let settings = CallSettings::with_model("gpt-before");
+    let settings = CallSettings::with_model("openai/gpt-before".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, session) =
@@ -158,18 +158,18 @@ async fn set_model_updates_session_settings_model() {
     ));
 
     cmd_tx
-        .send(Command::SetModel("gpt-after".to_string()))
+        .send(Command::SetModel("openai/gpt-after".parse().unwrap()))
         .unwrap();
 
     let session = wait_for_snapshot(500, |session| {
-        session.settings().model == "gpt-after".into()
+        session.settings().model.model() == "gpt-after"
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(session.settings().model, "gpt-after".into());
+    assert_eq!(session.settings().model.model(), "gpt-after");
 }
 
 #[tokio::test]

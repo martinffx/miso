@@ -1,4 +1,5 @@
 use crate::agent::types::{ApprovalNote, ItemId, TurnId, UserMessage};
+use crate::config::ModelId;
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
 
@@ -80,8 +81,9 @@ pub enum Command {
     Cancel,
     /// Persist state and shut the agent down gracefully.
     Shutdown,
-    /// Update the active session model for future provider calls.
-    SetModel(String),
+    /// Update the active session model for future provider calls. Another provider is switched
+    /// to only while the Agent is idle, and the switch can fail.
+    SetModel(ModelId),
     /// Update the active prompt Mode for future provider calls.
     SetMode(String),
     /// Add shell Permission Rules to the root Session ("don't ask again"). Unscoped: only the
@@ -122,20 +124,33 @@ pub enum DecisionRejection {
 
 /// The UI picker a built-in asks for.
 // review-decision: UiPicker (including the UI-only Themes) lives in the Agent protocol — the Agent resolves all slash text, so the shared Agent/UI contract names the pickers it relays. Reconsider if a non-TUI client consumes the protocol.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiPicker {
     Commands,
     Help,
     Models,
+    Providers(Vec<ProviderEntry>),
     Themes,
     Modes,
     Agents,
 }
 
+/// One provider as the Provider Picker lists it; the UI never sees `crate::provider`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderEntry {
+    pub provider: crate::config::ProviderKind,
+    pub status: crate::auth::CredentialStatus,
+    /// The provider the active Model ID names.
+    pub current: bool,
+}
+
 /// A built-in the Agent executes or relays instead of creating a User Turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Builtin {
     OpenPicker(UiPicker),
+    /// `/provider`: the Agent answers with the Providers picker, or refuses mid-turn.
+    /// Never acknowledged as itself.
+    ChooseProvider,
     /// Open the Permissions panel. Not a picker: it is a mounted panel with its own keys.
     OpenPermissions,
     NewSession,
@@ -158,7 +173,7 @@ pub enum SubmissionError {
 }
 
 /// How the Agent accepted a submission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcceptedSubmission {
     /// Ordinary input or a Skill request, enqueued as a User Turn.
     UserTurn,
@@ -204,7 +219,10 @@ mod tests {
         };
         let _ = Command::Cancel;
         let _ = Command::Shutdown;
-        let _ = Command::SetModel("gpt-test".to_string());
+        let _ = Command::SetModel(ModelId::from_legacy(
+            crate::config::ProviderKind::OpenAi,
+            "gpt-test",
+        ));
         let _ = Command::SetMode("plan".to_string());
         let rule =
             crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();

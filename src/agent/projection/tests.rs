@@ -1196,3 +1196,40 @@ fn provider_tool_items_project_native_call_and_output_in_item_order() {
         ]
     );
 }
+
+fn tagged_reasoning_item(summary: &str, provider: Option<ProviderKind>) -> Item {
+    let item = ReasoningItem::new(summary, ReasoningItemStatus::Completed)
+        .with_encrypted_content(Some("encrypted"));
+    Item::Reasoning(match provider {
+        Some(provider) => item.with_provider(provider),
+        None => item,
+    })
+}
+
+#[test]
+fn reasoning_replays_only_to_the_provider_that_produced_it() {
+    let mut session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::Finalized,
+        vec![
+            tagged_reasoning_item("openai", Some(ProviderKind::OpenAi)),
+            tagged_reasoning_item("openrouter", Some(ProviderKind::OpenRouter)),
+            tagged_reasoning_item("untagged", None),
+        ],
+    )]);
+    let summaries = |session: &Session| -> Vec<String> {
+        prompt_turns_for_pending_call(session)
+            .into_iter()
+            .filter_map(|turn| match turn {
+                PromptTurn::Reasoning { summaries, .. } => Some(summaries.concat()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    assert_eq!(summaries(&session), ["openai", "untagged"]);
+
+    session.replace_settings(crate::agent::types::CallSettings::with_model(
+        "openrouter/moonshotai/kimi-k3".parse().unwrap(),
+    ));
+    assert_eq!(summaries(&session), ["openrouter", "untagged"]);
+}

@@ -13,8 +13,15 @@ lint: ## Check formatting and run strict Clippy
 fmt: ## Fix formatting
 	cargo fmt
 
-run: ## Start Miso
-	cargo run --locked
+# `make run auth openrouter` forwards the words after `run` to miso.
+# Use ARGS for flags make would parse itself: make run ARGS="--continue"
+ifeq (run,$(firstword $(MAKECMDGOALS)))
+  RUN_ARGS := $(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
+  $(eval $(RUN_ARGS):;@:)
+endif
+
+run: ## Start Miso (extra words or ARGS="..." are passed to miso)
+	cargo run --locked -- $(RUN_ARGS) $(ARGS)
 
 build: ## Build Miso for production
 	cargo build --release --locked

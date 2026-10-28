@@ -33,6 +33,7 @@ Enter runs it. Esc restores your draft.
 | `/clear` | Start a fresh Session |
 | `/quit`, `/exit` | Exit Miso |
 | `/model` | Choose the active model for this run |
+| `/provider` | Choose the active provider, then a model for it |
 | `/theme` | Choose the theme for this run |
 | `/mode` | Choose the prompt Mode |
 | `/agents` | Inspect child agents |
@@ -99,8 +100,7 @@ Miso reads `$XDG_CONFIG_HOME/miso/miso.toml`, or `~/.config/miso/miso.toml` when
 `XDG_CONFIG_HOME` is unset. A default file is created on first run.
 
 ```toml
-provider = "openai_oauth"        # openai_oauth | openai_api_key | openrouter
-model = "openai/gpt-6.1-sol"
+model = "openai/gpt-6.1-sol"     # a Model ID: <provider>/<model>
 reasoning_effort = "medium"      # low | medium | high; omitted sends none
 mode = "code"
 theme = "catppuccin"
@@ -127,8 +127,7 @@ Environment variables override scalar settings: `MISO_PROVIDER`, `MISO_MODEL`,
 logged there as warnings.
 
 **Removed keys.** `api_key`, `endpoint`, and `modes` are rejected with a message
-saying what replaced them. The old `provider = "openai"` is also rejected; use
-`openai_oauth` or `openai_api_key`. Miso never rewrites your config file.
+saying what replaced them. Miso never rewrites your config file.
 
 ### Tool limits
 
@@ -171,15 +170,47 @@ also budget `@path` reads and explicit skill loads.
 
 ## Providers and models
 
+A model is named by its **Model ID**: the provider, a slash, then the model sent
+to that provider, such as `openai/gpt-6.1-sol` or `openrouter/moonshotai/kimi-k3`.
+Only the first segment names the provider. `model` in `miso.toml`, `MISO_MODEL`
+and an agent definition's `model` all take a Model ID.
+
 | Provider | Set up with |
 | --- | --- |
-| `openai_oauth` (default) | `miso auth openai` |
-| `openai_api_key` | `OPENAI_API_KEY` |
+| `openai` (default) | `miso auth openai`, or `OPENAI_API_KEY` |
 | `openrouter` | `miso auth openrouter` or `OPENROUTER_API_KEY` |
 
-`/model` lists the models for the current provider. The choice applies to the
-current run and is not written to `miso.toml`. Reasoning effort has no picker:
-set `reasoning_effort` or `MISO_REASONING_EFFORT`.
+`openai` uses your ChatGPT login (OAuth) when one is stored and otherwise falls
+back to `OPENAI_API_KEY`. It also falls back to the key when the stored login is
+unusable or cannot be refreshed, and logs a warning.
+
+**Older configs still work.** `provider` plus a bare `model` (and `MISO_PROVIDER`
+with `MISO_MODEL`) give the same provider and model as before. The provider names
+`openai_oauth` and `openai_api_key` are accepted as aliases of `openai`.
+`openai_api_key` no longer means "API key only": a stored ChatGPT login is used
+before `OPENAI_API_KEY`. To use the key instead, delete the `openai_oauth` entry
+from `miso/auth.json` in your data directory (`$XDG_DATA_HOME`, usually `~/.local/share`). A `model` that already starts with
+`openai/` is not doubled. A `model` with no recognised provider prefix and no
+`provider` key is a model for the default provider.
+With a legacy `provider` key in `miso.toml`, `MISO_MODEL` is read as a bare model
+for that provider.
+
+
+`/model` lists the models for the current provider and `/provider` lists the
+providers. `/provider` marks the current one and shows whether each has a
+credential; pick one with a credential, then pick one of its models. Picking a
+provider with no credential closes the picker and shows the error, with what to
+set up, in the Activity Row. Choices apply to the current run and are not written
+to `miso.toml`; the Status Bar shows the full Model ID.
+
+Changing the model within the current provider works at any time. Changing
+provider only works while the assistant is idle (otherwise: "finish or stop the
+current turn first"). If the new provider's credential cannot be resolved the
+switch fails and nothing changes. Running child agents keep the provider they
+launched with. Reasoning from one provider is not replayed to another;
+switching back restores the earlier provider's reasoning.
+
+Reasoning effort has no picker: set `reasoning_effort` or `MISO_REASONING_EFFORT`.
 
 ## Sessions
 
@@ -192,8 +223,10 @@ Miso stores each Session as JSON under
 - `miso --resume <session-id>` (`-r`) reopens one exact full UUID in this project.
 
 Sessions belong to a project, not a worktree path, so linked worktrees of one
-repository share their Sessions. Resuming uses your current config, not the stored
-model settings. Child (subagent) Sessions are excluded from `--continue` and
+repository share their Sessions. Every root Session records its Model ID, and resuming
+restores it, so the next message goes to that provider. Other settings come from
+your current config; a Session saved before this change has no Model ID and uses your config.
+Child (subagent) Sessions are excluded from `--continue` and
 `--resume`.
 
 **Alpha warning.** Miso does not migrate Session files written by older versions.
@@ -386,8 +419,14 @@ Review the assignment for concrete correctness problems. Explain each finding.
 - `color`: `red`, `blue`, `green`, `yellow`, `purple`, `orange`, `pink`, `cyan`.
   Without it Miso picks a stable theme color from the name.
 - `provider`, `model`, `reasoning_effort`, and `tools` override inherited settings.
-  Overriding `provider` also requires `model`. `tools` can only narrow the root's
-  permissions.
+  - A bare `model` (no provider prefix) inherits the parent's provider.
+  - A combined `provider/model` ID pins that provider, whatever the parent uses.
+    A definition written before Model IDs with `model: openai/gpt-5.5` and no
+    `provider` used to inherit an OpenRouter parent; add `provider: openrouter` to
+    keep that.
+  - The legacy `provider` key plus a bare `model` also pins that provider;
+    overriding `provider` requires `model`.
+  - `tools` can only narrow the root's permissions.
 - The body replaces the Mode prompt but keeps loaded `AGENTS.md` and Plan Mode
   restrictions. Later changes to the root's settings do not affect a running child.
 

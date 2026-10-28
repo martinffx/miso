@@ -137,7 +137,7 @@ pub(crate) fn build_request(
             ),
         }],
     }));
-    let model = (policy.normalize_model)(&settings.model);
+    let model = (policy.normalize_model)(settings.model.model());
     let needs_reasoning_continuity =
         policy.auto_reasoning_continuity && is_known_reasoning_model(&model);
     let reasoning =

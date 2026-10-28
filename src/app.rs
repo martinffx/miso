@@ -64,8 +64,8 @@ impl MisoApp {
                 catalog: catalog.clone(),
                 selection_metadata: StartupSelectionMetadata {
                     skills: skills.clone(),
-                    provider_profile: config.provider.to_string(),
-                    current_model: config.model.clone(),
+                    provider_profile: config.model.provider().to_string(),
+                    current_model: StartupSelectionMetadata::picker_model_name(&config.model),
                     current_theme,
                     current_working_directory: workspace_root.display().to_string(),
                     modes: mode_entries,
@@ -96,7 +96,7 @@ impl MisoApp {
                 config_shell_rules,
                 read_roots.clone(),
                 catalog,
-                config.provider.to_string(),
+                config.model.provider().to_string(),
                 auth_path,
                 config.agents.max_concurrent,
             )?
@@ -283,13 +283,16 @@ impl MisoAgent {
                 self.shell_permissions.clone(),
             )?;
             let provider = Arc::new(self.provider);
-            let providers =
-                ProviderPool::new(&self.provider_identity, provider.clone(), self.auth_path);
+            let providers = ProviderPool::new(
+                &self.provider_identity,
+                provider.clone(),
+                self.auth_path.clone(),
+            );
             agent_task_with_subagents(
                 command_rx,
                 provider,
-                self.provider_identity,
                 providers,
+                self.auth_path,
                 self.initial_settings,
                 self.initial_session,
                 self.live_session,
@@ -586,7 +589,10 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
         let config = Config {
-            provider: crate::config::ProviderKind::OpenAiApiKey,
+            model: crate::config::ModelId::from_legacy(
+                crate::config::ProviderKind::OpenAi,
+                "openai/gpt-6.1-sol",
+            ),
             ..Config::default()
         };
         let app = MisoApp::new(MisoAppInputs {
@@ -761,8 +767,10 @@ mod tests {
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
         );
         let config = Config {
-            provider: crate::config::ProviderKind::OpenRouter,
-            model: "moonshotai/kimi-k2.6".to_string(),
+            model: crate::config::ModelId::from_legacy(
+                crate::config::ProviderKind::OpenRouter,
+                "moonshotai/kimi-k2.6",
+            ),
             tools: crate::config::ToolsConfig {
                 limits: ToolLimits {
                     concurrent_tools: NonZeroUsize::new(2).unwrap(),
@@ -775,7 +783,9 @@ mod tests {
         let app = MisoApp::new(MisoAppInputs {
             theme: crate::ui::theme::default_theme(),
             provider,
-            initial_settings: CallSettings::with_model("moonshotai/kimi-k2.6"),
+            initial_settings: CallSettings::with_model(
+                "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
+            ),
             session_store: session_store(),
             startup_mode: StartupSessionMode::New,
             config: &config,
@@ -822,8 +832,10 @@ mod tests {
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
         );
         let config = Config {
-            provider: crate::config::ProviderKind::OpenRouter,
-            model: "moonshotai/kimi-k2.6".to_string(),
+            model: crate::config::ModelId::from_legacy(
+                crate::config::ProviderKind::OpenRouter,
+                "moonshotai/kimi-k2.6",
+            ),
             theme: "catppuccin".to_string(),
             ..Config::default()
         };
@@ -831,7 +843,9 @@ mod tests {
         let app = MisoApp::new(MisoAppInputs {
             theme: crate::ui::theme::default_theme(),
             provider,
-            initial_settings: CallSettings::with_model("moonshotai/kimi-k2.6"),
+            initial_settings: CallSettings::with_model(
+                "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
+            ),
             session_store: session_store(),
             startup_mode: StartupSessionMode::New,
             config: &config,
@@ -869,7 +883,7 @@ mod tests {
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
         );
         let settings = CallSettings {
-            model: "o3-mini".to_string().into(),
+            model: "openai/o3-mini".parse().unwrap(),
             reasoning_effort: Some(crate::agent::types::Effort::High),
         };
 
@@ -893,8 +907,14 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(agent.initial_settings.model, "o3-mini".into());
-        assert_eq!(agent.initial_session.settings().model, "o3-mini".into());
+        assert_eq!(
+            agent.initial_settings.model,
+            "openai/o3-mini".parse().unwrap()
+        );
+        assert_eq!(
+            agent.initial_session.settings().model,
+            "openai/o3-mini".parse().unwrap()
+        );
         assert_eq!(
             agent.initial_settings.reasoning_effort,
             Some(crate::agent::types::Effort::High)

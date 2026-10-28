@@ -1,4 +1,5 @@
 use crate::agent::types::{CallSettings, RunOutcome, Session, SessionKind, TurnId};
+use crate::config::{Config, ModelId};
 use crate::identity::Same;
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
@@ -74,23 +75,28 @@ pub enum LiveSessionError {
 }
 
 impl LiveSession {
+    /// Checks that the Session `mode` asks for can be started, and returns the Model ID it was
+    /// last saved with (`None` for a new Session or a record saved before Model IDs were stored),
+    /// so the provider can be built for it before the Live Session starts.
     pub fn validate_startup(
         store: &SessionStore,
         mode: StartupSessionMode,
-    ) -> Result<(), LiveSessionError> {
+    ) -> Result<Option<ModelId>, LiveSessionError> {
         match mode {
-            StartupSessionMode::New => Ok(()),
+            StartupSessionMode::New => Ok(None),
             StartupSessionMode::Continue => {
-                store
-                    .latest()?
-                    .ok_or_else(|| LiveSessionError::NoStoredSessionForProject {
-                        project_key: store.project_key().to_string(),
-                    })?;
-                Ok(())
+                let record =
+                    store
+                        .latest()?
+                        .ok_or_else(|| LiveSessionError::NoStoredSessionForProject {
+                            project_key: store.project_key().to_string(),
+                        })?;
+                Ok(stored_model(&record.session).cloned())
             }
             StartupSessionMode::Resume(session_id) => {
-                ensure_root(&store.read(session_id)?.session)?;
-                Ok(())
+                let record = store.read(session_id)?;
+                ensure_root(&record.session)?;
+                Ok(stored_model(&record.session).cloned())
             }
         }
     }
@@ -341,6 +347,24 @@ fn recover_children_in(
         }
     }
     Ok(children)
+}
+
+/// The Model ID a root Session was last saved with; `None` for a new Session or a record saved
+/// before Model IDs were stored.
+pub fn stored_model(session: &Session) -> Option<&ModelId> {
+    match session.kind() {
+        SessionKind::Root { model, .. } => model.as_ref(),
+        SessionKind::Delegated(_) => None,
+    }
+}
+
+/// Applies a stored Model ID over `config`: a stored ID wins, otherwise the config is kept.
+pub fn overlay_session_model(mut config: Config, stored: Option<&ModelId>) -> Config {
+    if let Some(model) = stored.filter(|model| **model != config.model) {
+        tracing::info!(from = %config.model, to = %model, "using the stored Model ID over the configured one");
+        config.model = model.clone();
+    }
+    config
 }
 
 fn ensure_root(session: &Session) -> Result<(), LiveSessionError> {

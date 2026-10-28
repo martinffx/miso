@@ -12,6 +12,12 @@ fn root() -> Session {
     Session::default()
 }
 
+/// A root whose stored Model ID already follows its settings, as `begin_new_session` builds one.
+/// The first model write to a `root()` stamps that ID, which is a change; later ones are not.
+fn stamped_root() -> Session {
+    Session::with_settings(CallSettings::default())
+}
+
 fn child(parent: &Session) -> Session {
     Session::delegated(
         Default::default(),
@@ -90,6 +96,15 @@ fn changing_any_single_field_makes_the_pair_not_same() {
             Box::new(move |s| s.add_shell_rules(&[rule]).unwrap()),
         ),
         (
+            "kind.model (the stored Model ID alone)",
+            Box::new(|s| {
+                let SessionKind::Root { model, .. } = &mut s.kind else {
+                    unreachable!("root() is a root");
+                };
+                *model = Some("openai/stored-only".parse().unwrap());
+            }),
+        ),
+        (
             "todos",
             Box::new(|s| s.replace_todos(vec![todo("a")]).unwrap()),
         ),
@@ -108,7 +123,10 @@ fn changing_any_single_field_makes_the_pair_not_same() {
                 })
             }),
         ),
-        ("settings.model", Box::new(|s| s.set_model("other".into()))),
+        (
+            "settings.model",
+            Box::new(|s| s.set_model("openai/other".parse().unwrap())),
+        ),
         (
             "settings.reasoning_effort",
             Box::new(|s| {
@@ -307,8 +325,8 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
     let settled = settled_child();
     parent_with_child.live_mut().put_child(settled.clone());
     let unrelated = TurnId::new_v4();
-    let model = root().settings().model.to_string();
-    let settings = root().settings().clone();
+    let model = stamped_root().settings().model.clone();
+    let settings = stamped_root().settings().clone();
     let cancelled =
         || crate::tool::ToolResult::from_execution(Err(crate::tool::ToolError::cancelled()), false);
     let completed = || crate::tool::ToolResult::from_execution(Ok("out".to_string().into()), false);
@@ -486,12 +504,12 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
         ),
         (
             "set the same model",
-            root(),
+            stamped_root(),
             Box::new(move |s| s.set_model(model)),
         ),
         (
             "replace the settings with the same settings",
-            root(),
+            stamped_root(),
             Box::new(move |s| s.replace_settings(settings)),
         ),
         (

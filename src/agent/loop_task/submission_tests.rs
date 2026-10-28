@@ -306,6 +306,7 @@ fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded
             None,
             Arc::default(),
             crate::agent::shell_permissions::LoopRules::None,
+            None,
         )
         .await;
     });
@@ -516,4 +517,270 @@ async fn quit_while_streaming_interrupts_persists_and_ends_the_loop() {
         harness.record(harness.id).await.turns().get(1).map(|turn| &**turn),
         Some(Turn::Assistant(t)) if t.status() == crate::agent::types::TurnStatus::Interrupted
     ));
+}
+
+// ---- /provider -----------------------------------------------------------
+
+use crate::agent::protocol::ProviderEntry;
+use crate::auth::CredentialStatus;
+use crate::config::ProviderKind;
+
+const FINISH_FIRST: &str = "finish or stop the current turn first";
+
+fn provider_statuses() -> Vec<(ProviderKind, CredentialStatus)> {
+    vec![
+        (ProviderKind::OpenAi, CredentialStatus::Available),
+        (
+            ProviderKind::OpenRouter,
+            CredentialStatus::Missing {
+                hint: "set OPENROUTER_API_KEY".into(),
+            },
+        ),
+    ]
+}
+
+fn provider_harness<P: Provider + Send + Sync + 'static>(
+    provider: P,
+    tools: Vec<Arc<dyn crate::tool::Tool>>,
+) -> LoopHarness {
+    LoopHarness::root_with_providers(
+        provider_statuses(),
+        provider,
+        Arc::new(inert_provider()),
+        tools,
+    )
+}
+
+/// `/provider` is refused with the exact message and no picker.
+async fn assert_provider_refused(harness: &mut LoopHarness) {
+    let id = submit(harness, "/provider");
+    let result = answer(harness, id).await;
+    assert_eq!(result.unwrap_err().to_string(), FINISH_FIRST);
+}
+
+#[tokio::test]
+async fn idle_provider_command_lists_providers_with_hints_and_the_current_one() {
+    let mut harness = provider_harness(inert_provider(), Vec::new());
+    let id = submit(&harness, "/provider");
+    let result = answer(&mut harness, id).await;
+    let entries = vec![
+        ProviderEntry {
+            provider: ProviderKind::OpenAi,
+            status: CredentialStatus::Available,
+            current: true,
+        },
+        ProviderEntry {
+            provider: ProviderKind::OpenRouter,
+            status: CredentialStatus::Missing {
+                hint: "set OPENROUTER_API_KEY".into(),
+            },
+            current: false,
+        },
+    ];
+    assert_eq!(
+        result,
+        Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(
+            UiPicker::Providers(entries)
+        )))
+    );
+    harness.flush().await;
+    assert!(harness.store.read(harness.id).is_err(), "/provider wrote");
+}
+
+#[tokio::test]
+async fn provider_command_without_a_provider_switch_is_unavailable() {
+    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let id = submit(&harness, "/provider");
+    let result = answer(&mut harness, id).await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "provider switching is unavailable"
+    );
+}
+
+#[tokio::test]
+async fn provider_command_is_refused_while_streaming() {
+    let (streams_tx, mut streams) = mpsc::unbounded_channel();
+    let mut harness = provider_harness(ChannelProvider(streams_tx), Vec::new());
+    submit(&harness, "hello");
+    let stream = streams.recv().await.unwrap();
+    stream.send(ProviderEvent::TextDelta("one".into())).unwrap();
+    harness.session_until(|s| s.turns().len() == 2).await;
+    assert_provider_refused(&mut harness).await;
+}
+
+/// A provider whose stream never starts, holding the loop in its startup gap.
+struct StalledStartup(mpsc::UnboundedSender<()>);
+impl Provider for StalledStartup {
+    async fn stream(
+        &self,
+        _: uuid::Uuid,
+        _: &crate::agent::projection::PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        let _ = self.0.send(());
+        futures::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn provider_command_is_refused_during_startup_after_a_subagent_wake() {
+    let (started_tx, mut started) = mpsc::unbounded_channel();
+    let mut harness = provider_harness(StalledStartup(started_tx), Vec::new());
+    let child = super::root_subagent_tests::terminal_child(
+        harness.root,
+        crate::agent::types::RunOutcome::Completed {
+            response: "answer".into(),
+        },
+    );
+    super::harness::seed(&harness.store, &child);
+    harness.finish_child(child);
+    // The wake started a provider call whose stream has not begun.
+    started.recv().await.unwrap();
+    assert_provider_refused(&mut harness).await;
+}
+
+pub(super) fn pending_approval() -> crate::tool::ApprovalRequest {
+    crate::tool::ApprovalRequest {
+        shell: None,
+        title: "Run shell command".into(),
+        details: serde_json::json!({}),
+    }
+}
+
+/// One finished provider call issuing `name` with `arguments`.
+pub(super) fn finished_call(name: &str, arguments: &str) -> Vec<ProviderEvent> {
+    vec![
+        ProviderEvent::ToolCallStarted {
+            item_id: "item".into(),
+            call_id: "call".into(),
+            name: name.into(),
+        },
+        ProviderEvent::ToolCallArgumentsDone {
+            item_id: "item".into(),
+            arguments: arguments.into(),
+        },
+        ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn provider_command_is_refused_while_an_approval_is_pending() {
+    let (streams_tx, mut streams) = mpsc::unbounded_channel();
+    let shell = Arc::new(super::harness::HoldTool::new("shell").approval(pending_approval()));
+    let mut harness = provider_harness(
+        ChannelProvider(streams_tx),
+        vec![shell as Arc<dyn crate::tool::Tool>],
+    );
+    submit(&harness, "run it");
+    let stream = streams.recv().await.unwrap();
+    for event in finished_call("shell", r#"{"command":"pwd"}"#) {
+        stream.send(event).unwrap();
+    }
+    harness
+        .session_until(|s| !s.awaiting_approvals().is_empty())
+        .await;
+    assert_provider_refused(&mut harness).await;
+}
+
+#[tokio::test]
+async fn provider_command_is_refused_while_a_question_is_pending() {
+    let (streams_tx, mut streams) = mpsc::unbounded_channel();
+    let question = Arc::new(crate::agent::tools::question::QuestionTool::new());
+    let mut harness = provider_harness(
+        ChannelProvider(streams_tx),
+        vec![question as Arc<dyn crate::tool::Tool>],
+    );
+    submit(&harness, "ask me");
+    let stream = streams.recv().await.unwrap();
+    let arguments = serde_json::json!({"questions":[{"id":"q","question":"Choose?","options":[{"label":"Rust"}]}]});
+    for event in finished_call("question", &arguments.to_string()) {
+        stream.send(event).unwrap();
+    }
+    harness
+        .session_until(|s| !s.asked_questions().is_empty())
+        .await;
+    assert_provider_refused(&mut harness).await;
+}
+
+#[tokio::test]
+async fn provider_command_is_refused_while_tools_run() {
+    let (streams_tx, mut streams) = mpsc::unbounded_channel();
+    let shell = Arc::new(super::harness::HoldTool::new("shell"));
+    let mut harness = provider_harness(
+        ChannelProvider(streams_tx),
+        vec![shell.clone() as Arc<dyn crate::tool::Tool>],
+    );
+    submit(&harness, "run it");
+    let stream = streams.recv().await.unwrap();
+    for event in finished_call("shell", r#"{"command":"pwd"}"#) {
+        stream.send(event).unwrap();
+    }
+    shell.entered.notified().await;
+    assert_provider_refused(&mut harness).await;
+    shell.release.notify_one();
+}
+
+#[tokio::test]
+async fn provider_command_is_refused_while_file_references_resolve() {
+    let read = Arc::new(super::harness::HoldTool::new("read"));
+    let mut harness = provider_harness(
+        inert_provider(),
+        vec![read.clone() as Arc<dyn crate::tool::Tool>],
+    );
+    submit(&harness, "read @context.txt");
+    read.entered.notified().await;
+    assert_provider_refused(&mut harness).await;
+    read.release.notify_one();
+}
+
+#[tokio::test]
+async fn provider_command_is_accepted_while_only_background_children_run() {
+    let (streams_tx, mut streams) = mpsc::unbounded_channel();
+    let (launched, mut launches) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root_with_providers(
+        provider_statuses(),
+        ChannelProvider(streams_tx),
+        Arc::new(super::root_subagent_tests::ChildProvider(launched)),
+        Vec::new(),
+    );
+    submit(&harness, "delegate");
+    let stream = streams.recv().await.unwrap();
+    for event in finished_call(
+        "spawn_agent",
+        r#"{"description":"inspection","prompt":"inspect"}"#,
+    ) {
+        stream.send(event).unwrap();
+    }
+    // The root continues after the spawn, answers and finishes; the child keeps running.
+    let continuation = streams.recv().await.unwrap();
+    continuation
+        .send(ProviderEvent::TextDelta("delegated".into()))
+        .unwrap();
+    continuation
+        .send(ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        })
+        .unwrap();
+    launches.recv().await.unwrap();
+    harness
+        .session_until(|s| {
+            matches!(s.turns().last().map(|turn| &**turn),
+                Some(Turn::Assistant(t)) if t.response_text() == "delegated"
+                    && t.status() == crate::agent::types::TurnStatus::Finalized)
+        })
+        .await;
+    let id = submit(&harness, "/provider");
+    let result = answer(&mut harness, id).await;
+    assert!(
+        matches!(
+            result,
+            Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(
+                UiPicker::Providers(_)
+            )))
+        ),
+        "{result:?}"
+    );
 }

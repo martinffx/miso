@@ -1,6 +1,6 @@
 pub mod openai_oauth;
 
-use crate::config::LEGACY_OPENAI_PROVIDER;
+use crate::config::{LEGACY_OPENAI_PROVIDER, ProviderKind};
 pub use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -341,7 +341,7 @@ pub async fn resolve_credentials_for_startup_with<F, N, R, Fut>(
     config: &crate::config::Config,
     store: &AuthStore,
     auth_path: &Path,
-    get_env: F,
+    mut get_env: F,
     now_ms: N,
     refresh_tokens: R,
 ) -> Result<ResolvedAuth, AuthError>
@@ -351,7 +351,7 @@ where
     R: FnOnce(&str) -> Fut,
     Fut: Future<Output = Result<openai_oauth::RefreshTokenResponse, AuthError>>,
 {
-    let resolved = resolve_credentials_for_provider(config, store, get_env)?;
+    let resolved = resolve_credentials_for_provider(config, store, &mut get_env)?;
     match resolved {
         ResolvedAuth::OpenAiOAuth(credentials) => {
             let now_ms = now_ms()?;
@@ -366,48 +366,94 @@ where
             match refreshed {
                 Ok(refreshed) => Ok(ResolvedAuth::OpenAiOAuth(refreshed)),
                 Err(_) if expires > now_ms => Ok(ResolvedAuth::OpenAiOAuth(credentials)),
-                Err(err) => Err(err),
+                Err(err) => match usable_secret(get_env(OPENAI_API_KEY_ENV)) {
+                    Some(key) => {
+                        tracing::warn!(error = %err, "ChatGPT login could not be refreshed; using OPENAI_API_KEY");
+                        Ok(ResolvedAuth::OpenAiApiKey { key })
+                    }
+                    None => Err(err),
+                },
             }
         }
         other => Ok(other),
     }
 }
 
+/// Whether a provider can be used right now, and if not, what to do about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CredentialStatus {
+    Available,
+    Missing { hint: String },
+}
+
+/// Pure over the injected store and env: no network call and no OAuth refresh.
+pub fn credential_status<F>(kind: ProviderKind, store: &AuthStore, get_env: F) -> CredentialStatus
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    match resolve_credentials_for_kind(kind, store, get_env) {
+        Ok(_) => CredentialStatus::Available,
+        Err(err) => CredentialStatus::Missing {
+            hint: err.to_string(),
+        },
+    }
+}
+
 pub fn resolve_credentials_for_provider<F>(
     config: &crate::config::Config,
+    store: &AuthStore,
+    get_env: F,
+) -> Result<ResolvedAuth, AuthError>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    resolve_credentials_for_kind(config.model.provider(), store, get_env)
+}
+
+fn resolve_credentials_for_kind<F>(
+    kind: ProviderKind,
     store: &AuthStore,
     mut get_env: F,
 ) -> Result<ResolvedAuth, AuthError>
 where
     F: FnMut(&str) -> Option<String>,
 {
-    match config.provider.as_str() {
-        OPENAI_API_KEY_PROVIDER => {
+    match kind {
+        ProviderKind::OpenAi => {
+            if let Some(AuthRecord::OAuth {
+                access,
+                refresh,
+                expires,
+                account_id,
+            }) = store.get(OPENAI_OAUTH_PROVIDER)
+            {
+                match OAuthCredentials::try_new(
+                    access.clone(),
+                    refresh.clone(),
+                    *expires,
+                    account_id.clone(),
+                ) {
+                    Ok(credentials) => return Ok(ResolvedAuth::OpenAiOAuth(credentials)),
+                    // An unusable login must not block a working API key.
+                    Err(err) => match usable_secret(get_env(OPENAI_API_KEY_ENV)) {
+                        Some(key) => {
+                            tracing::warn!(error = %err, "stored ChatGPT login is unusable; using OPENAI_API_KEY");
+                            return Ok(ResolvedAuth::OpenAiApiKey { key });
+                        }
+                        None => return Err(err),
+                    },
+                }
+            }
             if let Some(key) = usable_secret(get_env(OPENAI_API_KEY_ENV)) {
                 return Ok(ResolvedAuth::OpenAiApiKey { key });
             }
 
             Err(AuthError::MissingCredentials(
-                "OpenAI API key not found; set OPENAI_API_KEY".to_string(),
+                "OpenAI credentials not found; run 'miso auth openai' or set OPENAI_API_KEY"
+                    .to_string(),
             ))
         }
-        OPENAI_OAUTH_PROVIDER => match store.get(OPENAI_OAUTH_PROVIDER) {
-            Some(AuthRecord::OAuth {
-                access,
-                refresh,
-                expires,
-                account_id,
-            }) => Ok(ResolvedAuth::OpenAiOAuth(OAuthCredentials::try_new(
-                access.clone(),
-                refresh.clone(),
-                *expires,
-                account_id.clone(),
-            )?)),
-            _ => Err(AuthError::MissingCredentials(
-                "OpenAI OAuth credentials not found; run 'miso auth openai'".to_string(),
-            )),
-        },
-        OPENROUTER_PROVIDER => {
+        ProviderKind::OpenRouter => {
             if let Some(key) = usable_secret(get_env(OPENROUTER_API_KEY_ENV)) {
                 return Ok(ResolvedAuth::OpenRouterApiKey { key });
             }
@@ -422,7 +468,6 @@ where
                 )),
             }
         }
-        other => Err(AuthError::UnsupportedProvider(other.to_string())),
     }
 }
 

@@ -21,7 +21,6 @@ impl Provider for Pending {
 }
 fn context() -> LaunchContext {
     LaunchContext {
-        provider: "test".into(),
         settings: CallSettings::default(),
         mode: crate::prompt::PromptModeRegistry::built_in()
             .get("code")

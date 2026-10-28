@@ -65,6 +65,7 @@ fn builtin_for(id: SlashCommandId) -> Builtin {
     match id {
         SlashCommandId::Help => Builtin::OpenPicker(UiPicker::Help),
         SlashCommandId::Model => Builtin::OpenPicker(UiPicker::Models),
+        SlashCommandId::Provider => Builtin::ChooseProvider,
         SlashCommandId::Theme => Builtin::OpenPicker(UiPicker::Themes),
         SlashCommandId::Mode => Builtin::OpenPicker(UiPicker::Modes),
         SlashCommandId::Agents => Builtin::OpenPicker(UiPicker::Agents),
@@ -125,6 +126,7 @@ mod tests {
         for (text, expected) in [
             ("/help", OpenPicker(Help)),
             ("/model", OpenPicker(Models)),
+            ("/provider", ChooseProvider),
             ("/theme", OpenPicker(Themes)),
             ("/mode", OpenPicker(Modes)),
             ("/agents", OpenPicker(Agents)),

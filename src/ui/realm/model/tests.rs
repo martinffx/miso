@@ -1,10 +1,11 @@
 use super::*;
-use crate::agent::protocol::{Command, Decision};
+use crate::agent::protocol::{Command, Decision, ProviderEntry};
 use crate::agent::types::{
     AssistantTurn, AssistantTurnStatus, CallSettings, Item, ReasoningItem, ReasoningItemStatus,
     ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
     UserTurnStatus,
 };
+use crate::auth::CredentialStatus;
 use crate::ui::realm::projection::render_session_lines_with_style;
 use crate::ui::realm::types::{Id, InterruptSource, UiMsg};
 use chrono::{DateTime, Utc};
@@ -178,6 +179,14 @@ fn skill_picker_inserts_without_submitting_and_shows_hints_and_diagnostics() {
         !text.contains("hidden") && !text.contains("broken"),
         "{text}"
     );
+    // The nine built-ins and the first Skill fill the picker window; narrow to find the next.
+    for ch in "review".chars() {
+        model.update(UiMsg::PickerAppend(ch));
+    }
+    let rows = rendered_picker(&mut model);
+    for _ in 0.."review".len() {
+        model.update(UiMsg::PickerBackspace);
+    }
     let review_row = rows
         .iter()
         .find(|row| row.contains("/review"))
@@ -4628,8 +4637,8 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
 
     assert_eq!(model.projection, before_projection);
     let terminal = model.terminal.as_ref().unwrap();
-    // One row per builtin command (8 with /permissions), the picker chrome and the Mode Line.
-    assert_eq!(terminal.last_height, 14);
+    // One row per builtin command (9 with /provider), the picker chrome and the Mode Line.
+    assert_eq!(terminal.last_height, 15);
     let buffer = &terminal.terminal.backend().buffer();
     let rendered = buffer
         .content()
@@ -4678,8 +4687,8 @@ fn picker_view_grows_status_area_height() {
     model.view().unwrap();
 
     let terminal = model.terminal.as_ref().unwrap();
-    // One row per builtin command (8 with /permissions), the picker chrome and the Mode Line.
-    assert_eq!(terminal.last_height, 14);
+    // One row per builtin command (9 with /provider), the picker chrome and the Mode Line.
+    assert_eq!(terminal.last_height, 15);
 }
 
 #[test]
@@ -4856,6 +4865,37 @@ fn startup_selection_metadata_is_stored_in_ui_model_state() {
     assert_eq!(
         model.selection_metadata.current_model,
         "moonshotai/kimi-k2.6"
+    );
+}
+
+#[test]
+fn picker_marks_exactly_one_current_entry_for_the_default_model_of_each_provider() {
+    use crate::config::{Config, ModelId, ProviderKind};
+
+    let openrouter = ModelId::from_legacy(ProviderKind::OpenRouter, "moonshotai/kimi-k2.6");
+    for (configured, expected) in [
+        (Config::default().model, "openai/gpt-6.1-sol"),
+        (openrouter, "moonshotai/kimi-k2.6"),
+    ] {
+        let current = StartupSelectionMetadata::picker_model_name(&configured);
+        assert_eq!(current, expected);
+
+        let catalog = model_catalog(&configured.provider().to_string(), &current);
+        let marked: Vec<_> = catalog.iter().filter(|item| item.current).collect();
+        assert_eq!(marked.len(), 1, "exactly one Current entry for {current}");
+        assert_eq!(marked[0].label, expected);
+    }
+
+    // The OpenAI default is a real catalog entry, not an appended custom one.
+    let default = Config::default().model;
+    let provider = default.provider().to_string();
+    assert_eq!(
+        model_catalog(
+            &provider,
+            &StartupSelectionMetadata::picker_model_name(&default)
+        )
+        .len(),
+        model_catalog(&provider, "").len(),
     );
 }
 
@@ -5651,7 +5691,7 @@ fn builtin_submissions_open_pickers_only_after_the_agent_accepts() {
     ] {
         let (mut model, mut rx) = sink_model();
         // The published Session carries the model the Status Bar and the picker show.
-        model.update_published(|session| session.set_model("openai/gpt-5.5".into()));
+        model.update_published(|session| session.set_model("openai/gpt-5.5".parse().unwrap()));
         // The Status Bar already shows some of these markers (the model name), so
         // "nothing opened" is a status area unchanged from before the submission.
         let closed = rendered_picker(&mut model);
@@ -5911,7 +5951,7 @@ fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
         ),
     ] {
         let (mut model, mut rx) = sink_model();
-        model.update_published(|session| session.set_model("openai/gpt-5.5".into()));
+        model.update_published(|session| session.set_model("openai/gpt-5.5".parse().unwrap()));
         let closed = rendered_picker(&mut model);
         model.update(UiMsg::OpenPicker(PickerKind::Commands));
         for ch in query.chars() {
@@ -6330,7 +6370,7 @@ fn model_selection_sends_set_model() {
 
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::SetModel("openai/gpt-5.6-luna".to_string())
+        Command::SetModel("openai/gpt-5.6-luna".parse().unwrap())
     );
     // The picker listed the old model; the Status Bar now shows the pending one.
     let frame = frame_text(&mut model);
@@ -6372,7 +6412,7 @@ fn current_selection_marker_appears_in_model_and_theme_row_data() {
     )
     .unwrap();
     model.publish(Session::with_settings(CallSettings::with_model(
-        "custom/model",
+        "openrouter/custom/model".parse().unwrap(),
     )));
 
     model.update(UiMsg::OpenPicker(PickerKind::Models));
@@ -6478,7 +6518,7 @@ fn model_picker_select_preserves_current_selection_by_default() {
 
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::SetModel("custom/model".to_string())
+        Command::SetModel("openai/custom/model".parse().unwrap())
     );
 }
 
@@ -9802,7 +9842,7 @@ fn published_error_shows_until_it_is_cleared_by_the_next_submit() {
     assert_eq!(model.turn, TurnSummary::Error("boom".into()));
 
     // Later publishes do not wipe it.
-    model.update_published(|session| session.set_model("other".into()));
+    model.update_published(|session| session.set_model("openai/other".parse().unwrap()));
     assert_eq!(model.turn, TurnSummary::Error("boom".into()));
 
     model.update_published(|session| session.live_mut().clear_submit_outcome());
@@ -9830,7 +9870,7 @@ fn published_preparation_failures_are_shown_once() {
     // Dismissed (the next submit does this): the same batch is not reported again.
     model.failure_notice = None;
     model.set_turn(TurnSummary::Idle);
-    model.update_published(|session| session.set_model("other".into()));
+    model.update_published(|session| session.set_model("openai/other".parse().unwrap()));
     assert_eq!(model.turn, TurnSummary::Idle);
 }
 
@@ -9851,7 +9891,7 @@ fn a_published_failure_stays_shown_when_the_session_changes() {
     assert_eq!(model.turn, shown);
 
     // Unrelated publishes (progress, an acknowledgment, a model change) do not wipe it.
-    model.update_published(|session| session.set_model("other".into()));
+    model.update_published(|session| session.set_model("openai/other".parse().unwrap()));
     publish_unrelated_change(&mut model);
     assert_eq!(model.turn, shown);
 }
@@ -9993,4 +10033,228 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
     type_text(&mut model, "fresh");
     republish_unrelated(&mut model, 3);
     assert_eq!(model.composer_text(), "fresh");
+}
+
+// --- Provider Picker filters the Model Picker (T9) ---
+
+fn provider_entries(openrouter: CredentialStatus) -> Vec<ProviderEntry> {
+    vec![
+        ProviderEntry {
+            provider: crate::config::ProviderKind::OpenAi,
+            status: CredentialStatus::Available,
+            current: true,
+        },
+        ProviderEntry {
+            provider: crate::config::ProviderKind::OpenRouter,
+            status: openrouter,
+            current: false,
+        },
+    ]
+}
+
+/// A model whose Agent answered `/provider` with `entries`; the Provider Picker is open.
+fn provider_picker_model(
+    entries: Vec<ProviderEntry>,
+) -> (
+    Model<FakeTerminal>,
+    tokio::sync::mpsc::UnboundedReceiver<Command>,
+) {
+    use crate::agent::protocol::{AcceptedSubmission, Builtin, UiPicker};
+    let (mut model, mut rx) = sink_model();
+    let id = submit_pasted(&mut model, &mut rx, "/provider");
+    accept(
+        &mut model,
+        id,
+        AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Providers(entries))),
+    );
+    (model, rx)
+}
+
+/// What the pickers area shows once the Provider Picker chain is closed: the same model state as
+/// the open chains, so an open picker is told apart from a closed one.
+fn closed_provider_picker_rows() -> Vec<String> {
+    let (mut model, _rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
+    model.update(UiMsg::PickerClose);
+    rendered_picker(&mut model)
+}
+
+fn missing_openrouter() -> CredentialStatus {
+    CredentialStatus::Missing {
+        hint: "set OPENROUTER_API_KEY".to_string(),
+    }
+}
+
+fn snapshot_with_model(id: &str) -> Session {
+    Session::with_settings(CallSettings::with_model(id.parse().unwrap()))
+}
+
+#[test]
+fn provider_chain_sends_the_exact_model_id() {
+    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
+    let rows = rendered_picker(&mut model).join("\n");
+    assert!(rows.contains("openrouter"), "{rows}");
+
+    model.update(UiMsg::PickerMoveNext);
+    model.update(UiMsg::PickerSelect);
+    assert!(
+        rx.try_recv().is_err(),
+        "picking a provider sends nothing yet"
+    );
+    let rows = rendered_picker(&mut model).join("\n");
+    assert!(rows.contains("moonshotai/kimi-k3.1-pro"), "{rows}");
+    assert!(
+        !rows.contains("gpt-6.1-sol"),
+        "only the chosen provider's models:\n{rows}"
+    );
+
+    model.update(UiMsg::PickerSelect);
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Command::SetModel("openrouter/moonshotai/kimi-k3.1-pro".parse().unwrap())
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn escape_at_each_provider_step_sends_no_command() {
+    let closed = closed_provider_picker_rows();
+
+    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
+    assert_ne!(
+        rendered_picker(&mut model),
+        closed,
+        "the Provider Picker is open"
+    );
+    model.update(UiMsg::PickerClose);
+    assert_eq!(rendered_picker(&mut model), closed);
+    model.update(UiMsg::PickerSelect);
+    assert!(rx.try_recv().is_err());
+
+    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
+    model.update(UiMsg::PickerMoveNext);
+    model.update(UiMsg::PickerSelect);
+    assert_ne!(
+        rendered_picker(&mut model),
+        closed,
+        "the Model Picker is open"
+    );
+    model.update(UiMsg::PickerClose);
+    assert_eq!(
+        rendered_picker(&mut model),
+        closed,
+        "Esc drops the whole chain"
+    );
+    model.update(UiMsg::PickerSelect);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn provider_chain_is_navigable_with_real_keys() {
+    use tuirealm::event::Key;
+    let closed = closed_provider_picker_rows();
+
+    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
+    send_key(&mut model, Key::Down);
+    send_key(&mut model, Key::Enter);
+    assert!(rx.try_recv().is_err(), "picking a provider sends nothing");
+    send_key(&mut model, Key::Enter);
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Command::SetModel("openrouter/moonshotai/kimi-k3.1-pro".parse().unwrap())
+    );
+    assert!(rx.try_recv().is_err());
+
+    // Esc closes the chain at each step and sends nothing.
+    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
+    send_key(&mut model, Key::Esc);
+    assert_eq!(rendered_picker(&mut model), closed, "Esc on providers");
+    let (mut model, mut rx2) = provider_picker_model(provider_entries(CredentialStatus::Available));
+    send_key(&mut model, Key::Down);
+    send_key(&mut model, Key::Enter);
+    send_key(&mut model, Key::Esc);
+    assert_eq!(rendered_picker(&mut model), closed, "Esc on models");
+    assert!(rx.try_recv().is_err() && rx2.try_recv().is_err());
+
+    // Once closed, the Composer takes keys again.
+    send_key(&mut model, Key::Char('x'));
+    assert_eq!(model.composer_text(), "x");
+
+    // Picking a Missing provider also ends the chain and frees the Composer.
+    let (mut model, _rx) = provider_picker_model(provider_entries(missing_openrouter()));
+    send_key(&mut model, Key::Down);
+    send_key(&mut model, Key::Enter);
+    send_key(&mut model, Key::Char('y'));
+    assert_eq!(model.composer_text(), "y");
+}
+
+#[test]
+fn missing_provider_hint_renders_and_picking_it_shows_the_error() {
+    let (mut model, mut rx) = provider_picker_model(provider_entries(missing_openrouter()));
+    let rows = rendered_picker(&mut model).join("\n");
+    assert!(rows.contains("set OPENROUTER_API_KEY"), "{rows}");
+
+    model.update(UiMsg::PickerMoveNext);
+    model.update(UiMsg::PickerSelect);
+
+    assert!(rx.try_recv().is_err(), "a Missing provider sends nothing");
+    assert_eq!(
+        model.turn,
+        TurnSummary::Error("openrouter has no credential: set OPENROUTER_API_KEY".to_string())
+    );
+}
+
+#[test]
+fn status_bar_holds_through_a_cross_provider_send_then_shows_the_new_id() {
+    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
+    model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
+    let before = status_text(&model);
+    assert!(before.contains("openai/gpt-6.1-sol"), "{before}");
+
+    model.update(UiMsg::PickerMoveNext);
+    model.update(UiMsg::PickerSelect);
+    model.update(UiMsg::PickerSelect);
+    assert!(matches!(rx.try_recv().unwrap(), Command::SetModel(_)));
+    assert_eq!(
+        status_text(&model),
+        before,
+        "no move while the Agent resolves"
+    );
+
+    model.publish(snapshot_with_model("openrouter/moonshotai/kimi-k3"));
+    assert!(status_text(&model).contains("openrouter/moonshotai/kimi-k3"));
+}
+
+#[test]
+fn model_picker_lists_the_snapshots_provider_after_a_switch() {
+    let (mut model, _rx) = sink_model();
+    model.publish(snapshot_with_model("openrouter/moonshotai/kimi-k3"));
+    model.update(UiMsg::OpenPicker(PickerKind::Models));
+    let rows = rendered_picker(&mut model).join("\n");
+    // The picker shows the first rows of the OpenRouter catalog, not OpenAI's.
+    assert!(rows.contains("anthropic/claude-opus-5.5"), "{rows}");
+    assert!(!rows.contains("gpt-6.1-sol"), "{rows}");
+}
+
+#[test]
+fn status_bar_reverts_after_an_error() {
+    let (mut model, mut rx) = sink_model();
+    model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
+    model.update(UiMsg::OpenPicker(PickerKind::Models));
+    model.update(UiMsg::PickerMovePrevious);
+    model.update(UiMsg::PickerSelect);
+    let Command::SetModel(picked) = rx.try_recv().unwrap() else {
+        panic!("expected SetModel")
+    };
+    assert!(status_text(&model).contains(&picked.to_string()));
+    assert!(!status_text(&model).contains("openai/gpt-6.1-sol"));
+
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other(
+                "switch failed".into(),
+            ))
+    });
+    assert!(status_text(&model).contains("openai/gpt-6.1-sol"));
+    assert!(!status_text(&model).contains(&picked.to_string()));
 }

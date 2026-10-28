@@ -20,7 +20,7 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
         )])],
         ProviderObservations::default(),
     );
-    let settings = CallSettings::with_model("gpt-streaming");
+    let settings = CallSettings::with_model("openai/gpt-streaming".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, session) =

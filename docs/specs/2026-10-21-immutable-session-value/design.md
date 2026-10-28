@@ -95,9 +95,9 @@ Change detection is described as **Session sameness**: two Sessions are the same
 - `same_vec_by(a, b, eq)`: true when `Vector::ptr_eq`, or both are inline-sized with equal length and every pair satisfies `eq`.
 - `same_map(a, b)`: true when `HashMap::ptr_eq` or both are empty.
 
-**Session sameness** (`types/mod.rs`, `types/live.rs`): `Session`, `LiveState` and `SessionKind` implement `Same`. Each impl destructures its struct exhaustively with no `..`. `id`, `accumulation`, `preparation_epoch`, `settings.reasoning_effort` and a root's `shell` rules are compared by value (rules are bounded at 256 of 512 bytes, and `add_shell_rules` keeps the old value when nothing is added); `turns`, `todos`, `pending_restorations`, `tool_progress`, `prompt_failures`, `preparation_failures`, `mode`, `submission`, `error` and `settings.model` by pointer; `children` recurse. ADR-0012 records the rule: a Session changes only by copy-on-write, a no-op mutator never calls `make_mut`, and `Same` may say "changed" for equal values but never "same" for different ones.
+**Session sameness** (`types/mod.rs`, `types/live.rs`): `Session`, `LiveState` and `SessionKind` implement `Same`. Each impl destructures its struct exhaustively with no `..`. `id`, `accumulation`, `preparation_epoch`, `settings.reasoning_effort`, `settings.model` (a `ModelId`: a provider and a short string) and a root's `shell` rules and stored Model ID are compared by value (rules are bounded at 256 of 512 bytes, and `add_shell_rules` keeps the old value when nothing is added); `turns`, `todos`, `pending_restorations`, `tool_progress`, `prompt_failures`, `preparation_failures`, `mode`, `submission` and `error` by pointer; `children` recurse. ADR-0012 records the rule: a Session changes only by copy-on-write, a no-op mutator never calls `make_mut`, and `Same` may say "changed" for equal values but never "same" for different ones.
 
-**Store** (`LiveSession::update`): clone the Session (O(1) and no copy-on-write cost, since the watch already holds a clone), run the closure, then publish and notify the saver only when `!before.same(&self.session)`.
+**Store** (`LiveSession::update`): clone the Session (no copy-on-write cost, since the watch already holds a clone; the clone shares every `Arc` and imbl node, and copies only the `ModelId` strings, two short allocations: `settings.model` and a root's stored Model ID), run the closure, then publish and notify the saver only when `!before.same(&self.session)`.
 
 **Mutators** (`types/mod.rs`, `live.rs`, `assistant_turn.rs`, `shell_permissions.rs`): look up immutably, validate, then `make_mut`. Guard imbl `retain` with `any` and `remove` with `contains_key`. Setters compare before they write.
 
@@ -144,6 +144,7 @@ None. The persisted record `miso-session-v4` is unchanged because `revision` was
   - Real Session changes published while a cancel drains still clear `Interrupted`; miso-n7i6 T5 owns that fix.
   - The dirty check keeps a `==` fallback for small `todos` and `pending_restorations` and the streaming-turn walk; both are bounded.
   - Small inline vectors compare by `==`, which is cheap but not O(1) in principle.
+  - `ModelId` holds a `Box<str>`, so every Session clone, including the one `update` takes, allocates two short strings. Making `ModelId` share its string (for example `Arc<str>`) would restore a pointer-only clone; tracked as a follow-up.
   - A kill -9 loses the unsaved tail, as already accepted in ADR-0011.
 
 ## Open Questions
