@@ -36,6 +36,27 @@ fn todo(content: &str) -> TodoItem {
     }
 }
 
+/// A root whose live maps hold entries, so imbl's `remove` and `retain` reach `make_mut` unless
+/// the mutator guards them. On an empty map they return first, and a missing guard goes unseen.
+fn with_live_entries() -> Session {
+    let mut busy = root();
+    busy.live_mut().set_tool_progress(
+        ItemId::new_v4(),
+        ToolProgress {
+            text: "p".into(),
+            data: None,
+        },
+    );
+    busy.live_mut().fail_prompt(
+        PromptKey {
+            session_id: Uuid::new_v4(),
+            tool_item_id: ItemId::new_v4(),
+        },
+        PromptFailure::Question(AgentError::Config("x".into())),
+    );
+    busy
+}
+
 type Edit = Box<dyn FnOnce(&mut Session)>;
 
 fn changed(edit: impl FnOnce(&mut Session)) -> (Session, Session) {
@@ -261,12 +282,16 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
     let mut with_todo = root();
     with_todo.replace_todos(vec![todo("a")]).unwrap();
     let mut with_restoration = root();
-    with_restoration
-        .pending_restorations
-        .push_back(RestoredUserTurn {
-            turn_id: TurnId::new_v4(),
-            items: vec![],
-        });
+    for _ in 0..2 {
+        with_restoration
+            .pending_restorations
+            .push_back(RestoredUserTurn {
+                turn_id: TurnId::new_v4(),
+                items: vec![],
+            });
+    }
+    // Past the inline capacity, `retain` copies on write unless the mutator guards it.
+    assert!(!with_restoration.pending_restorations.is_inline());
     let mut with_reasoning = root();
     with_reasoning.start_assistant_turn().unwrap();
     with_reasoning.start_reasoning_item(Some("rs_1".into()));
@@ -377,7 +402,7 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
         ),
         (
             "start a running reasoning item again",
-            with_reasoning,
+            with_reasoning.clone(),
             Box::new(|s| s.start_reasoning_item(Some("rs_1".into()))),
         ),
         (
@@ -475,13 +500,18 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
             Box::new(move |s| s.acknowledge_restorations(&[unrelated])),
         ),
         (
+            "an empty reasoning summary delta on a running item",
+            with_reasoning.clone(),
+            Box::new(|s| s.append_reasoning_summary_delta(Some("rs_1".into()), "")),
+        ),
+        (
             "prune absent tool progress",
-            root(),
+            with_live_entries(),
             Box::new(|s| s.live_mut().prune_tool_progress(ItemId::new_v4())),
         ),
         (
             "prune an absent prompt failure",
-            root(),
+            with_live_entries(),
             Box::new(|s| {
                 s.live_mut().prune_prompt_failure(PromptKey {
                     session_id: Uuid::new_v4(),

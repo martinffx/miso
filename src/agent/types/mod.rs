@@ -158,7 +158,8 @@ impl Same for SessionKind {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (SessionKind::Root { shell }, SessionKind::Root { shell: other_shell }) => {
-                // ShellRules is bounded to a handful of rules, so comparing them is cheap.
+                // ShellRules has no pointer identity (it is a small imbl vector) and is bounded at
+                // MAX_SESSION_PERMISSION_RULES, so comparing by value is cheap enough.
                 shell == other_shell
             }
             (SessionKind::Delegated(metadata), SessionKind::Delegated(other_metadata)) => {
@@ -1235,6 +1236,19 @@ impl Session {
     }
 
     pub fn append_reasoning_summary_delta(&mut self, provider_id: Option<String>, delta: &str) {
+        // An empty delta onto a Running item of this provider changes nothing; return before the
+        // turn is copied on write. With no such item it still opens an empty Running item.
+        if delta.is_empty()
+            && self.streaming_assistant_turn().is_some_and(|assistant| {
+                assistant.items.iter().any(|item| {
+                    matches!(&**item, Item::Reasoning(reasoning)
+                        if reasoning.status == ReasoningItemStatus::Running
+                            && reasoning.provider_id == provider_id)
+                })
+            })
+        {
+            return;
+        }
         let Some(assistant) = self.streaming_assistant_turn_mut() else {
             return;
         };

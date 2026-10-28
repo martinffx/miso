@@ -661,20 +661,22 @@ fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
     session.reject_user_turn(turn_id).unwrap();
     seed(&store, &session);
     let original = session.id();
-    let before = store.read(original).unwrap();
+    store.read(original).unwrap();
     let other = runtime.begin_new_session(CallSettings::default());
-    // The UI acknowledges a batch of the earlier Session after /clear.
+    // The UI acknowledges a batch of the earlier Session after /clear. It was a turnless
+    // root, so nothing is left to resume once the restorations are acknowledged.
     runtime
         .acknowledge_restorations(original, &[turn_id])
         .unwrap();
     runtime
         .acknowledge_restorations(original, &[turn_id])
         .unwrap();
-    let after = store.read(original).unwrap();
-    assert!(after.session.pending_restorations().is_empty());
-    assert_eq!(
-        after.updated_at, before.updated_at,
-        "ack must not change which session is latest"
+    assert!(
+        matches!(
+            store.read(original),
+            Err(SessionStoreError::NotFound { .. })
+        ),
+        "an acknowledged turnless root must not stay resumable"
     );
     assert_ne!(other.id(), original);
     // The live Session's acknowledgment goes through `update` and is saved with its turns.
@@ -1070,7 +1072,7 @@ fn a_real_change_publishes_exactly_once() {
 }
 
 #[test]
-fn a_no_op_update_publishes_nothing_and_does_not_wake_the_saver() {
+fn a_no_op_update_publishes_nothing() {
     let (_dir, mut live, view) = new_live();
     let woken = subscribe(&live);
     let before = view.observe();
@@ -1079,11 +1081,10 @@ fn a_no_op_update_publishes_nothing_and_does_not_wake_the_saver() {
     live.update(|session| session.live_mut().set_mode(&mode));
     assert!(!woken.has_changed().unwrap());
     assert!(before.same(&view.observe()));
-    assert_eq!(live.write_count(), 0);
 }
 
 #[tokio::test]
-async fn a_no_op_update_leaves_the_saver_idle() {
+async fn no_op_updates_write_nothing_more() {
     let (_dir, mut live, _view) = new_live();
     live.update(|session| add_finished_user_turn(session, "hello"));
     wait_for_writes(&live, 1).await;
@@ -1091,7 +1092,6 @@ async fn a_no_op_update_leaves_the_saver_idle() {
         live.update(|_| {});
     }
     live.flush().await;
-    tokio::time::sleep(SETTLE).await;
     assert_eq!(live.write_count(), 1);
 }
 

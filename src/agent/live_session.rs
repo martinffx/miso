@@ -222,7 +222,12 @@ impl LiveSession {
         if self.session.id() == session_id {
             self.update(|current| current.acknowledge_restorations(turn_ids));
         } else {
-            let record = self.store.read(session_id)?;
+            let record = match self.store.read(session_id) {
+                Ok(record) => record,
+                // Acknowledged before and removed with its last restoration: nothing left to do.
+                Err(SessionStoreError::NotFound { .. }) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
             if record
                 .session
                 .pending_restorations()
@@ -231,7 +236,15 @@ impl LiveSession {
             {
                 let mut acknowledged = record.session.clone();
                 acknowledged.acknowledge_restorations(turn_ids);
-                self.store.checkpoint_recovery(&record, acknowledged)?;
+                // A turnless root is never resumable: once nothing is left to restore, as in
+                // the saver's own `write_latest`, its record goes.
+                if acknowledged.is_root_without_turns()
+                    && acknowledged.pending_restorations().is_empty()
+                {
+                    self.store.remove(session_id)?;
+                } else {
+                    self.store.checkpoint_recovery(&record, acknowledged)?;
+                }
             }
         }
         Ok(())
