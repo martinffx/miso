@@ -91,8 +91,8 @@ Per-selector subscriptions that emit a `Msg` each (a zustand-style store) were c
 - Three clocks exist: the loop wake, the 250 ms Tick, and Session publishes. After this change a publish and a Tick are both events, and the loop blocks between them (`BlockCollectUpTo(8)` while a prompt is active so a key burst is still read, `BlockCollectUpTo(1)` otherwise). The Tick is the only idle wake. Time-based views (spinner, cursor blink, exit countdown) still depend on it.
 - Selectors run every frame, including idle frames, so they must be O(1) (clone `Arc`s or imbl roots). Scans such as `turn_from_session`, todo completion counts and `waiting_sessions` move inside the view's `update`, which runs only when the props changed.
 - Some current effects are not display: `insert_history`, prompt arming (with its dwell timer), focus moves, composer clear on an accepted submission, restoration flush, failure notices. These need a run-once-per-change rule, not a lazy view.
-- `ScrollList` reads Miso themes. It must take plain style fields before it can be generic. (`PromptPanel<K>` owning a Miso `Composer` blocks `PromptFrame`, which is why that is deferred.)
-- The inspector and the child viewport share one `turn_cache` per child at different widths, so `reset_for` wipes it on every switch.
+- `ScrollList` never read a theme: it holds wrapped lines and scroll state and takes no style fields, so it moved into the generic layer unchanged. (`PromptPanel<K>` owning a Miso `Composer` blocks `PromptFrame`, which is why that is deferred.)
+- The inspector and the child viewports project at different widths. Each child's viewport keeps its own turn cache in `AgentBlocksView`; the inspector shows one child at a time and keeps a single turn cache shared across siblings, which it clears only on a theme change.
 - Ctrl-C's `Interrupted` is UI-owned state (`model.rs:3015`); after this change it enters the Activity view as an override prop, `ActivityProps.interrupted`. It is held from Ctrl-C until `turn_from_session` reports Interrupted or Idle, or a new submit. After Ctrl-C the Agent keeps draining the cancelled stream and may publish deltas; those must not clear the override.
 - `AgentInspector` receives user events as well as `GlobalEvents`, so user-event handlers must be idempotent.
 
@@ -124,8 +124,8 @@ External
 - `Same` comes from spec 1's `crate::identity` (impls for `Arc<T>` by `ptr_eq`, `Option`, tuples, scalars and strings by `==`, imbl `Vector` and `HashMap` via `same_vec_by` and `same_map`). Nothing moves; the generic layer imports it.
 - `View`: `type Props: Clone + Same; fn update(&mut self, &Self::Props); fn render(&mut self, Rect, &mut Frame)`. Caches are private fields of the view, which is why `render` takes `&mut self`. There is no separate `Props` trait.
 - `Component<V>`: keeps the last props. `set_props(P) -> bool` calls `View::update` only when `!props.same(last)` and returns whether it did; `draw(Rect, &mut Frame)` calls `render`; `view() -> &V` lets layout ask a concrete view for `desired_height`.
-- `WatchPort<T,E>`: an async tuirealm port that awaits `watch::Receiver::changed()` and emits a fixed user event `E` per change; when the sender drops it emits a close event once. It needs tuirealm's `async-ports` feature. Registered with a 16 ms interval and `max_poll` 1, which caps frames at about 60/s. The user event is `AppEvent { SessionChanged, AgentClosed, Background }` (payload-free, `Eq`). Background senders (git probe, file search) keep sending `UiMsg` on `background_tx` and poke a `watch::Sender<()>` that a second `WatchPort` turns into `AppEvent::Background`.
-- `ScrollList` (today `prompt.rs:103`) takes plain style fields in its props instead of a theme and keeps its width cache private.
+- `WatchPort<T,E>`: an async tuirealm port that awaits `watch::Receiver::changed()` and emits a fixed user event `E` per change; when the sender drops it emits a close event once. It needs tuirealm's `async-ports` feature. Registered with a 16 ms interval and `max_poll` 1, which caps frames at about 60/s. The user event is `AppEvent { SessionChanged, AgentClosed, Background }` (payload-free, `Eq`), handled as `UiMsg::SessionChanged`, `UiMsg::AgentClosed` and `UiMsg::BackgroundReady`. Background senders (git probe, file search) hold a `BackgroundSender`, which sends the `UiMsg` on the background channel and pokes a `watch::Sender<()>`; a second `WatchPort` turns that into `AppEvent::Background`, and `BackgroundReady` drains the channel.
+- `ScrollList` (moved from `prompt.rs`) keeps its width cache private and takes no theme.
 
 ### Data flow
 
@@ -160,7 +160,7 @@ Pure views run lazily in `view()`. Effects run once per change in `update`, beca
 | Show a failure notice | `live.error`, `prompt_failures`, `preparation_failures` | `:1101` |
 | Reset UI state on a new session | `id` | `apply_session_snapshot`, `:1259` |
 
-`derive_turn()` is the single effect behind the Activity view. It keeps today's precedence: submission failure, prompt or preparation failure, `live.error`, `failure_notice`, then `turn_from_session`. It runs when `turns`, `live.error`, `live.submission`, `prompt_failures` or the `preparation_epoch` (root only for the Interrupted rule) changed. `ActivityProps.interrupted` wins over a derived turn until cleared as described under Gotchas.
+`derive_turn()` derives the turn from `turn_from_session`, then re-applies `failure_notice`. It runs only when `SessionDelta::turn_inputs_changed` (`src/ui/realm/model/session_delta.rs`) is true: `turns`, `live.error`, `live.submission`, the root's `prompt_failures` or the root's `preparation_epoch` changed. A child's progress is none of those, so it cannot release a held Interrupted. The failure displays are separate effects, each behind its own guard, run in this order: `failure_notice` (inside `derive_turn`), preparation failures, `show_live_error`, prompt failures, submission failure. `show_live_error` runs when the turn inputs changed or preparation failures were just reported, so `live.error` wins over a preparation failure published in the same change. `ActivityProps.interrupted` wins over a derived turn until cleared as described under Gotchas.
 
 `sync_transcript()` is the one exception to "effects run in `update`". The loop runs it once per iteration, after the update batch and before `view()`. It plans the stream section and commits stable lines to scrollback, memoised on `turns`/`delegation`/`tool_progress` identity, width, theme, thinking tick and inspector-open. It runs outside `update` because its inputs include layout state that `update` does not own: the terminal width, the inspector-open flag and the animation tick can each change in the same batch as a publish, and a Resize or inspector toggle has no Session change at all. Running it per message would replan several times per batch; running it in `view()` would make a draw mutate scrollback. Once per iteration, memoised and idempotent, it replans at most once and `view()` never replans.
 
@@ -173,10 +173,12 @@ The composer cursor blink moves into the Composer. Today the Model counts ticks 
 | StreamSectionView | `turns`, `delegation`, `tool_progress` (via the planned `Arc<RenderedSession>`) | width, theme, thinking tick, `committed_line_cursor` |
 | Activity | `turns`, `live.error` | `interrupted` override, tick |
 | Status bar | `settings.model` | pending model, git, theme |
-| Mode line | `live.mode` | exit countdown, theme |
-| ChecklistView | `todos`, `turns` | scroll, expanded |
-| Agent blocks, inspector | `live.children` | hidden, selection, inspector scroll |
-| Permissions panel | `kind.shell` rules | selected, adding, scroll |
+| Mode line | `live.mode` | `exit_armed: bool`, theme |
+| ChecklistView | `todos`, `turns` | scroll, expanded, theme (no width: the view memoises its height by the width asked of `desired_height`) |
+| Agent blocks, inspector | `live.children` | hidden, `delivered`, selection, inspector scroll |
+| Permissions panel | `kind.shell` rules | selected, adding |
+
+The permissions panel's selection is clamped in the panel's `on_key` and when props are built; its scroll is a render cache inside `PermissionsView` that follows the selected row at the width drawn. Whether a child's result was delivered is one fact, `AgentViews.delivered` (an `imbl::HashSet` of child ids, passed to the agent blocks as a prop): a child first seen already settled, or whose `DelegatedResult` turn reached the root, is inserted. It replaces the per-child `ChildPhase`. The mode line is drawn from `footer::mode_line_armed(mode, exit_armed, theme)` and reads no clock.
 
 The agent picker is refreshed by an effect guarded on `live.children`. Prompt panels and slash pickers are not views here (deferred); the permissions panel is a Model-owned struct whose keys a key-only component forwards.
 
@@ -197,7 +199,7 @@ Composer (`tui-realm-textarea`), PromptKeys and GlobalEvents remain tuirealm `Ap
 2. P2: `Arc`-shared turn lines; stream section view and `sync_transcript`.
 3. P3: footer views: activity (with `derive_turn` and the interrupted override), status bar, mode line.
 4. P4: checklist, agent blocks, inspector; `ScrollList` into the generic layer; permissions panel; remaining guarded effects.
-5. P5: cleanup and boundary check, ADR-0013, `CONTEXT.md` terms, AGENTS.md pointers.
+5. P5: cleanup and boundary check, ADR-0013, `CONTEXT.md` terms, AGENTS.md pointers. ADR-0013 is written. One known deviation remains: `view()` records the exit-arming state, while ADR-0008 allows only `update` to change state. Tracker issue miso-tksp covers it, is a follow-up outside this plan, and blocks closing T13 in the tracker.
 
 Tasks that touch `model.rs` or `types.rs` are serialised through `depends_on` (T5 → T6 → T7 → T11; T10 after T2).
 

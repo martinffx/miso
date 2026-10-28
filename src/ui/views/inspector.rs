@@ -64,6 +64,11 @@ impl InspectorView {
         self.scroll
     }
 
+    #[cfg(test)]
+    fn rendered_for_test(&self) -> Option<Arc<RenderedSession>> {
+        self.rendered.clone()
+    }
+
     fn total(&self) -> usize {
         self.rendered.as_ref().map_or(0, |rendered| rendered.len())
             + usize::from(self.error.is_some())
@@ -240,5 +245,25 @@ mod tests {
         assert!(shown[0].contains("reviewer label"));
         assert!(shown.iter().any(|row| row.contains("boom")));
         assert!(component.view().scroll() < usize::MAX);
+    }
+
+    #[test]
+    fn a_running_childs_title_pulses_but_an_idle_tick_does_not_reproject_the_transcript() {
+        use ratatui::style::Modifier;
+        let running = child();
+        let mut component = Component::new(InspectorView::default());
+        component.set_props(props(Some(running.clone()), 0));
+        let first = component.view().rendered_for_test().unwrap();
+        let modifier_at_0 = component.view().title.spans[0].style.add_modifier;
+
+        let mut later = props(Some(running), 0);
+        later.tick = 2;
+        component.set_props(later);
+        let second = component.view().rendered_for_test().unwrap();
+
+        assert!(Arc::ptr_eq(&first, &second), "idle tick must not reproject");
+        let modifier_at_2 = component.view().title.spans[0].style.add_modifier;
+        assert_eq!(modifier_at_0, Modifier::BOLD);
+        assert_eq!(modifier_at_2, Modifier::DIM);
     }
 }

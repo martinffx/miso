@@ -1343,6 +1343,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_child_first_seen_already_settled_is_never_shown_as_undelivered() {
+        let mut root = Session::new();
+        let settled = child_with_outcome(
+            &root,
+            "general",
+            Some(RunOutcome::Completed {
+                response: "done".into(),
+            }),
+        );
+        let mut views = AgentViews::default();
+
+        assert!(publish(&mut views, &mut root, settled.clone()));
+
+        let text = viewport_text(&views, &root, &UiTheme::default());
+        assert!(
+            !text.contains("general"),
+            "a first-seen-settled child has no running or awaiting-delivery block:\n{text}"
+        );
+        let items = views.picker_items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].value, settled.id().to_string());
+    }
+
+    #[test]
+    fn inspector_props_ignore_the_tick_for_a_settled_child_and_keep_it_for_a_running_one() {
+        let mut root = Session::new();
+        let theme = UiTheme::default();
+        let running = child_with_outcome(&root, "general", None);
+        let settled = child_with_outcome(
+            &root,
+            "done-agent",
+            Some(RunOutcome::Completed {
+                response: "done".into(),
+            }),
+        );
+        let mut views = AgentViews::default();
+        publish(&mut views, &mut root, running.clone());
+        publish(&mut views, &mut root, settled.clone());
+
+        views.open_inspector(settled.id());
+        let at_0 = views.inspector_props(80, 0, &theme).unwrap();
+        let at_2 = views.inspector_props(80, 2, &theme).unwrap();
+        assert!(at_0.same(&at_2), "idle ticks must not change settled props");
+
+        views.open_inspector(running.id());
+        let at_0 = views.inspector_props(80, 0, &theme).unwrap();
+        let at_2 = views.inspector_props(80, 2, &theme).unwrap();
+        assert!(!at_0.same(&at_2), "a running child's title pulses");
+    }
+
     // -- other state ------------------------------------------------------
 
     #[test]
