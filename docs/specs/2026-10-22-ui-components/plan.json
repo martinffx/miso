@@ -1307,7 +1307,7 @@
             ],
             "acceptance": [
               "grep -rn send_agent_command_or_error src returns nothing",
-              "grep -rn AgentStore src/ui returns nothing",
+              "grep -rn SessionStore src/ui returns nothing",
               "make lint and make test pass"
             ]
           }
