@@ -27,7 +27,8 @@
     "The repo skill lives at .agent/skills/miso-development/ (SKILL.md plus references/) with a tracked relative symlink at .claude/skills/miso-development; AGENTS.md carries a mandatory directive to load it before building any new feature.",
     "P9 open questions resolved 2026-10-31 (design.md): the Agent seam is AgentStore in src/ui/store/agent.rs (Session Store already means durable storage); no ConfigStore and no generic Store<S,A> until a second config field; 60 fps frame clock with one 250 ms animation phase against Clock; Approval, Question, Permissions and AgentInspector are real components, GlobalEvents is a stateless dispatcher; Screen { base, prompt, keys } with a question over the permissions panel as one Screen; no use_effect: ordered named frame steps, each idempotent by its own cursor, with history-dependent state as UiStore reducer state.",
     "Composer hiding while a prompt shows is deferred; T36 files a follow-up bead.",
-    "T37a and T37b serve US-6 (should). If the budget runs out after T35 the tree is complete."
+    "T37a and T37b serve US-6 (should). If the budget runs out after T35 the tree is complete.",
+    "A test that reads a private Model field (for example `model.turn`) is rewritten as a behaviour test (frame text, scrollback, commands sent), keeping what it asserts about behaviour; this is not weakening a test (ADR-0003). It applies to every P9 task, notably T37a's ~47 `model.turn` readers."
   ],
   "phases": [
     {
@@ -1303,11 +1304,11 @@
             "tests": [
               "select returns the latest root; dispatch reaches the sink; a closed sink returns state with the error",
               "The Activity row shows the same error text as today when the channel is closed",
-              "The existing closed-channel tests pass unchanged"
+              "The closed-channel tests keep their behaviour assertions (Activity text, draft kept, prompt kept); an assertion that reads the private `model.turn` field is dropped where the same test already asserts the Activity row."
             ],
             "acceptance": [
               "grep -rn send_agent_command_or_error src returns nothing",
-              "grep -rn SessionStore src/ui returns nothing",
+              "No UI type is named SessionStore; `crate::session_store::SessionStore` (durable storage) may still be imported",
               "make lint and make test pass"
             ]
           }
