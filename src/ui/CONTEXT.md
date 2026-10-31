@@ -8,21 +8,29 @@ This context defines the language for terminal rendering, session projection, an
 The rendered view the UI derives from the Session it reads through a Session View.
 _Avoid_: Session itself, Session View (the unrendered read access).
 
-**Props**:
-The immutable, typed input of one View. A change in Props is what triggers a View update.
-_Avoid_: Session slice, attrs, state.
-
-**View**:
-A UI type that draws itself from Props. Distinct from a Session View, which is the Agent's unrendered read access.
-_Avoid_: Session View, widget, screen.
-
 **Component**:
-A View paired with the last Props it received, so an unchanged Props value costs no update.
-_Avoid_: tuirealm component (an input-routing mount), widget.
+A part of the UI that owns its local state, reads Stores through Selectors, takes Props from its parent, handles events and draws itself.
+_Avoid_: View, widget.
+
+**Props**:
+The typed values a parent passes to a Component.
+_Avoid_: Session slice, attrs, Selector output.
+
+**Store**:
+Shared, typed state that Components read through Selectors and change by dispatching an action. The UI has an Agent Store and a UI Store.
+_Avoid_: Model, global state.
+
+**Agent Store**:
+The UI's one seam to the Agent: it holds the latest published Session, accepts Commands for the Agent, and records when the Agent is gone.
+_Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Session View (the unrendered read access it wraps), Agent handle.
 
 **Selector**:
-The one function that derives a View's Props from the Session and UI state. It is the only code that knows which slice the View reads.
-_Avoid_: Getter, mapper, Session slice.
+A pure function from one Store's state to a value a Component needs. It belongs to no Component.
+_Avoid_: Getter, mapper, Props.
+
+**Screen**:
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band.
+_Avoid_: Page, mode.
 
 **Viewed Agent**:
 The root or child whose Session Projection the UI currently displays. Selecting a child opens an alternate-screen inspector without changing the active runtime Session, runtime ownership, or execution.

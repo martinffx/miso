@@ -4,12 +4,12 @@
   "requires": [
     "miso-m3hv merged: src/identity.rs, Same for Session, same-gated UI"
   ],
-  "goal": "Replace the polled whole-Session UI sync with an event-driven loop, typed lazily updated views, identity-guarded effects and Arc-shared turn lines, with no visual change.",
+  "goal": "Replace the polled whole-Session UI sync with typed stores (Session, UI, Config), React-style tuirealm components that own local state and select from the stores, effects keyed on deps, and a frame-tick draw, with no visual change.",
   "preserved_behavior": [
     "Every existing frame-text and scrollback (FakeTerminal.inserted) assertion passes unchanged; only tests reading private fields or RenderedSession { lines } directly are rewritten, keeping their assertions",
     "Each stable transcript line is inserted into scrollback exactly once, across resize, theme change and inspector open or close (ADR-0009)",
-    "Composer, prompt panel, permissions panel, pickers and inspector keep key handling and focus rules; the prompt still dwells before arming; a burst of up to 8 keys is still read while a prompt is active",
-    "The themed cursor looks and blinks as today: one blink per 2 Ticks in accent_bold.reversed(); blink is Composer-local and Tick-driven",
+    "Composer, prompt panel, permissions panel, pickers and inspector keep key handling and focus rules; the prompt still dwells before arming; a burst of keys is handled in order with focus re-derived between events",
+    "The themed cursor looks and blinks as today: the cursor flips every 500 ms in accent_bold.reversed(); blink is Composer-local and driven by the Clock",
     "After Ctrl-C, Interrupted stays (also against streamed deltas while the cancelled stream drains) until the assistant turn that was open at Ctrl-C is no longer open (or, when none was open, until the derived turn is not active), or a new submit; a queued steering reply that starts after the cancel shows the spinner; an error or failure notice stays until the next submit, including across publishes that append turns",
     "Enter cannot approve a prompt before its required rows have been seen and the dwell has elapsed; an Enter inside the dwell restarts it",
     "On Agent disconnect the awaiting submission fails and the question unlocks, then Miso quits or shows the channel-closed error",
@@ -17,14 +17,17 @@
   ],
   "decisions": [
     "design.md states the decisions (scope, generic layer, views and effects, phasing, API). Deferred to miso-xrq5: PromptFrame, PickerList, tui-realm-stdlib; ScrollList still moves.",
-    "Same, same_vec_by and same_map come from spec 1 src/identity.rs (no move); the generic layer imports only crate::identity. View { type Props: Clone + Same }, no Props trait.",
-    "See design.md 'Views and effects' for sync_transcript, derive_turn and cursor blink; ADR-0013 records the architecture (written in T13).",
+    "Same, same_vec_by and same_map come from src/identity.rs (no move); the generic layer imports only crate::identity. Memo<D: Same, T> replaces the View/Component<V> kit (T26 onward).",
+    "See design.md 'Architecture' for the frame loop, stores, Screen and the frame steps; ADR-0013 records the first iteration and is amended in T36.",
     "Tasks that modify the same file (model.rs, types.rs, prompt.rs) are integrated one at a time, in task order, even when depends_on allows them to be ready together; user-event handlers must be idempotent because AgentInspector also receives user events",
-    "P6-P8 (T14-T23) amend the finished plan after the whole-branch review found bug miso-n7i6.14 and the user widened scope to pure view renders. T14 ships alone; P7 is docs and tooling with no code; P8 code tasks are serial through model.rs and T19, T20 and T22 are deferrable leaves (nothing depends on them).",
-    "Component convention (ADR-0014, a convention not a trait): State (owned, never mirrored) + Props (selector output) + Msg + update(&mut State, &Props, Msg) + a draw that never changes State. A draw RETURNS a report of what it actually showed; the loop dispatches UiMsg::Drawn(report) and update applies it; if the Model changed, draw once more (at most twice). One owner per piece of UI state; nothing is written back from drawing; the loop draws once per event wake with no redraw flag. The Composer and embedded textarea are exempt.",
-    "Key routing keeps today's *Key(KeyEvent) variants (GlobalEvents, PromptKeys, PermissionsKeys, AgentInspector); the key-to-Msg mapping stays inside each component module. No new UiMsg::<Component>(Msg) wrappers.",
-    "ADR-0013 is unmerged in this PR, so ADR-0014 amends its caches sentence in place instead of superseding it; ADR-0014 lands as Proposed in T15 and is flipped to Accepted in T23.",
-    "The repo skill lives at .agent/skills/miso-development/ (SKILL.md plus references/) with a tracked relative symlink at .claude/skills/miso-development; AGENTS.md carries a mandatory directive to load it before building any new feature."
+    "P6-P8 (T14-T19) amended the finished plan after the whole-branch review found bug miso-n7i6.14 and the owner widened scope. T14 and T16-T19 are built and committed. T20-T23 are SUPERSEDED and removed: after a design grill on 2026-10-30 the Elm state-in-Model convention (draw reports, second draw) is replaced by P9 (T24-T37b), which migrates forward from the current commits.",
+    "Component convention (design.md, ADR-0014 rewritten in T36): a Component owns local state (useState), reads stores through pure selectors, takes props from its parent, handles its own events (on() changes local state or dispatches to a store and returns None) and draws. A draw may clamp and update its own state and writes nothing else. Expensive derived values live in a Memo. State the root layout needs is lifted into the UiStore. Session-driven work runs as ordered, named frame steps, each idempotent by its own cursor, never in a draw.",
+    "Stores: AgentStore (the UI's one seam to the Agent: a root pointer read once per frame, dispatch(Command) returning state with an error), UiStore (a small reducer store). Screen { base, prompt, keys } is a derived selector, never stored, and drives the viewed Ids and focus. The loop reads one event per app.tick and re-derives focus after each; the frame Tick (about 16 ms) is the draw clock.",
+    "ADR-0013 and ADR-0014 are unmerged in this PR: ADR-0013 is amended in place (frame tick replaces the blocking wake) and ADR-0014 is rewritten and renamed in T36, landing as Accepted. No history rewriting: P9 migrates forward.",
+    "The repo skill lives at .agent/skills/miso-development/ (SKILL.md plus references/) with a tracked relative symlink at .claude/skills/miso-development; AGENTS.md carries a mandatory directive to load it before building any new feature.",
+    "P9 open questions resolved 2026-10-31 (design.md): the Agent seam is AgentStore in src/ui/store/agent.rs (Session Store already means durable storage); no ConfigStore and no generic Store<S,A> until a second config field; 60 fps frame clock with one 250 ms animation phase against Clock; Approval, Question, Permissions and AgentInspector are real components, GlobalEvents is a stateless dispatcher; Screen { base, prompt, keys } with a question over the permissions panel as one Screen; no use_effect: ordered named frame steps, each idempotent by its own cursor, with history-dependent state as UiStore reducer state.",
+    "Composer hiding while a prompt shows is deferred; T36 files a follow-up bead.",
+    "T37a and T37b serve US-6 (should). If the budget runs out after T35 the tree is complete."
   ],
   "phases": [
     {
@@ -1005,7 +1008,7 @@
     },
     {
       "id": "P8",
-      "name": "Elm-architecture components and pure draws",
+      "name": "Elm-architecture components and pure draws (T16-T19 built; T20-T23 superseded by P9)",
       "tasks": [
         {
           "id": "T16",
@@ -1244,18 +1247,413 @@
               "make lint and make test pass"
             ]
           }
-        },
+        }
+      ]
+    },
+    {
+      "id": "P9",
+      "name": "Stores, React-style components and a frame tick",
+      "tasks": [
         {
-          "id": "T20",
-          "name": "Permissions component: State, Msg, update",
+          "id": "T24",
+          "name": "AgentStore: the UI's one seam to the Agent",
           "depends_on": [
-            "T17b"
+            "T19"
           ],
           "inputs": [
-            "PermissionsPanel (components/permissions.rs) selected, adding, error and props(&mut self) clamp",
-            "PermissionsView scroll follow (views/permissions.rs ~:91-99)"
+            "SessionView in src/agent/live_session.rs:36-62 (observe, subscribe, is_closed)",
+            "Command in src/agent/protocol.rs:53",
+            "Model.view, Model.command_sink and ModelOpts::with_command_sink",
+            "send_agent_command_or_error (model.rs ~1035) and its two branching callers decide (~1950) and interrupt (~3008)",
+            "MisoApp wiring in src/app.rs"
           ],
-          "description": "PermissionsPanel owns selected, adding, error and scroll. Follow-selection and the selection clamp run in update from the draw report (selected row span, height). props becomes &self and PermissionsView.scroll is deleted. Deferrable leaf: nothing depends on it.",
+          "description": "Add AgentStore { view, sink } with select(f) over one root pointer and dispatch(Command) returning the store state, which carries an error when the Agent is gone. MisoApp builds it from the Agent's two ends and hands it to the UI. Replace send_agent_command_or_error and its TurnSummary::Error write: the closed-sink error is state in the store, shown by a selector in the Activity row; decide and interrupt read the returned error to keep their draft or prompt. Behaviour-preserving. The harness builds a fake AgentStore with no Agent. It lives in src/ui/store/agent.rs; nothing is added in src/agent/ (ADR-0008). \"Session Store\" already means durable storage, so the name is AgentStore.",
+          "files": {
+            "reuse": [
+              "SessionView",
+              "Command",
+              "AGENT_COMMAND_CHANNEL_CLOSED_ERROR"
+            ],
+            "create": [
+              "src/ui/store/mod.rs",
+              "src/ui/store/agent.rs"
+            ],
+            "modify": [
+              "src/app.rs",
+              "src/ui/mod.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "send_agent_command_or_error"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "AgentStore",
+              "requirement": "US-2: typed access to the Agent seam; a fake can be injected in tests",
+              "consumers": [
+                "every component that selects the Session",
+                "decide",
+                "interrupt"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "select returns the latest root; dispatch reaches the sink; a closed sink returns state with the error",
+              "The Activity row shows the same error text as today when the channel is closed",
+              "The existing closed-channel tests pass unchanged"
+            ],
+            "acceptance": [
+              "grep -rn send_agent_command_or_error src returns nothing",
+              "grep -rn AgentStore src/ui returns nothing",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T25",
+          "name": "UiStore and the terminal size read once per frame",
+          "depends_on": [
+            "T24"
+          ],
+          "inputs": [
+            "Model.theme, apply_theme, current_theme_name",
+            "the terminal.size() reads at model.rs ~1339, 1355, 1434, 3181, 3206, 3219 and terminal_width ~3328 with fallbacks 24, 80, 0 and (24, 24)"
+          ],
+          "description": "Add UiStore, a concrete reducer in src/ui/store/ui.rs (select, dispatch; no generic Store<S,A> and no ConfigStore: the theme is the only config field and a generic store needs two consumers). It holds the terminal size; later tasks add more facts. draw_frame reads the size once and dispatches Resized. Replace the scattered terminal.size() reads and their different fallbacks with one selector and one fallback. The theme stays where it is.",
+          "files": {
+            "reuse": [
+              "Model.theme"
+            ],
+            "create": [
+              "src/ui/store/ui.rs"
+            ],
+            "modify": [
+              "src/ui/store/mod.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "the scattered terminal.size() reads and the 24 and 80 fallbacks"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "UiStore",
+              "requirement": "US-2: typed shared UI state with one size per frame",
+              "consumers": [
+                "Checklist (T27)",
+                "Screen (T31)",
+                "status bar (T29)"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Resized is dispatched once per draw and every component sees the same width in a frame",
+              "A harness sets the size directly"
+            ],
+            "acceptance": [
+              "grep -rn 'terminal.size()' src/ui/realm/model.rs leaves only the single per-frame read",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T26",
+          "name": "Memo: the useMemo primitive",
+          "depends_on": [
+            "T25"
+          ],
+          "inputs": [
+            "src/identity.rs Same, same_vec, same_vec_by",
+            "TurnRenderCache and ChecklistView memo fields as the patterns being replaced"
+          ],
+          "description": "Add Memo<D: Same, T> in the generic layer: get(deps, compute) recomputes only when deps are not Same as last time. Imports only crate::identity. No consumers yet; T27 is the first.",
+          "files": {
+            "reuse": [
+              "Same"
+            ],
+            "create": [
+              "src/ui/component/memo.rs"
+            ],
+            "modify": [
+              "src/ui/component/mod.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Memo<D, T>",
+              "requirement": "US-1: a computed view value is recomputed only when its deps change",
+              "consumers": [
+                "ChecklistView rows",
+                "later components"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Recomputes on changed deps, not on Same deps; the first call always computes"
+            ],
+            "acceptance": [
+              "grep -rn 'crate::' src/ui/component shows only crate::identity",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T27",
+          "name": "Checklist as a React-style component",
+          "depends_on": [
+            "T26"
+          ],
+          "inputs": [
+            "ChecklistState and ChecklistMsg in src/ui/realm/components/todos.rs",
+            "ChecklistView in src/ui/views/checklist.rs",
+            "ToggleTodos and PageTodos handling in model.rs update",
+            "TodoView and todo_layout_metrics"
+          ],
+          "description": "The Checklist becomes a tuirealm component (its own Id) that owns its scroll as local state, keeps `expanded` in the UiStore because layout needs it, selects todos from the AgentStore, and keeps its wrapped rows in a Memo. Its draw clamps the scroll itself, so DrawReport.todo_height, drawn_todo_height and ChecklistMsg::Drawn go for the checklist. Open, to settle with a test: PageTodos keys arrive while the Composer has focus. Prefer a tuirealm key subscription so the Checklist handles them locally while expanded; otherwise lift the scroll into the UiStore.",
+          "files": {
+            "reuse": [
+              "TodoView",
+              "todo_layout_metrics",
+              "ChecklistState"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/views/checklist.rs",
+              "src/ui/realm/components/todos.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model/tests.rs",
+              "src/ui/realm/model/session_delta.rs"
+            ],
+            "delete": [
+              "drawn_todo_height",
+              "ChecklistMsg::Drawn",
+              "the checklist half of DrawReport"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "Paging moves exactly one page at the width and height drawn, including after a resize",
+              "A replaced todo list or a settled todo call resets the scroll once",
+              "Paging while the checklist has zero rows leaves the scroll alone",
+              "No test sends a Tick to make a frame correct"
+            ],
+            "acceptance": [
+              "The checklist scroll exists only inside the Checklist component",
+              "The checklist half of DrawReport and drawn_todo_height are gone",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T28",
+          "name": "Agent Inspector as a component; delete DrawReport and the second draw",
+          "depends_on": [
+            "T27"
+          ],
+          "inputs": [
+            "InspectorState and InspectorMsg in src/ui/realm/agents.rs",
+            "InspectorView (src/ui/views/inspector.rs) and view_inspector in model.rs",
+            "apply_drawn, draw_frame, UiMsg::Drawn"
+          ],
+          "description": "The inspector owns its scroll and clamps it in its own draw (End is usize::MAX again, no reported extent). With both the checklist and the inspector off the report, delete DrawReport, UiMsg::Drawn, apply_drawn, the second draw in draw_frame and InspectorState.max_scroll. The View-side body-height rule stays in InspectorView::max_scroll. The component is mounted under Id::AgentInspector and replaces the second GlobalEvents mount.",
+          "files": {
+            "reuse": [
+              "InspectorState",
+              "InspectorView::max_scroll"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/views/inspector.rs",
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "DrawReport",
+              "UiMsg::Drawn",
+              "apply_drawn",
+              "the second draw",
+              "InspectorState.max_scroll",
+              "inspector_max_scroll"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "End then Up in one wake moves exactly one line",
+              "Resize keeps the end anchored",
+              "A wake draws exactly once (the FakeTerminal draws counter)",
+              "The tests that pinned the report mechanism are rewritten as behaviour tests"
+            ],
+            "acceptance": [
+              "grep -rn 'DrawReport\\|UiMsg::Drawn\\|apply_drawn' src returns nothing",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T29",
+          "name": "Status bar, mode line and activity as components",
+          "depends_on": [
+            "T28"
+          ],
+          "inputs": [
+            "StatusBarView, ModeLineView, ActivityView in src/ui/views",
+            "status_props, mode_line_props, activity_props and their selectors in model.rs",
+            "footer::status_bar_line and footer::mode_line",
+            "derive_turn and the hold ordinal (keep as is)"
+          ],
+          "description": "Each becomes a tuirealm component that selects its own data from the stores in its view (turn summary, settings.model, mode, git, exit confirmation) and replaces its set_props call. The Interrupted hold stays Model state in this task and is read by the Activity component through the UiStore. Mode is Session state and is selected from the AgentStore, not copied into any store.",
+          "files": {
+            "reuse": [
+              "footer::status_bar_line",
+              "footer::mode_line",
+              "turn_from_session"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/views/status_bar.rs",
+              "src/ui/views/mode_line.rs",
+              "src/ui/views/activity.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "status_props, mode_line_props and their set_props calls"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "A child-only publish does not recompute the status bar, mode line or activity (observable through the frame and a Memo recompute test)",
+              "The hold tests from T14 pass unchanged"
+            ],
+            "acceptance": [
+              "No set_props call remains for these three",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T30",
+          "name": "Stream section and agent blocks as components",
+          "depends_on": [
+            "T29"
+          ],
+          "inputs": [
+            "StreamSectionView and sync_transcript",
+            "AgentBlocksView and AgentViews in src/ui/realm/agents.rs",
+            "the Arc-shared TurnRenderCache"
+          ],
+          "description": "Both select from the stores in their view and keep their render work in Memos keyed on the Session slices they read. sync_transcript (scrollback) is unchanged here; it becomes a named frame step in T37b. The prop handoff for both is deleted.",
+          "files": {
+            "reuse": [
+              "render_session_cached",
+              "TurnRenderCache"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/views/stream_section.rs",
+              "src/ui/views/agent_blocks.rs",
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "sync_agent_blocks and the stream props handoff"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "A child-only publish does not re-plan the root stream section",
+              "Scrollback receives each stable line once across resize, theme change and inspector open or close (ADR-0009)"
+            ],
+            "acceptance": [
+              "No set_props call remains for these two",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T31",
+          "name": "Screen and derived focus; one event per tick",
+          "depends_on": [
+            "T30"
+          ],
+          "inputs": [
+            "the 5 app.active calls at model.rs ~788, 1158, 1566, 2111, 2661",
+            "poll_strategy, prompt_key re-forwarding (~1968) and the second re-forward (~2059)",
+            "permissions_open, is_inspecting, prompt_active, active_picker",
+            "tests at model/tests.rs ~2727, 2746, 2761, 2785, 7496, 9826 and the child-prompt tests"
+          ],
+          "description": "Add the UiStore facts the screen depends on (permissions_open, inspecting, active picker, prompt rows, prompt_focused) and a derived selector screen(session, ui) -> Screen { base, prompt, keys }. Today's band layout stays: the prompt band above the composer, a bottom band over the permissions panel, the full frame for a squeezed approval with focus. A question over an open permissions panel is one Screen. keys reads the stored prompt_focused flag (set when a prompt arrives over an empty idle composer with no picker open, on Ctrl-O, and when a key types through to the composer), so it is not recomputed each frame. After every handled event derive keys and call app.active(top) if it changed. Use BlockCollectUpTo(1) always, and delete the 8-event batch and the re-forwarding code. GlobalEvents becomes a stateless dispatcher: its on() dispatches Quit, ExitConfirm and Resized to the UiStore.",
+          "files": {
+            "reuse": [
+              "prompt_active",
+              "restore_input_focus"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "the 8-event batch in poll_strategy",
+              "the key re-forwarding in prompt_key and the second site",
+              "restore_input_focus"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "Screen",
+              "requirement": "One derivation of what is shown and where keys go, so the flags cannot disagree",
+              "consumers": [
+                "layout",
+                "focus",
+                "key routing"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Every test that pins prompts over the panel or inspector passes",
+              "A burst of keys across a focus change is handled in order with focus re-derived between events",
+              "An inspector whose child is gone derives to the root",
+              "Deleting the draft while a prompt waits leaves focus on the composer",
+              "A question over an open permissions panel is one Screen"
+            ],
+            "acceptance": [
+              "grep -rn 'app.active' src shows only the single derived call",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T32",
+          "name": "Permissions panel as a component",
+          "depends_on": [
+            "T31"
+          ],
+          "inputs": [
+            "PermissionsPanel (components/permissions.rs) selected, adding, error",
+            "PermissionsView scroll follow (views/permissions.rs)",
+            "PermissionsPage (model.rs ~515)"
+          ],
+          "description": "The panel owns selected, adding, error and its scroll as local state; follow-selection runs in its own draw against the rows and height it draws. permissions_open lives in the UiStore. Delete PermissionsPage as Model state and the key-only mount. It replaces PermissionsKeys.",
           "files": {
             "reuse": [
               "PermissionsPanel::on_key"
@@ -1265,88 +1663,45 @@
               "src/ui/realm/components/permissions.rs",
               "src/ui/views/permissions.rs",
               "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
               "src/ui/realm/model/tests.rs"
             ],
             "delete": [
-              "PermissionsView.scroll"
+              "PermissionsPage",
+              "PermissionsView.scroll",
+              "the permissions key-forwarder mount"
             ]
           },
           "new_abstractions": [],
           "validation": {
             "tests": [
-              "Shrink then grow selection does not jump back (existing test kept)",
               "The selected row stays visible after a resize",
-              "Permissions key presses produce an updated frame without a Tick (T16)"
+              "Shrink then grow selection does not jump back",
+              "Keys batched behind a closing permissions panel follow it into the composer (existing test)"
             ],
             "acceptance": [
-              "The permissions scroll exists only in PermissionsPanel",
+              "The permissions scroll exists only in the panel component",
               "make lint and make test pass"
             ]
           }
         },
         {
-          "id": "T21",
-          "name": "ScrollList draw report",
+          "id": "T33",
+          "name": "Approval and Question prompts as components; close miso-tksp",
           "depends_on": [
-            "T17b"
+            "T32"
           ],
           "inputs": [
-            "src/ui/component/scroll_list.rs: render mutates scroll, follow, window and seen (~:122-152); fit resets seen, scroll and follow on a width change (~:103-107)",
-            "Key bursts: BlockCollectUpTo(8) while a prompt is active (model.rs ~:848)"
+            "PromptPanel arming and drawn state in src/ui/realm/components/prompt.rs (~802-906)",
+            "permission_prompt.rs and question_prompt.rs",
+            "AppliedPrompt and refresh_prompts",
+            "ScrollList"
           ],
-          "description": "ScrollList::render takes &self and returns ListDrawn { window, scroll }. fit(width) stays in update or sync and never runs from render. seen is advanced in update from the reported window once per drawn frame, so a burst of up to 8 keys can never mark unseen rows as read. The generic layer keeps importing no miso types.",
+          "description": "The prompts become components that own their state, including the arming dwell, which advances in their own draw and stays 300 ms against Clock. ScrollList seen and scroll are local to the prompt. refresh_prompts keeps its AppliedPrompt equality dedupe for the effect in T35. This closes miso-tksp (draw no longer breaks a rule that no longer exists); ADR-0014 is rewritten in T36. They replace PromptKeys. Question drafts are keyed by session id.",
           "files": {
             "reuse": [
-              "ScrollList scroll_by and follow_selection logic"
-            ],
-            "create": [],
-            "modify": [
-              "src/ui/component/scroll_list.rs",
-              "src/ui/realm/components/prompt.rs"
-            ],
-            "delete": []
-          },
-          "new_abstractions": [
-            {
-              "name": "ListDrawn",
-              "requirement": "Report the window a draw actually showed so seen advances only from real frames",
-              "consumers": [
-                "PromptPanel body list",
-                "PromptPanel options list"
-              ]
-            }
-          ],
-          "validation": {
-            "tests": [
-              "Required rows count as seen only after appearing in a drawn window",
-              "A two-key burst in one wake does not over-count seen",
-              "A width change resets seen, scroll and follow",
-              "The two existing ScrollList tests are ported with unchanged intent"
-            ],
-            "acceptance": [
-              "scroll_list.rs imports no miso types",
-              "make lint and make test pass"
-            ]
-          }
-        },
-        {
-          "id": "T22",
-          "name": "PromptPanel purity: arming and drawn from a draw report (closes miso-tksp)",
-          "depends_on": [
-            "T21"
-          ],
-          "inputs": [
-            "PromptPanel::view arming and drawn transitions (components/prompt.rs ~:804-907), is_armed (~:269-274), review-decision comment at ~:532",
-            "Call sites: main layout, inspector path (0 rows), permissions page skipped when rows == 0 (model.rs ~:2058-2063, :3223, :3239)",
-            "question_prompt.rs:172 (Esc before the tab is drawn), prompt_drawn() (model.rs ~:1473-1479, :2893)",
-            "permission_prompt.rs (16 tests) and question_prompt.rs (15 tests), which draw at :352 and :319"
-          ],
-          "description": "PromptPanel's draw returns a PromptDrawn report (inner area non-empty, options shown, window) mirroring today's call sites exactly. arming and drawn update in update on that report. No Tick message is needed because is_armed already reads the clock at key time, and early_highlight is out of scope since only key handlers write it. PromptPanel's draw takes &self except the embedded tuirealm editor draw, which is exempt. Preserve: Enter cannot approve before required rows are seen and the dwell has elapsed; an Enter inside the dwell restarts it; key bursts; Esc before a tab is drawn; a 1-2 row band whose inner area is empty must NOT count as drawn. Highest-risk task and a deferrable leaf: stop and report if it exceeds 60 minutes; T14 to T21 still ship.",
-          "files": {
-            "reuse": [
-              "is_armed",
-              "ListDrawn from T21",
-              "DrawReport from T17b"
+              "AppliedPrompt",
+              "ScrollList"
             ],
             "create": [],
             "modify": [
@@ -1354,69 +1709,270 @@
               "src/ui/realm/components/permission_prompt.rs",
               "src/ui/realm/components/question_prompt.rs",
               "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
               "src/ui/realm/model/tests.rs"
             ],
-            "delete": []
+            "delete": [
+              "the Approval and Question key-forwarder mounts"
+            ]
           },
-          "new_abstractions": [
-            {
-              "name": "PromptDrawn",
-              "requirement": "Make prompt arming and drawn a function of what was actually shown, applied in update",
-              "consumers": [
-                "PermissionPrompt",
-                "QuestionPrompt",
-                "Model::interrupt via prompt_drawn"
-              ]
-            }
-          ],
+          "new_abstractions": [],
           "validation": {
             "tests": [
-              "a_new_panel_is_disarmed_until_it_is_drawn and view_arms_the_panel_so_the_next_enter_commits keep their intent, asserting after the harness draw has dispatched the report",
-              "The dwell, seen-rows and Enter-restart tests keep their assertions",
-              "NEW: a 1-2 row question band with an empty inner area does not count as drawn, so Esc interrupts instead of declining the question",
-              "permission_prompt.rs and question_prompt.rs tests pass with unchanged assertions"
+              "Prompt dwell stays armed across unrelated publishes",
+              "A prompt does not accept keys before it has been drawn",
+              "Question drafts and the composer keep their key handling (existing tests)",
+              "Question drafts do not survive a new session"
             ],
             "acceptance": [
-              "No arming or drawn state changes during a draw (reviewer check on prompt.rs)",
-              "Tracker miso-tksp can be closed",
+              "miso-tksp can be closed",
               "make lint and make test pass"
             ]
           }
         },
         {
-          "id": "T23",
-          "name": "Accept ADR-0014 and close out",
+          "id": "T34",
+          "name": "Frame clock and one animation phase",
           "depends_on": [
-            "T22"
+            "T33"
           ],
           "inputs": [
-            "Which of T19, T20 and T22 landed",
-            "ADR-0014, docs/ui-architecture.md, the miso-development skill, design.md"
+            "Clock in src/ui/realm/components/prompt.rs:30, ModelOpts::with_clock, UiHarness::with_clock, FakeClock in model/tests.rs",
+            "status_tick consumers: activity row, inspector, agent blocks, flush on exit, thinking tick (stream_section memo key)",
+            "Composer cursor blink in src/ui/realm/components/composer.rs"
           ],
-          "description": "Flip ADR-0014 to Accepted, or amend it to list any component left deferred. Sweep design.md, the guide and the skill for anything deferred. Add to preserved_behavior 'No component reads or writes UI state during draw' only for what actually landed. If T19, T20 or T22 were deferred, depends_on is the last completed task instead.",
+          "description": "Set tick_interval to about 16 ms and let only the frame Tick draw. Replace status_tick at all five sites with one phase function, elapsed / 250 ms against the Clock, so a reasoning turn re-plans the stream at most 4 times a second. Give the Composer the Clock; the cursor flips every 500 ms. The prompt dwell is unchanged. ModelOpts::test and UiHarness default to a frozen FakeClock so the first spinner frame is stable. Deletes nothing.",
           "files": {
-            "reuse": [],
+            "reuse": [
+              "Clock",
+              "FakeClock",
+              "ModelOpts::with_clock"
+            ],
             "create": [],
             "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/views/activity.rs",
+              "src/ui/views/agent_blocks.rs",
+              "src/ui/views/inspector.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "status_tick"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "The spinner phase advances every 250 ms of Clock time and the cursor flips every 500 ms",
+              "A reasoning turn re-plans the stream at most 4 times a second (Memo recompute count)",
+              "An idle run draws at the frame rate; a streaming run draws at most once per frame",
+              "The prompt dwell and the exit window keep their 300 ms and window behaviour"
+            ],
+            "acceptance": [
+              "grep -rn status_tick src returns nothing",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T35",
+          "name": "Frame-driven session steps; delete the wake",
+          "depends_on": [
+            "T34"
+          ],
+          "inputs": [
+            "on_session_changed in src/ui/realm/model.rs ~1083",
+            "WatchPort, AppEvent::SessionChanged/AgentClosed/BackgroundReady, the Background port and BackgroundSender (types.rs ~141-147), on_agent_closed ~1054, drain_background_messages ~3035",
+            "test helpers that publish (model.rs ~3622, 3639, 3672)"
+          ],
+          "description": "Run each frame as: size, drain background, Agent closed (poll SessionView::is_closed; agent_disconnected is idempotent), observe_session (today's on_session_changed body as one named step, gated on the root not being Same as the last frame's), focus, draw. The harness publish runs the pre-draw steps. Delete WatchPort, AppEvent::SessionChanged, AgentClosed and BackgroundReady, UiMsg::SessionChanged, the Background wake port and the BackgroundSender notify, and shrink UiMsg and Model::update to loop wiring and quit. on_session_changed and SessionDelta survive as observe_session until T37b.",
+          "files": {
+            "reuse": [
+              "on_session_changed body",
+              "SessionDelta",
+              "on_agent_closed",
+              "drain_background_messages"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model/session_delta.rs",
+              "src/app.rs",
+              "src/ui/component/mod.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "WatchPort",
+              "AppEvent::SessionChanged",
+              "AppEvent::AgentClosed",
+              "AppEvent::BackgroundReady",
+              "UiMsg::SessionChanged",
+              "the Background wake port",
+              "BackgroundSender notify"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "A publish shows on screen within one frame without any event",
+              "On Agent disconnect the awaiting submission fails and the question unlocks, then Miso quits or shows the channel-closed error",
+              "Git probe and file-search results arrive without a wake event",
+              "observe_session runs once per new root and not on an unchanged root",
+              "Every existing effect test passes through the frame: scrollback once, composer clear once, restorations, failures, the Interrupted hold"
+            ],
+            "acceptance": [
+              "grep -rn 'WatchPort\\|AppEvent::SessionChanged\\|UiMsg::SessionChanged\\|set_props' src returns nothing",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T37a",
+          "name": "Named steps: settle, restorations, failures, error, hold",
+          "depends_on": [
+            "T35"
+          ],
+          "inputs": [
+            "observe_session body: apply_submission/finish_accepted_submission ~1228/1670, buffer_restorations/flush_restorations ~1166/1710, apply_session_prompt_failures ~1214, show_live_error ~980 and handled_error/pending_model, the hold release ~928",
+            "set_turn (git probe ~850), TurnSummary writes at ~3012, 1802, 1071, 1636, 1318, 934"
+          ],
+          "description": "Split observe_session into the named steps, in this order, each with its cursor: settle the awaited submission (cursor: consuming awaiting), restorations after settlement (inserted_restorations), prompt failures (handled pointers), live error and pending_model (handled_error), hold release (permanent). The turn summary becomes derived from the Session and the hold plus turn_override { summary, inputs }, which applies while the turn-inputs slice equals the one captured with it, keeping last writer wins until the inputs change. The git probe moves to a last_shown cursor and fires when active work ends. Delete derive_turn and show_live_error and migrate the tests that read model.turn (about 47) to the derived summary.",
+          "files": {
+            "reuse": [
+              "finish_accepted_submission",
+              "flush_restorations",
+              "TurnSummary",
+              "the hold ordinal"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "derive_turn",
+              "show_live_error",
+              "the stored turn summary writes"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "turn_override",
+              "requirement": "keeps UI-written summaries (Interrupted, Idle on submit, errors, notices) until the turn inputs change",
+              "consumers": [
+                "activity row",
+                "status bar",
+                "git probe cursor"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Ctrl-C over a live error shows Interrupted until the turn inputs change",
+              "After the hold is released a later turn at the same ordinal shows the spinner",
+              "Restorations appear in the composer in the same publish as the accepted or failed submission",
+              "The T14 hold tests pass; the builtin-picker, permissions, exit and clear exactly-once test passes",
+              "Git probe fires once when work ends"
+            ],
+            "acceptance": [
+              "grep -rn 'derive_turn\\|show_live_error' src returns nothing",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T37b",
+          "name": "Named steps: prompts, agents, session-keyed reset",
+          "depends_on": [
+            "T37a"
+          ],
+          "inputs": [
+            "PromptQueue::observe in src/ui/realm/prompts.rs:146-158 and refresh_prompts ~1834 / show_prompt ~1880",
+            "AgentViews::sync and record_delivered_results in src/ui/realm/agents.rs:208-268",
+            "reset_for_new_session ~1147, StreamSection committed_line_cursor (stream_section.rs ~113), question_prompt.forget_all"
+          ],
+          "description": "Complete the named steps: observe the prompt queue and record prompt arrival (prompt_focused, checklist collapse on a new approval, keyed by head identity), observe agents (launch order, delivery), scrollback. Queue order, agent views, the hold and the arrival flag are UiStore reducer state advanced once per new root; the prompt head, agent blocks and picker rows are Memos over it. Per-session UI state is held as { session_id, state }; the scrollback cursor and Question drafts are keyed by session id. Reset keys compare with PartialEq, never Same. Delete on_session_changed, SessionDelta and reset_for_new_session.",
+          "files": {
+            "reuse": [
+              "PromptQueue",
+              "AgentViews",
+              "AppliedPrompt",
+              "waiting_sessions"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/prompts.rs",
+              "src/ui/realm/agents.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/views/stream_section.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": [
+              "on_session_changed",
+              "SessionDelta",
+              "reset_for_new_session",
+              "session_delta.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "A root that starts waiting after a child leaves the child's prompt shown",
+              "A root compaction keeps prompt order and delivered outcomes",
+              "/clear then streaming commits to scrollback",
+              "Question drafts do not survive a new session",
+              "Prompt dwell stays armed across unrelated publishes"
+            ],
+            "acceptance": [
+              "grep -rn 'on_session_changed\\|SessionDelta\\|reset_for_new_session' src returns nothing",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T36",
+          "name": "Docs: rewrite ADR-0014, amend ADR-0013, guide, skill, glossary",
+          "depends_on": [
+            "T37b"
+          ],
+          "inputs": [
+            "docs/adr/0013, docs/adr/0014, docs/ui-architecture.md, AGENTS.md, .agent/skills/miso-development/**, src/ui/CONTEXT.md, design.md decisions"
+          ],
+          "description": "Rewrite ADR-0014 (unmerged) as 'React-style components, stores and a frame tick', rename the file, and land it Accepted; amend ADR-0013 in place (the frame tick replaces the blocking wake; typed access and Same stay). Update docs/ui-architecture.md, the skill references (ui-components, react-mapping, effects-and-session, testing, anti-patterns), the AGENTS.md bullets and the Documentation Map, and describe the named frame steps with no use_effect. Check src/ui/CONTEXT.md still matches the code (Agent Store, Screen.prompt). Record design.md's resolved decisions. File a follow-up bead to hide the composer while a prompt shows (shared slot, Ctrl-O hint). Close miso-tksp and T13 in the tracker.",
+          "files": {
+            "reuse": [
+              "docs/adr/0013",
+              "docs/adr/0014"
+            ],
+            "create": [],
+            "modify": [
+              "docs/adr/0013-lazy-typed-views-over-the-published-session.md",
               "docs/adr/0014-elm-architecture-for-ui-components.md",
-              "docs/specs/2026-10-22-ui-components/design.md",
-              "docs/specs/2026-10-22-ui-components/plan.json",
               "docs/ui-architecture.md",
-              ".agent/skills/miso-development/SKILL.md"
+              "AGENTS.md",
+              ".agent/skills/miso-development/SKILL.md",
+              ".agent/skills/miso-development/references/ui-components.md",
+              ".agent/skills/miso-development/references/react-mapping.md",
+              ".agent/skills/miso-development/references/effects-and-session.md",
+              ".agent/skills/miso-development/references/anti-patterns.md",
+              "src/ui/CONTEXT.md",
+              "docs/specs/2026-10-22-ui-components/design.md"
             ],
             "delete": []
           },
           "new_abstractions": [],
           "validation": {
             "tests": [
-              "make lint",
-              "make test"
+              "Every symbol and path cited in the docs exists (grep)"
             ],
             "acceptance": [
-              "grep -rn '\\.redraw\\|UiMsg::Redraw' src is empty",
-              "view() bodies contain no set_props call and no Model field assignment",
-              "Draw functions return reports instead of mutating State (reviewer checklist, not grep, because View::render stays &mut self for memos)",
-              "ADR-0014 status matches what landed; miso-tksp closed if T22 landed"
+              "No doc teaches set_props, DrawReport, UiMsg::Drawn, use_effect or state-in-Model",
+              "The ADR states the rule, rejected options and consequences in under one page",
+              "make lint and make test pass"
             ]
           }
         }
