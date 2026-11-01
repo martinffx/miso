@@ -8,7 +8,7 @@ use crate::agent::types::{
 use crate::auth::CredentialStatus;
 use crate::ui::component::View;
 use crate::ui::realm::projection::render_session_lines_with_style;
-use crate::ui::realm::types::{DrawReport, Id, InterruptSource, UiMsg};
+use crate::ui::realm::types::{Id, InterruptSource, UiMsg};
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::text::Line;
@@ -190,7 +190,7 @@ fn skill_picker_inserts_without_submitting_and_shows_hints_and_diagnostics() {
         screen_height: Some(24),
         ..Default::default()
     });
-    opts.command_sink = Some(tx);
+    opts.agent = AgentStore::detached().with_sink(tx);
     opts.selection_metadata.skills = test_skills(root.path());
     let mut model = Model::new_test(opts).unwrap();
     model.open_picker(PickerKind::Commands);
@@ -243,7 +243,7 @@ fn skill_submissions_are_sent_raw_for_the_agent_to_resolve() {
     let root = tempfile::tempdir().unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut opts = ModelOpts::test(crate::ui::theme::default_theme());
-    opts.command_sink = Some(tx);
+    opts.agent = AgentStore::detached().with_sink(tx);
     opts.selection_metadata.skills = test_skills(root.path());
     let mut model = Model::<RealmTerminal>::new_test(opts).unwrap();
     // Even a disabled Skill is sent: only the Agent decides, and rejects it there.
@@ -266,9 +266,8 @@ fn skill_submissions_are_sent_raw_for_the_agent_to_resolve() {
 
 fn model_with_cwd(cwd: &Path) -> Model<FakeTerminal> {
     Model::new_test(ModelOpts {
-        view: None,
+        agent: AgentStore::detached(),
         clock: system_clock(),
-        command_sink: None,
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
@@ -1117,6 +1116,175 @@ fn inspector_end_before_the_first_draw_lands_at_the_bottom() {
         bottom(&mut harness),
         "End after a switch reaches the bottom"
     );
+}
+
+#[test]
+fn a_wake_with_an_inspector_scroll_and_a_resize_draws_exactly_once() {
+    use tuirealm::event::Key;
+    let mut harness = inspector_on_a_long_transcript(12);
+    harness.frame();
+    harness.key(Key::End);
+    harness.model.terminal.as_mut().unwrap().screen_height = Some(20);
+
+    let before = harness.model.terminal.as_ref().unwrap().draws;
+    let body = inspector_body(&harness.frame());
+    assert_eq!(harness.model.terminal.as_ref().unwrap().draws - before, 1);
+    assert!(
+        body.iter().any(|row| row.contains("transcript line 30")),
+        "the one draw is already anchored at the end: {body:?}"
+    );
+}
+
+#[test]
+fn reopening_the_inspector_starts_at_the_top() {
+    use tuirealm::event::Key;
+    let mut harness = inspector_on_a_long_transcript(12);
+    harness.frame();
+    harness.key(Key::End);
+    let at_end = inspector_body(&harness.frame());
+    assert!(at_end.iter().any(|row| row.contains("transcript line 30")));
+
+    // Closing and reopening the inspector starts at the top, not where it was left.
+    harness.key(Key::Esc);
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    let reopened = inspector_body(&harness.frame());
+    assert!(
+        reopened.iter().any(|row| row.contains("transcript line 1")),
+        "reopened at the top: {reopened:?}"
+    );
+}
+
+/// The key events in `keys` handled by the focused component before any of their messages is
+/// processed, as one batch of a wake.
+fn key_batch(harness: &mut UiHarness, keys: &[tuirealm::event::Key]) {
+    let id = *harness.model.app.focus().unwrap();
+    let msgs: Vec<_> =
+        keys.iter()
+            .filter_map(|code| {
+                harness.model.app.get_component_mut(&id).unwrap().on(
+                    &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+                        code: *code,
+                        modifiers: tuirealm::event::KeyModifiers::NONE,
+                    }),
+                )
+            })
+            .collect();
+    harness.model.process_realm_messages(msgs);
+}
+
+#[test]
+fn the_inspector_at_the_end_does_not_follow_a_growing_transcript() {
+    use tuirealm::event::Key;
+    let mut harness = inspector_on_a_long_transcript(12);
+    harness.frame();
+    harness.key(Key::End);
+    let at_end = inspector_body(&harness.frame());
+
+    let child_id = harness
+        .sessions
+        .iter()
+        .find(|(_, session)| session.delegation().is_some())
+        .map(|(id, _)| *id)
+        .unwrap();
+    harness.update_child(child_id, |child| {
+        child
+            .turns_mut_for_test()
+            .push(assistant_turn("later words", TurnStatus::Finalized));
+    });
+    assert_eq!(inspector_body(&harness.frame()), at_end);
+}
+
+#[test]
+fn shrinking_the_terminal_after_end_keeps_the_first_row() {
+    use tuirealm::event::Key;
+    let mut harness = inspector_on_a_long_transcript(12);
+    harness.frame();
+    harness.key(Key::End);
+    let at_end = inspector_body(&harness.frame());
+
+    harness.model.terminal.as_mut().unwrap().screen_height = Some(8);
+    let shrunk = inspector_body(&harness.frame());
+    assert_eq!(shrunk[0], at_end[0], "the scroll is a row, not the end");
+}
+
+#[test]
+fn down_past_the_bottom_then_up_in_one_wake_moves_exactly_one_line() {
+    use tuirealm::event::Key;
+    let mut harness = inspector_on_a_long_transcript(12);
+    harness.frame();
+    harness.key(Key::End);
+    let at_end = inspector_body(&harness.frame());
+
+    harness.key(Key::Down);
+    harness.key(Key::Down);
+    harness.key(Key::Up);
+    let up_one = inspector_body(&harness.frame());
+    assert_eq!(up_one[1..], at_end[..at_end.len() - 1]);
+}
+
+/// An inspector open on a 30-line child with a 60-line sibling, so the two extents differ.
+fn inspector_with_a_longer_sibling() -> UiHarness {
+    let mut harness = inspector_on_a_long_transcript(12);
+    let root_id = harness.root.unwrap();
+    let root = harness.sessions[&root_id].clone();
+    let transcript = (1..=60)
+        .map(|line| format!("other line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut other = viewport_child(&root, "Other");
+    other
+        .turns_mut_for_test()
+        .push(assistant_turn(&transcript, TurnStatus::Finalized));
+    harness.child(root_id, other);
+    harness.frame();
+    harness
+}
+
+fn shows(body: &[String], text: &str) -> bool {
+    body.iter().any(|row| row.contains(text))
+}
+
+#[test]
+fn end_after_a_sibling_key_in_one_batch_still_reaches_the_bottom() {
+    use tuirealm::event::Key;
+    let mut harness = inspector_with_a_longer_sibling();
+
+    key_batch(&mut harness, &[Key::Right, Key::End]);
+    let body = inspector_body(&harness.frame());
+    assert!(
+        shows(&body, "other line 60"),
+        "End after Right reaches the sibling's bottom: {body:?}"
+    );
+}
+
+#[test]
+fn a_sibling_key_opens_the_sibling_at_its_top_not_the_scroll_of_the_last_child() {
+    use tuirealm::event::Key;
+    let mut harness = inspector_with_a_longer_sibling();
+    harness.key(Key::PageDown);
+    harness.key(Key::PageDown);
+    let scrolled = inspector_body(&harness.frame());
+    assert!(
+        shows(&scrolled, "transcript line 17"),
+        "paged: {scrolled:?}"
+    );
+
+    harness.key(Key::Right);
+    let body = inspector_body(&harness.frame());
+    assert!(shows(&body, "other line 1"), "sibling at its top: {body:?}");
+    assert!(!shows(&body, "other line 17"), "not scrolled: {body:?}");
+}
+
+#[test]
+fn a_sibling_key_in_the_same_batch_as_paging_opens_the_sibling_at_its_top() {
+    use tuirealm::event::Key;
+    let mut harness = inspector_with_a_longer_sibling();
+
+    key_batch(&mut harness, &[Key::PageDown, Key::PageDown, Key::Right]);
+    let body = inspector_body(&harness.frame());
+    assert!(shows(&body, "other line 1"), "sibling at its top: {body:?}");
+    assert!(!shows(&body, "other line 17"), "not scrolled: {body:?}");
 }
 
 #[test]
@@ -2881,9 +3049,8 @@ fn startup_banner_is_inserted_once_before_first_view() {
 #[test]
 fn current_theme_name_tracks_configured_theme() {
     let model = Model::<RealmTerminal>::new_test(ModelOpts {
-        view: None,
+        agent: AgentStore::detached(),
         clock: system_clock(),
-        command_sink: None,
         terminal: None,
         theme: crate::ui::theme::dracula_theme(),
         selection_metadata: StartupSelectionMetadata {
@@ -3152,6 +3319,41 @@ fn todo_model() -> Model<FakeTerminal> {
 }
 
 #[test]
+fn a_draw_after_an_applied_publish_shows_the_new_checklist_with_a_matching_layout() {
+    let mut model = todo_model();
+    model.publish(Session::default());
+    model.draw();
+    model.update_published(|session| *session = todo_session(3));
+
+    let rows = rendered_todos(&mut model);
+
+    assert!(
+        rows.iter().any(|row| row.contains("Task 00")),
+        "the layout leaves room for the new checklist, and it is drawn: {rows:?}"
+    );
+}
+
+#[test]
+fn a_draw_before_a_publish_is_applied_shows_the_old_checklist_in_layout_and_rows() {
+    let mut model = todo_model();
+    model.publish(todo_session(3));
+    let before = rendered_todos(&mut model);
+    assert!(before.iter().any(|row| row.contains("Task 00")));
+
+    // The Agent publishes again, but the UI has not applied it.
+    model.update_published_unsynced(|session| {
+        session
+            .replace_todos(vec![crate::agent::todo::TodoItem {
+                content: "Unapplied".into(),
+                status: crate::agent::todo::TodoStatus::Todo,
+            }])
+            .unwrap();
+    });
+
+    assert_eq!(rendered_todos(&mut model), before);
+}
+
+#[test]
 fn todo_identical_replacement_resets_scroll_once() {
     let mut model = todo_model();
     let mut session = todo_session(20);
@@ -3257,34 +3459,30 @@ fn model_with_a_paged_checklist_in_a_taller_terminal()
 }
 
 #[test]
-fn a_draw_changes_no_model_state_until_its_report_is_applied() {
-    let (mut model, top, _) = model_with_a_paged_checklist_in_a_taller_terminal();
+fn a_draw_clamps_the_checklist_scroll_itself_so_a_resize_back_does_not_drift() {
+    let (mut model, top, bottom) = model_with_a_paged_checklist_in_a_taller_terminal();
 
-    model.sync();
-    let first = model.view().unwrap();
-    let second = model.view().unwrap();
-    assert_eq!(first, second, "drawing twice reports the same facts");
-    assert_eq!(
-        row_strings_of_todos(&model),
-        top,
-        "the taller draw shows every todo from the top"
-    );
-
-    // The shorter terminal comes back before the report is applied: the scroll was not clamped.
-    model.terminal.as_mut().unwrap().screen_height = Some(16);
+    // One draw in the taller terminal shows every todo from the top, and drawing again changes
+    // nothing.
+    model.read_terminal_size();
     model.sync();
     model.view().unwrap();
-    assert_ne!(row_strings_of_todos(&model), top, "nothing was clamped yet");
+    let first = row_strings_of_todos(&model);
+    model.view().unwrap();
+    assert_eq!(
+        row_strings_of_todos(&model),
+        first,
+        "drawing twice shows the same rows"
+    );
+    assert_eq!(first, top, "the taller draw shows every todo from the top");
 
-    // Applying the taller draw's report clamps the scroll, so shrinking back does not drift.
-    model.terminal.as_mut().unwrap().screen_height = Some(100);
-    model.sync();
-    let report = model.view().unwrap();
-    model.update(UiMsg::Drawn(report));
+    // The shorter terminal comes back: the taller draw clamped the scroll, so it stays at the top.
     model.terminal.as_mut().unwrap().screen_height = Some(16);
+    model.read_terminal_size();
     model.sync();
     model.view().unwrap();
     assert_eq!(row_strings_of_todos(&model), top);
+    assert_ne!(row_strings_of_todos(&model), bottom);
 }
 
 fn row_strings_of_todos(model: &Model<FakeTerminal>) -> Vec<String> {
@@ -3302,22 +3500,25 @@ fn row_strings_of_todos(model: &Model<FakeTerminal>) -> Vec<String> {
 }
 
 #[test]
-fn a_report_that_changes_the_model_draws_once_more_and_the_second_report_is_identical() {
+fn one_draw_shows_a_resized_checklist_clamped_and_the_next_draw_changes_nothing() {
     let (mut model, top, _) = model_with_a_paged_checklist_in_a_taller_terminal();
 
     let before = model.terminal.as_ref().unwrap().draws;
     model.draw();
-    assert_eq!(model.terminal.as_ref().unwrap().draws - before, 2);
+    assert_eq!(
+        model.terminal.as_ref().unwrap().draws - before,
+        1,
+        "the draw clamps the scroll itself, so it needs no second draw"
+    );
     assert_eq!(row_strings_of_todos(&model), top);
 
     let settled = model.terminal.as_ref().unwrap().draws;
     model.draw();
-    assert_eq!(
-        model.terminal.as_ref().unwrap().draws - settled,
-        1,
-        "a report that changes nothing needs no extra draw"
-    );
-    assert_eq!(model.view().unwrap(), model.view().unwrap());
+    assert_eq!(model.terminal.as_ref().unwrap().draws - settled, 1);
+    model.view().unwrap();
+    let drawn = row_strings_of_todos(&model);
+    model.view().unwrap();
+    assert_eq!(row_strings_of_todos(&model), drawn);
 
     // Shrinking back after the grow does not drift to the old scroll: PgUp stays at the top.
     model.terminal.as_mut().unwrap().screen_height = Some(16);
@@ -3338,48 +3539,52 @@ fn replaced_todos_reset_the_scroll_once_at_the_publish_not_at_the_draw() {
 
     settle_identical_todo_replacement(&mut session);
     model.publish(session);
-    let reset = model.view().unwrap();
+    model.view().unwrap();
     assert_eq!(row_strings_of_todos(&model), top, "reset by the publish");
-    assert_eq!(model.view().unwrap(), reset);
+    model.view().unwrap();
     assert_eq!(row_strings_of_todos(&model), top);
 }
 
-#[test]
-fn page_todos_pages_by_the_reported_height() {
-    use crate::agent::todo::{TodoItem, TodoStatus};
-    let paged = |reported: Option<u16>| {
-        let mut model = todo_model();
-        model.publish(Session::with_todos_for_test(
-            (0..20)
-                .map(|index| TodoItem {
-                    content: format!("Task {index:02}"),
-                    status: TodoStatus::Todo,
-                })
-                .collect(),
-        ));
-        model.update(UiMsg::ToggleTodos);
-        model.draw();
-        if let Some(rows) = reported {
-            model.update(UiMsg::Drawn(DrawReport {
-                todo_height: Some(rows),
-                ..DrawReport::default()
-            }));
-        }
-        model.update(UiMsg::PageTodos(true));
-        rendered_todos(&mut model)
-    };
+/// The rows the checklist is given at the model's current size.
+fn todo_rows_given(model: &Model<FakeTerminal>) -> usize {
+    let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
+    usize::from(model.todo_layout_metrics(width, height, 0).todo_height)
+}
 
-    // Three rows is the header and two todos, so a page moves the first shown todo by two.
-    assert!(
-        paged(Some(3))[1].contains("Task 02"),
-        "{:?}",
-        paged(Some(3))
-    );
-    assert_ne!(
-        paged(Some(3)),
-        paged(None),
-        "a three-row page must not move as far as the drawn page"
-    );
+#[test]
+fn page_todos_moves_exactly_one_page_at_the_height_drawn_including_after_a_resize() {
+    use crate::agent::todo::{TodoItem, TodoStatus};
+    const TODOS: usize = 20;
+    let mut model = todo_model();
+    model.publish(Session::with_todos_for_test(
+        (0..TODOS)
+            .map(|index| TodoItem {
+                content: format!("Task {index:02}"),
+                status: TodoStatus::Todo,
+            })
+            .collect(),
+    ));
+    model.update(UiMsg::ToggleTodos);
+    // The scroll after a page, which moves the rows drawn less the header from the clamped row.
+    let mut scroll = 0;
+    for screen_height in [16, 12, 30, 11] {
+        model.terminal.as_mut().unwrap().screen_height = Some(screen_height);
+        rendered_todos(&mut model);
+        let rows = todo_rows_given(&model);
+        assert!(
+            rows > 2,
+            "the checklist needs room to page at {screen_height}"
+        );
+        let page = rows - 1;
+        let max = TODOS.saturating_sub(page);
+        scroll = (scroll.min(max) + page).min(max);
+        model.update(UiMsg::PageTodos(true));
+        let shown = rendered_todos(&mut model);
+        assert!(
+            shown[1].contains(&format!("Task {scroll:02}")),
+            "at {screen_height} rows ({rows} for the checklist) expected Task {scroll:02}: {shown:?}"
+        );
+    }
 }
 
 #[test]
@@ -3559,6 +3764,29 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
         !another_new_session.is_empty() && !another_new_session[0].contains("Full"),
         "another new session must reset the todo view to compact:\n{another_new_session:?}"
     );
+}
+
+#[test]
+fn toggling_the_checklist_pages_from_the_top_even_with_no_draw_between_toggles() {
+    let mut model = todo_model();
+    model.publish(todo_session(20));
+    model.update(UiMsg::ToggleTodos);
+    let top = rendered_todos(&mut model);
+    model.update(UiMsg::PageTodos(true));
+    let paged = rendered_todos(&mut model);
+    assert_ne!(paged, top);
+
+    // Collapse and expand again with no draw between: the scroll starts over.
+    model.update(UiMsg::ToggleTodos);
+    model.update(UiMsg::ToggleTodos);
+    assert_eq!(rendered_todos(&mut model), top);
+
+    // PgDn straight after Ctrl-T pages from the top by one page.
+    model.update(UiMsg::PageTodos(true));
+    model.update(UiMsg::ToggleTodos);
+    model.update(UiMsg::ToggleTodos);
+    model.update(UiMsg::PageTodos(true));
+    assert_eq!(rendered_todos(&mut model), paged);
 }
 
 #[test]
@@ -4506,10 +4734,6 @@ fn submit_composer_preserves_input_and_surfaces_error_when_agent_channel_is_clos
     assert!(!model.quit);
     assert_eq!(model.composer_text(), "a");
     assert_eq!(
-        model.turn,
-        TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string())
-    );
-    assert_eq!(
         activity_text(&model),
         format!("error: {AGENT_COMMAND_CHANNEL_CLOSED_ERROR}")
     );
@@ -5336,9 +5560,8 @@ fn picker_height_leaves_room_for_the_composer_gap_and_mode_line() {
 #[test]
 fn startup_selection_metadata_is_stored_in_ui_model_state() {
     let model = Model::<RealmTerminal>::new_test(ModelOpts {
-        view: None,
+        agent: AgentStore::detached(),
         clock: system_clock(),
-        command_sink: None,
         terminal: None,
         theme: crate::ui::theme::default_theme(),
         selection_metadata: StartupSelectionMetadata {
@@ -5402,9 +5625,8 @@ fn picker_marks_exactly_one_current_entry_for_the_default_model_of_each_provider
 #[test]
 fn model_catalog_includes_the_current_configured_model() {
     let mut model = Model::new_test(ModelOpts {
-        view: None,
+        agent: AgentStore::detached(),
         clock: system_clock(),
-        command_sink: None,
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
@@ -5867,9 +6089,8 @@ fn file_picker_enter_with_no_match_closes_without_submit() {
     let temp = TempDir::new().unwrap();
     write_file(temp.path(), "src/main.rs");
     let mut model = Model::new_test(ModelOpts {
-        view: None,
+        agent: AgentStore::detached().with_sink(tx),
         clock: system_clock(),
-        command_sink: Some(tx),
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
@@ -5938,9 +6159,8 @@ fn typed_and_pasted_agent_mentions_submit_the_same_unnormalized_text() {
     for paste in [false, true] {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
-            view: None,
+            agent: AgentStore::detached().with_sink(tx),
             clock: system_clock(),
-            command_sink: Some(tx),
             terminal: None,
             theme: crate::ui::theme::default_theme(),
             selection_metadata: StartupSelectionMetadata::default(),
@@ -5979,9 +6199,8 @@ fn typed_and_pasted_agent_mentions_select_without_launching() {
     for paste in [false, true] {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
-            view: None,
+            agent: AgentStore::detached().with_sink(tx),
             clock: system_clock(),
-            command_sink: Some(tx),
             terminal: None,
             theme: crate::ui::theme::default_theme(),
             selection_metadata: StartupSelectionMetadata::default(),
@@ -6007,9 +6226,8 @@ fn selecting_file_reference_replaces_active_token_without_submitting() {
     let temp = TempDir::new().unwrap();
     write_file(temp.path(), "src/main.rs");
     let mut model = Model::<FakeTerminal>::new_test(ModelOpts {
-        view: None,
+        agent: AgentStore::detached().with_sink(tx),
         clock: system_clock(),
-        command_sink: Some(tx),
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
@@ -6848,9 +7066,8 @@ fn slash_in_a_multiline_draft_is_ordinary_text() {
 fn model_selection_sends_set_model() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut model = Model::new_test(ModelOpts {
-        view: None,
+        agent: AgentStore::detached().with_sink(tx),
         clock: system_clock(),
-        command_sink: Some(tx),
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
@@ -7007,9 +7224,8 @@ fn theme_selection_updates_live_component_styles() {
 fn model_picker_select_preserves_current_selection_by_default() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
-        view: None,
+        agent: AgentStore::detached().with_sink(tx),
         clock: system_clock(),
-        command_sink: Some(tx),
         terminal: None,
         theme: crate::ui::theme::default_theme(),
         selection_metadata: StartupSelectionMetadata {
@@ -7054,9 +7270,8 @@ fn theme_picker_select_preserves_current_selection_by_default() {
 fn reopening_model_picker_before_snapshot_uses_pending_selection() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let mut model = Model::new_test(ModelOpts {
-        view: None,
+        agent: AgentStore::detached().with_sink(tx),
         clock: system_clock(),
-        command_sink: Some(tx),
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
@@ -7104,9 +7319,8 @@ fn failed_model_send_does_not_set_pending_selection() {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     drop(rx);
     let mut model = Model::new_test(ModelOpts {
-        view: None,
+        agent: AgentStore::detached().with_sink(tx),
         clock: system_clock(),
-        command_sink: Some(tx),
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
@@ -8041,6 +8255,7 @@ fn view_does_not_replan_the_stream_section() {
     let rendered = Arc::clone(model.stream.rendered());
 
     model.terminal.as_mut().unwrap().width = 30;
+    model.read_terminal_size();
     model.view().unwrap();
     assert!(Arc::ptr_eq(&rendered, model.stream.rendered()));
 
@@ -11496,4 +11711,31 @@ fn picking_the_current_model_after_an_in_flight_pick_shows_the_current_model() {
     model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
     assert_eq!(model.pending_model, None);
     assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
+}
+
+#[test]
+fn the_terminal_size_is_read_once_per_draw_and_stays_until_the_next() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            width: 40,
+            ..FakeTerminal::default()
+        }),
+    )
+    .unwrap();
+    model.draw();
+    assert_eq!(model.terminal_width(), 40);
+
+    model.terminal.as_mut().unwrap().width = 20;
+    assert_eq!(model.terminal_width(), 40, "no read between frames");
+    model.draw();
+    assert_eq!(model.terminal_width(), 20);
+}
+
+#[test]
+fn a_harness_sets_the_size_without_a_terminal() {
+    let mut model =
+        Model::<FakeTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+    model.set_terminal_size(50, 10);
+    assert_eq!(model.terminal_width(), 50);
 }

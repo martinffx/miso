@@ -36,23 +36,35 @@ use ratatui::{
 #[derive(Debug)]
 struct Inspector {
     session_id: uuid::Uuid,
-    state: InspectorState,
 }
 
-/// The inspector's own state: the one owner of its scroll. The draw clamps locally and never
-/// writes it; `max_scroll` is the extent the last draw reported.
+/// Where the inspector's transcript starts. `End` counts rows up from the bottom and exists only
+/// until the first draw gives an extent to resolve it against; after that the scroll is a fixed
+/// row, so the inspector does not follow a transcript that keeps growing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scroll {
+    /// This many rows below the top.
+    Top(usize),
+    /// This many rows above the bottom, of an extent not yet drawn.
+    End(usize),
+}
+
+/// The inspector's own state: the one owner of its scroll. The Inspector Component clamps it in
+/// its draw; nothing else reads or writes it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InspectorState {
-    /// The first row wanted. `usize::MAX` is an `End` handled before any draw, which the first
-    /// `Drawn` resolves to the bottom.
-    scroll: usize,
-    /// The greatest first row that still fills the body, as the last draw reported it; `None`
-    /// until the first draw.
-    max_scroll: Option<usize>,
+    scroll: Scroll,
+    /// The greatest first row that filled the body at the last draw; `None` until the first draw.
+    drawn: Option<usize>,
 }
 
-/// What can happen to the inspector. Keys arrive as `UiMsg::InspectKey` and `inspect_key` maps
-/// them here.
+impl Default for Scroll {
+    fn default() -> Self {
+        Self::Top(0)
+    }
+}
+
+/// What can happen to the inspector's scroll. The Inspector Component maps keys to these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InspectorMsg {
     Up,
@@ -60,45 +72,56 @@ pub(crate) enum InspectorMsg {
     PageUp,
     PageDown,
     Home,
-    /// Resolved against the drawn extent, once there is one.
     End,
-    /// A draw showed a transcript whose greatest first row is `max_scroll`.
-    Drawn {
-        max_scroll: usize,
-    },
 }
 
 impl InspectorState {
     const PAGE: usize = 10;
 
-    /// Applies `msg` and returns whether the scroll changed, which is what the next draw shows.
-    /// A moved extent alone changes nothing visible.
-    pub(crate) fn update(&mut self, msg: InspectorMsg) -> bool {
-        let before = self.scroll;
-        match msg {
-            InspectorMsg::Up => self.scroll = self.shown().saturating_sub(1),
-            InspectorMsg::Down => self.scroll = self.clamp(self.shown().saturating_add(1)),
-            InspectorMsg::PageUp => self.scroll = self.shown().saturating_sub(Self::PAGE),
-            InspectorMsg::PageDown => {
-                self.scroll = self.clamp(self.shown().saturating_add(Self::PAGE));
-            }
-            InspectorMsg::Home => self.scroll = 0,
-            InspectorMsg::End => self.scroll = self.max_scroll.unwrap_or(usize::MAX),
-            InspectorMsg::Drawn { max_scroll } => {
-                self.max_scroll = Some(max_scroll);
-                self.scroll = self.scroll.min(max_scroll);
-            }
+    /// Moves the scroll by `msg`, against the extent of the last draw once there is one.
+    pub(crate) fn update(&mut self, msg: InspectorMsg) {
+        self.scroll = match (msg, self.scroll) {
+            (InspectorMsg::Home, _) => Scroll::Top(0),
+            (InspectorMsg::End, _) => match self.drawn {
+                Some(max) => Scroll::Top(max),
+                None => Scroll::End(0),
+            },
+            (InspectorMsg::Up, scroll) => self.toward_top(scroll, 1),
+            (InspectorMsg::PageUp, scroll) => self.toward_top(scroll, Self::PAGE),
+            (InspectorMsg::Down, scroll) => self.toward_end(scroll, 1),
+            (InspectorMsg::PageDown, scroll) => self.toward_end(scroll, Self::PAGE),
+        };
+    }
+
+    fn clamp_row(&self, row: usize) -> usize {
+        self.drawn.map_or(row, |max| row.min(max))
+    }
+
+    fn toward_top(&self, scroll: Scroll, rows: usize) -> Scroll {
+        match scroll {
+            Scroll::Top(at) => Scroll::Top(self.clamp_row(at).saturating_sub(rows)),
+            Scroll::End(at) => Scroll::End(at.saturating_add(rows)),
         }
-        self.scroll != before
     }
 
-    /// The row the last draw showed first.
-    fn shown(&self) -> usize {
-        self.clamp(self.scroll)
+    fn toward_end(&self, scroll: Scroll, rows: usize) -> Scroll {
+        match scroll {
+            Scroll::Top(at) => Scroll::Top(self.clamp_row(self.clamp_row(at).saturating_add(rows))),
+            Scroll::End(at) => Scroll::End(at.saturating_sub(rows)),
+        }
     }
 
-    fn clamp(&self, row: usize) -> usize {
-        self.max_scroll.map_or(row, |max| row.min(max))
+    /// A draw showed a transcript that scrolls at most `max_scroll` rows: resolve any pending
+    /// `End` against it, clamp to it, and keep it as the extent later keys clamp against.
+    /// Returns the first row to draw.
+    pub(crate) fn drawn(&mut self, max_scroll: usize) -> usize {
+        let row = match self.scroll {
+            Scroll::Top(rows) => rows.min(max_scroll),
+            Scroll::End(rows) => max_scroll.saturating_sub(rows),
+        };
+        self.scroll = Scroll::Top(row);
+        self.drawn = Some(max_scroll);
+        row
     }
 }
 
@@ -152,7 +175,7 @@ impl ChildView {
 /// What a keypress should do while the inspector is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum InspectAction {
-    /// Handled internally (scrolled, switched to a sibling), or there was
+    /// Handled internally (switched to a sibling), or there was
     /// no open inspector to act on.
     None,
     /// Esc: the inspector just closed. `Model` returns focus to the
@@ -307,10 +330,7 @@ impl AgentViews {
     }
 
     pub(super) fn open_inspector(&mut self, session_id: uuid::Uuid) {
-        self.inspector = Some(Inspector {
-            session_id,
-            state: InspectorState::default(),
-        });
+        self.inspector = Some(Inspector { session_id });
     }
 
     pub(super) fn close_inspector(&mut self) {
@@ -331,24 +351,6 @@ impl AgentViews {
             Key::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 return InspectAction::Cancel(session_id);
             }
-            Key::Up => {
-                self.update_inspector(InspectorMsg::Up);
-            }
-            Key::Down => {
-                self.update_inspector(InspectorMsg::Down);
-            }
-            Key::PageUp => {
-                self.update_inspector(InspectorMsg::PageUp);
-            }
-            Key::PageDown => {
-                self.update_inspector(InspectorMsg::PageDown);
-            }
-            Key::Home => {
-                self.update_inspector(InspectorMsg::Home);
-            }
-            Key::End => {
-                self.update_inspector(InspectorMsg::End);
-            }
             Key::Left | Key::Right => {
                 let items = self.picker_items();
                 if let Some(index) = items.iter().position(|i| i.value == session_id.to_string()) {
@@ -361,7 +363,6 @@ impl AgentViews {
                         && let Some(view) = self.inspector.as_mut()
                     {
                         view.session_id = id;
-                        view.state = InspectorState::default();
                     }
                 }
             }
@@ -387,18 +388,10 @@ impl AgentViews {
         Some(InspectorProps {
             child: child.map(|view| view.session.clone()),
             outcome,
-            scroll: inspector.state.scroll,
             width,
             tick: if animated { tick } else { 0 },
             theme: theme.clone(),
         })
-    }
-
-    /// Applies `msg` to the open inspector's state and returns whether it changed.
-    pub(super) fn update_inspector(&mut self, msg: InspectorMsg) -> bool {
-        self.inspector
-            .as_mut()
-            .is_some_and(|inspector| inspector.state.update(msg))
     }
 
     /// Items for the `/agents` picker: one per child, in launch order.
@@ -990,11 +983,11 @@ mod tests {
     fn inspector_rows(views: &AgentViews) -> Option<Vec<String>> {
         use ratatui::{Terminal, backend::TestBackend};
         let props = views.inspector_props(80, 0, &UiTheme::default())?;
-        let mut inspector = Component::new(InspectorView::default());
+        let mut inspector = InspectorView::default();
         inspector.set_props(props);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
-            .draw(|frame| inspector.draw(frame.area(), frame))
+            .draw(|frame| inspector.draw(0, frame.area(), frame))
             .unwrap();
         let buffer = terminal.backend().buffer();
         Some(
@@ -1154,7 +1147,7 @@ mod tests {
     }
 
     #[test]
-    fn inspect_key_scroll_keys_are_handled_internally() {
+    fn inspect_key_scroll_keys_leave_the_inspector_open_and_need_no_action() {
         let mut views = AgentViews::default();
         views.open_inspector(uuid::Uuid::new_v4());
 

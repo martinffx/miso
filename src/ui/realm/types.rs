@@ -1,4 +1,3 @@
-use crate::agent::protocol::Command;
 use crate::ui::realm::file_reference::FileReference;
 use crate::ui::realm::slash::PickerKind;
 use tokio::sync::mpsc;
@@ -17,6 +16,7 @@ pub(crate) use crate::ui::realm::footer::{GitSnapshot, mode_line_armed, status_b
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Id {
     Composer,
+    Checklist,
     Approval,
     Question,
     Permissions,
@@ -98,21 +98,8 @@ pub enum UiMsg {
     /// A background git probe finished. `None` means it failed or timed out, and the
     /// previous Git Snapshot stays on screen.
     GitProbeFinished(Option<GitSnapshot>),
-    /// A draw finished: what it actually showed, for `update` to apply (ADR-0014).
-    Drawn(DrawReport),
     #[cfg(test)]
     Quit,
-}
-
-/// The facts only a real draw knows. Each field is `None` when the draw did not show that
-/// piece, so `DrawReport::default()` reports nothing and changes nothing when applied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct DrawReport {
-    /// Rows the checklist was given, the page size for `PageTodos`.
-    pub todo_height: Option<u16>,
-    /// The greatest first row of the Agent Inspector's transcript that still fills its body,
-    /// the extent its scroll is clamped to.
-    pub inspector_max_scroll: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -166,7 +153,7 @@ impl BackgroundSender {
     }
 }
 
-pub type AgentCommandSink = mpsc::UnboundedSender<Command>;
+pub use crate::ui::store::agent::AgentCommandSink;
 pub type RealmApp = Application<Id, UiMsg, AppEvent>;
 
 /// The wakes the UI receives besides keys and Ticks. Payload-free: the data is read from the

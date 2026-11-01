@@ -1,5 +1,6 @@
 pub mod composer;
 pub mod global_events;
+pub mod inspector;
 pub mod todos;
 
 pub use composer::{

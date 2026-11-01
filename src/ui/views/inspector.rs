@@ -1,11 +1,10 @@
-//! The inspector: one child's whole transcript under a title, scrolled to a requested offset.
+//! The inspector: one child's whole transcript under a title, drawn from a requested first row.
 //!
 //! [`InspectorProps`] carries the viewed child's Session and the UI state that frames it;
 //! [`InspectorView`] projects the transcript at most once per change.
 
 use crate::agent::types::Session;
 use crate::identity::Same;
-use crate::ui::component::View;
 use crate::ui::realm::projection::{RenderedSession, TurnRenderCache, render_session_cached};
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::{
@@ -21,8 +20,6 @@ pub(crate) struct InspectorProps {
     pub child: Option<Session>,
     /// The outcome to show in the title: the one the root delivered, else the child's own.
     pub outcome: Option<OutcomeKind>,
-    /// Requested first row; the view clamps it to what fits.
-    pub scroll: usize,
     pub width: u16,
     /// Zero unless the child is still running (the title pulses); the transcript is keyed on the
     /// tick only when it has a running reasoning item.
@@ -39,7 +36,6 @@ impl Same for InspectorProps {
         };
         same_child
             && self.outcome == other.outcome
-            && self.scroll == other.scroll
             && self.width == other.width
             && self.tick == other.tick
             && self.theme == other.theme
@@ -55,7 +51,8 @@ pub(crate) struct InspectorView {
     projected: Option<(Session, u16, usize)>,
     turns: TurnRenderCache,
     theme: UiTheme,
-    scroll: usize,
+    /// The props `update` last absorbed, so equal props skip it.
+    last: Option<InspectorProps>,
 }
 
 impl InspectorView {
@@ -75,22 +72,29 @@ impl InspectorView {
         self.total().saturating_sub(Self::body_height(height))
     }
 
+    /// Absorbs `props` unless they are `Same` as the last ones. Returns whether `update` ran.
+    pub(crate) fn set_props(&mut self, props: InspectorProps) -> bool {
+        if self.last.as_ref().is_some_and(|last| props.same(last)) {
+            return false;
+        }
+        self.update(&props);
+        self.last = Some(props);
+        true
+    }
+
     #[cfg(test)]
     fn rendered_for_test(&self) -> Option<Arc<RenderedSession>> {
         self.rendered.clone()
     }
 }
 
-impl View for InspectorView {
-    type Props = InspectorProps;
-
+impl InspectorView {
     fn update(&mut self, props: &InspectorProps) {
         if self.theme != props.theme {
             self.turns = TurnRenderCache::default();
             self.projected = None;
             self.theme = props.theme.clone();
         }
-        self.scroll = props.scroll;
         self.error = props
             .child
             .as_ref()
@@ -142,16 +146,16 @@ impl View for InspectorView {
         }
     }
 
-    /// Draws the title on the first row and the scrolled transcript below it, then the child's
-    /// error if the window reaches it. The last row is left to the footer.
-    fn render(&mut self, area: Rect, frame: &mut Frame) {
+    /// Draws the title on the first row and the transcript from row `scroll` below it, then the
+    /// child's error if the window reaches it. The last row is left to the footer. `scroll` is
+    /// clamped for this draw only; the component that owns it clamps its own copy.
+    pub(crate) fn draw(&mut self, scroll: usize, area: Rect, frame: &mut Frame) {
         if area.height == 0 {
             return;
         }
         let body_height = Self::body_height(area.height);
         let total = self.total();
-        // Clamped for this draw only; the state that owns the scroll is not touched.
-        let scroll = self.scroll.min(self.max_scroll(area.height));
+        let scroll = scroll.min(self.max_scroll(area.height));
         let end = (scroll + body_height).min(total);
         let rendered_len = self.rendered.as_ref().map_or(0, |rendered| rendered.len());
         let mut body = self
@@ -184,7 +188,6 @@ mod tests {
     use crate::agent::types::{
         AssignmentProvenance, DelegatedAssignment, DelegationMetadata, Session,
     };
-    use crate::ui::component::Component;
     use ratatui::{Terminal, backend::TestBackend};
     use uuid::Uuid;
 
@@ -205,21 +208,20 @@ mod tests {
         )
     }
 
-    fn props(child: Option<Session>, scroll: usize) -> InspectorProps {
+    fn props(child: Option<Session>) -> InspectorProps {
         InspectorProps {
             child,
             outcome: None,
-            scroll,
             width: 40,
             tick: 0,
             theme: UiTheme::default(),
         }
     }
 
-    fn rows(component: &mut Component<InspectorView>, height: u16) -> Vec<String> {
+    fn rows(view: &mut InspectorView, scroll: usize, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(40, height)).unwrap();
         terminal
-            .draw(|frame| component.draw(frame.area(), frame))
+            .draw(|frame| view.draw(scroll, frame.area(), frame))
             .unwrap();
         let buffer = terminal.backend().buffer();
         (0..height)
@@ -235,9 +237,9 @@ mod tests {
 
     #[test]
     fn an_unlisted_child_shows_a_bare_title() {
-        let mut component = Component::new(InspectorView::default());
-        component.set_props(props(None, 0));
-        assert_eq!(rows(&mut component, 4)[0], "Agent");
+        let mut view = InspectorView::default();
+        view.set_props(props(None));
+        assert_eq!(rows(&mut view, 0, 4)[0], "Agent");
     }
 
     #[test]
@@ -246,9 +248,9 @@ mod tests {
         session
             .live_mut()
             .set_error(crate::agent::protocol::AgentError::Other("boom".into()));
-        let mut component = Component::new(InspectorView::default());
-        component.set_props(props(Some(session), usize::MAX));
-        let shown = rows(&mut component, 6);
+        let mut view = InspectorView::default();
+        view.set_props(props(Some(session)));
+        let shown = rows(&mut view, usize::MAX, 6);
         assert!(shown[0].contains("reviewer label"));
         assert!(shown.iter().any(|row| row.contains("boom")));
     }
@@ -257,18 +259,18 @@ mod tests {
     fn a_running_childs_title_pulses_but_an_idle_tick_does_not_reproject_the_transcript() {
         use ratatui::style::Modifier;
         let running = child();
-        let mut component = Component::new(InspectorView::default());
-        component.set_props(props(Some(running.clone()), 0));
-        let first = component.view().rendered_for_test().unwrap();
-        let modifier_at_0 = component.view().title.spans[0].style.add_modifier;
+        let mut view = InspectorView::default();
+        view.set_props(props(Some(running.clone())));
+        let first = view.rendered_for_test().unwrap();
+        let modifier_at_0 = view.title.spans[0].style.add_modifier;
 
-        let mut later = props(Some(running), 0);
+        let mut later = props(Some(running));
         later.tick = 2;
-        component.set_props(later);
-        let second = component.view().rendered_for_test().unwrap();
+        view.set_props(later);
+        let second = view.rendered_for_test().unwrap();
 
         assert!(Arc::ptr_eq(&first, &second), "idle tick must not reproject");
-        let modifier_at_2 = component.view().title.spans[0].style.add_modifier;
+        let modifier_at_2 = view.title.spans[0].style.add_modifier;
         assert_eq!(modifier_at_0, Modifier::BOLD);
         assert_eq!(modifier_at_2, Modifier::DIM);
     }

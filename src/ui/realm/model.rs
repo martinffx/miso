@@ -7,7 +7,6 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use crate::agent::live_session::SessionView;
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
 use crate::agent::protocol::{Command, Decision, DecisionRejection, FileReferenceFailureReason};
@@ -21,16 +20,20 @@ use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
 use crate::ui::component::Component;
 use crate::ui::component::WatchPort;
-use crate::ui::realm::agents::{InspectAction, InspectorMsg, session_needs_tick_reprojection};
+use crate::ui::realm::agents::{InspectAction, session_needs_tick_reprojection};
 use crate::ui::realm::components::composer::COMPOSER_CMD_RESET_CURSOR;
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
+use crate::ui::realm::components::inspector::{AgentInspector, INSPECTOR_CMD_RESET_SCROLL};
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::{PermissionsKeys, PermissionsPanel};
 use crate::ui::realm::components::prompt::{
     Clock, PromptEvent, PromptKeys, is_focus_prompt_key, system_clock,
 };
 use crate::ui::realm::components::question_prompt::QuestionPrompt;
-use crate::ui::realm::components::todos::{ChecklistMsg, ChecklistState};
+use crate::ui::realm::components::todos::{
+    CHECKLIST_CMD_PAGE_DOWN, CHECKLIST_CMD_PAGE_UP, CHECKLIST_CMD_RESET_SCROLL, Checklist,
+    checklist_props,
+};
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
     COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR,
@@ -54,14 +57,16 @@ use crate::ui::realm::slash::{
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::SafeText;
 use crate::ui::realm::types::{
-    AgentCommandSink, AppEvent, BackgroundSender, DrawReport, Id, InterruptSource, RealmApp,
-    TurnSummary, UiMsg,
+    AppEvent, BackgroundSender, Id, InterruptSource, RealmApp, TurnSummary, UiMsg,
 };
+use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error};
+use crate::ui::store::ui::{UiAction, terminal_size};
+use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{
-    Activity, ActivityProps, ActivityView, AgentBlocksView, ChecklistProps, ChecklistView,
-    InspectorView, ModeLineProps, ModeLineView, PermissionsData, PermissionsSources,
-    PermissionsView, StatusBarProps, StatusBarView, StreamSection, StreamSectionView, SyncInputs,
+    Activity, ActivityProps, ActivityView, AgentBlocksView, ChecklistView, InspectorView,
+    ModeLineProps, ModeLineView, PermissionsData, PermissionsSources, PermissionsView,
+    StatusBarProps, StatusBarView, StreamSection, StreamSectionView, SyncInputs,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
@@ -88,7 +93,6 @@ const MODE_LINE_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
 const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
 const MAX_PICKER_STATUS_HEIGHT: u16 = 10;
-const AGENT_COMMAND_CHANNEL_CLOSED_ERROR: &str = "agent command channel closed";
 
 /// The prompt head and the number of waiting sessions the chip counts, as last applied.
 #[derive(Default, PartialEq)]
@@ -435,9 +439,11 @@ impl ActivePicker {
 pub struct Model<T: MisoTerminal = RealmTerminal> {
     app: RealmApp,
     terminal: Option<T>,
-    command_sink: Option<AgentCommandSink>,
-    /// The Session the Agent publishes; the root Session comes from here, never from events.
-    view: Option<SessionView>,
+    /// The seam to the Agent: the Session it publishes (the root Session comes from here,
+    /// never from events) and the Commands sent to it.
+    agent: Shared<AgentStore>,
+    /// Shared UI facts; the terminal size is read into it once per frame.
+    ui: Shared<UiStore>,
     #[cfg(test)]
     publisher: Option<TestPublisher>,
     latest_session: Option<Session>,
@@ -451,10 +457,11 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// What was last pushed to the prompt components, so a snapshot that leaves it unchanged
     /// does not reset their scroll or selection.
     applied_prompt: AppliedPrompt,
-    checklist: ChecklistState,
-    checklist_view: Component<ChecklistView>,
+    /// The Checklist's wrapped rows, shared with its Component so the layout reads their height.
+    checklist_rows: Shared<ChecklistView>,
     agent_blocks: Component<AgentBlocksView>,
-    inspector: Component<InspectorView>,
+    /// The Agent Inspector's view, shared with its Component, which owns the scroll.
+    inspector: Shared<InspectorView>,
     awaiting: Option<AwaitingSubmission>,
     /// Accepted Composer submissions for this Miso run, across Sessions.
     history: ComposerHistory,
@@ -473,8 +480,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     activity_view: Component<ActivityView>,
     status_view: Component<StatusBarView>,
     mode_line_view: Component<ModeLineView>,
-    /// The checklist height the last draw reported, which `PageTodos` pages by.
-    drawn_todo_height: Option<u16>,
     turn: TurnSummary,
     /// The Interrupted hold: the ordinal, among assistant turns, of the cancelled turn. Held
     /// until that turn settles; `None` when no interruption is being held.
@@ -523,30 +528,26 @@ struct PermissionsPage {
 }
 
 struct ModelOpts<T = RealmTerminal> {
-    command_sink: Option<AgentCommandSink>,
+    agent: AgentStore,
     terminal: Option<T>,
     theme: UiTheme,
     selection_metadata: StartupSelectionMetadata,
     /// The time source of the model and its prompts; tests move it by hand.
     clock: Clock,
-    /// The Agent's published Session. Tests attach one on their first publish instead.
-    view: Option<SessionView>,
 }
 
 impl ModelOpts<RealmTerminal> {
     fn runtime(
-        command_sink: AgentCommandSink,
-        view: SessionView,
+        agent: AgentStore,
         theme: UiTheme,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
         Ok(Self {
-            command_sink: Some(command_sink),
+            agent,
             terminal: Some(RealmTerminal::new()?),
             theme,
             selection_metadata,
             clock: system_clock(),
-            view: Some(view),
         })
     }
 }
@@ -555,12 +556,12 @@ impl ModelOpts<RealmTerminal> {
 impl<T> ModelOpts<T> {
     fn test(theme: UiTheme) -> Self {
         Self {
-            command_sink: None,
+            // Tests attach the Agent's view on their first publish.
+            agent: AgentStore::detached(),
             terminal: None,
             theme,
             selection_metadata: StartupSelectionMetadata::default(),
             clock: system_clock(),
-            view: None,
         }
     }
 
@@ -574,25 +575,22 @@ impl<T> ModelOpts<T> {
         self
     }
 
-    fn with_command_sink(mut self, command_sink: AgentCommandSink) -> Self {
-        self.command_sink = Some(command_sink);
+    fn with_command_sink(
+        mut self,
+        command_sink: crate::ui::store::agent::AgentCommandSink,
+    ) -> Self {
+        self.agent = self.agent.with_sink(command_sink);
         self
     }
 }
 
 impl Model<RealmTerminal> {
     pub fn new_with_io(
-        command_sink: AgentCommandSink,
-        view: SessionView,
+        agent: AgentStore,
         theme: UiTheme,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
-        Self::new(ModelOpts::runtime(
-            command_sink,
-            view,
-            theme,
-            selection_metadata,
-        )?)
+        Self::new(ModelOpts::runtime(agent, theme, selection_metadata)?)
     }
 }
 
@@ -612,13 +610,13 @@ impl<T: MisoTerminal> Model<T> {
         let background_tx = BackgroundSender::new(background_tx);
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
         let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
-        let listener_cfg = Self::event_listener_config(opts.view.as_ref(), &background_tx)?;
+        let listener_cfg = Self::event_listener_config(opts.agent.view(), &background_tx)?;
         let mut model = Self {
             app: Self::app_with_composer(Composer::with_theme(opts.theme.clone()), listener_cfg)
                 .map_err(|err| io::Error::other(err.to_string()))?,
             terminal: opts.terminal,
-            command_sink: opts.command_sink,
-            view: opts.view,
+            agent: Shared::new(opts.agent),
+            ui: Shared::default(),
             #[cfg(test)]
             publisher: None,
             latest_session: None,
@@ -628,10 +626,9 @@ impl<T: MisoTerminal> Model<T> {
             prompt_focused: false,
             prompt_queue: Default::default(),
             applied_prompt: AppliedPrompt::default(),
-            checklist: Default::default(),
-            checklist_view: Component::new(ChecklistView::default()),
+            checklist_rows: Shared::default(),
             agent_blocks: Component::new(AgentBlocksView::default()),
-            inspector: Component::new(InspectorView::default()),
+            inspector: Shared::default(),
             awaiting: None,
             history: ComposerHistory::new(),
             agent_disconnected: false,
@@ -645,7 +642,6 @@ impl<T: MisoTerminal> Model<T> {
             activity_view: Component::new(ActivityView::default()),
             status_view: Component::new(StatusBarView::default()),
             mode_line_view: Component::new(ModeLineView::default()),
-            drawn_todo_height: None,
             turn: TurnSummary::Idle,
             interrupt_hold: None,
             materializing: false,
@@ -677,7 +673,12 @@ impl<T: MisoTerminal> Model<T> {
             question_shown: None,
             permissions: None,
         };
+        model
+            .mount_checklist()
+            .and_then(|()| model.mount_inspector())
+            .map_err(|err| io::Error::other(err.to_string()))?;
         model.refresh_themed_components();
+        model.read_terminal_size();
         Ok(model)
     }
 
@@ -692,9 +693,10 @@ impl<T: MisoTerminal> Model<T> {
         let mut model = Self {
             app: Self::validation_app()?,
             terminal: opts.terminal,
-            command_sink: opts.command_sink,
-            // Attached by the first `publish`, so a Model that never publishes sees no Session.
-            view: None,
+            // The view is attached by the first `publish`, so a Model that never publishes
+            // sees no Session.
+            agent: Shared::new(opts.agent),
+            ui: Shared::default(),
             publisher: Some(test_publisher),
             latest_session: None,
             agents: Default::default(),
@@ -704,10 +706,9 @@ impl<T: MisoTerminal> Model<T> {
             prompt_focused: false,
             prompt_queue: Default::default(),
             applied_prompt: AppliedPrompt::default(),
-            checklist: Default::default(),
-            checklist_view: Component::new(ChecklistView::default()),
+            checklist_rows: Shared::default(),
             agent_blocks: Component::new(AgentBlocksView::default()),
-            inspector: Component::new(InspectorView::default()),
+            inspector: Shared::default(),
             awaiting: None,
             history: ComposerHistory::new(),
             agent_disconnected: false,
@@ -721,7 +722,6 @@ impl<T: MisoTerminal> Model<T> {
             activity_view: Component::new(ActivityView::default()),
             status_view: Component::new(StatusBarView::default()),
             mode_line_view: Component::new(ModeLineView::default()),
-            drawn_todo_height: None,
             turn: TurnSummary::Idle,
             interrupt_hold: None,
             materializing: false,
@@ -754,8 +754,34 @@ impl<T: MisoTerminal> Model<T> {
             question_shown: None,
             permissions: None,
         };
+        model.mount_checklist()?;
+        model.mount_inspector()?;
         model.refresh_themed_components();
+        model.read_terminal_size();
         Ok(model)
+    }
+
+    /// Mounts the Checklist, which holds handles to the stores it selects from.
+    fn mount_checklist(&mut self) -> ApplicationResult<()> {
+        self.app.mount(
+            Id::Checklist,
+            Box::new(Checklist::new(
+                self.agent.clone(),
+                self.ui.clone(),
+                self.checklist_rows.clone(),
+                self.theme.clone(),
+            )),
+            Vec::new(),
+        )
+    }
+
+    /// Mounts the Agent Inspector, which draws the view the Model hands props to.
+    fn mount_inspector(&mut self) -> ApplicationResult<()> {
+        self.app.mount(
+            Id::AgentInspector,
+            Box::new(AgentInspector::new(self.inspector.clone())),
+            Vec::new(),
+        )
     }
 
     #[cfg(test)]
@@ -780,11 +806,6 @@ impl<T: MisoTerminal> Model<T> {
             Box::new(GlobalEvents::new()),
             Self::global_event_subscriptions(),
         )?;
-        app.mount(
-            Id::AgentInspector,
-            Box::new(GlobalEvents::new()),
-            Vec::new(),
-        )?;
         app.active(&Id::Composer)?;
         Ok(app)
     }
@@ -806,7 +827,7 @@ impl<T: MisoTerminal> Model<T> {
     /// Agent's published Session, and the background channel. Must be called inside the runtime
     /// (the UI runs under `spawn_blocking`), whose handle runs the ports.
     fn event_listener_config(
-        session: Option<&SessionView>,
+        session: Option<&crate::agent::live_session::SessionView>,
         background: &BackgroundSender,
     ) -> io::Result<EventListenerCfg<AppEvent>> {
         // Caps wakes from one source at about 60 a second.
@@ -900,10 +921,16 @@ impl<T: MisoTerminal> Model<T> {
 
     /// The props of the Activity Row: the turn and the UI state around it.
     fn activity_props(&self) -> ActivityProps {
+        // The Agent being gone is shown over the turn, as a failure.
+        let turn = match agent_error(self.agent.borrow().state()) {
+            Some(error) => TurnSummary::Error(error.to_string()),
+            None => self.turn.clone(),
+        };
+        // A failure is shown over an interruption.
+        let interrupted = self.interrupt_hold.is_some() && !matches!(turn, TurnSummary::Error(_));
         ActivityProps::new(
-            self.turn.clone(),
-            // A failure is shown over an interruption.
-            self.interrupt_hold.is_some() && !matches!(self.turn, TurnSummary::Error(_)),
+            turn,
+            interrupted,
             self.agent_disconnected,
             self.materializing,
             self.awaiting.is_some(),
@@ -1025,21 +1052,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub fn send_agent_command(&self, command: Command) -> bool {
-        if let Some(command_sink) = &self.command_sink {
-            return command_sink.send(command).is_ok();
-        }
-
-        false
-    }
-
-    fn send_agent_command_or_error(&mut self, command: Command) -> bool {
-        let sent = self.send_agent_command(command);
-        if !sent && self.command_sink.is_some() {
-            self.set_turn(TurnSummary::Error(
-                AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string(),
-            ));
-        }
-        sent
+        self.agent.borrow().send(command)
     }
 
     /// Applies the Session the Agent has published so far, and notices if it is already gone.
@@ -1050,9 +1063,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// The Agent is gone: quit if nothing is left to send, else show the channel-closed error.
-    /// Idempotent, since more than one component can receive the event.
+    /// Idempotent, so a repeated event does nothing.
     fn on_agent_closed(&mut self) {
-        if self.agent_disconnected || !self.view.as_ref().is_some_and(SessionView::is_closed) {
+        if self.agent_disconnected || !self.agent.borrow().is_closed() {
             return;
         }
         self.agent_disconnected = true;
@@ -1081,10 +1094,10 @@ impl<T: MisoTerminal> Model<T> {
     /// `live.error` is re-asserted only when the turn inputs change or a preparation failure was
     /// reported, so a UI-set turn such as Ctrl-C is not overwritten by an unrelated publish.
     pub(crate) fn on_session_changed(&mut self) {
-        let Some(view) = &self.view else {
+        self.agent.borrow_mut().pin_root();
+        let Some(session) = self.agent.borrow().select(Session::clone) else {
             return;
         };
-        let session = view.observe();
         if self
             .latest_session
             .as_ref()
@@ -1103,9 +1116,9 @@ impl<T: MisoTerminal> Model<T> {
             picker_stale |= self.reset_for_new_session();
         }
         if delta.replaced() || (delta.todos_changed() && session.todos().is_empty()) {
-            self.checklist = Default::default();
+            self.collapse_checklist();
         } else if delta.todos_replaced() {
-            self.update_checklist(ChecklistMsg::ResetScroll);
+            self.checklist_command(CHECKLIST_CMD_RESET_SCROLL);
         }
         // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
         // model already in force, which changes no Session slice.
@@ -1333,28 +1346,18 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Hands the Agent Inspector its props for the terminal's size.
     fn sync_inspector(&mut self) {
-        let Some(terminal) = self.terminal.as_ref() else {
-            return;
-        };
-        let Ok((width, _)) = terminal.size() else {
-            return;
-        };
+        let width = self.terminal_width();
         if let Some(props) = self
             .agents
             .inspector_props(width, self.status_tick, &self.theme)
         {
-            self.inspector.set_props(props);
+            self.inspector.borrow_mut().set_props(props);
         }
     }
 
     /// Hands every root view its props, so the draw only reads them.
     fn sync_views(&mut self) {
-        let width = self
-            .terminal
-            .as_ref()
-            .and_then(|terminal| terminal.size().ok())
-            .map_or(24, |(width, _)| width);
-        self.sync_checklist();
+        let width = self.terminal_width();
         self.sync_agent_blocks(width);
         self.stream_view.set_props(self.stream.props(&self.theme));
         self.activity_view.set_props(self.activity_props());
@@ -1374,39 +1377,12 @@ impl<T: MisoTerminal> Model<T> {
         self.mode_line_view.set_props(self.mode_line_props());
     }
 
-    /// Applies what a draw reported and returns whether that changed anything the next draw
-    /// shows (a clamped checklist or inspector scroll), which is when the loop draws once more.
-    fn apply_drawn(&mut self, report: DrawReport) -> bool {
-        let mut changed = false;
-        // `None` means no visible checklist, so there is no page for `PageTodos` to move.
-        self.drawn_todo_height = report.todo_height;
-        if let Some(rows) = report.todo_height {
-            let width = self.terminal_width();
-            changed |= self.update_checklist(ChecklistMsg::Drawn { width, rows });
-        }
-        if let Some(max_scroll) = report.inspector_max_scroll {
-            changed |= self
-                .agents
-                .update_inspector(InspectorMsg::Drawn { max_scroll });
-        }
-        changed
-    }
-
-    /// Prepares the views, draws, and applies what the draw reported. A report that changed the
-    /// Model gets one more draw; the second report is identical, so it never loops.
+    /// Prepares the views and draws once. A component's draw clamps its own state, so what it
+    /// shows needs no second draw.
     fn draw_frame(&mut self) -> io::Result<()> {
+        self.read_terminal_size();
         self.sync();
-        let report = self.view()?;
-        // The same reducer `update` runs for `UiMsg::Drawn`, called directly to learn if it changed.
-        if self.apply_drawn(report) {
-            self.sync();
-            let report = self.view()?;
-            if self.apply_drawn(report) {
-                // Only a resize between the two draws can do this; the next wake settles it.
-                tracing::debug!("the second draw's report still changed the Model");
-            }
-        }
-        Ok(())
+        self.view()
     }
 
     /// Plans the Stream Section and commits newly stable lines to scrollback. The loop runs it once
@@ -1428,11 +1404,7 @@ impl<T: MisoTerminal> Model<T> {
         let inputs = SyncInputs {
             session,
             theme: &self.theme,
-            width: self
-                .terminal
-                .as_ref()
-                .and_then(|terminal| terminal.size().ok().map(|(width, _)| width))
-                .unwrap_or(0),
+            width: self.terminal_width(),
             thinking_tick: if session_needs_tick_reprojection(session) {
                 self.status_tick
             } else {
@@ -1457,18 +1429,19 @@ impl<T: MisoTerminal> Model<T> {
                         .as_ref()
                         .is_some_and(|session| !session.todos().is_empty())
                 {
-                    self.update_checklist(ChecklistMsg::Toggle);
+                    self.ui.borrow_mut().dispatch(UiAction::ToggleChecklist);
+                    // A toggle starts at the top even if no draw comes between two toggles.
+                    self.checklist_command(CHECKLIST_CMD_RESET_SCROLL);
                 }
             }
             UiMsg::PageTodos(down) => {
-                // Nothing drawn yet means no page to move.
-                if let Some(rows) = self.drawn_todo_height
-                    && self.checklist.expanded()
-                    && !self.prompt_active()
-                    && self.active_picker.is_none()
-                {
-                    let width = self.terminal_width();
-                    self.update_checklist(ChecklistMsg::Page { down, width, rows });
+                // The Checklist pages only while expanded and once it has been drawn.
+                if !self.prompt_active() && self.active_picker.is_none() {
+                    self.checklist_command(if down {
+                        CHECKLIST_CMD_PAGE_DOWN
+                    } else {
+                        CHECKLIST_CMD_PAGE_UP
+                    });
                 }
             }
             UiMsg::QuestionReply(response) => self.reply_to_question(response),
@@ -1477,16 +1450,17 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::PromptKey(key) => self.prompt_key(key),
             UiMsg::FocusPrompt => self.toggle_prompt_focus(),
             UiMsg::PermissionsAdd(rule) => {
-                self.send_agent_command_or_error(Command::AddSessionShellRules(vec![rule]));
+                self.agent
+                    .borrow_mut()
+                    .dispatch(Command::AddSessionShellRules(vec![rule]));
             }
             UiMsg::PermissionsRemove(rule) => {
-                self.send_agent_command_or_error(Command::RemoveSessionShellRule(rule));
+                self.agent
+                    .borrow_mut()
+                    .dispatch(Command::RemoveSessionShellRule(rule));
             }
             UiMsg::PermissionsKey(key) => self.permissions_key(key),
             UiMsg::PermissionsClose => self.close_permissions(),
-            UiMsg::Drawn(report) => {
-                self.apply_drawn(report);
-            }
             UiMsg::Tick => self.tick(),
             UiMsg::SessionChanged => self.on_session_changed(),
             UiMsg::AgentClosed => self.on_agent_closed(),
@@ -1738,10 +1712,12 @@ impl<T: MisoTerminal> Model<T> {
             }
         }
         for (session_id, turns) in batches {
-            self.send_agent_command_or_error(Command::AcknowledgeRestoration {
-                session_id,
-                turn_ids: turns.iter().map(|turn| turn.turn_id).collect(),
-            });
+            self.agent
+                .borrow_mut()
+                .dispatch(Command::AcknowledgeRestoration {
+                    session_id,
+                    turn_ids: turns.iter().map(|turn| turn.turn_id).collect(),
+                });
         }
     }
 
@@ -1809,11 +1785,15 @@ impl<T: MisoTerminal> Model<T> {
         let submission_id = uuid::Uuid::new_v4();
         // The Agent owns what the text means and whether it is acceptable
         // (blank, oversized, blocked Skill); the UI sends it unchanged.
-        if self.command_sink.is_some()
-            && !self.send_agent_command_or_error(Command::SubmitComposer {
+        if self
+            .agent
+            .borrow_mut()
+            .dispatch(Command::SubmitComposer {
                 submission_id,
                 text: text.clone(),
             })
+            .error
+            .is_some()
         {
             if crate::command::registry::is_quit(&text) {
                 self.quit = true;
@@ -1894,7 +1874,7 @@ impl<T: MisoTerminal> Model<T> {
                 // A new permission prompt resets the checklist to its compact view so the prompt
                 // has room; a question leaves it as it is.
                 if !self.approval_active() {
-                    self.checklist = Default::default();
+                    self.collapse_checklist();
                 }
                 let (Owner::Root(id) | Owner::Child(id)) = owner;
                 let name = self.agents.session_label(id).unwrap_or("Session");
@@ -1947,7 +1927,7 @@ impl<T: MisoTerminal> Model<T> {
                 decision,
             },
         );
-        if self.send_agent_command_or_error(command) {
+        if self.agent.borrow_mut().dispatch(command).sent {
             self.prompt_queue.mark_sent(id);
             self.refresh_prompts();
         }
@@ -2111,7 +2091,7 @@ impl<T: MisoTerminal> Model<T> {
                 let _ = self.app.active(&Id::Composer);
             }
             InspectAction::Cancel(session_id) => {
-                self.send_agent_command_or_error(Command::SessionCommand {
+                self.agent.borrow_mut().dispatch(Command::SessionCommand {
                     session_id,
                     command: Box::new(Command::Cancel),
                 });
@@ -2119,19 +2099,27 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    fn view_inspector(&mut self) -> io::Result<DrawReport> {
+    /// Sends the Agent Inspector a command; it is mounted for the Model's whole life.
+    fn inspector_command(&mut self, cmd: &'static str) {
+        if let Some(inspector) = self.app.get_component_mut(&Id::AgentInspector) {
+            let _ = inspector.perform(Cmd::Custom(cmd));
+        }
+    }
+
+    fn view_inspector(&mut self) -> io::Result<()> {
         use ratatui::widgets::Paragraph;
         let prompt_active = self.prompt_active();
         let question_active = self.question_active();
         let Some(terminal) = self.terminal.as_mut() else {
-            return Ok(DrawReport::default());
+            return Ok(());
         };
-        let (_, height) = terminal.size()?;
+        let height = self.ui.borrow().select(terminal_size).1;
+        let app = &mut self.app;
         let permission = &mut self.permission_prompt;
         let question = &mut self.question_prompt;
         terminal.draw_with_height(height, |frame| {
             let area = frame.area();
-            self.inspector.draw(area, frame);
+            app.view(&Id::AgentInspector, frame, area);
             if area.height > 1 {
                 frame.render_widget(
                     Paragraph::new("↑↓ scroll · ←→ siblings · Esc root · Ctrl-C stop viewed agent"),
@@ -2152,12 +2140,6 @@ impl<T: MisoTerminal> Model<T> {
                     permission.view(frame, at);
                 }
             }
-        })?;
-        // The extent of this draw: the greatest first row that still fills the body.
-        let max_scroll = self.inspector.view().max_scroll(height);
-        Ok(DrawReport {
-            inspector_max_scroll: Some(max_scroll),
-            ..DrawReport::default()
         })
     }
 
@@ -2658,6 +2640,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.close_picker();
                 if let Some(id) = item.and_then(|i| i.value.parse().ok()) {
                     self.agents.open_inspector(id);
+                    self.inspector_command(INSPECTOR_CMD_RESET_SCROLL);
                     let _ = self.app.active(&Id::AgentInspector);
                 }
             }
@@ -2669,7 +2652,12 @@ impl<T: MisoTerminal> Model<T> {
             }
             (Some(PickerKind::Modes), Some(item)) => {
                 let mode = item.value;
-                if self.send_agent_command_or_error(Command::SetMode(mode)) {
+                if self
+                    .agent
+                    .borrow_mut()
+                    .dispatch(Command::SetMode(mode))
+                    .sent
+                {
                     self.close_picker();
                 }
             }
@@ -2781,7 +2769,12 @@ impl<T: MisoTerminal> Model<T> {
     /// names a model the Agent has not switched to.
     fn set_model(&mut self, model_id: ModelId) {
         let same_provider = self.current_provider() == Some(model_id.provider());
-        if self.send_agent_command_or_error(Command::SetModel(model_id.clone())) {
+        if self
+            .agent
+            .borrow_mut()
+            .dispatch(Command::SetModel(model_id.clone()))
+            .sent
+        {
             // Selecting the model in force publishes nothing, so no change would clear it, unless
             // an earlier pick is still in flight: that one will publish first, so keep showing
             // this pick until its own snapshot arrives.
@@ -2821,7 +2814,9 @@ impl<T: MisoTerminal> Model<T> {
             current_index.map_or(0, |index| (index + 1) % self.selection_metadata.modes.len());
         let next_mode = self.selection_metadata.modes[next_index].id.clone();
 
-        self.send_agent_command_or_error(Command::SetMode(next_mode));
+        self.agent
+            .borrow_mut()
+            .dispatch(Command::SetMode(next_mode));
     }
 
     fn set_composer_picker_active(&mut self, kind: PickerKind) {
@@ -2845,6 +2840,13 @@ impl<T: MisoTerminal> Model<T> {
         let theme_name = self.current_theme_name().to_string();
         self.permission_prompt.set_theme(self.theme.clone());
         self.question_prompt.set_theme(self.theme.clone());
+        if let Some(checklist) = self
+            .app
+            .get_component_mut(&Id::Checklist)
+            .and_then(|component| component.as_any_mut().downcast_mut::<Checklist>())
+        {
+            checklist.set_theme(self.theme.clone());
+        }
         let _ = self.app.attr(
             &Id::Composer,
             Attribute::Custom(COMPOSER_THEME_ATTR),
@@ -2977,7 +2979,9 @@ impl<T: MisoTerminal> Model<T> {
         if prompt_decides && let Some((owner, calls)) = self.prompt_calls.clone() {
             match owner {
                 Owner::Root(_) => {
-                    self.send_agent_command_or_error(Self::scoped_to(owner, Command::Cancel));
+                    self.agent
+                        .borrow_mut()
+                        .dispatch(Self::scoped_to(owner, Command::Cancel));
                     return;
                 }
                 // A child's prompt: deny every waiting call rather than cancelling the child;
@@ -3005,7 +3009,13 @@ impl<T: MisoTerminal> Model<T> {
                 TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
             );
         if has_active_work && !self.agent_disconnected {
-            if self.command_sink.is_some() && !self.send_agent_command_or_error(Command::Cancel) {
+            if self
+                .agent
+                .borrow_mut()
+                .dispatch(Command::Cancel)
+                .error
+                .is_some()
+            {
                 return;
             }
             self.interrupt_hold = Some(self.hold_ordinal());
@@ -3176,10 +3186,7 @@ impl<T: MisoTerminal> Model<T> {
         let rendered = render_session_lines_with_style_and_tick(
             session,
             &self.theme,
-            self.terminal
-                .as_ref()
-                .and_then(|terminal| terminal.size().ok().map(|(width, _)| width))
-                .unwrap_or(0),
+            self.terminal_width(),
             self.status_tick,
         );
         let Some(terminal) = self.terminal.as_mut() else {
@@ -3189,9 +3196,8 @@ impl<T: MisoTerminal> Model<T> {
             .flush_stable(&rendered, |lines| terminal.insert_history(lines));
     }
 
-    /// Draws one frame from the props `sync` handed over and reports what it showed; it
-    /// changes nothing on the Model.
-    pub fn view(&mut self) -> io::Result<DrawReport> {
+    /// Draws one frame from the props `sync` handed over; it changes nothing on the Model, only a component's own state (a clamped scroll).
+    pub fn view(&mut self) -> io::Result<()> {
         if let Some(terminal) = self.terminal.as_mut() {
             terminal.set_inspection(self.agents.is_inspecting())?;
         }
@@ -3201,10 +3207,7 @@ impl<T: MisoTerminal> Model<T> {
         let question_active = self.question_active();
         let prompt_active = self.prompt_active();
         let prompt_rows_wanted = if prompt_active {
-            self.terminal
-                .as_ref()
-                .and_then(|terminal| terminal.size().ok())
-                .map_or(0, |(width, _)| self.prompt_desired_height(width))
+            self.prompt_desired_height(self.terminal_width())
         } else {
             0
         };
@@ -3212,14 +3215,13 @@ impl<T: MisoTerminal> Model<T> {
         let picker = self.picker().cloned();
         let modal = self.modal_open();
         let theme = self.theme.clone();
-        let Some(terminal) = self.terminal.as_ref() else {
-            return Ok(DrawReport::default());
-        };
+        if self.terminal.is_none() {
+            return Ok(());
+        }
 
-        let terminal_size = terminal.size().unwrap_or((24, 24));
-        let terminal_height = terminal_size.1;
+        let (terminal_width, terminal_height) = self.ui.borrow().select(terminal_size);
         let metrics = self.todo_layout_metrics(
-            terminal_size.0,
+            terminal_width,
             terminal_height,
             self.stream.live_line_count(),
         );
@@ -3243,15 +3245,13 @@ impl<T: MisoTerminal> Model<T> {
         let status_view = &mut self.status_view;
         let permissions_view = self.permissions.as_mut().map(|page| &mut page.view);
         let mode_line_view = &mut self.mode_line_view;
-        let checklist_view = &mut self.checklist_view;
         let agent_blocks = &mut self.agent_blocks;
         let app = &mut self.app;
         let permission = &mut self.permission_prompt;
         let question = &mut self.question_prompt;
         let Some(terminal) = self.terminal.as_mut() else {
-            return Ok(DrawReport::default());
+            return Ok(());
         };
-        let mut root_layout_drawn = false;
         terminal.draw_with_height(viewport_height, |frame| {
             if prompt_fills_frame {
                 if question_active {
@@ -3278,12 +3278,11 @@ impl<T: MisoTerminal> Model<T> {
                 }
                 return;
             }
-            root_layout_drawn = true;
             let areas = Self::layout_areas(frame.area(), metrics);
 
             stream_view.draw(areas.stream, frame);
             activity_view.draw(areas.activity, frame);
-            checklist_view.draw(areas.todos, frame);
+            app.view(&Id::Checklist, frame, areas.todos);
             agent_blocks.draw(areas.agents, frame);
             if question_active {
                 question.view(frame, areas.prompt);
@@ -3303,44 +3302,45 @@ impl<T: MisoTerminal> Model<T> {
                 status_view.draw(areas.status, frame);
             }
             mode_line_view.draw(areas.mode_line, frame);
-        })?;
-        Ok(DrawReport {
-            todo_height: (root_layout_drawn && metrics.todo_height > 0)
-                .then_some(metrics.todo_height),
-            inspector_max_scroll: None,
         })
     }
 
-    fn checklist_props(&self) -> ChecklistProps {
-        ChecklistProps {
-            todos: self
-                .latest_session
-                .as_ref()
-                .map(|session| session.todos().clone())
-                .unwrap_or_default(),
-            expanded: self.checklist.expanded(),
-            scroll: self.checklist.scroll(),
-            theme: self.theme.clone(),
+    /// The terminal's width as of the latest `Resized`.
+    fn terminal_width(&self) -> u16 {
+        self.ui.borrow().select(terminal_size).0
+    }
+
+    /// Sets the size directly, as a harness without a terminal does.
+    #[cfg(test)]
+    pub(crate) fn set_terminal_size(&mut self, width: u16, height: u16) {
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::Resized(width, height));
+    }
+
+    /// Reads the terminal's size, the one read of it, and dispatches `Resized`. A terminal that
+    /// cannot be read leaves the size as it was.
+    fn read_terminal_size(&mut self) {
+        if let Some(terminal) = self.terminal.as_ref()
+            && let Ok((width, height)) = terminal.size()
+        {
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::Resized(width, height));
         }
     }
 
-    /// The terminal's width, or the fallback `PageTodos` uses when there is no terminal.
-    fn terminal_width(&self) -> u16 {
-        self.terminal
-            .as_ref()
-            .and_then(|terminal| terminal.size().ok())
-            .map_or(80, |(width, _)| width)
+    /// Sends the Checklist a command; it is mounted for the Model's whole life.
+    fn checklist_command(&mut self, cmd: &'static str) {
+        if let Some(checklist) = self.app.get_component_mut(&Id::Checklist) {
+            let _ = checklist.perform(Cmd::Custom(cmd));
+        }
     }
 
-    /// Applies a checklist message against the current props; true when its state changed.
-    fn update_checklist(&mut self, msg: ChecklistMsg) -> bool {
-        let props = self.checklist_props();
-        self.checklist.update(&props, msg)
-    }
-
-    /// Hands the checklist its props.
-    fn sync_checklist(&mut self) {
-        self.checklist_view.set_props(self.checklist_props());
+    /// Back to the compact Checklist, at the top.
+    fn collapse_checklist(&mut self) {
+        self.ui.borrow_mut().dispatch(UiAction::CollapseChecklist);
+        self.checklist_command(CHECKLIST_CMD_RESET_SCROLL);
     }
 
     fn todo_layout_metrics(
@@ -3349,7 +3349,11 @@ impl<T: MisoTerminal> Model<T> {
         height: u16,
         stream_line_count: usize,
     ) -> LayoutMetrics {
-        let todo_height = self.checklist_view.view().desired_height(width);
+        let props = checklist_props(&self.agent, &self.ui, &self.theme);
+        let todo_height = self
+            .checklist_rows
+            .borrow_mut()
+            .desired_height(&props, width);
         let base = Self::layout_metrics(
             self.composer_line_count,
             stream_line_count,
@@ -3574,7 +3578,7 @@ impl<T: MisoTerminal> Model<T> {
 #[cfg(test)]
 struct TestPublisher {
     live: crate::agent::live_session::LiveSession,
-    view: SessionView,
+    view: crate::agent::live_session::SessionView,
     _dir: tempfile::TempDir,
 }
 
@@ -3611,13 +3615,13 @@ impl<T: MisoTerminal> Model<T> {
         }
         publisher.live.publish(&session);
         let view = publisher.view.clone();
-        self.view.get_or_insert(view);
+        self.agent.borrow_mut().attach_view(view);
     }
 
     /// The Agent goes away: its Live Session is dropped, so the view reports itself closed.
     fn disconnect_agent(&mut self) {
         let publisher = self.publisher.take().expect("test model has a publisher");
-        self.view.get_or_insert(publisher.view.clone());
+        self.agent.borrow_mut().attach_view(publisher.view.clone());
         drop(publisher.live);
         self.update(UiMsg::AgentClosed);
     }
@@ -3637,6 +3641,7 @@ impl<T: MisoTerminal> Model<T> {
     pub(crate) fn update_published(&mut self, f: impl FnOnce(&mut Session)) {
         self.update_published_unsynced(f);
         self.update(UiMsg::SessionChanged);
+        self.read_terminal_size();
         self.sync();
     }
 
@@ -3645,7 +3650,7 @@ impl<T: MisoTerminal> Model<T> {
         let publisher = self.publisher.as_mut().expect("test model has a publisher");
         publisher.live.update(f);
         let view = publisher.view.clone();
-        self.view.get_or_insert(view);
+        self.agent.borrow_mut().attach_view(view);
     }
 
     /// The Agent accepts a submission: records the outcome in the published Session.
@@ -3670,6 +3675,7 @@ impl<T: MisoTerminal> Model<T> {
     pub(crate) fn publish(&mut self, session: Session) {
         self.publish_unsynced(session);
         self.update(UiMsg::SessionChanged);
+        self.read_terminal_size();
         self.sync();
     }
 }
