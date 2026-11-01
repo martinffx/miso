@@ -1,14 +1,12 @@
 //! The Activity Row: one line saying what the UI is busy with, or why it stopped.
 //!
-//! [`ActivityProps`] carries the turn and the UI state that shapes the line; [`ActivityView`] turns
-//! it into text when the props change and draws it.
+//! [`ActivityProps`] carries the turn and the UI state that shapes the line and turns it into text;
+//! the Activity Component selects the props and caches the text.
 
 use crate::identity::Same;
-use crate::ui::component::View;
 use crate::ui::realm::text::SafeText;
 use crate::ui::realm::thinking_indicator::live_activity_status;
 use crate::ui::realm::types::TurnSummary;
-use ratatui::{Frame, layout::Rect, widgets::Paragraph};
 
 /// What the UI is busy with, derived from the turn and any pending submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,46 +116,17 @@ impl Same for ActivityProps {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct ActivityView {
-    text: String,
-}
-
-impl View for ActivityView {
-    type Props = ActivityProps;
-
-    fn update(&mut self, props: &ActivityProps) {
-        self.text = SafeText::from_raw(&props.text()).into_string();
-    }
-
-    fn render(&mut self, area: Rect, frame: &mut Frame) {
-        frame.render_widget(Paragraph::new(self.text.as_str()), area);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::component::Component;
-    use ratatui::{Terminal, backend::TestBackend};
 
     fn props(turn: TurnSummary) -> ActivityProps {
         ActivityProps::new(turn, false, false, false, false, 0)
     }
 
+    /// The row's text: what the component draws.
     fn row(props: ActivityProps) -> String {
-        let mut component = Component::new(ActivityView::default());
-        component.set_props(props);
-        let mut terminal = Terminal::new(TestBackend::new(40, 1)).unwrap();
-        terminal
-            .draw(|frame| component.draw(frame.area(), frame))
-            .unwrap();
-        let buffer = terminal.backend().buffer().clone();
-        (0..40)
-            .map(|x| buffer[(x, 0)].symbol())
-            .collect::<String>()
-            .trim_end()
-            .to_string()
+        SafeText::from_raw(&props.text()).into_string()
     }
 
     fn streaming(tick: usize) -> ActivityProps {

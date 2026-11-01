@@ -1,18 +1,72 @@
 //! The UI Store: a concrete reducer for the UI facts the root layout and several Components
-//! share. It holds the terminal size and whether the Checklist is expanded; later tasks add more
-//! facts.
+//! share. It holds the terminal size, whether the Checklist is expanded, and the footer and
+//! activity facts the Model still owns and publishes for the Status Bar, Mode Line and Activity
+//! Row to select, and the facts the Screen is derived from; later tasks add more facts.
+
+use crate::ui::realm::types::{GitSnapshot, TurnSummary};
+use crate::ui::store::screen::{PromptBand, PromptKind};
 
 /// The size used until the terminal has been read, and when it cannot be.
 pub(crate) const FALLBACK_TERMINAL_SIZE: (u16, u16) = (0, 24);
 
+/// What the Status Bar and Mode Line need from the Model: a Model ID chosen but not yet in force,
+/// the Git Snapshot, and whether the Exit Confirmation window is open.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct FooterFacts {
+    /// The Model ID picked and sent, shown until the Session carries it.
+    pub pending_model: Option<String>,
+    pub git: Option<GitSnapshot>,
+    pub exit_armed: bool,
+}
+
+/// What the Activity Row needs from the Model. The Model still derives and owns each of these;
+/// the frame steps take them over later.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ActivityFacts {
+    /// The turn as the Model derived it.
+    pub turn: TurnSummary,
+    /// The Interrupted hold is set: Ctrl-C was pressed and the cancelled turn has not settled.
+    pub hold: bool,
+    pub disconnected: bool,
+    /// A user turn is still reading its referenced files.
+    pub materializing: bool,
+    /// A submission was sent and the Agent has not answered.
+    pub awaiting: bool,
+    pub tick: usize,
+}
+
+/// What the agent blocks need from the Model, which still owns launch order and delivery.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct AgentBlocksFacts {
+    /// Running children the user hid.
+    pub hidden: imbl::HashSet<uuid::Uuid>,
+    /// Children whose result already landed in the root's turns, or that were first seen already
+    /// settled.
+    pub delivered: imbl::HashSet<uuid::Uuid>,
+    pub tick: usize,
+}
+
 /// What the UI Store knows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct UiState {
     /// The terminal's `(width, height)` as of the latest `Resized`.
     pub size: (u16, u16),
     /// The Checklist shows every todo, scrolled, instead of the compact few. The root layout
     /// needs it to size the Checklist, so it lives here; the scroll is the Checklist's own.
     pub checklist_expanded: bool,
+    pub footer: FooterFacts,
+    pub activity: ActivityFacts,
+    pub agent_blocks: AgentBlocksFacts,
+    /// The permissions panel is open.
+    pub permissions_open: bool,
+    /// The child the inspector views, when it is open.
+    pub inspecting: Option<uuid::Uuid>,
+    /// The prompt on screen, and the rows it wants.
+    pub prompt: Option<PromptBand>,
+    /// A waiting prompt has the keys. Set when a prompt arrives over an empty, idle composer with
+    /// no picker open, on Ctrl-O, and when a key types through to the composer; never recomputed
+    /// from the draft.
+    pub prompt_focused: bool,
 }
 
 impl Default for UiState {
@@ -20,12 +74,19 @@ impl Default for UiState {
         Self {
             size: FALLBACK_TERMINAL_SIZE,
             checklist_expanded: false,
+            footer: FooterFacts::default(),
+            activity: ActivityFacts::default(),
+            agent_blocks: AgentBlocksFacts::default(),
+            permissions_open: false,
+            inspecting: None,
+            prompt: None,
+            prompt_focused: false,
         }
     }
 }
 
 /// Everything that changes the UI Store.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum UiAction {
     /// The terminal was read and has this `(width, height)`.
     Resized(u16, u16),
@@ -33,6 +94,22 @@ pub(crate) enum UiAction {
     ToggleChecklist,
     /// The Checklist goes back to compact (a new Session, no todos, or a permission prompt).
     CollapseChecklist,
+    /// The footer facts changed.
+    FooterChanged(FooterFacts),
+    /// The activity facts changed.
+    ActivityChanged(ActivityFacts),
+    /// The agent blocks' facts changed.
+    AgentBlocksChanged(AgentBlocksFacts),
+    /// The permissions panel opened or closed.
+    PermissionsOpen(bool),
+    /// The inspector views this child, or is closed.
+    Inspecting(Option<uuid::Uuid>),
+    /// This prompt is on screen, or none is. A change of kind forgets the rows.
+    PromptShown(Option<PromptKind>),
+    /// The prompt on screen wants this many rows at the current width.
+    PromptRows(u16),
+    /// A waiting prompt has the keys, or the composer does.
+    PromptFocused(bool),
 }
 
 /// The pure reducer: `fn(state, action) -> state`.
@@ -50,12 +127,57 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             checklist_expanded: false,
             ..state
         },
+        UiAction::FooterChanged(footer) => UiState { footer, ..state },
+        UiAction::ActivityChanged(activity) => UiState { activity, ..state },
+        UiAction::AgentBlocksChanged(agent_blocks) => UiState {
+            agent_blocks,
+            ..state
+        },
+        UiAction::PermissionsOpen(permissions_open) => UiState {
+            permissions_open,
+            ..state
+        },
+        UiAction::Inspecting(inspecting) => UiState {
+            inspecting,
+            ..state
+        },
+        UiAction::PromptShown(kind) => UiState {
+            prompt: match (kind, state.prompt) {
+                (Some(kind), Some(band)) if band.kind == kind => Some(band),
+                (Some(kind), _) => Some(PromptBand { kind, rows: 0 }),
+                (None, _) => None,
+            },
+            ..state
+        },
+        UiAction::PromptRows(rows) => UiState {
+            prompt: state.prompt.map(|band| PromptBand { rows, ..band }),
+            ..state
+        },
+        UiAction::PromptFocused(prompt_focused) => UiState {
+            prompt_focused,
+            ..state
+        },
     }
 }
 
 /// Selector: the terminal's `(width, height)`.
 pub(crate) fn terminal_size(state: &UiState) -> (u16, u16) {
     state.size
+}
+
+/// Selector: the footer facts.
+pub(crate) fn footer_facts(state: &UiState) -> FooterFacts {
+    state.footer.clone()
+}
+
+/// Selector: the activity facts.
+pub(crate) fn activity_facts(state: &UiState) -> ActivityFacts {
+    state.activity.clone()
+}
+
+/// Selector: the agent blocks' facts.
+pub(crate) fn agent_blocks_facts(state: &UiState) -> AgentBlocksFacts {
+    state.agent_blocks.clone()
 }
 
 /// Selector: whether the Checklist is expanded.
@@ -74,7 +196,7 @@ impl UiStore {
     }
 
     pub(crate) fn dispatch(&mut self, action: UiAction) {
-        self.state = reduce(self.state, action);
+        self.state = reduce(std::mem::take(&mut self.state), action);
     }
 }
 
@@ -111,5 +233,31 @@ mod tests {
         store.dispatch(UiAction::ToggleChecklist);
         store.dispatch(UiAction::ToggleChecklist);
         assert!(!store.select(checklist_expanded));
+    }
+
+    #[test]
+    fn footer_and_activity_facts_replace_what_was_there() {
+        let mut store = UiStore::default();
+        assert_eq!(store.select(footer_facts), FooterFacts::default());
+        assert_eq!(store.select(activity_facts), ActivityFacts::default());
+        let footer = FooterFacts {
+            pending_model: Some("m".into()),
+            git: Some(GitSnapshot::NoBranch),
+            exit_armed: true,
+        };
+        store.dispatch(UiAction::FooterChanged(footer.clone()));
+        let activity = ActivityFacts {
+            turn: TurnSummary::Streaming,
+            hold: true,
+            tick: 3,
+            ..ActivityFacts::default()
+        };
+        store.dispatch(UiAction::ActivityChanged(activity.clone()));
+        store.dispatch(UiAction::Resized(10, 10));
+        assert_eq!(store.select(footer_facts), footer);
+        assert_eq!(store.select(activity_facts), activity);
+        store.dispatch(UiAction::FooterChanged(FooterFacts::default()));
+        assert_eq!(store.select(footer_facts), FooterFacts::default());
+        assert_eq!(store.select(activity_facts), activity);
     }
 }

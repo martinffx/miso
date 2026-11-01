@@ -1,24 +1,18 @@
 //! The Stream Section: the live tail of the stream, and the commit of stable lines to scrollback.
 //!
 //! [`StreamSection`] owns the planning: it renders the Session, inserts each newly stable line into
-//! scrollback exactly once, and keeps the lines still live. [`StreamSectionView`] draws the tail of those
-//! live lines from typed props and never plans or commits.
+//! scrollback exactly once, and keeps the lines still live. The Stream Component draws the tail of
+//! those live lines from [`StreamProps`] and never plans or commits.
 
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{DelegationMetadata, Item, ItemId, Session, ToolItemStatus, Turn};
 use crate::identity::{Same, same_map, same_vec_by};
-use crate::ui::component::View;
 use crate::ui::realm::projection::{
     CommitBoundary, RenderedSession, TurnRenderCache, committed_prefix_line_count,
-    plan_line_commit, render_session_cached, visible_tail,
+    plan_line_commit, render_session_cached,
 };
 use crate::ui::theme::UiTheme;
-use ratatui::{
-    Frame,
-    layout::Rect,
-    text::{Line, Text},
-    widgets::Paragraph,
-};
+use ratatui::text::Line;
 use std::io;
 use std::sync::Arc;
 
@@ -231,6 +225,19 @@ impl StreamSection {
         self.committed_line_cursor = flush_until;
     }
 
+    /// A section that already shows `rendered` with `committed_line_cursor` lines in scrollback.
+    #[cfg(test)]
+    pub(crate) fn showing_for_test(
+        rendered: Arc<RenderedSession>,
+        committed_line_cursor: usize,
+    ) -> Self {
+        Self {
+            rendered,
+            committed_line_cursor,
+            ..Self::default()
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn set_committed_line_cursor_for_test(&mut self, cursor: usize) {
         self.committed_line_cursor = cursor;
@@ -261,37 +268,9 @@ impl Same for StreamProps {
     }
 }
 
-/// Draws the live tail that fits its area. The commit does not depend on the area: lines the area
-/// hides stay uncommitted.
-#[derive(Default)]
-pub(crate) struct StreamSectionView {
-    props: Option<StreamProps>,
-}
-
-impl View for StreamSectionView {
-    type Props = StreamProps;
-
-    fn update(&mut self, props: &StreamProps) {
-        self.props = Some(props.clone());
-    }
-
-    fn render(&mut self, area: Rect, frame: &mut Frame) {
-        let Some(props) = &self.props else {
-            return;
-        };
-        let tail = visible_tail(&props.rendered, props.committed_line_cursor, area.height);
-        frame.render_widget(
-            Paragraph::new(Text::from(tail)).style(props.theme.primary_bold),
-            area,
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::component::Component;
-    use ratatui::{Terminal, backend::TestBackend};
 
     fn rendered(count: usize, stable: usize) -> Arc<RenderedSession> {
         let lines = (0..count)
@@ -300,50 +279,6 @@ mod tests {
         let mut rendered = RenderedSession::from_lines(lines);
         rendered.stable_line_count = stable;
         Arc::new(rendered)
-    }
-
-    fn draw(rendered: Arc<RenderedSession>, cursor: usize, height: u16) -> Vec<String> {
-        let mut component = Component::new(StreamSectionView::default());
-        component.set_props(StreamProps {
-            rendered,
-            committed_line_cursor: cursor,
-            theme: crate::ui::theme::default_theme(),
-        });
-        let mut terminal = Terminal::new(TestBackend::new(20, height)).unwrap();
-        terminal
-            .draw(|frame| component.draw(frame.area(), frame))
-            .unwrap();
-        let buffer = terminal.backend().buffer().clone();
-        (0..height)
-            .map(|y| {
-                (0..20)
-                    .map(|x| buffer[(x, y)].symbol())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_string()
-            })
-            .collect()
-    }
-
-    #[test]
-    fn an_empty_stream_section_draws_blank_rows() {
-        assert_eq!(draw(rendered(0, 0), 0, 2), ["", ""]);
-        assert_eq!(draw(rendered(0, 0), 0, 4), ["", "", "", ""]);
-    }
-
-    #[test]
-    fn a_streaming_stream_section_shows_the_last_lines_that_fit() {
-        assert_eq!(draw(rendered(3, 0), 0, 2), ["line 1", "line 2"]);
-        assert_eq!(
-            draw(rendered(3, 0), 0, 4),
-            ["line 0", "line 1", "line 2", ""]
-        );
-    }
-
-    #[test]
-    fn committed_lines_are_not_drawn_again() {
-        assert_eq!(draw(rendered(5, 3), 3, 2), ["line 3", "line 4"]);
-        assert_eq!(draw(rendered(5, 3), 3, 4), ["line 3", "line 4", "", ""]);
     }
 
     #[test]
@@ -428,68 +363,5 @@ mod tests {
             !Arc::ptr_eq(&after_tick, section.rendered()),
             "a Session change replans"
         );
-    }
-
-    fn draw_buffer(props: StreamProps) -> ratatui::buffer::Buffer {
-        let mut component = Component::new(StreamSectionView::default());
-        component.set_props(props);
-        let mut terminal = Terminal::new(TestBackend::new(20, 1)).unwrap();
-        terminal
-            .draw(|frame| component.draw(frame.area(), frame))
-            .unwrap();
-        terminal.backend().buffer().clone()
-    }
-
-    fn props_of(lines: Vec<Line<'static>>, theme: UiTheme) -> StreamProps {
-        StreamProps {
-            rendered: Arc::new(RenderedSession::from_lines(lines)),
-            committed_line_cursor: 0,
-            theme,
-        }
-    }
-
-    fn assert_is_primary_bold(cell: &ratatui::buffer::Cell, theme: &UiTheme) {
-        assert_eq!(
-            cell.fg,
-            theme
-                .primary_bold
-                .fg
-                .unwrap_or(ratatui::style::Color::Reset)
-        );
-        assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
-    }
-
-    #[test]
-    fn a_styled_span_keeps_its_style() {
-        let style = ratatui::style::Style::default().fg(ratatui::style::Color::Red);
-        let buffer = draw_buffer(props_of(
-            vec![Line::from(vec![
-                ratatui::text::Span::styled("ab", style),
-                ratatui::text::Span::raw("cd"),
-            ])],
-            crate::ui::theme::default_theme(),
-        ));
-        assert_eq!(buffer[(0, 0)].fg, ratatui::style::Color::Red);
-        assert_eq!(buffer[(1, 0)].fg, ratatui::style::Color::Red);
-    }
-
-    #[test]
-    fn an_unstyled_cell_has_the_primary_bold_style() {
-        let theme = crate::ui::theme::default_theme();
-        let buffer = draw_buffer(props_of(vec![Line::from("plain")], theme.clone()));
-        assert_is_primary_bold(&buffer[(0, 0)], &theme);
-    }
-
-    #[test]
-    fn a_theme_change_in_the_props_restyles() {
-        let before = crate::ui::theme::default_theme();
-        let after = crate::ui::theme::dracula_theme();
-        assert_ne!(before.primary_bold, after.primary_bold);
-        let lines = vec![Line::from("plain")];
-        let first = draw_buffer(props_of(lines.clone(), before.clone()));
-        let second = draw_buffer(props_of(lines, after.clone()));
-        assert_is_primary_bold(&first[(0, 0)], &before);
-        assert_is_primary_bold(&second[(0, 0)], &after);
-        assert_ne!(first[(0, 0)].fg, second[(0, 0)].fg);
     }
 }

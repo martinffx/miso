@@ -7,13 +7,13 @@
 
 use crate::agent::types::{RunOutcome, Session};
 use crate::identity::{Same, same_vec_by};
-use crate::ui::component::View;
 use crate::ui::realm::projection::{
     RenderedSession, TurnRenderCache, render_session_cached, split_and_wrap_lines,
 };
 use crate::ui::realm::types::{
     header, last_non_blank_lines, running_tool_output, session_needs_tick_reprojection,
 };
+use crate::ui::store::ui::AgentBlocksFacts;
 use crate::ui::theme::UiTheme;
 use ratatui::{
     Frame,
@@ -41,6 +41,29 @@ pub(crate) struct AgentBlocksProps {
     /// Zero unless some child is still running, so idle ticks change nothing.
     pub tick: usize,
     pub theme: UiTheme,
+}
+
+impl AgentBlocksProps {
+    /// The props for the root's `children` with the facts that select them. `tick` is passed on
+    /// only while some child still runs.
+    pub(crate) fn new(
+        children: imbl::Vector<(Uuid, Session)>,
+        facts: &AgentBlocksFacts,
+        width: u16,
+        theme: &UiTheme,
+    ) -> Self {
+        let running = children
+            .iter()
+            .any(|(_, session)| session.delegation().is_some_and(|d| d.outcome().is_none()));
+        Self {
+            children,
+            hidden: facts.hidden.clone(),
+            delivered: facts.delivered.clone(),
+            width,
+            tick: if running { facts.tick } else { 0 },
+            theme: theme.clone(),
+        }
+    }
 }
 
 fn same_set(a: &imbl::HashSet<Uuid>, b: &imbl::HashSet<Uuid>) -> bool {
@@ -77,12 +100,30 @@ pub(crate) struct AgentBlocksView {
     caches: HashMap<Uuid, ChildCache>,
     theme: UiTheme,
     width: u16,
+    /// The props the blocks were last built from; equal props rebuild nothing.
+    props: Option<AgentBlocksProps>,
 }
 
 impl AgentBlocksView {
     /// Rows the blocks take within `max_height`, 0 when there is nothing to show.
-    pub(crate) fn desired_height(&self, max_height: u16) -> u16 {
+    pub(crate) fn desired_height(&mut self, props: &AgentBlocksProps, max_height: u16) -> u16 {
+        self.sync(props);
         u16::try_from(self.lines(max_height).len()).unwrap_or(u16::MAX)
+    }
+
+    /// Draws the blocks fitted to `area`.
+    pub(crate) fn draw(&mut self, props: &AgentBlocksProps, area: Rect, frame: &mut Frame) {
+        self.sync(props);
+        frame.render_widget(Paragraph::new(self.lines(area.height)), area);
+    }
+
+    /// Rebuilds the blocks when `props` are not the ones they were built from.
+    fn sync(&mut self, props: &AgentBlocksProps) {
+        if self.props.as_ref().is_some_and(|last| props.same(last)) {
+            return;
+        }
+        self.rebuild(props);
+        self.props = Some(props.clone());
     }
 
     /// The last non-blank lines of the child's transcript at `width`, projected only when the
@@ -183,10 +224,8 @@ impl AgentBlocksView {
     }
 }
 
-impl View for AgentBlocksView {
-    type Props = AgentBlocksProps;
-
-    fn update(&mut self, props: &AgentBlocksProps) {
+impl AgentBlocksView {
+    fn rebuild(&mut self, props: &AgentBlocksProps) {
         if self.theme != props.theme {
             self.caches.clear();
             self.theme = props.theme.clone();
@@ -226,10 +265,6 @@ impl View for AgentBlocksView {
         }
         self.blocks = blocks;
     }
-
-    fn render(&mut self, area: Rect, frame: &mut Frame) {
-        frame.render_widget(Paragraph::new(self.lines(area.height)), area);
-    }
 }
 
 fn outcome_tail(outcome: &RunOutcome, width: u16) -> Vec<Line<'static>> {
@@ -248,7 +283,6 @@ mod tests {
     use crate::agent::types::{
         AssignmentProvenance, DelegatedAssignment, DelegationMetadata, Session,
     };
-    use crate::ui::component::Component;
 
     fn child(definition: &str, outcome: Option<RunOutcome>) -> Session {
         Session::delegated(
@@ -290,15 +324,15 @@ mod tests {
             child("beta", None),
             child("gamma", None),
         );
-        let mut component = Component::new(AgentBlocksView::default());
+        let mut component = AgentBlocksView::default();
         let mut p = props(&[b.clone(), a, c.clone()]);
         p.hidden.insert(c.id());
-        component.set_props(p);
-        let rows = text(component.view().lines(10));
+        component.sync(&p);
+        let rows = text(component.lines(10));
         assert_eq!(rows.len(), 2);
         assert!(rows[0].contains("beta label") && rows[1].contains("alpha label"));
-        assert_eq!(component.view().desired_height(10), 2);
-        assert_eq!(component.view().desired_height(0), 0);
+        assert_eq!(component.desired_height(&p, 10), 2);
+        assert_eq!(component.desired_height(&p, 0), 0);
     }
 
     #[test]
@@ -310,24 +344,24 @@ mod tests {
                 response: response.into(),
             }),
         );
-        let mut component = Component::new(AgentBlocksView::default());
+        let mut component = AgentBlocksView::default();
         let mut p = props(std::slice::from_ref(&done));
-        component.set_props(p.clone());
-        let rows = text(component.view().lines(10));
+        component.sync(&p.clone());
+        let rows = text(component.lines(10));
         assert!(rows[0].contains("worker label") && rows[0].contains("completed"));
         assert_eq!(rows[1..], ["    two", "    three", "    four"]);
 
         p.delivered.insert(done.id());
-        component.set_props(p);
-        assert!(component.view().lines(10).is_empty());
+        component.sync(&p);
+        assert!(component.lines(10).is_empty());
     }
 
     #[test]
     fn children_beyond_the_rows_collapse_into_a_more_row() {
         let children: Vec<_> = (0..4).map(|i| child(&format!("agent{i}"), None)).collect();
-        let mut component = Component::new(AgentBlocksView::default());
-        component.set_props(props(&children));
-        let rows = text(component.view().lines(3));
+        let mut component = AgentBlocksView::default();
+        component.sync(&props(&children));
+        let rows = text(component.lines(3));
         assert_eq!(rows.len(), 3);
         assert!(rows[0].contains("agent0") && rows[1].contains("agent1"));
         assert_eq!(rows[2], "+2 more agents");
@@ -336,31 +370,31 @@ mod tests {
     #[test]
     fn an_unchanged_child_keeps_its_projection_and_a_new_version_replaces_it() {
         let running = child("alpha", None);
-        let mut component = Component::new(AgentBlocksView::default());
-        component.set_props(props(std::slice::from_ref(&running)));
-        let first = component.view().rendered_for_test(running.id()).unwrap();
+        let mut component = AgentBlocksView::default();
+        component.sync(&props(std::slice::from_ref(&running)));
+        let first = component.rendered_for_test(running.id()).unwrap();
 
         let mut p = props(std::slice::from_ref(&running));
         p.tick = 5;
-        component.set_props(p);
-        let second = component.view().rendered_for_test(running.id()).unwrap();
+        component.sync(&p);
+        let second = component.rendered_for_test(running.id()).unwrap();
         assert!(Arc::ptr_eq(&first, &second), "idle tick must not reproject");
 
         let mut changed = running.clone();
         changed
             .live_mut()
             .set_error(crate::agent::protocol::AgentError::Other("boom".into()));
-        component.set_props(props(&[changed]));
-        let third = component.view().rendered_for_test(running.id()).unwrap();
+        component.sync(&props(&[changed]));
+        let third = component.rendered_for_test(running.id()).unwrap();
         assert!(!Arc::ptr_eq(&first, &third));
     }
 
     #[test]
     fn zero_width_draws_nothing() {
-        let mut component = Component::new(AgentBlocksView::default());
+        let mut component = AgentBlocksView::default();
         let mut p = props(&[child("alpha", None)]);
         p.width = 0;
-        component.set_props(p);
-        assert!(component.view().lines(10).is_empty());
+        component.sync(&p);
+        assert!(component.lines(10).is_empty());
     }
 }

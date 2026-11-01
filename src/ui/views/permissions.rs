@@ -7,7 +7,6 @@
 
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::identity::Same;
-use crate::ui::component::View;
 use crate::ui::realm::text::{sanitize_terminal_text, wrapped_rows};
 use crate::ui::theme::UiTheme;
 use ratatui::{
@@ -61,49 +60,34 @@ impl Same for PermissionsProps {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct PermissionsView {
-    lines: Vec<Line<'static>>,
-    selected_line: Option<usize>,
-    border: ratatui::style::Style,
-    /// First visible row; it follows the selection and so depends on the width drawn at.
-    scroll: u16,
-}
+/// Draws the panel into `area`. `scroll` is the first visible row and belongs to the caller: the
+/// draw moves it to keep the selected row on screen at the width and height drawn.
+pub(crate) fn draw(props: &PermissionsProps, scroll: &mut u16, area: Rect, frame: &mut Frame) {
+    let (lines, selected_line) = lines(props);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(props.theme.accent_bold)
+        .title(" Permissions ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
 
-impl View for PermissionsView {
-    type Props = PermissionsProps;
-
-    fn update(&mut self, props: &PermissionsProps) {
-        (self.lines, self.selected_line) = lines(props);
-        self.border = props.theme.accent_bold;
-    }
-
-    fn render(&mut self, area: Rect, frame: &mut Frame) {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(self.border)
-            .title(" Permissions ");
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-
-        // Keep the selected row on screen. Rows on screen, not lines: a long rule or path wraps
-        // onto several.
-        if let Some(line) = self.selected_line.filter(|line| *line < self.lines.len()) {
-            let start = wrapped_rows(&self.lines[..line], inner.width);
-            let end = wrapped_rows(&self.lines[..=line], inner.width);
-            if start < self.scroll {
-                self.scroll = start;
-            } else if inner.height > 0 && end > self.scroll.saturating_add(inner.height) {
-                self.scroll = end.saturating_sub(inner.height);
-            }
+    // Keep the selected row on screen. Rows on screen, not lines: a long rule or path wraps
+    // onto several.
+    if let Some(line) = selected_line.filter(|line| *line < lines.len()) {
+        let start = wrapped_rows(&lines[..line], inner.width);
+        let end = wrapped_rows(&lines[..=line], inner.width);
+        if start < *scroll {
+            *scroll = start;
+        } else if inner.height > 0 && end > scroll.saturating_add(inner.height) {
+            *scroll = end.saturating_sub(inner.height);
         }
-        frame.render_widget(
-            Paragraph::new(Text::from(self.lines.clone()))
-                .wrap(Wrap { trim: false })
-                .scroll((self.scroll, 0)),
-            inner,
-        );
     }
+    frame.render_widget(
+        Paragraph::new(Text::from(lines))
+            .wrap(Wrap { trim: false })
+            .scroll((*scroll, 0)),
+        inner,
+    );
 }
 
 /// The lines to show, and the index of the selected Session row among them.

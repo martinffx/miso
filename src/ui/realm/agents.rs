@@ -7,7 +7,7 @@
 //! published root Session and keeps the state that belongs to the UI
 //! (launch order, visibility, delivery); [`AgentViews::inspect_key`]
 //! turns a keypress into an [`InspectAction`] without sending anything;
-//! [`AgentViews::inspector_props`] and [`AgentViews::blocks_props`] compute
+//! [`AgentViews::inspector_props`] and [`AgentViews::blocks_facts`] compute
 //! what to draw. `Model` (`model.rs`) keeps every side effect that follows:
 //! moving focus, sending commands, and refreshing the agent picker.
 //!
@@ -26,8 +26,9 @@ use crate::agent::types::{
     AgentColor, Item, ReasoningItemStatus, RunOutcome, Session, SessionKind, ToolItemStatus, Turn,
 };
 use crate::identity::Same;
+use crate::ui::store::ui::AgentBlocksFacts;
 use crate::ui::theme::UiTheme;
-use crate::ui::views::{AgentBlocksProps, InspectorProps};
+use crate::ui::views::InspectorProps;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -426,25 +427,13 @@ impl AgentViews {
             .collect()
     }
 
-    /// Props for the agent blocks: the root's `children` with the UI state that selects them.
-    /// `tick` is passed on only while some child still runs.
-    pub(super) fn blocks_props(
-        &self,
-        children: imbl::Vector<(uuid::Uuid, Session)>,
-        width: u16,
-        tick: usize,
-        theme: &UiTheme,
-    ) -> AgentBlocksProps {
-        let running = children
-            .iter()
-            .any(|(_, session)| session.delegation().is_some_and(|d| d.outcome().is_none()));
-        AgentBlocksProps {
-            children,
+    /// The UI state that selects which children the agent blocks show; the children themselves
+    /// come from the Session.
+    pub(super) fn blocks_facts(&self, tick: usize) -> AgentBlocksFacts {
+        AgentBlocksFacts {
             hidden: self.hidden.clone(),
             delivered: self.delivered.clone(),
-            width,
-            tick: if running { tick } else { 0 },
-            theme: theme.clone(),
+            tick,
         }
     }
 }
@@ -714,8 +703,7 @@ mod tests {
         AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, ToolItem,
         TurnStatus,
     };
-    use crate::ui::component::Component;
-    use crate::ui::views::{AgentBlocksView, InspectorView};
+    use crate::ui::views::{AgentBlocksProps, AgentBlocksView, InspectorView};
     use std::sync::Arc;
     use tuirealm::event::{Key, KeyModifiers};
 
@@ -795,9 +783,15 @@ mod tests {
         width: u16,
         height: u16,
     ) -> Vec<Line<'static>> {
-        let mut component = Component::new(AgentBlocksView::default());
-        component.set_props(views.blocks_props(root.live().children().clone(), width, 0, theme));
-        component.view().lines(height)
+        let mut view = AgentBlocksView::default();
+        let props = AgentBlocksProps::new(
+            root.live().children().clone(),
+            &views.blocks_facts(0),
+            width,
+            theme,
+        );
+        view.desired_height(&props, height);
+        view.lines(height)
     }
 
     fn viewport_text(views: &AgentViews, root: &Session, theme: &UiTheme) -> String {
@@ -1297,10 +1291,16 @@ mod tests {
         let id = child.id();
         let theme = UiTheme::default();
         let mut views = AgentViews::default();
-        let mut blocks = Component::new(AgentBlocksView::default());
+        let mut blocks = AgentBlocksView::default();
         let mut draw = |views: &AgentViews, root: &Session, tick: usize| {
-            blocks.set_props(views.blocks_props(root.live().children().clone(), 80, tick, &theme));
-            blocks.view().rendered_for_test(id).expect("child rendered")
+            let props = AgentBlocksProps::new(
+                root.live().children().clone(),
+                &views.blocks_facts(tick),
+                80,
+                &theme,
+            );
+            blocks.desired_height(&props, 10);
+            blocks.rendered_for_test(id).expect("child rendered")
         };
         publish(&mut views, &mut root, child.clone());
         let first = draw(&views, &root, 0);

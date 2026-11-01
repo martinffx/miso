@@ -6,15 +6,24 @@
 
 use std::collections::HashSet;
 
-use super::prompt::{PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState};
+use super::prompt::{
+    PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState, prompt_msg,
+};
 use crate::agent::protocol::Decision;
 use crate::agent::types::{ApprovalNote, ItemId};
 use crate::ui::realm::prompts::{ApprovalCall, ItemState};
 use crate::ui::realm::text::sanitize_terminal_text;
+use crate::ui::realm::types::AppEvent;
 use crate::ui::realm::types::{InterruptSource, UiMsg};
+use crate::ui::store::Shared;
 use crate::ui::theme::UiTheme;
 use ratatui::{Frame, layout::Rect};
+use tuirealm::command::{Cmd, CmdResult};
+use tuirealm::component::{AppComponent, Component};
+use tuirealm::event::Event;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+use tuirealm::props::{AttrValue, Attribute, QueryResult};
+use tuirealm::state::State;
 
 /// Lines of a command shown before the rest is folded behind "view all". Approving never waits
 /// on viewing the rest.
@@ -292,6 +301,38 @@ impl PermissionPrompt {
 
     pub(crate) fn set_theme(&mut self, theme: UiTheme) {
         self.panel.set_theme(theme);
+    }
+}
+
+/// The mounted component: the prompt on screen. It draws itself and takes its own keys, and
+/// hands the Model a message for each; the Model pushes the shown calls in through the
+/// shared handle and reads the height and whether a frame drew it back.
+pub(crate) struct ApprovalMount(pub(crate) Shared<PermissionPrompt>);
+
+impl Component for ApprovalMount {
+    fn view(&mut self, frame: &mut Frame, area: Rect) {
+        self.0.borrow_mut().view(frame, area);
+    }
+
+    fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
+        None
+    }
+
+    fn attr(&mut self, _attr: Attribute, _value: AttrValue) {}
+
+    fn state(&self) -> State {
+        State::None
+    }
+
+    fn perform(&mut self, cmd: Cmd) -> CmdResult {
+        CmdResult::Invalid(cmd)
+    }
+}
+
+impl AppComponent<UiMsg, AppEvent> for ApprovalMount {
+    fn on(&mut self, event: &Event<AppEvent>) -> Option<UiMsg> {
+        let key = event.as_keyboard()?;
+        prompt_msg(key, |key| self.0.borrow_mut().on_key(key))
     }
 }
 

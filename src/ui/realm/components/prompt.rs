@@ -146,34 +146,19 @@ fn wrapped_lines(text: &str, width: u16, style: ratatui::style::Style) -> Vec<Li
         .collect()
 }
 
-/// Forwards keys to the model while a prompt has the keyboard. The prompt itself lives in the
-/// model, which draws it and applies what the adapter returns; this only gives it a place in the
-/// focus order.
-pub(crate) struct PromptKeys;
-
-impl Component for PromptKeys {
-    fn view(&mut self, _frame: &mut Frame, _area: Rect) {}
-
-    fn query<'a>(&'a self, _attr: Attribute) -> Option<tuirealm::props::QueryResult<'a>> {
-        None
+/// The message for one key press a mounted prompt took. Ctrl-O hands the keyboard back before the
+/// prompt sees it; a printable key the prompt does not bind is meant for the composer.
+pub(crate) fn prompt_msg(
+    key: &KeyEvent,
+    event: impl FnOnce(&KeyEvent) -> Option<PromptEvent>,
+) -> Option<crate::ui::realm::types::UiMsg> {
+    use crate::ui::realm::types::UiMsg;
+    if is_focus_prompt_key(key) {
+        return Some(UiMsg::FocusPrompt);
     }
-
-    fn attr(&mut self, _attr: Attribute, _value: AttrValue) {}
-
-    fn state(&self) -> tuirealm::state::State {
-        tuirealm::state::State::None
-    }
-
-    fn perform(&mut self, cmd: tuirealm::command::Cmd) -> tuirealm::command::CmdResult {
-        tuirealm::command::CmdResult::Invalid(cmd)
-    }
-}
-
-impl AppComponent<crate::ui::realm::types::UiMsg, AppEvent> for PromptKeys {
-    fn on(&mut self, event: &Event<AppEvent>) -> Option<crate::ui::realm::types::UiMsg> {
-        event
-            .as_keyboard()
-            .map(|key| crate::ui::realm::types::UiMsg::PromptKey(*key))
+    match event(key)? {
+        PromptEvent::Msg(msg) => Some(msg),
+        PromptEvent::TypeThrough => Some(UiMsg::PromptTypeThrough(*key)),
     }
 }
 

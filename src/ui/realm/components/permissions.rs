@@ -2,16 +2,18 @@
 //! from. Session rules are editable; Config and Default rules are read-only, with the Config
 //! rules annotated by the file they came from.
 //!
-//! [`PermissionsPanel`] is a plain struct the Model owns: it keeps the selection and the rule
-//! being typed, and maps keys to messages. The rules come from the latest Session each time, so a
-//! rule the Agent adds shows without reopening the panel. [`PermissionsKeys`] is the mounted
-//! component that gives the panel a place in the focus order and forwards its keys.
+//! [`PermissionsPanel`] is the mounted component and the panel itself: it selects the Session
+//! rules from the Agent Store each time it draws or reads a key, so a rule the Agent adds shows
+//! without reopening the panel. It keeps the selection, the rule being typed, the error and its
+//! scroll as local state; its draw clamps the selection and follows it with the scroll.
 
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::ui::realm::components::prompt::is_focus_prompt_key;
 use crate::ui::realm::types::{AppEvent, UiMsg};
+use crate::ui::store::{AgentStore, Shared};
 use crate::ui::theme::UiTheme;
-use crate::ui::views::{PermissionsData, PermissionsProps};
+use crate::ui::views::{PermissionsData, PermissionsProps, PermissionsSources, draw_permissions};
+use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
@@ -20,33 +22,63 @@ use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
-#[derive(Debug, Default)]
 pub(crate) struct PermissionsPanel {
+    agent: Shared<AgentStore>,
+    /// The startup Default and Config rules and paths, formatted once when the panel opens.
+    sources: Arc<PermissionsSources>,
+    theme: UiTheme,
     /// Index into the Session rules; Config and Default rows are never selectable.
     selected: usize,
     /// The text being typed while adding a rule.
     adding: Option<String>,
     error: Option<String>,
+    /// First visible row; the draw moves it to keep the selection on screen.
+    scroll: u16,
 }
 
 impl PermissionsPanel {
-    pub(crate) fn new() -> Self {
-        Self::default()
+    pub(crate) fn new(
+        agent: Shared<AgentStore>,
+        sources: Arc<PermissionsSources>,
+        theme: UiTheme,
+    ) -> Self {
+        Self {
+            agent,
+            sources,
+            theme,
+            selected: 0,
+            adding: None,
+            error: None,
+            scroll: 0,
+        }
     }
 
-    /// What the view draws: the rules as given, with this panel's entry state. The stored
+    pub(crate) fn set_theme(&mut self, theme: UiTheme) {
+        self.theme = theme;
+    }
+
+    /// The Session rules of the root session as last published.
+    fn session_rules(&self) -> ShellRules {
+        self.agent
+            .borrow()
+            .select(|session| session.shell_rules().clone())
+            .unwrap_or_default()
+    }
+
+    /// What the draw shows: the rules as given, with this panel's entry state. The stored
     /// selection is clamped to the rules now in force, so shrinking and then growing them does
     /// not move the highlight back.
-    pub(crate) fn props(&mut self, data: PermissionsData, theme: UiTheme) -> PermissionsProps {
-        self.selected = self
-            .selected
-            .min(data.session.iter().count().saturating_sub(1));
+    fn props(&mut self, session: ShellRules) -> PermissionsProps {
+        self.selected = self.selected.min(session.iter().count().saturating_sub(1));
         PermissionsProps {
             selected: self.selected,
             adding: self.adding.clone(),
             error: self.error.clone(),
-            data,
-            theme,
+            data: PermissionsData {
+                sources: Arc::clone(&self.sources),
+                session,
+            },
+            theme: self.theme.clone(),
         }
     }
 
@@ -118,12 +150,12 @@ impl PermissionsPanel {
     }
 }
 
-/// Forwards keys to the model while the permissions panel has the keyboard. The panel lives in
-/// the model, which draws it; this only gives it a place in the focus order.
-pub(crate) struct PermissionsKeys;
-
-impl Component for PermissionsKeys {
-    fn view(&mut self, _frame: &mut Frame, _area: Rect) {}
+impl Component for PermissionsPanel {
+    fn view(&mut self, frame: &mut Frame, area: Rect) {
+        let session = self.session_rules();
+        let props = self.props(session);
+        draw_permissions(&props, &mut self.scroll, area, frame);
+    }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
         None
@@ -140,9 +172,11 @@ impl Component for PermissionsKeys {
     }
 }
 
-impl AppComponent<UiMsg, AppEvent> for PermissionsKeys {
+impl AppComponent<UiMsg, AppEvent> for PermissionsPanel {
     fn on(&mut self, event: &Event<AppEvent>) -> Option<UiMsg> {
-        event.as_keyboard().map(|key| UiMsg::PermissionsKey(*key))
+        let key = event.as_keyboard()?;
+        let session = self.session_rules();
+        self.on_key(key, &session)
     }
 }
 
@@ -164,11 +198,10 @@ mod tests {
         PermissionRule::try_from(text.to_owned()).unwrap()
     }
 
-    /// A panel together with the Session rules the Model would hand it.
+    /// A panel together with the Session rules the Agent Store would give it.
     struct Fixture {
         panel: PermissionsPanel,
         session: ShellRules,
-        sources: Arc<PermissionsSources>,
     }
 
     impl Fixture {
@@ -183,26 +216,24 @@ mod tests {
         }
 
         fn props(&mut self) -> PermissionsProps {
-            self.panel.props(
-                PermissionsData {
-                    sources: Arc::clone(&self.sources),
-                    session: self.session.clone(),
-                },
-                UiTheme::default(),
-            )
+            self.panel.props(self.session.clone())
         }
     }
 
     fn panel(session: &[&str]) -> Fixture {
+        let sources = Arc::new(PermissionsSources {
+            defaults: vec![rule("ls *"), rule("pwd")],
+            config: vec![rule("cargo test *")],
+            config_path: "/home/u/.config/miso/miso.toml".into(),
+            read_roots: vec!["/home/u/code/other-repo".into()],
+        });
         let mut fixture = Fixture {
-            panel: PermissionsPanel::new(),
+            panel: PermissionsPanel::new(
+                Shared::new(AgentStore::detached()),
+                sources,
+                UiTheme::default(),
+            ),
             session: ShellRules::default(),
-            sources: Arc::new(PermissionsSources {
-                defaults: vec![rule("ls *"), rule("pwd")],
-                config: vec![rule("cargo test *")],
-                config_path: "/home/u/.config/miso/miso.toml".into(),
-                read_roots: vec!["/home/u/code/other-repo".into()],
-            }),
         };
         fixture.set_session(session);
         fixture

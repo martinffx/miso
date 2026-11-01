@@ -17,6 +17,11 @@ pub(crate) use crate::ui::realm::footer::{GitSnapshot, mode_line_armed, status_b
 pub enum Id {
     Composer,
     Checklist,
+    StatusBar,
+    ModeLine,
+    ActivityRow,
+    Stream,
+    AgentBlocks,
     Approval,
     Question,
     Permissions,
@@ -39,8 +44,9 @@ pub enum UiMsg {
     QuestionReply(crate::agent::protocol::QuestionResponse),
     /// Ctrl-O: move the keyboard between the composer and the prompt on screen.
     FocusPrompt,
-    /// A key for the prompt that has the keyboard.
-    PromptKey(tuirealm::event::KeyEvent),
+    /// A printable key the prompt on screen does not bind: the composer takes the keyboard and
+    /// the key.
+    PromptTypeThrough(tuirealm::event::KeyEvent),
     /// One decision for a waiting call, from the shared prompt panel; it takes effect at once.
     Decide(
         crate::agent::types::ItemId,
@@ -50,8 +56,6 @@ pub enum UiMsg {
     PermissionsAdd(crate::agent::shell_permissions::PermissionRule),
     /// Remove exactly this rule from the root Session.
     PermissionsRemove(crate::agent::shell_permissions::PermissionRule),
-    /// A key for the permissions panel while it has the keyboard.
-    PermissionsKey(tuirealm::event::KeyEvent),
     PermissionsClose,
     ComposerChanged(usize),
     OpenPicker(PickerKind),

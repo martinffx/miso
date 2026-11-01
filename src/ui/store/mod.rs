@@ -1,6 +1,7 @@
 //! Stores: shared, typed state the UI's Components read through Selectors.
 
 pub mod agent;
+pub mod screen;
 pub mod ui;
 
 pub use agent::AgentStore;

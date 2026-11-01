@@ -18,18 +18,20 @@ use crate::agent::types::{
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
-use crate::ui::component::Component;
 use crate::ui::component::WatchPort;
 use crate::ui::realm::agents::{InspectAction, session_needs_tick_reprojection};
+use crate::ui::realm::components::activity::{ActivityRow, activity_props};
+use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
 use crate::ui::realm::components::composer::COMPOSER_CMD_RESET_CURSOR;
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
 use crate::ui::realm::components::inspector::{AgentInspector, INSPECTOR_CMD_RESET_SCROLL};
-use crate::ui::realm::components::permission_prompt::PermissionPrompt;
-use crate::ui::realm::components::permissions::{PermissionsKeys, PermissionsPanel};
-use crate::ui::realm::components::prompt::{
-    Clock, PromptEvent, PromptKeys, is_focus_prompt_key, system_clock,
-};
-use crate::ui::realm::components::question_prompt::QuestionPrompt;
+use crate::ui::realm::components::mode_line::ModeLine;
+use crate::ui::realm::components::permission_prompt::{ApprovalMount, PermissionPrompt};
+use crate::ui::realm::components::permissions::PermissionsPanel;
+use crate::ui::realm::components::prompt::{Clock, is_focus_prompt_key, system_clock};
+use crate::ui::realm::components::question_prompt::{QuestionMount, QuestionPrompt};
+use crate::ui::realm::components::status_bar::StatusBar;
+use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::components::todos::{
     CHECKLIST_CMD_PAGE_DOWN, CHECKLIST_CMD_PAGE_UP, CHECKLIST_CMD_RESET_SCROLL, Checklist,
     checklist_props,
@@ -59,14 +61,14 @@ use crate::ui::realm::text::SafeText;
 use crate::ui::realm::types::{
     AppEvent, BackgroundSender, Id, InterruptSource, RealmApp, TurnSummary, UiMsg,
 };
-use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error};
-use crate::ui::store::ui::{UiAction, terminal_size};
+use crate::ui::store::agent::AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
+use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
+use crate::ui::store::ui::{ActivityFacts, AgentBlocksFacts, FooterFacts, UiAction, terminal_size};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{
-    Activity, ActivityProps, ActivityView, AgentBlocksView, ChecklistView, InspectorView,
-    ModeLineProps, ModeLineView, PermissionsData, PermissionsSources, PermissionsView,
-    StatusBarProps, StatusBarView, StreamSection, StreamSectionView, SyncInputs,
+    Activity, ActivityProps, AgentBlocksView, ChecklistView, InspectorView, PermissionsSources,
+    StreamSection, SyncInputs,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
@@ -448,18 +450,19 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     publisher: Option<TestPublisher>,
     latest_session: Option<Session>,
     agents: super::agents::AgentViews,
-    permission_prompt: PermissionPrompt,
+    /// The permission prompt, shared with its mounted component, which draws it and takes its
+    /// keys; the Model pushes the shown calls in and reads the height and whether it was drawn.
+    permission_prompt: Shared<PermissionPrompt>,
     /// The calls the permission prompt shows, with the session that owns them.
     prompt_calls: Option<(Owner, Vec<(ApprovalCall, ItemState)>)>,
-    /// Whether the prompt on screen, not the composer, has the keyboard.
-    prompt_focused: bool,
     prompt_queue: PromptQueue,
     /// What was last pushed to the prompt components, so a snapshot that leaves it unchanged
     /// does not reset their scroll or selection.
     applied_prompt: AppliedPrompt,
     /// The Checklist's wrapped rows, shared with its Component so the layout reads their height.
     checklist_rows: Shared<ChecklistView>,
-    agent_blocks: Component<AgentBlocksView>,
+    /// The agent blocks' view, shared with their Component; the layout reads its height.
+    agent_blocks: Shared<AgentBlocksView>,
     /// The Agent Inspector's view, shared with its Component, which owns the scroll.
     inspector: Shared<InspectorView>,
     awaiting: Option<AwaitingSubmission>,
@@ -475,11 +478,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// The prompt failures already acted on, by prompt; see `apply_prompt_failures`.
     handled_prompt_failures:
         std::collections::HashMap<crate::agent::types::PromptKey, Arc<PromptFailure>>,
-    stream: StreamSection,
-    stream_view: Component<StreamSectionView>,
-    activity_view: Component<ActivityView>,
-    status_view: Component<StatusBarView>,
-    mode_line_view: Component<ModeLineView>,
+    /// The Stream Section: the Model plans it and commits its stable lines to scrollback; its
+    /// Component draws the live tail.
+    stream: Shared<StreamSection>,
     turn: TurnSummary,
     /// The Interrupted hold: the ordinal, among assistant turns, of the cancelled turn. Held
     /// until that turn settles; `None` when no interruption is being held.
@@ -513,18 +514,10 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     background_rx: tokio::sync::mpsc::UnboundedReceiver<UiMsg>,
     spawn_file_reference_search: bool,
     startup_banner_inserted: bool,
-    question_prompt: QuestionPrompt,
+    /// The question prompt, shared with its mounted component like the permission prompt.
+    question_prompt: Shared<QuestionPrompt>,
     /// The question the prompt shows, and whether its reply is already on its way.
     question_shown: Option<(QuestionId, ItemState)>,
-    /// The permissions panel, mounted and taking the frame while it is `Some`.
-    permissions: Option<PermissionsPage>,
-}
-
-/// An open permissions panel: its entry state, its view and the startup rules it shows.
-struct PermissionsPage {
-    panel: PermissionsPanel,
-    view: Component<PermissionsView>,
-    sources: Arc<PermissionsSources>,
 }
 
 struct ModelOpts<T = RealmTerminal> {
@@ -611,23 +604,30 @@ impl<T: MisoTerminal> Model<T> {
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
         let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
         let listener_cfg = Self::event_listener_config(opts.agent.view(), &background_tx)?;
+        let ui = Shared::<UiStore>::default();
         let mut model = Self {
-            app: Self::app_with_composer(Composer::with_theme(opts.theme.clone()), listener_cfg)
-                .map_err(|err| io::Error::other(err.to_string()))?,
+            app: Self::app_with_composer(
+                Composer::with_theme(opts.theme.clone()),
+                listener_cfg,
+                ui.clone(),
+            )
+            .map_err(|err| io::Error::other(err.to_string()))?,
             terminal: opts.terminal,
             agent: Shared::new(opts.agent),
-            ui: Shared::default(),
+            ui,
             #[cfg(test)]
             publisher: None,
             latest_session: None,
             agents: Default::default(),
-            permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone()),
+            permission_prompt: Shared::new(PermissionPrompt::new(
+                opts.theme.clone(),
+                opts.clock.clone(),
+            )),
             prompt_calls: None,
-            prompt_focused: false,
             prompt_queue: Default::default(),
             applied_prompt: AppliedPrompt::default(),
             checklist_rows: Shared::default(),
-            agent_blocks: Component::new(AgentBlocksView::default()),
+            agent_blocks: Shared::default(),
             inspector: Shared::default(),
             awaiting: None,
             history: ComposerHistory::new(),
@@ -637,11 +637,7 @@ impl<T: MisoTerminal> Model<T> {
             handled_preparation: std::collections::HashMap::new(),
             failure_notice: None,
             handled_prompt_failures: std::collections::HashMap::new(),
-            stream: StreamSection::default(),
-            stream_view: Component::new(StreamSectionView::default()),
-            activity_view: Component::new(ActivityView::default()),
-            status_view: Component::new(StatusBarView::default()),
-            mode_line_view: Component::new(ModeLineView::default()),
+            stream: Shared::default(),
             turn: TurnSummary::Idle,
             interrupt_hold: None,
             materializing: false,
@@ -669,13 +665,17 @@ impl<T: MisoTerminal> Model<T> {
             background_rx,
             spawn_file_reference_search: true,
             startup_banner_inserted: false,
-            question_prompt: QuestionPrompt::new(opts.theme.clone(), opts.clock.clone()),
+            question_prompt: Shared::new(QuestionPrompt::new(
+                opts.theme.clone(),
+                opts.clock.clone(),
+            )),
             question_shown: None,
-            permissions: None,
         };
         model
             .mount_checklist()
             .and_then(|()| model.mount_inspector())
+            .and_then(|()| model.mount_footer())
+            .and_then(|()| model.mount_prompts())
             .map_err(|err| io::Error::other(err.to_string()))?;
         model.refresh_themed_components();
         model.read_terminal_size();
@@ -690,24 +690,25 @@ impl<T: MisoTerminal> Model<T> {
         let background_tx = BackgroundSender::new(background_tx);
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
         let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
+        let ui = Shared::<UiStore>::default();
         let mut model = Self {
-            app: Self::validation_app()?,
+            app: Self::app_with_composer(Composer::new(), EventListenerCfg::default(), ui.clone())?,
             terminal: opts.terminal,
             // The view is attached by the first `publish`, so a Model that never publishes
             // sees no Session.
             agent: Shared::new(opts.agent),
-            ui: Shared::default(),
+            ui,
             publisher: Some(test_publisher),
             latest_session: None,
             agents: Default::default(),
-            permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone())
-                .without_dwell(),
+            permission_prompt: Shared::new(
+                PermissionPrompt::new(opts.theme.clone(), opts.clock.clone()).without_dwell(),
+            ),
             prompt_calls: None,
-            prompt_focused: false,
             prompt_queue: Default::default(),
             applied_prompt: AppliedPrompt::default(),
             checklist_rows: Shared::default(),
-            agent_blocks: Component::new(AgentBlocksView::default()),
+            agent_blocks: Shared::default(),
             inspector: Shared::default(),
             awaiting: None,
             history: ComposerHistory::new(),
@@ -717,11 +718,7 @@ impl<T: MisoTerminal> Model<T> {
             handled_preparation: std::collections::HashMap::new(),
             failure_notice: None,
             handled_prompt_failures: std::collections::HashMap::new(),
-            stream: StreamSection::default(),
-            stream_view: Component::new(StreamSectionView::default()),
-            activity_view: Component::new(ActivityView::default()),
-            status_view: Component::new(StatusBarView::default()),
-            mode_line_view: Component::new(ModeLineView::default()),
+            stream: Shared::default(),
             turn: TurnSummary::Idle,
             interrupt_hold: None,
             materializing: false,
@@ -749,13 +746,15 @@ impl<T: MisoTerminal> Model<T> {
             background_rx,
             spawn_file_reference_search: false,
             startup_banner_inserted: false,
-            question_prompt: QuestionPrompt::new(opts.theme.clone(), opts.clock.clone())
-                .without_dwell(),
+            question_prompt: Shared::new(
+                QuestionPrompt::new(opts.theme.clone(), opts.clock.clone()).without_dwell(),
+            ),
             question_shown: None,
-            permissions: None,
         };
         model.mount_checklist()?;
         model.mount_inspector()?;
+        model.mount_footer()?;
+        model.mount_prompts()?;
         model.refresh_themed_components();
         model.read_terminal_size();
         Ok(model)
@@ -784,14 +783,86 @@ impl<T: MisoTerminal> Model<T> {
         )
     }
 
+    /// Mounts the Activity Row, Status Bar and Mode Line, which hold handles to the stores they
+    /// select from.
+    fn mount_footer(&mut self) -> ApplicationResult<()> {
+        self.app.mount(
+            Id::ActivityRow,
+            Box::new(ActivityRow::new(self.agent.clone(), self.ui.clone())),
+            Vec::new(),
+        )?;
+        self.app.mount(
+            Id::Stream,
+            Box::new(Stream::new(self.stream.clone(), self.theme.clone())),
+            Vec::new(),
+        )?;
+        self.app.mount(
+            Id::AgentBlocks,
+            Box::new(AgentBlocks::new(
+                self.agent.clone(),
+                self.ui.clone(),
+                self.agent_blocks.clone(),
+                self.theme.clone(),
+            )),
+            Vec::new(),
+        )?;
+        self.app.mount(
+            Id::StatusBar,
+            Box::new(StatusBar::new(
+                self.agent.clone(),
+                self.ui.clone(),
+                self.selection_metadata.current_model.clone(),
+                self.theme.clone(),
+            )),
+            Vec::new(),
+        )?;
+        self.app.mount(
+            Id::ModeLine,
+            Box::new(ModeLine::new(
+                self.agent.clone(),
+                self.ui.clone(),
+                self.selection_metadata.current_mode.clone(),
+                self.theme.clone(),
+            )),
+            Vec::new(),
+        )
+    }
+
+    /// Gives both prompts a real dwell; a test Model starts with none.
+    #[cfg(test)]
+    fn set_prompt_dwell(&mut self, dwell: std::time::Duration) {
+        self.permission_prompt.borrow_mut().set_dwell(dwell);
+        self.question_prompt.borrow_mut().set_dwell(dwell);
+    }
+
+    /// Mounts the two prompts. Each is the prompt on screen while it is shown: it draws itself
+    /// and takes its keys.
+    fn mount_prompts(&mut self) -> ApplicationResult<()> {
+        self.app.mount(
+            Id::Approval,
+            Box::new(ApprovalMount(self.permission_prompt.clone())),
+            Vec::new(),
+        )?;
+        self.app.mount(
+            Id::Question,
+            Box::new(QuestionMount(self.question_prompt.clone())),
+            Vec::new(),
+        )
+    }
+
     #[cfg(test)]
     fn validation_app() -> ApplicationResult<RealmApp> {
-        Self::app_with_composer(Composer::new(), EventListenerCfg::default())
+        Self::app_with_composer(
+            Composer::new(),
+            EventListenerCfg::default(),
+            Shared::default(),
+        )
     }
 
     fn app_with_composer(
         composer: Composer,
         listener_cfg: EventListenerCfg<AppEvent>,
+        ui: Shared<UiStore>,
     ) -> ApplicationResult<RealmApp> {
         let mut app: RealmApp = Application::init(listener_cfg);
         app.mount(
@@ -799,11 +870,9 @@ impl<T: MisoTerminal> Model<T> {
             Box::new(composer),
             vec![Sub::new(EventClause::Tick, SubClause::Always)],
         )?;
-        app.mount(Id::Approval, Box::new(PromptKeys), Vec::new())?;
-        app.mount(Id::Question, Box::new(PromptKeys), Vec::new())?;
         app.mount(
             Id::GlobalEvents,
-            Box::new(GlobalEvents::new()),
+            Box::new(GlobalEvents::new(ui)),
             Self::global_event_subscriptions(),
         )?;
         app.active(&Id::Composer)?;
@@ -859,13 +928,9 @@ impl<T: MisoTerminal> Model<T> {
         Ok(cfg)
     }
 
-    /// While a prompt is on screen the loop takes every event already queued (up to a handful),
-    /// so a burst of keys is handled before the next frame and the prompt cannot be re-armed
-    /// between two of them; keys that reach the prompt after the keyboard moved on are forwarded.
-    /// Otherwise it takes one event, so each key is routed after the effects of the one before it.
-    fn poll_strategy(prompt_active: bool) -> PollStrategy {
-        PollStrategy::BlockCollectUpTo(if prompt_active { 8 } else { 1 })
-    }
+    /// The loop takes one event per tick, so each key is routed after the effects of the one
+    /// before it, with the keys re-derived in between.
+    const POLL_STRATEGY: PollStrategy = PollStrategy::BlockCollectUpTo(1);
 
     /// Commit a turn change, and ask for a fresh Git Snapshot when active work ended.
     fn set_turn(&mut self, turn: TurnSummary) {
@@ -919,27 +984,48 @@ impl<T: MisoTerminal> Model<T> {
         self.exit.disarm();
     }
 
-    /// The props of the Activity Row: the turn and the UI state around it.
-    fn activity_props(&self) -> ActivityProps {
-        // The Agent being gone is shown over the turn, as a failure.
-        let turn = match agent_error(self.agent.borrow().state()) {
-            Some(error) => TurnSummary::Error(error.to_string()),
-            None => self.turn.clone(),
-        };
-        // A failure is shown over an interruption.
-        let interrupted = self.interrupt_hold.is_some() && !matches!(turn, TurnSummary::Error(_));
-        ActivityProps::new(
-            turn,
-            interrupted,
-            self.agent_disconnected,
-            self.materializing,
-            self.awaiting.is_some(),
-            self.status_tick,
-        )
+    /// What the Activity Row needs from the Model, which still owns it.
+    fn activity_facts(&self) -> ActivityFacts {
+        ActivityFacts {
+            turn: self.turn.clone(),
+            hold: self.interrupt_hold.is_some(),
+            disconnected: self.agent_disconnected,
+            materializing: self.materializing,
+            awaiting: self.awaiting.is_some(),
+            tick: self.status_tick,
+        }
+    }
+
+    /// What the Status Bar and Mode Line need from the Model, which still owns it.
+    fn footer_facts(&self) -> FooterFacts {
+        FooterFacts {
+            pending_model: self.pending_model.as_ref().map(ToString::to_string),
+            git: self.git.clone(),
+            exit_armed: self.exit.is_armed(self.now()),
+        }
+    }
+
+    /// What the agent blocks need from the Model, which still owns launch order and delivery.
+    fn agent_blocks_facts(&self) -> AgentBlocksFacts {
+        self.agents.blocks_facts(self.status_tick)
+    }
+
+    /// Hands the Status Bar, Mode Line, Activity Row and agent blocks the Model-owned facts they
+    /// select from.
+    fn publish_footer_facts(&self) {
+        let mut ui = self.ui.borrow_mut();
+        ui.dispatch(UiAction::FooterChanged(self.footer_facts()));
+        ui.dispatch(UiAction::ActivityChanged(self.activity_facts()));
+        ui.dispatch(UiAction::AgentBlocksChanged(self.agent_blocks_facts()));
+    }
+
+    /// The Activity Row's props as the Row selects them.
+    fn activity_row_props(&self) -> ActivityProps {
+        activity_props(&self.agent, &self.activity_facts())
     }
 
     fn activity(&self) -> Activity {
-        self.activity_props().activity()
+        self.activity_row_props().activity()
     }
 
     /// Recompute the turn from the Session, then re-assert the failure that stays on show until
@@ -1048,7 +1134,7 @@ impl<T: MisoTerminal> Model<T> {
             let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_CLEAR));
         }
         self.composer_changed(1);
-        self.restore_input_focus();
+        self.sync_focus(true);
     }
 
     pub fn send_agent_command(&self, command: Command) -> bool {
@@ -1160,17 +1246,14 @@ impl<T: MisoTerminal> Model<T> {
     fn reset_for_new_session(&mut self) -> bool {
         self.failure_notice = None;
         let had_children = self.agents.has_children();
-        let was_inspecting = self.agents.clear();
+        self.agents.clear();
         self.interrupt_hold = None;
-        self.prompt_focused = false;
+        self.set_prompt_focused(false);
         self.prompt_queue.clear();
         self.applied_prompt = AppliedPrompt::default();
-        self.question_prompt.forget_all();
         self.show_prompt(None);
-        if was_inspecting {
-            let _ = self.app.active(&Id::Composer);
-        }
-        self.stream.reset();
+        self.sync_focus(true);
+        self.stream.borrow_mut().reset();
         had_children
     }
 
@@ -1336,7 +1419,8 @@ impl<T: MisoTerminal> Model<T> {
     /// wake, after the update batch and before the draw. While an Agent Inspector is open the
     /// root transcript is left alone.
     pub(crate) fn sync(&mut self) {
-        if self.agents.is_inspecting() {
+        self.publish_screen_facts();
+        if matches!(self.screen().base, Base::Inspector(_)) {
             self.sync_inspector();
             return;
         }
@@ -1357,24 +1441,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Hands every root view its props, so the draw only reads them.
     fn sync_views(&mut self) {
-        let width = self.terminal_width();
-        self.sync_agent_blocks(width);
-        self.stream_view.set_props(self.stream.props(&self.theme));
-        self.activity_view.set_props(self.activity_props());
-        self.status_view.set_props(self.status_props());
-        if self.permissions.is_some() {
-            let session = self.session_shell_rules();
-            let theme = self.theme.clone();
-            if let Some(page) = self.permissions.as_mut() {
-                let data = PermissionsData {
-                    sources: Arc::clone(&page.sources),
-                    session,
-                };
-                let props = page.panel.props(data, theme);
-                page.view.set_props(props);
-            }
-        }
-        self.mode_line_view.set_props(self.mode_line_props());
+        self.publish_footer_facts();
     }
 
     /// Prepares the views and draws once. A component's draw clamps its own state, so what it
@@ -1412,13 +1479,22 @@ impl<T: MisoTerminal> Model<T> {
             },
         };
         let terminal = self.terminal.as_mut();
-        self.stream.sync(&inputs, |lines| match terminal {
-            Some(terminal) => terminal.insert_history(lines),
-            None => Ok(()),
-        });
+        self.stream
+            .borrow_mut()
+            .sync(&inputs, |lines| match terminal {
+                Some(terminal) => terminal.insert_history(lines),
+                None => Ok(()),
+            });
     }
 
+    /// Handles one message, then re-derives who has the keys, so the next event is routed to
+    /// whoever has them now.
     pub fn update(&mut self, msg: UiMsg) {
+        self.handle(msg);
+        self.sync_focus(false);
+    }
+
+    fn handle(&mut self, msg: UiMsg) {
         match msg {
             UiMsg::InspectKey(key) => self.inspect_key(key),
             UiMsg::ToggleTodos => {
@@ -1447,7 +1523,7 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::QuestionReply(response) => self.reply_to_question(response),
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::Decide(id, decision) => self.decide(id, decision),
-            UiMsg::PromptKey(key) => self.prompt_key(key),
+            UiMsg::PromptTypeThrough(key) => self.type_through_prompt(key),
             UiMsg::FocusPrompt => self.toggle_prompt_focus(),
             UiMsg::PermissionsAdd(rule) => {
                 self.agent
@@ -1459,7 +1535,6 @@ impl<T: MisoTerminal> Model<T> {
                     .borrow_mut()
                     .dispatch(Command::RemoveSessionShellRule(rule));
             }
-            UiMsg::PermissionsKey(key) => self.permissions_key(key),
             UiMsg::PermissionsClose => self.close_permissions(),
             UiMsg::Tick => self.tick(),
             UiMsg::SessionChanged => self.on_session_changed(),
@@ -1525,21 +1600,68 @@ impl<T: MisoTerminal> Model<T> {
         self.show_failure(message.to_owned());
     }
 
-    fn restore_input_focus(&mut self) {
-        let target = if self.prompt_active() && self.prompt_focused {
-            self.prompt_focus_id()
-        } else if self.permissions_open() {
-            Id::Permissions
+    /// The Screen for the published Session and the UI Store.
+    fn screen(&self) -> Screen {
+        self.ui
+            .borrow()
+            .select(|ui| screen(self.latest_session.as_ref(), ui))
+    }
+
+    fn set_prompt_focused(&mut self, focused: bool) {
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::PromptFocused(focused));
+    }
+
+    /// Hands the UI Store the Model-owned facts the Screen is derived from.
+    fn publish_screen_facts(&mut self) {
+        let inspecting = if self.agents.is_inspecting() {
+            self.agents
+                .inspector_props(0, 0, &self.theme)
+                .and_then(|props| props.child)
+                .map(|child| child.id())
         } else {
-            if self.agents.is_inspecting() {
-                Id::AgentInspector
-            } else {
-                Id::Composer
-            }
+            None
         };
-        let _ = self.app.active(&target);
-        self.permission_prompt.set_focused(target == Id::Approval);
-        self.question_prompt.set_focused(target == Id::Question);
+        let kind = if self.question_active() {
+            Some(PromptKind::Question)
+        } else if self.approval_active() {
+            Some(PromptKind::Approval)
+        } else {
+            None
+        };
+        let rows = kind.map(|_| self.prompt_desired_height(self.terminal_width()));
+        let permissions_open = self.permissions_open();
+        let mut ui = self.ui.borrow_mut();
+        ui.dispatch(UiAction::PermissionsOpen(permissions_open));
+        ui.dispatch(UiAction::Inspecting(inspecting));
+        ui.dispatch(UiAction::PromptShown(kind));
+        if let Some(rows) = rows {
+            ui.dispatch(UiAction::PromptRows(rows));
+        }
+    }
+
+    /// Derives who has the keys and gives them the keyboard if they do not have it already. The
+    /// one place the keyboard moves. `reassert` gives it again even then: rewriting the
+    /// Composer's text rebuilds its input and drops its focus, and the caller just did that.
+    fn sync_focus(&mut self, reassert: bool) {
+        self.publish_screen_facts();
+        let target = match self.screen().keys {
+            Keys::Prompt(PromptKind::Question) => Id::Question,
+            Keys::Prompt(PromptKind::Approval) => Id::Approval,
+            Keys::Permissions => Id::Permissions,
+            Keys::Inspector => Id::AgentInspector,
+            Keys::Composer => Id::Composer,
+        };
+        if reassert || self.app.focus() != Some(&target) {
+            let _ = self.app.active(&target);
+        }
+        self.permission_prompt
+            .borrow_mut()
+            .set_focused(target == Id::Approval);
+        self.question_prompt
+            .borrow_mut()
+            .set_focused(target == Id::Question);
     }
 
     fn question_active(&self) -> bool {
@@ -1554,25 +1676,16 @@ impl<T: MisoTerminal> Model<T> {
     /// Whether a frame has drawn the prompt on screen since it took the keyboard.
     fn prompt_drawn(&self) -> bool {
         if self.question_active() {
-            self.question_prompt.is_drawn()
+            self.question_prompt.borrow().is_drawn()
         } else {
-            self.permission_prompt.is_drawn()
-        }
-    }
-
-    /// The component that takes the keyboard when the prompt on screen has it.
-    fn prompt_focus_id(&self) -> Id {
-        if self.question_active() {
-            Id::Question
-        } else {
-            Id::Approval
+            self.permission_prompt.borrow().is_drawn()
         }
     }
 
     /// Offers question `id` again with `error`, keeping what the user answered.
     fn fail_question(&mut self, id: QuestionId, error: &str) {
         self.prompt_queue.reject(id.tool_item_id);
-        self.question_prompt.fail(&id, error);
+        self.question_prompt.borrow_mut().fail(&id, error);
         if self.question_shown.is_none_or(|(shown, _)| shown != id) {
             self.show_failure(format!("the answer was not applied: {error}"));
         }
@@ -1852,8 +1965,8 @@ impl<T: MisoTerminal> Model<T> {
             self.prompt_calls = None;
             self.question_shown = None;
             if was_active {
-                self.prompt_focused = false;
-                self.restore_input_focus();
+                self.set_prompt_focused(false);
+                self.sync_focus(true);
             }
             return;
         };
@@ -1862,12 +1975,10 @@ impl<T: MisoTerminal> Model<T> {
             // the Permissions page or the inspector, never from a draft in progress and never
             // from an open picker, so what the user is typing or choosing is not answered by
             // accident.
-            self.prompt_focused = match self.app.focus() {
-                Some(Id::Composer) => {
-                    self.composer_text().is_empty() && self.active_picker.is_none()
-                }
-                _ => false,
-            };
+            let focused = self.screen().keys == Keys::Composer
+                && self.composer_text().is_empty()
+                && self.active_picker.is_none();
+            self.set_prompt_focused(focused);
         }
         match next {
             Shown::Calls(owner, calls) => {
@@ -1880,25 +1991,29 @@ impl<T: MisoTerminal> Model<T> {
                 let name = self.agents.session_label(id).unwrap_or("Session");
                 let label = format!("{name} ({id})");
                 let waiting = self.prompt_queue.sessions_waiting();
-                self.permission_prompt.set_calls(&label, waiting, &calls);
+                self.permission_prompt
+                    .borrow_mut()
+                    .set_calls(&label, waiting, &calls);
                 self.question_shown = None;
                 self.prompt_calls = Some((owner, calls));
             }
             Shown::Question(question, state) => {
-                self.question_prompt.set_question(&question, state);
+                self.question_prompt
+                    .borrow_mut()
+                    .set_question(&question, state);
                 self.prompt_calls = None;
                 self.question_shown = Some((question.id, state));
             }
         }
-        self.restore_input_focus();
+        self.sync_focus(true);
     }
 
     /// Rows the prompt on screen wants at `width`.
     fn prompt_desired_height(&self, width: u16) -> u16 {
         if self.question_active() {
-            self.question_prompt.desired_height(width)
+            self.question_prompt.borrow().desired_height(width)
         } else {
-            self.permission_prompt.desired_height(width)
+            self.permission_prompt.borrow().desired_height(width)
         }
     }
 
@@ -1942,37 +2057,16 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    fn prompt_key(&mut self, key: tuirealm::event::KeyEvent) {
-        // The key was routed here when its tick began. If an earlier key of the same tick moved
-        // the keyboard, it belongs to whoever has it now.
-        if self.app.focus() != Some(&self.prompt_focus_id()) {
-            self.forward_key_to_focus(key);
+    /// A key the prompt does not bind is meant for the composer: hand over the keyboard and type
+    /// it there, so nothing typed afterwards can answer the prompt.
+    fn type_through_prompt(&mut self, key: tuirealm::event::KeyEvent) {
+        // Over the Permissions page or the inspector the composer is not on screen, and handing
+        // the key to what is would turn it into a command there.
+        if self.screen().base != Base::Root {
             return;
         }
-        if is_focus_prompt_key(&key) {
-            self.toggle_prompt_focus();
-            return;
-        }
-        let event = if self.question_active() {
-            self.question_prompt.on_key(&key)
-        } else {
-            self.permission_prompt.on_key(&key)
-        };
-        match event {
-            Some(PromptEvent::Msg(msg)) => self.update(msg),
-            // A key the prompt does not bind is meant for the composer: hand over the keyboard
-            // and type it there, so nothing typed afterwards can answer the prompt.
-            Some(PromptEvent::TypeThrough) => {
-                // Over the Permissions page or the inspector the composer is not on screen, and
-                // handing the key to what is would turn it into a command there.
-                if self.permissions_open() || self.agents.is_inspecting() {
-                    return;
-                }
-                self.set_prompt_focus(false);
-                self.forward_key_to_focus(key);
-            }
-            None => {}
-        }
+        self.set_prompt_focus(false);
+        self.forward_key_to_focus(key);
     }
 
     /// Delivers `key` to the component that has the keyboard now, as input routing would have.
@@ -1994,19 +2088,20 @@ impl<T: MisoTerminal> Model<T> {
         if !self.prompt_active() {
             return;
         }
-        self.set_prompt_focus(self.app.focus() != Some(&self.prompt_focus_id()));
+        self.set_prompt_focus(!self.screen().prompt_has_keys());
     }
 
     fn set_prompt_focus(&mut self, focused: bool) {
         if focused && self.active_picker.is_some() {
             self.close_picker();
         }
-        self.prompt_focused = focused;
-        self.restore_input_focus();
+        self.set_prompt_focused(focused);
+        self.sync_focus(true);
     }
 
+    /// The panel is open while its component is mounted.
     fn permissions_open(&self) -> bool {
-        self.permissions.is_some()
+        self.app.mounted(&Id::Permissions)
     }
 
     /// The startup Default and Config rules and paths, formatted once when the panel opens so the
@@ -2025,59 +2120,28 @@ impl<T: MisoTerminal> Model<T> {
         })
     }
 
-    /// The Session rules of the root session as last reported by the agent.
-    fn session_shell_rules(&self) -> crate::agent::shell_permissions::ShellRules {
-        self.latest_session
-            .as_ref()
-            .map(|session| session.shell_rules().clone())
-            .unwrap_or_default()
-    }
-
-    fn permissions_key(&mut self, key: tuirealm::event::KeyEvent) {
-        // The key was routed here when its tick began. If an earlier key of the same tick closed
-        // the panel, it belongs to whoever has the keyboard now.
-        if self.permissions.is_none() || self.app.focus() != Some(&Id::Permissions) {
-            // With no page but the focus still on the panel, forwarding would re-enter here
-            // through the PermissionsKeys component, so the key is dropped.
-            if self.app.focus() != Some(&Id::Permissions) {
-                self.forward_key_to_focus(key);
-            }
-            return;
-        }
-        let session = self.session_shell_rules();
-        if let Some(page) = self.permissions.as_mut()
-            && let Some(msg) = page.panel.on_key(&key, &session)
-        {
-            self.update(msg);
-        }
-    }
-
     fn open_permissions(&mut self) {
         if self.permissions_open() || self.awaiting.is_some() {
             return;
         }
         self.close_picker();
-        if let Err(error) = self
-            .app
-            .mount(Id::Permissions, Box::new(PermissionsKeys), Vec::new())
-        {
+        let panel = PermissionsPanel::new(
+            self.agent.clone(),
+            self.permissions_sources(),
+            self.theme.clone(),
+        );
+        if let Err(error) = self.app.mount(Id::Permissions, Box::new(panel), Vec::new()) {
             self.turn = TurnSummary::Error(error.to_string());
             return;
         }
-        self.permissions = Some(PermissionsPage {
-            panel: PermissionsPanel::new(),
-            view: Component::new(PermissionsView::default()),
-            sources: self.permissions_sources(),
-        });
-        self.restore_input_focus();
+        self.sync_focus(true);
     }
 
     fn close_permissions(&mut self) {
-        if self.permissions.take().is_none() {
+        if self.app.umount(&Id::Permissions).is_err() {
             return;
         }
-        let _ = self.app.umount(&Id::Permissions);
-        self.restore_input_focus();
+        self.sync_focus(true);
     }
 
     fn inspect_key(&mut self, key: tuirealm::event::KeyEvent) {
@@ -2087,9 +2151,7 @@ impl<T: MisoTerminal> Model<T> {
         }
         match self.agents.inspect_key(key) {
             InspectAction::None => {}
-            InspectAction::Close => {
-                let _ = self.app.active(&Id::Composer);
-            }
+            InspectAction::Close => {}
             InspectAction::Cancel(session_id) => {
                 self.agent.borrow_mut().dispatch(Command::SessionCommand {
                     session_id,
@@ -2110,13 +2172,18 @@ impl<T: MisoTerminal> Model<T> {
         use ratatui::widgets::Paragraph;
         let prompt_active = self.prompt_active();
         let question_active = self.question_active();
+        let prompt_id = if question_active {
+            Id::Question
+        } else {
+            Id::Approval
+        };
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
         let height = self.ui.borrow().select(terminal_size).1;
         let app = &mut self.app;
-        let permission = &mut self.permission_prompt;
-        let question = &mut self.question_prompt;
+        let permission = self.permission_prompt.clone();
+        let question = self.question_prompt.clone();
         terminal.draw_with_height(height, |frame| {
             let area = frame.area();
             app.view(&Id::AgentInspector, frame, area);
@@ -2128,17 +2195,13 @@ impl<T: MisoTerminal> Model<T> {
             }
             if prompt_active {
                 let wanted = if question_active {
-                    question.desired_height(area.width)
+                    question.borrow().desired_height(area.width)
                 } else {
-                    permission.desired_height(area.width)
+                    permission.borrow().desired_height(area.width)
                 };
                 let rows = wanted.min(area.height / 2);
                 let at = Rect::new(area.x, area.bottom().saturating_sub(rows), area.width, rows);
-                if question_active {
-                    question.view(frame, at);
-                } else {
-                    permission.view(frame, at);
-                }
+                app.view(&prompt_id, frame, at);
             }
         })
     }
@@ -2235,7 +2298,7 @@ impl<T: MisoTerminal> Model<T> {
         }
         // Keys batched behind the one that gave the prompt the keyboard still reach the composer;
         // a picker opened by them would sit under a prompt that answers its keys.
-        if self.prompt_active() && self.app.focus() == Some(&self.prompt_focus_id()) {
+        if self.screen().prompt_has_keys() {
             return;
         }
         // An empty Agents picker is never useful, whether reached via the composer's
@@ -2502,7 +2565,7 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.active_picker = None;
         self.set_composer_picker_inactive();
-        self.restore_input_focus();
+        self.sync_focus(true);
         if let Some(composer) = self.app.get_component_mut(&Id::Composer) {
             let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_RESET_CURSOR));
         }
@@ -2641,7 +2704,6 @@ impl<T: MisoTerminal> Model<T> {
                 if let Some(id) = item.and_then(|i| i.value.parse().ok()) {
                     self.agents.open_inspector(id);
                     self.inspector_command(INSPECTOR_CMD_RESET_SCROLL);
-                    let _ = self.app.active(&Id::AgentInspector);
                 }
             }
             (Some(PickerKind::Commands), _) => self.commit_command_picker(),
@@ -2836,16 +2898,39 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
+    /// The mounted Component with this `id`, as its concrete type.
+    fn component_mut<C: 'static>(&mut self, id: Id) -> Option<&mut C> {
+        self.app
+            .get_component_mut(&id)
+            .and_then(|component| component.as_any_mut().downcast_mut::<C>())
+    }
+
     fn refresh_themed_components(&mut self) {
         let theme_name = self.current_theme_name().to_string();
-        self.permission_prompt.set_theme(self.theme.clone());
-        self.question_prompt.set_theme(self.theme.clone());
-        if let Some(checklist) = self
-            .app
-            .get_component_mut(&Id::Checklist)
-            .and_then(|component| component.as_any_mut().downcast_mut::<Checklist>())
-        {
-            checklist.set_theme(self.theme.clone());
+        self.permission_prompt
+            .borrow_mut()
+            .set_theme(self.theme.clone());
+        self.question_prompt
+            .borrow_mut()
+            .set_theme(self.theme.clone());
+        let theme = self.theme.clone();
+        if let Some(checklist) = self.component_mut::<Checklist>(Id::Checklist) {
+            checklist.set_theme(theme.clone());
+        }
+        if let Some(panel) = self.component_mut::<PermissionsPanel>(Id::Permissions) {
+            panel.set_theme(theme.clone());
+        }
+        if let Some(stream) = self.component_mut::<Stream>(Id::Stream) {
+            stream.set_theme(theme.clone());
+        }
+        if let Some(blocks) = self.component_mut::<AgentBlocks>(Id::AgentBlocks) {
+            blocks.set_theme(theme.clone());
+        }
+        if let Some(status_bar) = self.component_mut::<StatusBar>(Id::StatusBar) {
+            status_bar.set_theme(theme.clone());
+        }
+        if let Some(mode_line) = self.component_mut::<ModeLine>(Id::ModeLine) {
+            mode_line.set_theme(theme);
         }
         let _ = self.app.attr(
             &Id::Composer,
@@ -2868,15 +2953,6 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// The Model ID the Status Bar shows.
-    fn status_model(&self) -> String {
-        match (&self.pending_model, &self.latest_session) {
-            (Some(model), _) => model.to_string(),
-            (None, Some(session)) => session.settings().model.to_string(),
-            (None, None) => self.selection_metadata.current_model.clone(),
-        }
-    }
-
     fn is_current_model(&self, model: &ModelId) -> bool {
         self.latest_session
             .as_ref()
@@ -2890,22 +2966,6 @@ impl<T: MisoTerminal> Model<T> {
             .map(|session| session.live().mode())
             .filter(|mode| !mode.is_empty())
             .unwrap_or(&self.selection_metadata.current_mode)
-    }
-
-    fn status_props(&self) -> StatusBarProps {
-        StatusBarProps {
-            model: self.status_model(),
-            git: self.git.clone(),
-            theme: self.theme.clone(),
-        }
-    }
-
-    fn mode_line_props(&self) -> ModeLineProps {
-        ModeLineProps {
-            mode: self.current_mode().to_owned(),
-            exit_armed: self.exit.is_armed(self.now()),
-            theme: self.theme.clone(),
-        }
     }
 
     fn current_model_name(&self) -> String {
@@ -2951,8 +3011,7 @@ impl<T: MisoTerminal> Model<T> {
     fn interrupt(&mut self, source: InterruptSource) {
         // An interrupt that comes from the composer is the composer's own: it never denies or
         // cancels through a prompt the user has not taken the keyboard for.
-        let prompt_has_keyboard =
-            self.prompt_active() && self.app.focus() == Some(&self.prompt_focus_id());
+        let prompt_has_keyboard = self.screen().prompt_has_keys();
         if self.prompt_active() && !prompt_has_keyboard {
             if !self.composer_text().is_empty() {
                 self.clear_composer();
@@ -3084,7 +3143,7 @@ impl<T: MisoTerminal> Model<T> {
             }
             let messages = self
                 .app
-                .tick(Self::poll_strategy(self.prompt_active()))
+                .tick(Self::POLL_STRATEGY)
                 .map_err(|err| io::Error::other(err.to_string()))?;
             self.wake(messages)?;
         }
@@ -3193,24 +3252,30 @@ impl<T: MisoTerminal> Model<T> {
             return;
         };
         self.stream
+            .borrow_mut()
             .flush_stable(&rendered, |lines| terminal.insert_history(lines));
     }
 
     /// Draws one frame from the props `sync` handed over; it changes nothing on the Model, only a component's own state (a clamped scroll).
     pub fn view(&mut self) -> io::Result<()> {
+        let screen = self.screen();
+        let inspecting = matches!(screen.base, Base::Inspector(_));
         if let Some(terminal) = self.terminal.as_mut() {
-            terminal.set_inspection(self.agents.is_inspecting())?;
+            terminal.set_inspection(inspecting)?;
         }
-        if self.agents.is_inspecting() {
+        if inspecting {
             return self.view_inspector();
         }
-        let question_active = self.question_active();
-        let prompt_active = self.prompt_active();
-        let prompt_rows_wanted = if prompt_active {
-            self.prompt_desired_height(self.terminal_width())
+        let question_active = screen
+            .prompt
+            .is_some_and(|band| band.kind == PromptKind::Question);
+        let prompt_active = screen.prompt.is_some();
+        let prompt_id = if question_active {
+            Id::Question
         } else {
-            0
+            Id::Approval
         };
+        let prompt_rows_wanted = screen.prompt.map_or(0, |band| band.rows);
         let prompt_rows = prompt_rows_wanted.min(PROMPT_MAX_HEIGHT);
         let picker = self.picker().cloned();
         let modal = self.modal_open();
@@ -3223,42 +3288,27 @@ impl<T: MisoTerminal> Model<T> {
         let metrics = self.todo_layout_metrics(
             terminal_width,
             terminal_height,
-            self.stream.live_line_count(),
+            self.stream.borrow().live_line_count(),
         );
-        let permissions_open = self.permissions_open();
+        let permissions_open = screen.base == Base::Permissions;
         // A permission prompt squeezed below a usable height cannot show the command it asks
         // about, so it takes the whole frame and the command can be read. A question only
         // needs its first line, so it stays in its band. While the composer keeps the keyboard
         // the composer stays on screen, so keys never land in a widget the user cannot see.
-        let prompt_fills_frame = self.approval_active()
-            && self.app.focus() == Some(&self.prompt_focus_id())
-            && !permissions_open
-            && metrics.prompt_height < PROMPT_MIN_ROWS.min(prompt_rows_wanted);
+        let prompt_fills_frame = screen.prompt_fills_frame(metrics.prompt_height, PROMPT_MIN_ROWS);
         let viewport_height = if permissions_open || prompt_fills_frame {
             terminal_height
         } else {
             metrics.viewport_height
         };
 
-        let stream_view = &mut self.stream_view;
-        let activity_view = &mut self.activity_view;
-        let status_view = &mut self.status_view;
-        let permissions_view = self.permissions.as_mut().map(|page| &mut page.view);
-        let mode_line_view = &mut self.mode_line_view;
-        let agent_blocks = &mut self.agent_blocks;
         let app = &mut self.app;
-        let permission = &mut self.permission_prompt;
-        let question = &mut self.question_prompt;
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
         terminal.draw_with_height(viewport_height, |frame| {
             if prompt_fills_frame {
-                if question_active {
-                    question.view(frame, frame.area());
-                } else {
-                    permission.view(frame, frame.area());
-                }
+                app.view(&prompt_id, frame, frame.area());
                 return;
             }
             if permissions_open {
@@ -3266,28 +3316,20 @@ impl<T: MisoTerminal> Model<T> {
                 let rows = prompt_rows.min(area.height / 2);
                 let page = Rect::new(area.x, area.y, area.width, area.height - rows);
                 let bottom = Rect::new(area.x, area.bottom() - rows, area.width, rows);
-                if let Some(view) = permissions_view {
-                    view.draw(page, frame);
-                }
+                app.view(&Id::Permissions, frame, page);
                 if rows > 0 {
-                    if question_active {
-                        question.view(frame, bottom);
-                    } else {
-                        permission.view(frame, bottom);
-                    }
+                    app.view(&prompt_id, frame, bottom);
                 }
                 return;
             }
             let areas = Self::layout_areas(frame.area(), metrics);
 
-            stream_view.draw(areas.stream, frame);
-            activity_view.draw(areas.activity, frame);
+            app.view(&Id::Stream, frame, areas.stream);
+            app.view(&Id::ActivityRow, frame, areas.activity);
             app.view(&Id::Checklist, frame, areas.todos);
-            agent_blocks.draw(areas.agents, frame);
-            if question_active {
-                question.view(frame, areas.prompt);
-            } else if prompt_active {
-                permission.view(frame, areas.prompt);
+            app.view(&Id::AgentBlocks, frame, areas.agents);
+            if prompt_active {
+                app.view(&prompt_id, frame, areas.prompt);
             }
             if !modal {
                 app.view(&Id::Composer, frame, areas.composer);
@@ -3299,9 +3341,9 @@ impl<T: MisoTerminal> Model<T> {
                     render_picker_inline(frame, areas.status, picker, &theme);
                 }
             } else {
-                status_view.draw(areas.status, frame);
+                app.view(&Id::StatusBar, frame, areas.status);
             }
-            mode_line_view.draw(areas.mode_line, frame);
+            app.view(&Id::ModeLine, frame, areas.mode_line);
         })
     }
 
@@ -3380,10 +3422,12 @@ impl<T: MisoTerminal> Model<T> {
         } else {
             0
         };
+        let blocks =
+            agent_blocks_props(&self.agent, &self.agent_blocks_facts(), width, &self.theme);
         let agents_height = self
             .agent_blocks
-            .view()
-            .desired_height(available.saturating_sub(prompt_height) / 2);
+            .borrow_mut()
+            .desired_height(&blocks, available.saturating_sub(prompt_height) / 2);
         let mut metrics = Self::layout_metrics(
             self.composer_line_count,
             stream_line_count,
@@ -3402,21 +3446,8 @@ impl<T: MisoTerminal> Model<T> {
         metrics
     }
 
-    /// Hands the agent blocks their props for a `width`-column terminal.
-    fn sync_agent_blocks(&mut self, width: u16) {
-        let children = self
-            .latest_session
-            .as_ref()
-            .map(|session| session.live().children().clone())
-            .unwrap_or_default();
-        let props = self
-            .agents
-            .blocks_props(children, width, self.status_tick, &self.theme);
-        self.agent_blocks.set_props(props);
-    }
-
     fn activity_visible(&self) -> bool {
-        self.activity_props().visible()
+        self.activity_row_props().visible()
     }
 
     /// Rows that must stay free for the stream, its gap and the Activity Row; the

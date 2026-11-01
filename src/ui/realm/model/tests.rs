@@ -6,7 +6,10 @@ use crate::agent::types::{
     UserTurnStatus,
 };
 use crate::auth::CredentialStatus;
-use crate::ui::component::View;
+use crate::ui::realm::components::activity::ActivityRow;
+use crate::ui::realm::components::mode_line::ModeLine;
+use crate::ui::realm::components::status_bar::StatusBar;
+use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::projection::render_session_lines_with_style;
 use crate::ui::realm::types::{Id, InterruptSource, UiMsg};
 use chrono::{DateTime, Utc};
@@ -106,13 +109,11 @@ impl MisoTerminal for FakeTerminal {
     }
 }
 
-/// One row of a view, as drawn.
-fn row_text<V: View>(view: V, props: V::Props) -> String {
-    let mut component = Component::new(view);
-    component.set_props(props);
+/// One row of a mounted-style component, as drawn at 80 columns.
+fn row_of(component: &mut impl tuirealm::component::Component) -> String {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 1)).unwrap();
     terminal
-        .draw(|frame| component.draw(frame.area(), frame))
+        .draw(|frame| component.view(frame, frame.area()))
         .unwrap();
     let buffer = terminal.backend().buffer().clone();
     (0..80)
@@ -122,8 +123,30 @@ fn row_text<V: View>(view: V, props: V::Props) -> String {
         .to_string()
 }
 
+/// A Status Bar over the Model's stores, after the Model published what it owns.
+fn status_bar_of<T: MisoTerminal>(model: &Model<T>) -> StatusBar {
+    model.publish_footer_facts();
+    StatusBar::new(
+        model.agent.clone(),
+        model.ui.clone(),
+        model.selection_metadata.current_model.clone(),
+        model.theme.clone(),
+    )
+}
+
+/// A Mode Line over the Model's stores, after the Model published what it owns.
+fn mode_line_of<T: MisoTerminal>(model: &Model<T>) -> ModeLine {
+    model.publish_footer_facts();
+    ModeLine::new(
+        model.agent.clone(),
+        model.ui.clone(),
+        model.selection_metadata.current_mode.clone(),
+        model.theme.clone(),
+    )
+}
+
 fn status_text<T: MisoTerminal>(model: &Model<T>) -> String {
-    row_text(StatusBarView::default(), model.status_props())
+    row_of(&mut status_bar_of(model))
 }
 
 /// Interrupt and error text lives in the Activity Row, never in the Status Bar.
@@ -135,20 +158,10 @@ fn assert_no_exception_in_status_bar<T: MisoTerminal>(model: &Model<T>) {
     );
 }
 
-/// The Activity Row as drawn: the model's props through the view.
+/// The Activity Row as drawn: the Model's facts through the Component.
 fn activity_text<T: MisoTerminal>(model: &Model<T>) -> String {
-    let mut component = Component::new(ActivityView::default());
-    component.set_props(model.activity_props());
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 1)).unwrap();
-    terminal
-        .draw(|frame| component.draw(frame.area(), frame))
-        .unwrap();
-    let buffer = terminal.backend().buffer().clone();
-    (0..80)
-        .map(|x| buffer[(x, 0)].symbol())
-        .collect::<String>()
-        .trim_end()
-        .to_string()
+    model.publish_footer_facts();
+    row_of(&mut ActivityRow::new(model.agent.clone(), model.ui.clone()))
 }
 
 fn write_file(root: &Path, relative: &str) {
@@ -400,7 +413,7 @@ fn rendered_picker(model: &mut Model<FakeTerminal>) -> Vec<String> {
     // height input here would feed a shrunk height back into the same
     // metrics call and compute the wrong areas.
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let metrics = model.todo_layout_metrics(width, height, model.stream.live_line_count());
+    let metrics = model.todo_layout_metrics(width, height, model.stream.borrow().live_line_count());
     let areas = Model::<FakeTerminal>::layout_areas(
         ratatui::layout::Rect::new(0, 0, width, metrics.viewport_height),
         metrics,
@@ -430,7 +443,7 @@ fn rendered_picker(model: &mut Model<FakeTerminal>) -> Vec<String> {
 fn rendered_todos(model: &mut Model<FakeTerminal>) -> Vec<String> {
     model.draw();
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let metrics = model.todo_layout_metrics(width, height, model.stream.live_line_count());
+    let metrics = model.todo_layout_metrics(width, height, model.stream.borrow().live_line_count());
     let areas = Model::<FakeTerminal>::layout_areas(
         ratatui::layout::Rect::new(0, 0, width, metrics.viewport_height),
         metrics,
@@ -1448,14 +1461,25 @@ fn viewport_child_labeled(
     )
 }
 
+/// Has the agent blocks select their props for a `width`-column terminal, as the layout does.
+fn sync_agent_blocks<T: MisoTerminal>(model: &mut Model<T>, width: u16) {
+    let props = crate::ui::realm::components::agent_blocks::agent_blocks_props(
+        &model.agent,
+        &model.agent_blocks_facts(),
+        width,
+        &model.theme,
+    );
+    model.agent_blocks.borrow_mut().desired_height(&props, 10);
+}
+
 /// The rows the agent blocks would draw in a `width` x `height` area.
 fn agent_viewport_lines<T: MisoTerminal>(
     model: &mut Model<T>,
     width: u16,
     height: u16,
 ) -> Vec<ratatui::text::Line<'static>> {
-    model.sync_agent_blocks(width);
-    model.agent_blocks.view().lines(height)
+    sync_agent_blocks(model, width);
+    model.agent_blocks.borrow().lines(height)
 }
 
 #[test]
@@ -1468,11 +1492,11 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
     let child = viewport_child(&root, "general");
     model.publish_child(child.clone());
 
-    model.sync_agent_blocks(80);
-    let first = model.agent_blocks.view().rendered_for_test(child.id());
+    sync_agent_blocks(&mut model, 80);
+    let first = model.agent_blocks.borrow().rendered_for_test(child.id());
     let first = first.expect("a running child is rendered");
-    model.sync_agent_blocks(80);
-    let second = model.agent_blocks.view().rendered_for_test(child.id());
+    sync_agent_blocks(&mut model, 80);
+    let second = model.agent_blocks.borrow().rendered_for_test(child.id());
     assert!(
         Arc::ptr_eq(&first, &second.unwrap()),
         "unchanged content must reuse the render"
@@ -1484,8 +1508,8 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
     updated.append_response_text("distinctive marker text");
     model.publish_child(updated);
 
-    model.sync_agent_blocks(80);
-    let third = model.agent_blocks.view().rendered_for_test(child.id());
+    sync_agent_blocks(&mut model, 80);
+    let third = model.agent_blocks.borrow().rendered_for_test(child.id());
     assert!(!Arc::ptr_eq(&first, &third.unwrap()));
     let lines = agent_viewport_lines(&mut model, 80, 10);
     assert!(
@@ -1512,10 +1536,10 @@ fn opening_and_closing_the_inspector_keeps_the_agent_blocks_projection() {
         .turns_mut_for_test()
         .push(assistant_turn("first turn", TurnStatus::Finalized));
     model.publish_child(child.clone());
-    model.sync_agent_blocks(80);
+    sync_agent_blocks(&mut model, 80);
     let before = model
         .agent_blocks
-        .view()
+        .borrow()
         .rendered_for_test(child.id())
         .unwrap();
 
@@ -1530,10 +1554,10 @@ fn opening_and_closing_the_inspector_keeps_the_agent_blocks_projection() {
         .turns_mut_for_test()
         .push(assistant_turn("second turn", TurnStatus::Streaming));
     model.publish_child(updated);
-    model.sync_agent_blocks(80);
+    sync_agent_blocks(&mut model, 80);
     let after = model
         .agent_blocks
-        .view()
+        .borrow()
         .rendered_for_test(child.id())
         .unwrap();
     assert!(!Arc::ptr_eq(&before, &after));
@@ -2245,7 +2269,6 @@ fn attributed_approvals_queue_route_and_restore_focus() {
     harness.root(Session::default());
     let item = uuid::Uuid::new_v4();
     let other_item = uuid::Uuid::new_v4();
-    harness.model.app.active(&Id::Composer).unwrap();
     let first = harness.waiting_child(vec![simple_call(item, "test")]);
     let second = harness.waiting_child(vec![simple_call(other_item, "test")]);
 
@@ -2520,10 +2543,7 @@ fn a_second_enter_a_frame_after_the_first_decides_nothing_until_the_dwell_passes
     use std::time::Duration;
     let clock = FakeClock::new();
     let mut harness = UiHarness::with_clock(clock.clock());
-    harness
-        .model
-        .permission_prompt
-        .set_dwell(Duration::from_millis(300));
+    harness.model.set_prompt_dwell(Duration::from_millis(300));
     let root = harness.root(Session::default());
     let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     harness.waiting(
@@ -2553,53 +2573,137 @@ fn a_second_enter_a_frame_after_the_first_decides_nothing_until_the_dwell_passes
 }
 
 #[test]
-fn the_poll_takes_queued_events_in_a_batch_only_while_a_prompt_is_on_screen() {
+fn the_poll_takes_one_event_per_tick_whether_or_not_a_prompt_is_on_screen() {
     assert_eq!(
-        Model::<RealmTerminal>::poll_strategy(false),
+        Model::<RealmTerminal>::POLL_STRATEGY,
         PollStrategy::BlockCollectUpTo(1)
-    );
-    assert_eq!(
-        Model::<RealmTerminal>::poll_strategy(true),
-        PollStrategy::BlockCollectUpTo(8)
     );
 }
 
 #[test]
 fn keys_batched_behind_a_type_through_follow_it_into_the_composer() {
-    use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+    use tuirealm::event::{Key, KeyModifiers};
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
     assert_eq!(harness.focus(), Some(Id::Approval));
     harness.frame();
 
-    // One tick delivers all three, each routed to the prompt because it had the keyboard when
-    // the tick started. The first hands the keyboard to the composer; the rest must follow it.
-    let key = |code| UiMsg::PromptKey(KeyEvent::new(code, KeyModifiers::NONE));
-    harness.model.process_realm_messages(vec![
-        key(Key::Char('h')),
-        key(Key::Char('i')),
-        key(Key::Backspace),
-    ]);
+    // One event per tick, each routed to whoever has the keyboard after the one before it. The
+    // first hands the keyboard to the composer; the rest follow it there.
+    for code in [Key::Char('h'), Key::Char('i'), Key::Backspace] {
+        harness.key_with_modifiers(code, KeyModifiers::NONE);
+    }
 
     assert_eq!(harness.model.composer_text(), "h");
     assert_eq!(harness.commands(), vec![]);
 }
 
 #[test]
+fn a_burst_of_events_across_a_focus_change_is_handled_in_order_with_focus_derived_between() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
+    assert_eq!(harness.focus(), Some(Id::Approval));
+
+    // The first key is not bound by the prompt, so it types through and the keyboard moves to
+    // the composer. The publish between the keys is the next frame's root. The last key, which
+    // would answer the prompt, must reach the composer, not the prompt.
+    harness.key(Key::Char('x'));
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    harness.waiting(
+        root,
+        vec![simple_call(uuid::Uuid::new_v4(), "another call")],
+    );
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    harness.key(Key::Char('a'));
+
+    assert_eq!(harness.model.composer_text(), "xa");
+    assert_eq!(harness.commands(), vec![]);
+}
+
+#[test]
+fn an_inspector_whose_child_is_gone_derives_to_the_root() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::new());
+    let child = harness.child(root, viewport_child(&Session::new(), "Reviewer"));
+    harness.model.agents.open_inspector(child);
+    harness.model.sync_focus(false);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    assert_eq!(
+        harness.model.screen().base,
+        crate::ui::store::screen::Base::Inspector(child)
+    );
+
+    // The root no longer lists the child.
+    harness
+        .model
+        .update_published(|session| session.live_mut().reset_for_new_session());
+
+    assert_eq!(
+        harness.model.screen().base,
+        crate::ui::store::screen::Base::Root
+    );
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert!(
+        !harness.frame().contains("Ctrl-C stop viewed agent"),
+        "the inspector is not drawn"
+    );
+}
+
+#[test]
+fn deleting_the_draft_while_a_prompt_waits_leaves_focus_on_the_composer() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.key(Key::Char('x'));
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
+    assert_eq!(harness.focus(), Some(Id::Composer));
+
+    harness.key(Key::Backspace);
+    assert_eq!(harness.model.composer_text(), "");
+    assert_eq!(harness.focus(), Some(Id::Composer));
+
+    // A key that would answer the prompt is typed instead.
+    harness.key(Key::Char('a'));
+    assert_eq!(harness.model.composer_text(), "a");
+    assert_eq!(harness.commands(), vec![]);
+}
+
+#[test]
+fn a_question_over_an_open_permissions_panel_is_one_screen() {
+    use crate::ui::store::screen::{Base, Keys, PromptKind};
+    let mut harness = UiHarness::new();
+    harness.root(session_with_rules(&["make *"]));
+    harness.open_permissions();
+
+    present_question(&mut harness.model);
+
+    let screen = harness.model.screen();
+    assert_eq!(screen.base, Base::Permissions);
+    assert_eq!(
+        screen.prompt.map(|band| band.kind),
+        Some(PromptKind::Question)
+    );
+    assert_eq!(screen.keys, Keys::Permissions);
+    assert_eq!(harness.focus(), Some(Id::Permissions));
+    let frame = harness.frame();
+    assert!(frame.contains("┌ Question"), "{frame}");
+}
+
+#[test]
 fn keys_batched_behind_a_closing_permissions_key_follow_it_into_the_composer() {
-    use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+    use tuirealm::event::{Key, KeyModifiers};
     let mut harness = UiHarness::new();
     harness.root(session_with_rules(&["make *"]));
     harness.open_permissions();
     assert_eq!(harness.focus(), Some(Id::Permissions));
 
-    let key = |code| UiMsg::PermissionsKey(KeyEvent::new(code, KeyModifiers::NONE));
-    harness.model.process_realm_messages(vec![
-        key(Key::Esc),
-        key(Key::Char('d')),
-        key(Key::Char('x')),
-    ]);
+    // One event per tick: the Esc closes the panel and the keys behind it follow the keyboard.
+    for code in [Key::Esc, Key::Char('d'), Key::Char('x')] {
+        harness.key_with_modifiers(code, KeyModifiers::NONE);
+    }
 
     assert!(!harness.model.permissions_open());
     assert_eq!(harness.model.composer_text(), "dx");
@@ -2611,21 +2715,16 @@ fn keys_batched_behind_a_closing_permissions_key_follow_it_into_the_composer() {
 }
 
 #[test]
-fn a_wake_whose_handling_returns_no_message_still_shows_the_permissions_key() {
-    use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+fn a_permissions_key_that_sends_no_message_still_shows_on_screen() {
+    use tuirealm::event::Key;
     let mut harness = UiHarness::new();
     harness.root(session_with_rules(&["make *", "cargo *"]));
     harness.open_permissions();
     harness.model.wake(vec![]).unwrap();
     let before = harness.last_frame();
 
-    harness
-        .model
-        .wake(vec![UiMsg::PermissionsKey(KeyEvent::new(
-            Key::Down,
-            KeyModifiers::NONE,
-        ))])
-        .unwrap();
+    harness.key(Key::Down);
+    harness.model.wake(vec![]).unwrap();
 
     assert_ne!(
         harness.last_frame(),
@@ -2635,22 +2734,81 @@ fn a_wake_whose_handling_returns_no_message_still_shows_the_permissions_key() {
 }
 
 #[test]
-fn a_permissions_key_without_a_page_is_dropped_not_recursed() {
-    use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+fn a_permissions_message_after_the_panel_closed_is_dropped() {
     let mut harness = UiHarness::new();
     harness.root(session_with_rules(&["make *"]));
     harness.open_permissions();
-    harness.model.permissions = None;
-    assert_eq!(harness.focus(), Some(Id::Permissions));
+    harness.key(tuirealm::event::Key::Esc);
+    assert!(!harness.model.permissions_open());
 
     harness
         .model
-        .process_realm_messages(vec![UiMsg::PermissionsKey(KeyEvent::new(
-            Key::Char('d'),
-            KeyModifiers::NONE,
-        ))]);
+        .process_realm_messages(vec![UiMsg::PermissionsClose]);
 
     assert_eq!(harness.model.composer_text(), "");
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert_eq!(harness.commands(), vec![]);
+}
+
+/// Thirty Session rules, `rule00` to `rule29`, with the selection moved to `rule29`.
+fn permissions_at_the_last_of_thirty_rules() -> UiHarness {
+    let mut harness = UiHarness::new();
+    let rules: Vec<_> = (0..30).map(|n| format!("rule{n:02}")).collect();
+    let rules: Vec<_> = rules.iter().map(String::as_str).collect();
+    harness.root(session_with_rules(&rules));
+    harness.open_permissions();
+    for _ in 0..29 {
+        harness.key(tuirealm::event::Key::Down);
+    }
+    harness
+}
+
+fn resize_terminal_height(harness: &mut UiHarness, height: u16) {
+    harness.model.terminal.as_mut().unwrap().screen_height = Some(height);
+}
+
+#[test]
+fn the_selected_permission_row_stays_visible_after_a_resize() {
+    let mut harness = permissions_at_the_last_of_thirty_rules();
+    assert!(harness.frame().contains("> rule29"));
+
+    resize_terminal_height(&mut harness, 12);
+    let frame = harness.frame();
+    assert!(frame.contains("> rule29"), "{frame}");
+
+    resize_terminal_height(&mut harness, 40);
+    let frame = harness.frame();
+    assert!(frame.contains("> rule29"), "{frame}");
+
+    // Back up to the first rule at the smaller size: the view follows the selection upwards.
+    resize_terminal_height(&mut harness, 12);
+    for _ in 0..29 {
+        harness.key(tuirealm::event::Key::Up);
+    }
+    let frame = harness.frame();
+    assert!(frame.contains("> rule00"), "{frame}");
+}
+
+#[test]
+fn shrinking_then_growing_the_session_rules_does_not_move_the_permission_selection_back() {
+    let mut harness = permissions_at_the_last_of_thirty_rules();
+    let root = harness.root.unwrap();
+    assert!(harness.frame().contains("> rule29"));
+
+    let mut shrunk = session_with_rules(&["rule00", "rule01"]);
+    shrunk.set_id_for_test(root);
+    harness.model.publish(shrunk);
+    let frame = harness.frame();
+    assert!(frame.contains("> rule01"), "{frame}");
+
+    let rules: Vec<_> = (0..30).map(|n| format!("rule{n:02}")).collect();
+    let rules: Vec<_> = rules.iter().map(String::as_str).collect();
+    let mut grown = session_with_rules(&rules);
+    grown.set_id_for_test(root);
+    harness.model.publish(grown);
+    let frame = harness.frame();
+    assert!(frame.contains("> rule01"), "{frame}");
+    assert!(!frame.contains("> rule29"), "{frame}");
 }
 
 #[test]
@@ -2974,7 +3132,6 @@ fn a_key_typed_through_over_the_permissions_page_is_dropped_not_given_to_the_rul
 fn a_prompt_arriving_while_the_composer_is_idle_takes_the_keyboard_and_gives_it_back() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
-    harness.model.app.active(&Id::Composer).unwrap();
 
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
     assert_eq!(harness.focus(), Some(Id::Approval));
@@ -3487,7 +3644,7 @@ fn a_draw_clamps_the_checklist_scroll_itself_so_a_resize_back_does_not_drift() {
 
 fn row_strings_of_todos(model: &Model<FakeTerminal>) -> Vec<String> {
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let metrics = model.todo_layout_metrics(width, height, model.stream.live_line_count());
+    let metrics = model.todo_layout_metrics(width, height, model.stream.borrow().live_line_count());
     let areas = Model::<FakeTerminal>::layout_areas(
         ratatui::layout::Rect::new(0, 0, width, metrics.viewport_height),
         metrics,
@@ -3894,7 +4051,7 @@ fn streaming_snapshot_updates_live_projection_without_committed_history() {
 
     model.publish(session);
 
-    assert_eq!(model.stream.committed_line_cursor(), 1);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), 1);
     assert_eq!(normalize_rendered_text(&live_text(&model)), "\n⏺ partial");
 }
 
@@ -3946,7 +4103,7 @@ fn finalized_assistant_snapshot_without_terminal_commits_stable_projection() {
 
     model.publish(session);
 
-    assert_eq!(model.stream.committed_line_cursor(), 4);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), 4);
     assert_eq!(live_text(&model), "");
 }
 
@@ -3966,7 +4123,7 @@ fn finalized_snapshot_commits_history_through_terminal() {
     let terminal = model.terminal.as_ref().unwrap();
     assert_eq!(terminal.inserted.len(), 1);
     assert_eq!(terminal.inserted[0].len(), 2);
-    assert_eq!(model.stream.committed_line_cursor(), 2);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), 2);
 }
 
 #[test]
@@ -3984,11 +4141,14 @@ fn new_session_snapshot_resets_stale_committed_cursor_state() {
             .unwrap();
 
     model.publish(old_session);
-    model.stream.set_committed_line_cursor_for_test(5);
+    model
+        .stream
+        .borrow_mut()
+        .set_committed_line_cursor_for_test(5);
 
     model.publish(session);
 
-    assert_eq!(model.stream.committed_line_cursor(), 1);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), 1);
     assert_eq!(live_text(&model), "");
 }
 
@@ -4006,7 +4166,7 @@ fn empty_new_session_clears_previous_stream_content() {
     model.publish(old_session);
     model.publish(new_session);
 
-    assert_eq!(model.stream.committed_line_cursor(), 0);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), 0);
     assert_eq!(live_text(&model), "");
 }
 
@@ -4027,7 +4187,7 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
     model.publish(session.clone());
     model.draw();
     let minimum = model.terminal.as_ref().unwrap().last_height;
-    let committed = model.stream.committed_line_cursor();
+    let committed = model.stream.borrow().committed_line_cursor();
     let id = session
         .create_pending_user_turn(UserMessage::new("k"))
         .unwrap();
@@ -4050,7 +4210,7 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
                 .collect::<String>()
                 .contains("> k"))
     );
-    assert_eq!(model.stream.committed_line_cursor(), committed);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), committed);
 
     let mut turns = session.turns_mut_for_test();
     let Turn::User(user) = turns.last_mut().unwrap() else {
@@ -4079,7 +4239,7 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
                 .collect::<String>()
                 .contains("> line 19"))
     );
-    assert_eq!(model.stream.committed_line_cursor(), committed);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), committed);
 
     session.mark_submitting_user_turns_done(&[id]).unwrap();
     model.publish(session);
@@ -4136,7 +4296,7 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
     assert_eq!(model.terminal.as_ref().unwrap().last_height, 12);
     assert!(live_text(&model).contains("> last"));
     assert!(activity_text(&model).contains("Reading files"));
-    assert_eq!(model.stream.committed_line_cursor(), 1);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), 1);
 
     model.close_picker();
     model.composer_changed(1);
@@ -4145,7 +4305,7 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
     model.draw();
     assert!(model.terminal.as_ref().unwrap().last_height < 12);
     assert!(live_text(&model).is_empty());
-    assert_eq!(model.stream.committed_line_cursor(), 1);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), 1);
     let history: Vec<_> = model
         .terminal
         .as_ref()
@@ -4176,15 +4336,15 @@ fn finalized_snapshot_does_not_advance_commit_when_terminal_insert_fails() {
 
     model.publish(session);
 
-    assert_eq!(model.stream.committed_line_cursor(), 0);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), 0);
     assert_eq!(normalize_rendered_text(&live_text(&model)), "⏺ hi");
     model.draw();
-    assert_eq!(model.stream.committed_line_cursor(), 0);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), 0);
     model.terminal.as_mut().unwrap().fail_insert = false;
     model.draw();
     model.draw();
     assert_eq!(model.terminal.as_ref().unwrap().inserted.len(), 1);
-    assert_eq!(model.stream.committed_line_cursor(), 1);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), 1);
 }
 
 #[test]
@@ -4222,20 +4382,23 @@ fn streaming_text_tick_updates_activity_without_replanning_projection() {
 
     model.publish(session);
     let live_text_before = live_text(&model);
-    let committed_before = model.stream.committed_line_cursor();
+    let committed_before = model.stream.borrow().committed_line_cursor();
     model.sync();
-    let rendered_before = Arc::clone(model.stream.rendered());
+    let rendered_before = Arc::clone(model.stream.borrow().rendered());
 
     model.tick();
     model.sync();
 
     assert!(
-        Arc::ptr_eq(&rendered_before, model.stream.rendered()),
+        Arc::ptr_eq(&rendered_before, model.stream.borrow().rendered()),
         "a tick with streaming text keeps the plan"
     );
     assert_eq!(activity_text(&model), "⠙ working...");
     assert_eq!(live_text(&model), live_text_before);
-    assert_eq!(model.stream.committed_line_cursor(), committed_before);
+    assert_eq!(
+        model.stream.borrow().committed_line_cursor(),
+        committed_before
+    );
 }
 
 #[test]
@@ -4259,16 +4422,16 @@ fn running_thinking_replans_the_projection_on_every_tick() {
 
     model.publish(session);
     model.sync();
-    let mut previous = Arc::clone(model.stream.rendered());
+    let mut previous = Arc::clone(model.stream.borrow().rendered());
 
     for _ in 0..3 {
         model.tick();
         model.sync();
         assert!(
-            !Arc::ptr_eq(&previous, model.stream.rendered()),
+            !Arc::ptr_eq(&previous, model.stream.borrow().rendered()),
             "a tick while reasoning runs replans"
         );
-        previous = Arc::clone(model.stream.rendered());
+        previous = Arc::clone(model.stream.borrow().rendered());
     }
     assert!(live_text(&model).contains("checking files"));
 }
@@ -4372,14 +4535,14 @@ fn composer_changed_replans_latest_session_without_new_snapshot() {
             .unwrap();
 
     model.publish(session);
-    assert_eq!(model.stream.committed_line_cursor(), 0);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), 0);
 
     model.terminal.as_mut().unwrap().fail_insert = false;
 
     model.update(UiMsg::ComposerChanged(4));
     model.sync();
 
-    assert_eq!(model.stream.committed_line_cursor(), 5);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), 5);
     let terminal = model.terminal.as_ref().unwrap();
     assert_eq!(terminal.inserted.len(), 1);
     assert_eq!(terminal.inserted[0].len(), 5);
@@ -4402,7 +4565,7 @@ fn composer_changed_does_not_commit_streaming_partial_tail() {
     model.publish(session);
     model.update(UiMsg::ComposerChanged(3));
 
-    assert_eq!(model.stream.committed_line_cursor(), 1);
+    assert_eq!(model.stream.borrow().committed_line_cursor(), 1);
     assert_eq!(normalize_rendered_text(&live_text(&model)), "  partial");
 }
 
@@ -5350,13 +5513,19 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
         .turns_mut_for_test()
         .push(assistant_turn("hello from stream", TurnStatus::Finalized));
     model.publish(session);
-    let before_projection = (model.stream.committed_line_cursor(), live_text(&model));
+    let before_projection = (
+        model.stream.borrow().committed_line_cursor(),
+        live_text(&model),
+    );
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
 
     model.draw();
 
     assert_eq!(
-        (model.stream.committed_line_cursor(), live_text(&model)),
+        (
+            model.stream.borrow().committed_line_cursor(),
+            live_text(&model)
+        ),
         before_projection
     );
     let terminal = model.terminal.as_ref().unwrap();
@@ -6348,13 +6517,19 @@ fn picker_state_changes_do_not_affect_projection_state() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
     model.publish(session);
-    let before_projection = (model.stream.committed_line_cursor(), live_text(&model));
+    let before_projection = (
+        model.stream.borrow().committed_line_cursor(),
+        live_text(&model),
+    );
 
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
     model.update(UiMsg::PickerClose);
 
     assert_eq!(
-        (model.stream.committed_line_cursor(), live_text(&model)),
+        (
+            model.stream.borrow().committed_line_cursor(),
+            live_text(&model)
+        ),
         before_projection
     );
 }
@@ -7195,29 +7370,20 @@ fn theme_selection_updates_live_component_styles() {
         .as_ref()
         .unwrap_borders();
     assert_eq!(composer_borders.color, model.theme.accent);
-    assert_eq!(model.status_props().theme, model.theme);
-    assert_eq!(model.mode_line_props().theme, model.theme);
 
-    // The drawn Status Bar and Mode Line carry the new theme's secondary colour.
-    let drawn_fg = |view: &mut dyn FnMut(&mut ratatui::Frame)| {
+    // The mounted Status Bar and Mode Line carry the new theme's secondary colour.
+    let expected = model.theme.secondary.fg.unwrap();
+    let drawn_fg = |id: Id, model: &mut Model<RealmTerminal>| {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 1)).unwrap();
-        terminal.draw(|frame| view(frame)).unwrap();
+        model.publish_footer_facts();
+        terminal
+            .draw(|frame| model.app.view(&id, frame, frame.area()))
+            .unwrap();
         terminal.backend().buffer()[(0, 0)].fg
     };
-    let mut status = Component::new(StatusBarView::default());
-    status.set_props(model.status_props());
-    let mut mode_line = Component::new(ModeLineView::default());
-    mode_line.set_props(model.mode_line_props());
-    let expected = model.theme.secondary.fg.unwrap();
-    assert_eq!(
-        drawn_fg(&mut |frame| status.draw(frame.area(), frame)),
-        expected
-    );
-    assert_eq!(
-        drawn_fg(&mut |frame| mode_line.draw(frame.area(), frame)),
-        expected
-    );
+    assert_eq!(drawn_fg(Id::StatusBar, &mut model), expected);
+    assert_eq!(drawn_fg(Id::ModeLine, &mut model), expected);
 }
 
 #[test]
@@ -7517,7 +7683,7 @@ fn settle_published(model: &mut Model<FakeTerminal>, settled: Session, tool_id: 
 
 /// The text of the live tail the Stream Section would show at the current layout.
 fn live_text<T: MisoTerminal>(model: &Model<T>) -> String {
-    let remaining = model.stream.live_line_count();
+    let remaining = model.stream.borrow().live_line_count();
     let height = model.terminal.as_ref().map_or(u16::MAX, |terminal| {
         let (width, height) = terminal.size().unwrap_or((80, 24));
         model
@@ -7525,8 +7691,8 @@ fn live_text<T: MisoTerminal>(model: &Model<T>) -> String {
             .stream_height
     });
     let tail = crate::ui::realm::projection::visible_tail(
-        model.stream.rendered(),
-        model.stream.committed_line_cursor(),
+        model.stream.borrow().rendered(),
+        model.stream.borrow().committed_line_cursor(),
         height,
     );
     let text = tail
@@ -7966,7 +8132,7 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
     }
     // A rebuild replaces the cached `Arc`, so pointer identity is the
     // observable "was this re-rendered" signal (no `#[cfg(test)]` counter).
-    let cached = |model: &Model<FakeTerminal>| Arc::clone(model.stream.rendered());
+    let cached = |model: &Model<FakeTerminal>| Arc::clone(model.stream.borrow().rendered());
     let built = cached(&model);
     // Idle ticks and a screen-height-only change leave the rendered content
     // untouched: the cache is keyed on width/theme/thinking-tick, not height.
@@ -8172,7 +8338,7 @@ fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
         .push(assistant_turn("Root answer", TurnStatus::Finalized));
     let root_id = harness.root(root.clone());
     let inserted_before = inserted_text(&harness.model);
-    let rendered_before = Arc::clone(harness.model.stream.rendered());
+    let rendered_before = Arc::clone(harness.model.stream.borrow().rendered());
     let live_before = live_text(&harness.model);
 
     harness.child(root_id, viewport_child(&root, "Reviewer"));
@@ -8180,9 +8346,99 @@ fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
     assert_eq!(inserted_text(&harness.model), inserted_before);
     assert!(Arc::ptr_eq(
         &rendered_before,
-        harness.model.stream.rendered()
+        harness.model.stream.borrow().rendered()
     ));
     assert_eq!(live_text(&harness.model), live_before);
+}
+
+/// How many times the Stream Component has cut its tail.
+fn stream_builds(model: &mut Model<FakeTerminal>) -> usize {
+    model.component_mut::<Stream>(Id::Stream).unwrap().builds()
+}
+
+#[test]
+fn a_child_only_publish_does_not_re_plan_or_re_cut_the_root_stream_section() {
+    let mut model = test_model();
+    let mut root = Session::new();
+    root.turns_mut_for_test()
+        .push(assistant_turn("Root answer", TurnStatus::Finalized));
+    root.turns_mut_for_test()
+        .push(assistant_turn("typing", TurnStatus::Streaming));
+    model.publish(root.clone());
+    let child = viewport_child(&root, "general");
+    model.publish_child(child.clone());
+    let before = frame_text(&mut model);
+    let rendered = Arc::clone(model.stream.borrow().rendered());
+    let builds = stream_builds(&mut model);
+    assert_eq!(builds, 1);
+
+    let mut updated = child;
+    updated.start_assistant_turn().unwrap();
+    updated.append_response_text("distinctive marker text");
+    model.publish_child(updated);
+    let after = frame_text(&mut model);
+
+    assert!(after.contains("distinctive marker text"), "{after}");
+    assert!(Arc::ptr_eq(&rendered, model.stream.borrow().rendered()));
+    assert_eq!(stream_builds(&mut model), builds);
+    let stream_rows = |frame: &str| frame.lines().take(3).map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(stream_rows(&before), stream_rows(&after));
+}
+
+#[test]
+fn scrollback_receives_each_stable_line_once_across_resize_theme_change_and_the_inspector() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        width: 60,
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    let mut root = Session::new();
+    root.turns_mut_for_test().push(assistant_turn(
+        "STABLEONE alpha beta gamma delta epsilon zeta eta theta iota kappa lambda",
+        TurnStatus::Finalized,
+    ));
+    root.turns_mut_for_test().push(assistant_turn(
+        "STABLETWO alpha beta gamma delta epsilon zeta eta theta iota kappa\nSTABLETHREE alpha beta gamma delta epsilon zeta\npartial",
+        TurnStatus::Streaming,
+    ));
+    let root_id = harness.root(root.clone());
+    harness.child(root_id, viewport_child(&root, "Reviewer"));
+
+    let mut inserted = inserted_text(&harness.model);
+    // History only grows: each step must leave the earlier lines as they were.
+    let mut check = |harness: &UiHarness| {
+        let now = inserted_text(&harness.model);
+        assert!(now.starts_with(&inserted), "{inserted:?} then {now:?}");
+        inserted = now;
+    };
+    harness.model.terminal.as_mut().unwrap().width = 25;
+    harness.frame();
+    check(&harness);
+    harness.model.apply_theme("catppuccin");
+    harness.frame();
+    check(&harness);
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    harness.model.terminal.as_mut().unwrap().width = 40;
+    harness.frame();
+    harness.key(Key::Esc);
+    harness.frame();
+    check(&harness);
+    publish_unrelated_change(&mut harness.model);
+    harness.frame();
+    check(&harness);
+    harness.model.terminal.as_mut().unwrap().width = 70;
+    harness.frame();
+    publish_unrelated_change(&mut harness.model);
+    harness.frame();
+
+    let history = inserted_text(&harness.model);
+    for marker in ["STABLEONE", "STABLETWO", "STABLETHREE"] {
+        assert_eq!(history.matches(marker).count(), 1, "{marker}: {history}");
+    }
+    assert_eq!(history.matches("partial").count(), 0, "{history}");
 }
 
 #[test]
@@ -8231,13 +8487,16 @@ fn a_theme_change_re_renders_the_transcript_without_committing_it_again() {
         .push(assistant_turn("typing", TurnStatus::Streaming));
     model.publish(session);
     let inserted_before = inserted_text(&model);
-    let rendered_before = Arc::clone(model.stream.rendered());
+    let rendered_before = Arc::clone(model.stream.borrow().rendered());
     assert!(inserted_before.contains("done"));
 
     model.apply_theme("catppuccin");
     model.draw();
 
-    assert!(!Arc::ptr_eq(&rendered_before, model.stream.rendered()));
+    assert!(!Arc::ptr_eq(
+        &rendered_before,
+        model.stream.borrow().rendered()
+    ));
     assert_eq!(inserted_text(&model), inserted_before);
 }
 
@@ -8252,15 +8511,15 @@ fn view_does_not_replan_the_stream_section() {
         .turns_mut_for_test()
         .push(assistant_turn("hello", TurnStatus::Streaming));
     model.publish(session);
-    let rendered = Arc::clone(model.stream.rendered());
+    let rendered = Arc::clone(model.stream.borrow().rendered());
 
     model.terminal.as_mut().unwrap().width = 30;
     model.read_terminal_size();
     model.view().unwrap();
-    assert!(Arc::ptr_eq(&rendered, model.stream.rendered()));
+    assert!(Arc::ptr_eq(&rendered, model.stream.borrow().rendered()));
 
     model.sync();
-    assert!(!Arc::ptr_eq(&rendered, model.stream.rendered()));
+    assert!(!Arc::ptr_eq(&rendered, model.stream.borrow().rendered()));
 }
 
 #[test]
@@ -8965,7 +9224,7 @@ fn history_intents_are_ignored_while_an_approval_is_active() {
 // --- Status Bar, git refresh, Mode Line and Exit Confirmation -------------------------------
 
 fn mode_line_text<T: MisoTerminal>(model: &Model<T>) -> String {
-    row_text(ModeLineView::default(), model.mode_line_props())
+    row_of(&mut mode_line_of(model))
 }
 
 fn git_snapshot(
@@ -10041,9 +10300,12 @@ fn ctrl_o_moves_focus_to_the_prompt_and_back() {
 fn ctrl_o_reaches_the_prompt_from_the_inspector() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
+    let child = harness.child(root, viewport_child(&Session::new(), "Reviewer"));
     harness.key(tuirealm::event::Key::Char('x'));
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
-    harness.model.app.active(&Id::AgentInspector).unwrap();
+    harness.model.agents.open_inspector(child);
+    harness.model.sync_focus(false);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
 
     harness.key_with_modifiers(
         tuirealm::event::Key::Char('o'),
@@ -10191,7 +10453,7 @@ fn the_prompt_keeps_its_rows_when_subagent_blocks_compete_for_them() {
         harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "another call")]);
     }
 
-    harness.model.sync_agent_blocks(80);
+    sync_agent_blocks(&mut harness.model, 80);
     let metrics = harness.model.todo_layout_metrics(80, 34, 0);
     let wanted = harness.model.prompt_desired_height(80);
     assert!(metrics.agents_height > 0, "{metrics:?}");
@@ -10653,10 +10915,7 @@ fn the_prompt_panel_stays_armed_across_frames_when_the_session_is_unchanged() {
     use std::time::Duration;
     let clock = FakeClock::new();
     let mut harness = UiHarness::with_clock(clock.clock());
-    harness
-        .model
-        .permission_prompt
-        .set_dwell(Duration::from_millis(300));
+    harness.model.set_prompt_dwell(Duration::from_millis(300));
     let root = harness.root(Session::default());
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
     harness.frame();
@@ -10760,10 +11019,7 @@ fn the_prompt_stays_armed_across_an_unrelated_child_publish() {
     use std::time::Duration;
     let clock = FakeClock::new();
     let mut harness = UiHarness::with_clock(clock.clock());
-    harness
-        .model
-        .permission_prompt
-        .set_dwell(Duration::from_millis(300));
+    harness.model.set_prompt_dwell(Duration::from_millis(300));
     let root = harness.root(Session::default());
     let child = harness.child(root, viewport_child(&Session::default(), "Reviewer"));
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
@@ -11375,6 +11631,26 @@ fn a_steering_turn_coalesced_with_the_cancel_shows_the_spinner() {
 }
 
 #[test]
+fn the_hold_read_through_the_ui_store_wins_over_an_active_turn_but_not_over_an_error() {
+    let (mut model, _rx) = drained_model();
+    let mut session = Session::default();
+    for turn in [
+        user_turn_with(UserTurnStatus::Done),
+        assistant_turn("working", TurnStatus::Streaming),
+    ] {
+        session.turns_mut_for_test().push(turn);
+    }
+    model.publish(session);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+
+    model.set_turn(TurnSummary::Streaming);
+    assert_eq!(activity_text(&model), "interrupted");
+
+    model.set_turn(TurnSummary::Error("boom".into()));
+    assert_eq!(activity_text(&model), "error: boom");
+}
+
+#[test]
 fn the_hold_follows_the_open_assistant_turn_not_the_turn_index() {
     let (mut model, _rx) = drained_model();
     let mut session = Session::default();
@@ -11621,6 +11897,24 @@ fn selecting_the_current_model_leaves_no_pending_model() {
     assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
 }
 
+/// How many times the Status Bar, Mode Line and Activity Row have built their content.
+fn footer_builds(model: &mut Model<FakeTerminal>) -> (usize, usize, usize) {
+    (
+        model
+            .component_mut::<StatusBar>(Id::StatusBar)
+            .unwrap()
+            .builds(),
+        model
+            .component_mut::<ModeLine>(Id::ModeLine)
+            .unwrap()
+            .builds(),
+        model
+            .component_mut::<ActivityRow>(Id::ActivityRow)
+            .unwrap()
+            .builds(),
+    )
+}
+
 #[test]
 fn a_tool_progress_publish_leaves_the_status_and_mode_rows_unchanged() {
     let tool_id = uuid::Uuid::new_v4();
@@ -11631,7 +11925,8 @@ fn a_tool_progress_publish_leaves_the_status_and_mode_rows_unchanged() {
         tool_id,
         true,
     ));
-    let (status, mode) = (model.status_props(), model.mode_line_props());
+    let before = frame_text(&mut model);
+    let builds = footer_builds(&mut model);
 
     model.update_published(|session| {
         session.live_mut().set_tool_progress(
@@ -11642,9 +11937,84 @@ fn a_tool_progress_publish_leaves_the_status_and_mode_rows_unchanged() {
             },
         )
     });
+    let after = frame_text(&mut model);
 
-    assert!(model.status_props().same(&status));
-    assert!(model.mode_line_props().same(&mode));
+    assert_eq!(footer_builds(&mut model), builds);
+    assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
+    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    let last_rows = |frame: &str| {
+        frame
+            .lines()
+            .rev()
+            .take(2)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(last_rows(&before), last_rows(&after));
+}
+
+#[test]
+fn a_child_only_publish_does_not_rebuild_the_footer_rows() {
+    let mut model = test_model();
+    let root = Session::new();
+    model.publish(root.clone());
+    let child = viewport_child(&root, "general");
+    model.publish_child(child.clone());
+    let before = frame_text(&mut model);
+    let builds = footer_builds(&mut model);
+    assert_eq!(builds.0, 1);
+    assert_eq!(builds.1, 1);
+
+    let mut updated = child;
+    updated.start_assistant_turn().unwrap();
+    updated.append_response_text("distinctive marker text");
+    model.publish_child(updated);
+    frame_text(&mut model);
+
+    assert_eq!(footer_builds(&mut model), builds);
+    let last_rows = |frame: &str| {
+        frame
+            .lines()
+            .rev()
+            .take(2)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(last_rows(&before), last_rows(&frame_text(&mut model)));
+}
+
+#[test]
+fn each_footer_row_rebuilds_only_for_its_own_change() {
+    let mut model = test_model();
+    model.publish(Session::new());
+    frame_text(&mut model);
+    let base = footer_builds(&mut model);
+
+    // A Git Snapshot reaches only the Status Bar.
+    model.git_probe_finished(Some(git_snapshot(Some("main"), Some((3, 1)))));
+    let drawn = frame_text(&mut model);
+    assert!(drawn.contains("⎇ main  (+3,-1)"), "{drawn}");
+    let after_git = footer_builds(&mut model);
+    assert_eq!(after_git, (base.0 + 1, base.1, base.2));
+
+    // A new mode reaches only the Mode Line.
+    model.update_published(|session| session.live_mut().set_mode("plan"));
+    let drawn = frame_text(&mut model);
+    assert!(drawn.contains("plan mode"), "{drawn}");
+    let after_mode = footer_builds(&mut model);
+    assert_eq!(after_mode, (after_git.0, after_git.1 + 1, after_git.2));
+
+    // A spinner tick reaches only the Activity Row, and only while a spinner shows.
+    model.set_turn(TurnSummary::Streaming);
+    frame_text(&mut model);
+    let streaming = footer_builds(&mut model);
+    assert_eq!(streaming, (after_mode.0, after_mode.1, after_mode.2 + 1));
+    model.tick();
+    frame_text(&mut model);
+    assert_eq!(
+        footer_builds(&mut model),
+        (streaming.0, streaming.1, streaming.2 + 1)
+    );
 }
 
 fn agent_picker_descriptions(model: &Model<FakeTerminal>) -> Vec<String> {
@@ -11738,4 +12108,64 @@ fn a_harness_sets_the_size_without_a_terminal() {
             .unwrap();
     model.set_terminal_size(50, 10);
     assert_eq!(model.terminal_width(), 50);
+}
+
+#[test]
+fn a_question_does_not_accept_keys_before_it_has_been_drawn() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.waiting(root, vec![asked_item(uuid::Uuid::new_v4())]);
+    assert_eq!(harness.focus(), Some(Id::Question));
+
+    // No frame has shown the question yet: the key was meant for something else.
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(harness.commands(), vec![]);
+
+    harness.frame();
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(harness.commands().len(), 1);
+}
+
+#[test]
+fn the_question_stays_armed_across_an_unrelated_child_publish() {
+    use std::time::Duration;
+    let clock = FakeClock::new();
+    let mut harness = UiHarness::with_clock(clock.clock());
+    harness.model.set_prompt_dwell(Duration::from_millis(300));
+    let root = harness.root(Session::default());
+    let child = harness.child(root, viewport_child(&Session::default(), "Reviewer"));
+    harness.waiting(root, vec![asked_item(uuid::Uuid::new_v4())]);
+    harness.frame();
+    clock.advance(Duration::from_millis(300));
+
+    harness.update_child(child, |session| {
+        session
+            .turns_mut_for_test()
+            .push(assistant_turn("working", TurnStatus::Finalized));
+    });
+    harness.frame();
+
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(harness.commands().len(), 1);
+}
+
+#[test]
+fn question_drafts_do_not_survive_a_new_session() {
+    let mut harness = UiHarness::new();
+    let first = harness.root(Session::default());
+    let tool_item_id = uuid::Uuid::new_v4();
+    harness.waiting(first, vec![asked_two_questions(tool_item_id)]);
+    harness.frame();
+    harness.key(tuirealm::event::Key::Char('2'));
+    harness.key(tuirealm::event::Key::Enter);
+    let frame = harness.frame();
+    assert!(frame.contains("✓ 1. Question 1"), "{frame}");
+
+    // A new session asks a question with the same call id: nothing answered carries over.
+    let second = harness.root(Session::default());
+    assert_ne!(first, second);
+    harness.waiting(second, vec![asked_two_questions(tool_item_id)]);
+    let frame = harness.frame();
+    assert!(frame.contains("Choose language"), "{frame}");
+    assert!(!frame.contains('✓'), "{frame}");
 }

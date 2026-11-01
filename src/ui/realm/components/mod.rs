@@ -1,6 +1,11 @@
+pub mod activity;
+pub mod agent_blocks;
 pub mod composer;
 pub mod global_events;
 pub mod inspector;
+pub mod mode_line;
+pub mod status_bar;
+pub mod stream_section;
 pub mod todos;
 
 pub use composer::{
