@@ -4,7 +4,8 @@ use crate::ui::component::Memo;
 use crate::ui::realm::text::SafeText;
 use crate::ui::realm::types::{AppEvent, TurnSummary, UiMsg};
 use crate::ui::store::agent::agent_error;
-use crate::ui::store::ui::{ActivityFacts, activity_facts};
+use crate::ui::store::turn::{SessionTurnMemo, shown_turn};
+use crate::ui::store::ui::activity_facts;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::ActivityProps;
 use ratatui::widgets::Paragraph;
@@ -16,20 +17,32 @@ use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
-/// Selector: the Activity Row's props from the Agent Store's error and the activity facts.
-pub(crate) fn activity_props(agent: &Shared<AgentStore>, facts: &ActivityFacts) -> ActivityProps {
+/// Selector: the Activity Row's props from the Agent Store (its root and its error), the turn
+/// summary derived from them and the UI Store's turn state, and the activity facts.
+pub(crate) fn activity_props(
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    memo: &Shared<SessionTurnMemo>,
+) -> ActivityProps {
+    let (shown, hold) = ui.borrow().select(|state| {
+        (
+            shown_turn(&agent.borrow(), &state.turn, &mut memo.borrow_mut()),
+            state.turn.hold.is_some(),
+        )
+    });
+    let facts = ui.borrow().select(activity_facts);
     // The Agent being gone is shown over the turn, as a failure.
     let turn = match agent_error(agent.borrow().state()) {
         Some(error) => TurnSummary::Error(error.to_string()),
-        None => facts.turn.clone(),
+        None => shown.summary,
     };
     // A failure is shown over an interruption.
-    let interrupted = facts.hold && !matches!(turn, TurnSummary::Error(_));
+    let interrupted = hold && !matches!(turn, TurnSummary::Error(_));
     ActivityProps::new(
         turn,
         interrupted,
         facts.disconnected,
-        facts.materializing,
+        shown.materializing,
         facts.awaiting,
         facts.tick,
     )
@@ -40,6 +53,7 @@ pub(crate) fn activity_props(agent: &Shared<AgentStore>, facts: &ActivityFacts) 
 pub(crate) struct ActivityRow {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
+    session_turn: Shared<SessionTurnMemo>,
     text: Memo<ActivityProps, String>,
     /// How many times the text was built.
     #[cfg(test)]
@@ -47,10 +61,15 @@ pub(crate) struct ActivityRow {
 }
 
 impl ActivityRow {
-    pub fn new(agent: Shared<AgentStore>, ui: Shared<UiStore>) -> Self {
+    pub fn new(
+        agent: Shared<AgentStore>,
+        ui: Shared<UiStore>,
+        session_turn: Shared<SessionTurnMemo>,
+    ) -> Self {
         Self {
             agent,
             ui,
+            session_turn,
             text: Memo::new(),
             #[cfg(test)]
             builds: 0,
@@ -65,8 +84,7 @@ impl ActivityRow {
 
 impl Component for ActivityRow {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let facts = self.ui.borrow().select(activity_facts);
-        let props = activity_props(&self.agent, &facts);
+        let props = activity_props(&self.agent, &self.ui, &self.session_turn);
         #[cfg(test)]
         let builds = &mut self.builds;
         let text = self.text.get(props, |props| {

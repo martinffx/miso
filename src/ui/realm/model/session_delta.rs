@@ -4,6 +4,7 @@
 
 use crate::agent::types::{Item, Session, ToolItemStatus, Turn};
 use crate::identity::Same;
+use crate::ui::store::turn::TurnInputs;
 use std::sync::Arc;
 
 /// The Session before (none for the first) and the Session now. A replaced Session (a new id)
@@ -60,6 +61,7 @@ impl SessionDelta<'_> {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn error_changed(&self) -> bool {
         self.slice_moved(|a, b| a.live().error().cloned().same(&b.live().error().cloned()))
     }
@@ -87,13 +89,14 @@ impl SessionDelta<'_> {
 
     /// The root's or a child's preparation failures.
     pub(super) fn preparation_changed(&self) -> bool {
-        self.slice_moved(|a, b| {
-            a.live().preparation_epoch() == b.live().preparation_epoch()
-                && crate::identity::same_vec(
+        self.preparation_epoch_changed()
+            || self.slice_moved(|a, b| {
+                crate::identity::same_vec(
                     a.live().preparation_failures(),
                     b.live().preparation_failures(),
                 )
-        }) || self.children_changed()
+            })
+            || self.children_changed()
     }
 
     /// The root's or a child's prompt failures.
@@ -101,14 +104,11 @@ impl SessionDelta<'_> {
         self.root_prompt_failures_changed() || self.children_changed()
     }
 
-    /// What `derive_turn` reads. A child's progress is none of it, so it must not release a held
-    /// interruption.
+    /// Whether the turn summary's inputs moved (see `TurnInputs`, which defines them once). A
+    /// child's progress is none of them, so it must not release a held interruption.
     pub(super) fn turn_inputs_changed(&self) -> bool {
-        self.turns_changed()
-            || self.error_changed()
-            || self.submission_changed()
-            || self.root_prompt_failures_changed()
-            || self.preparation_epoch_changed()
+        self.old
+            .is_none_or(|old| !TurnInputs::of(old).holds_for(self.new))
     }
 }
 

@@ -161,7 +161,11 @@ fn assert_no_exception_in_status_bar<T: MisoTerminal>(model: &Model<T>) {
 /// The Activity Row as drawn: the Model's facts through the Component.
 fn activity_text<T: MisoTerminal>(model: &Model<T>) -> String {
     model.publish_footer_facts();
-    row_of(&mut ActivityRow::new(model.agent.clone(), model.ui.clone()))
+    row_of(&mut ActivityRow::new(
+        model.agent.clone(),
+        model.ui.clone(),
+        model.session_turn.clone(),
+    ))
 }
 
 fn write_file(root: &Path, relative: &str) {
@@ -2157,7 +2161,7 @@ fn attributed_progress_and_errors_are_isolated_and_stale_events_ignored() {
     });
     let with_error = harness.frame();
     assert!(with_error.contains("child failed"), "{with_error}");
-    assert_eq!(harness.model.turn, TurnSummary::Idle);
+    assert_eq!(harness.model.turn_summary(), TurnSummary::Idle);
 
     harness.update_child(child_id, |child| {
         child.live_mut().set_tool_progress(
@@ -3164,7 +3168,7 @@ fn a_prompt_arriving_while_the_composer_is_idle_takes_the_keyboard_and_gives_it_
 fn permissions_panel_is_available_while_streaming() {
     let mut harness = harness_with_startup_rules();
     harness.root(Session::default());
-    harness.model.turn = TurnSummary::Streaming;
+    harness.model.write_turn(TurnSummary::Streaming);
     harness.open_permissions();
     assert!(harness.model.permissions_open());
 }
@@ -3279,7 +3283,7 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
     model.publish(session);
     assert_no_exception_in_status_bar(&model);
 
-    model.turn = TurnSummary::Streaming;
+    model.write_turn(TurnSummary::Streaming);
     model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
     assert_eq!(activity_text(&model), "interrupted");
     assert!(model.activity_visible());
@@ -4714,7 +4718,7 @@ fn interrupted_session_snapshot_sets_interrupted_status() {
 
     model.publish(session);
 
-    assert_eq!(model.turn, TurnSummary::Interrupted);
+    assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
     assert_eq!(activity_text(&model), "interrupted");
 }
 
@@ -4731,7 +4735,7 @@ fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
 
     model.publish(session);
 
-    assert_eq!(model.turn, TurnSummary::Streaming);
+    assert_eq!(model.turn_summary(), TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
 }
 
@@ -4750,7 +4754,7 @@ fn submitting_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
 
     model.publish(session);
 
-    assert_eq!(model.turn, TurnSummary::Streaming);
+    assert_eq!(model.turn_summary(), TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
 }
 
@@ -4767,7 +4771,7 @@ fn awaiting_tool_response_snapshot_sets_active_waiting_status() {
 
     model.publish(session);
 
-    assert_eq!(model.turn, TurnSummary::AwaitingToolResponse);
+    assert_eq!(model.turn_summary(), TurnSummary::AwaitingToolResponse);
     assert_eq!(activity_text(&model), "awaiting tool response");
 }
 
@@ -5021,12 +5025,12 @@ fn interrupt_sends_cancel_when_work_is_active() {
         ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
     .unwrap();
-    model.turn = TurnSummary::Streaming;
+    model.write_turn(TurnSummary::Streaming);
 
     model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
-    assert_eq!(model.turn, TurnSummary::Interrupted);
+    assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
 }
 
 #[test]
@@ -5036,12 +5040,12 @@ fn interrupt_sends_cancel_when_waiting_for_tool_response() {
         ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
     .unwrap();
-    model.turn = TurnSummary::AwaitingToolResponse;
+    model.write_turn(TurnSummary::AwaitingToolResponse);
 
     model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
-    assert_eq!(model.turn, TurnSummary::Interrupted);
+    assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
 }
 
 #[test]
@@ -5055,7 +5059,7 @@ fn interrupt_idle_empty_prompts_then_quits_on_second_press() {
     model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     assert!(rx.try_recv().is_err());
-    assert_eq!(model.turn, TurnSummary::Idle);
+    assert_eq!(model.turn_summary(), TurnSummary::Idle);
     assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
     assert!(!model.quit);
 
@@ -5133,7 +5137,7 @@ fn validation_model_can_hold_command_sink_and_agent_view_together() {
         Command::SubmitComposer { text, .. } if text == "hello"
     ));
     model.observe_agent();
-    assert_eq!(model.turn, TurnSummary::Streaming);
+    assert_eq!(model.turn_summary(), TurnSummary::Streaming);
 }
 
 #[test]
@@ -5738,7 +5742,7 @@ fn active_picker_hides_status_text_rendering() {
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
-    model.turn = TurnSummary::Streaming;
+    model.write_turn(TurnSummary::Streaming);
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
 
     model.draw();
@@ -6748,7 +6752,7 @@ fn builtin_submissions_open_pickers_only_after_the_agent_accepts() {
             "{text}: accepted draft is cleared"
         );
         assert_eq!(
-            model.turn,
+            model.turn_summary(),
             TurnSummary::Idle,
             "{text}: no stuck streaming status"
         );
@@ -6771,7 +6775,7 @@ fn clear_acceptance_clears_the_draft_without_a_new_session_command() {
     );
 
     assert_eq!(model.composer_text(), "");
-    assert_eq!(model.turn, TurnSummary::Idle);
+    assert_eq!(model.turn_summary(), TurnSummary::Idle);
     assert!(
         rx.try_recv().is_err(),
         "the UI no longer sends NewSession itself"
@@ -8223,7 +8227,7 @@ fn question_disconnect_keeps_the_question_without_success_or_quit() {
     model.disconnect_agent();
     assert!(!model.quit);
     assert_eq!(model.app.focus(), Some(&Id::Question));
-    assert!(matches!(model.turn, TurnSummary::Error(_)));
+    assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
     // The first Esc only leaves the note; the second declines, and with the agent gone that
     // dismisses the question locally.
     question_key(&mut model, tuirealm::event::Key::Esc);
@@ -8232,7 +8236,7 @@ fn question_disconnect_keeps_the_question_without_success_or_quit() {
     question_key(&mut model, tuirealm::event::Key::Esc);
     assert!(!frame_text(&mut model).contains("┌ Question"));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
-    assert!(matches!(model.turn, TurnSummary::Error(_)));
+    assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
     model.interrupt(InterruptSource::CtrlC);
     model.interrupt(InterruptSource::CtrlC);
     assert!(model.quit);
@@ -8347,7 +8351,7 @@ fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
     model.process_realm_messages(message.into_iter().collect());
     assert!(!frame_text(&mut model).contains("┌ Question"));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
-    assert!(matches!(model.turn, TurnSummary::Error(_)));
+    assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
 }
 
 #[test]
@@ -9608,10 +9612,10 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
     );
     assert!(!model.quit, "a draft is left to send, so Miso stays");
     assert_eq!(model.composer_text(), "keep me");
-    assert!(matches!(model.turn, TurnSummary::Error(_)));
+    assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
     // Further frames do nothing more.
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
-    assert!(matches!(model.turn, TurnSummary::Error(_)));
+    assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
 }
 
 #[test]
@@ -10309,7 +10313,7 @@ fn a_second_esc_on_a_child_prompt_sends_no_command_and_does_not_cancel_the_root_
     let item = uuid::Uuid::new_v4();
     let child = harness.waiting_child(vec![simple_call(item, "child call")]);
     // The root's turn is in flight; listing the child does not change that.
-    harness.model.turn = TurnSummary::Streaming;
+    harness.model.write_turn(TurnSummary::Streaming);
     harness.frame();
 
     harness.send(UiMsg::Interrupt(InterruptSource::Esc));
@@ -10327,7 +10331,7 @@ fn a_second_esc_on_a_child_prompt_sends_no_command_and_does_not_cancel_the_root_
     // The denial is still on its way: nothing is sent again, and the root's turn is left alone.
     harness.send(UiMsg::Interrupt(InterruptSource::Esc));
     assert_eq!(harness.commands(), vec![]);
-    assert_eq!(harness.model.turn, TurnSummary::Streaming);
+    assert_eq!(harness.model.turn_summary(), TurnSummary::Streaming);
 }
 
 #[test]
@@ -10533,7 +10537,7 @@ fn esc_in_the_composer_with_an_unfocused_child_prompt_sends_nothing() {
 fn esc_in_the_composer_with_an_unfocused_root_prompt_does_not_cancel_the_turn() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
-    harness.model.turn = TurnSummary::AwaitingToolResponse;
+    harness.model.write_turn(TurnSummary::AwaitingToolResponse);
     harness.key(tuirealm::event::Key::Char('x'));
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
     assert_eq!(harness.focus(), Some(Id::Composer));
@@ -10545,7 +10549,10 @@ fn esc_in_the_composer_with_an_unfocused_root_prompt_does_not_cancel_the_turn() 
     );
 
     assert_eq!(harness.commands(), vec![]);
-    assert_eq!(harness.model.turn, TurnSummary::AwaitingToolResponse);
+    assert_eq!(
+        harness.model.turn_summary(),
+        TurnSummary::AwaitingToolResponse
+    );
 }
 
 #[test]
@@ -11061,7 +11068,7 @@ fn escape_before_the_prompt_was_drawn_is_the_composers_interrupt() {
     let mut harness = UiHarness::new();
     harness.root(Session::default());
     let child = harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "child call")]);
-    harness.model.turn = TurnSummary::Streaming;
+    harness.model.write_turn(TurnSummary::Streaming);
     assert_eq!(harness.focus(), Some(Id::Approval));
 
     // The child's prompt just took the keyboard and no frame has shown it: this Esc was meant
@@ -11076,7 +11083,7 @@ fn escape_before_the_prompt_was_drawn_is_the_composers_interrupt() {
         )),
         "{sent:?}"
     );
-    assert_eq!(harness.model.turn, TurnSummary::Interrupted);
+    assert_eq!(harness.model.turn_summary(), TurnSummary::Interrupted);
 }
 
 fn drained_model() -> (
@@ -11128,44 +11135,44 @@ fn a_frame_with_an_unchanged_session_runs_no_sync_step() {
     // Local state a sync step would overwrite: the typed text, and a turn summary the Session
     // does not know about.
     type_text(&mut model, "next");
-    model.turn = TurnSummary::Streaming;
+    model.write_turn(TurnSummary::Streaming);
 
     model.observe_agent();
     model.observe_agent();
     model.update_published(|_| {});
 
     assert_eq!(model.composer_text(), "next");
-    assert_eq!(model.turn, TurnSummary::Streaming);
+    assert_eq!(model.turn_summary(), TurnSummary::Streaming);
 
     publish_unrelated_change(&mut model);
     assert_eq!(
-        model.turn,
+        model.turn_summary(),
         TurnSummary::Streaming,
         "a publish that changes no turn input derives nothing"
     );
 
     append_assistant_turn(&mut model, "done");
-    assert_ne!(model.turn, TurnSummary::Streaming);
+    assert_ne!(model.turn_summary(), TurnSummary::Streaming);
 }
 
 #[test]
 fn an_interrupted_turn_stays_interrupted_when_a_publish_changes_nothing() {
     let (mut model, _rx) = drained_model();
     model.publish(Session::default());
-    model.turn = TurnSummary::Streaming;
+    model.write_turn(TurnSummary::Streaming);
 
     model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
-    assert_eq!(model.turn, TurnSummary::Interrupted);
+    assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
 
     model.update_published(|_| {});
     model.observe_agent();
-    assert_eq!(model.turn, TurnSummary::Interrupted);
+    assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
 
     publish_unrelated_change(&mut model);
-    assert_eq!(model.turn, TurnSummary::Interrupted);
+    assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
 
     append_assistant_turn(&mut model, "done");
-    assert_ne!(model.turn, TurnSummary::Interrupted);
+    assert_ne!(model.turn_summary(), TurnSummary::Interrupted);
 }
 
 #[test]
@@ -11373,14 +11380,14 @@ fn published_error_shows_until_it_is_cleared_by_the_next_submit() {
             .live_mut()
             .set_error(crate::agent::protocol::AgentError::Other("boom".into()))
     });
-    assert_eq!(model.turn, TurnSummary::Error("boom".into()));
+    assert_eq!(model.turn_summary(), TurnSummary::Error("boom".into()));
 
     // Later publishes do not wipe it.
     model.update_published(|session| session.set_model("openai/other".parse().unwrap()));
-    assert_eq!(model.turn, TurnSummary::Error("boom".into()));
+    assert_eq!(model.turn_summary(), TurnSummary::Error("boom".into()));
 
     model.update_published(|session| session.live_mut().clear_submit_outcome());
-    assert!(!matches!(model.turn, TurnSummary::Error(_)));
+    assert!(!matches!(model.turn_summary(), TurnSummary::Error(_)));
 }
 
 #[test]
@@ -11397,15 +11404,15 @@ fn published_preparation_failures_are_shown_once() {
         ])
     });
     assert_eq!(
-        model.turn,
+        model.turn_summary(),
         TurnSummary::Error("@missing: file not found".into())
     );
 
     // Dismissed (the next submit does this): the same batch is not reported again.
-    model.failure_notice = None;
-    model.set_turn(TurnSummary::Idle);
+    model.dispatch_turn(TurnAction::Notice(None));
+    model.write_turn(TurnSummary::Idle);
     model.update_published(|session| session.set_model("openai/other".parse().unwrap()));
-    assert_eq!(model.turn, TurnSummary::Idle);
+    assert_eq!(model.turn_summary(), TurnSummary::Idle);
 }
 
 #[test]
@@ -11422,12 +11429,12 @@ fn a_published_failure_stays_shown_when_the_session_changes() {
         ])
     });
     let shown = TurnSummary::Error("@missing: file not found".into());
-    assert_eq!(model.turn, shown);
+    assert_eq!(model.turn_summary(), shown);
 
     // Unrelated publishes (progress, an acknowledgment, a model change) do not wipe it.
     model.update_published(|session| session.set_model("openai/other".parse().unwrap()));
     publish_unrelated_change(&mut model);
-    assert_eq!(model.turn, shown);
+    assert_eq!(model.turn_summary(), shown);
 }
 
 #[test]
@@ -11443,11 +11450,11 @@ fn an_identical_failure_after_a_resubmit_is_shown_again_even_if_a_version_was_sk
             .unwrap();
     model.update_published(|session| session.live_mut().set_preparation_failures(failure()));
     assert_eq!(
-        model.turn,
+        model.turn_summary(),
         TurnSummary::Error("@missing: file not found".into())
     );
-    model.failure_notice = None;
-    model.set_turn(TurnSummary::Idle);
+    model.dispatch_turn(TurnAction::Notice(None));
+    model.write_turn(TurnSummary::Idle);
 
     // The Agent clears the failures on submit and reports the same ones again; the UI only
     // ever sees the final version.
@@ -11456,7 +11463,7 @@ fn an_identical_failure_after_a_resubmit_is_shown_again_even_if_a_version_was_sk
         session.live_mut().set_preparation_failures(failure());
     });
     assert_eq!(
-        model.turn,
+        model.turn_summary(),
         TurnSummary::Error("@missing: file not found".into())
     );
 }
@@ -11515,12 +11522,12 @@ fn failed_submission_unlocks_the_composer_and_shows_the_error_once() {
     assert_eq!(activity_text(&model), "error: nope");
 
     // The draft is editable again, and the stale outcome does not lock or re-report it.
-    model.failure_notice = None;
-    model.set_turn(TurnSummary::Idle);
+    model.dispatch_turn(TurnAction::Notice(None));
+    model.write_turn(TurnSummary::Idle);
     type_text(&mut model, "!");
     republish_unrelated(&mut model, 3);
     assert_eq!(model.composer_text(), "rejected!");
-    assert_eq!(model.turn, TurnSummary::Idle);
+    assert_eq!(model.turn_summary(), TurnSummary::Idle);
 }
 
 #[test]
@@ -11732,7 +11739,7 @@ fn missing_provider_hint_renders_and_picking_it_shows_the_error() {
 
     assert!(rx.try_recv().is_err(), "a Missing provider sends nothing");
     assert_eq!(
-        model.turn,
+        model.turn_summary(),
         TurnSummary::Error("openrouter has no credential: set OPENROUTER_API_KEY".to_string())
     );
 }
@@ -11914,10 +11921,10 @@ fn the_hold_read_through_the_ui_store_wins_over_an_active_turn_but_not_over_an_e
     model.publish(session);
     model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
-    model.set_turn(TurnSummary::Streaming);
+    model.write_turn(TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "interrupted");
 
-    model.set_turn(TurnSummary::Error("boom".into()));
+    model.write_turn(TurnSummary::Error("boom".into()));
     assert_eq!(activity_text(&model), "error: boom");
 }
 
@@ -12016,7 +12023,7 @@ fn a_session_that_reports_the_interruption_releases_the_override() {
         .turns_mut_for_test()
         .push(assistant_turn("partial", TurnStatus::Interrupted));
     model.publish(session);
-    assert_eq!(model.turn, TurnSummary::Interrupted);
+    assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
 
     // A later streaming turn is genuine work again.
     model.update_published(|session| {
@@ -12285,7 +12292,7 @@ fn each_footer_row_rebuilds_only_for_its_own_change() {
     assert_eq!(after_mode, (after_git.0, after_git.1 + 1, after_git.2));
 
     // A spinner tick reaches only the Activity Row, and only while a spinner shows.
-    model.set_turn(TurnSummary::Streaming);
+    model.write_turn(TurnSummary::Streaming);
     frame_text(&mut model);
     let streaming = footer_builds(&mut model);
     assert_eq!(streaming, (after_mode.0, after_mode.1, after_mode.2 + 1));
@@ -12448,4 +12455,213 @@ fn question_drafts_do_not_survive_a_new_session() {
     let frame = harness.frame();
     assert!(frame.contains("Choose language"), "{frame}");
     assert!(!frame.contains('✓'), "{frame}");
+}
+
+/// Submits `draft` from the Composer and returns the submission id the Agent was sent.
+fn submit_draft(
+    model: &mut Model<RealmTerminal>,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    draft: &str,
+) -> uuid::Uuid {
+    model
+        .app
+        .get_component_mut(&Id::Composer)
+        .unwrap()
+        .on(&tuirealm::event::Event::Paste(draft.into()));
+    model.update(UiMsg::SubmitComposer(draft.into()));
+    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+        panic!("expected SubmitComposer");
+    };
+    submission_id
+}
+
+fn reject_restored_user_turn(session: &mut Session, text: &str) {
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new(text))
+        .unwrap();
+    session.reject_user_turn(turn_id).unwrap();
+}
+
+fn sink_realm_model() -> (
+    Model<RealmTerminal>,
+    tokio::sync::mpsc::UnboundedReceiver<Command>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    (model, rx)
+}
+
+#[test]
+fn restorations_appear_in_the_publish_that_accepts_the_submission() {
+    let (mut model, mut rx) = sink_realm_model();
+    let id = submit_draft(&mut model, &mut rx, "submitted");
+
+    model.update_published(|session| {
+        reject_restored_user_turn(session, "restored");
+        session
+            .live_mut()
+            .set_submission(id, Ok(crate::agent::protocol::AcceptedSubmission::UserTurn));
+    });
+
+    // The accepted draft is cleared first, then the restoration is put in the empty Composer.
+    assert_eq!(model.composer_text(), "restored");
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        Command::AcknowledgeRestoration { .. }
+    ));
+}
+
+#[test]
+fn restorations_appear_in_the_publish_that_fails_the_submission() {
+    let (mut model, mut rx) = sink_realm_model();
+    let id = submit_draft(&mut model, &mut rx, "new draft");
+
+    model.update_published(|session| {
+        reject_restored_user_turn(session, "restored");
+        session.live_mut().set_submission(
+            id,
+            Err(crate::agent::protocol::AgentError::Other(
+                "disk full".into(),
+            )),
+        );
+    });
+
+    assert_eq!(model.composer_text(), "restored\n\nnew draft");
+    assert_eq!(activity_text(&model), "error: disk full");
+}
+
+#[test]
+fn ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change() {
+    let (mut model, _rx) = drained_model();
+    model.publish(streaming_root());
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other("boom".into()))
+    });
+    assert_eq!(activity_text(&model), "error: boom");
+
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    assert_eq!(activity_text(&model), "interrupted");
+
+    // A child's progress is no turn input: the interruption stays.
+    model.publish_child(Session::default());
+    assert_eq!(activity_text(&model), "interrupted");
+
+    // A turn input moves: the live error is shown again.
+    model.update_published(|session| {
+        session
+            .turns_mut_for_test()
+            .push(assistant_turn("more", TurnStatus::Streaming))
+    });
+    assert_eq!(activity_text(&model), "error: boom");
+}
+
+#[test]
+fn after_the_hold_is_released_a_later_turn_at_the_same_ordinal_shows_the_spinner() {
+    let (mut model, _rx) = drained_model();
+    model.publish(streaming_root());
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    assert_eq!(activity_text(&model), "interrupted");
+
+    // The cancelled turn settles: the hold is released.
+    replace_turns(
+        &mut model,
+        vec![assistant_turn("par", TurnStatus::Interrupted)],
+    );
+    assert_eq!(activity_text(&model), "interrupted");
+
+    // A later open turn lands at the ordinal that was held.
+    replace_turns(
+        &mut model,
+        vec![assistant_turn("again", TurnStatus::Streaming)],
+    );
+    assert_eq!(activity_text(&model), "⠋ working...");
+}
+
+#[test]
+fn a_plain_end_of_work_probes_git_once() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (model, _rx) = drained_model();
+    let mut model = model.with_git_probe(counting_probe(
+        calls.clone(),
+        Some(git_snapshot(Some("feature"), Some((2, 0)))),
+    ));
+    model.publish(streaming_root());
+    replace_turns(
+        &mut model,
+        vec![assistant_turn("par", TurnStatus::Finalized)],
+    );
+    deliver_background_message(&mut model);
+    // Later publishes that leave the work ended probe nothing more.
+    append_assistant_turn(&mut model, "next");
+    std::thread::sleep(Duration::from_millis(100));
+
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(model.background_rx.is_empty());
+}
+
+#[test]
+fn work_ending_under_a_shown_error_still_probes_git() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (model, _rx) = drained_model();
+    let mut model = model.with_git_probe(counting_probe(
+        calls.clone(),
+        Some(git_snapshot(Some("feature"), Some((2, 0)))),
+    ));
+    let probes = || calls.load(std::sync::atomic::Ordering::SeqCst);
+    model.publish(streaming_root());
+    assert_eq!(probes(), 0);
+
+    // An error is shown over work that goes on: the shown turn stops being active.
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other("boom".into()))
+    });
+    deliver_background_message(&mut model);
+    assert_eq!(probes(), 1);
+
+    model.update_published(|session| {
+        session
+            .turns_mut_for_test()
+            .push(assistant_turn("more", TurnStatus::Streaming))
+    });
+    assert_eq!(activity_text(&model), "error: boom");
+
+    // The work ends under the error: it probes again.
+    replace_turns(
+        &mut model,
+        vec![
+            assistant_turn("par", TurnStatus::Finalized),
+            assistant_turn("more", TurnStatus::Finalized),
+        ],
+    );
+    deliver_background_message(&mut model);
+    std::thread::sleep(Duration::from_millis(100));
+
+    assert_eq!(probes(), 2);
+    assert_eq!(activity_text(&model), "error: boom");
+}
+
+#[test]
+fn a_handled_error_does_not_clear_a_later_pending_model() {
+    let (mut model, _rx) = sink_model();
+    model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other("boom".into()))
+    });
+
+    model.set_model("openai/gpt-5.5".parse().unwrap());
+    assert_eq!(status_text(&model), "openai/gpt-5.5");
+
+    // The error is still on the Session while an unrelated turn lands: it is not new.
+    append_assistant_turn(&mut model, "next");
+
+    assert_eq!(status_text(&model), "openai/gpt-5.5");
 }

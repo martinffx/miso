@@ -12,9 +12,7 @@ use crate::agent::protocol::Builtin;
 use crate::agent::protocol::{Command, Decision, DecisionRejection, FileReferenceFailureReason};
 use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
-use crate::agent::types::{
-    PromptFailure, RestoredUserTurn, Session, Turn, TurnStatus, UserTurnStatus,
-};
+use crate::agent::types::{PromptFailure, RestoredUserTurn, Session, TurnStatus};
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
@@ -62,6 +60,9 @@ use crate::ui::realm::types::{
 };
 use crate::ui::store::agent::AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
 use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
+use crate::ui::store::turn::{
+    SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnInputs, TurnOverride, shown_turn,
+};
 use crate::ui::store::ui::{ActivityFacts, AgentBlocksFacts, FooterFacts, UiAction, terminal_size};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
@@ -476,20 +477,15 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     inserted_restorations: HashSet<(uuid::Uuid, uuid::Uuid)>,
     /// The last preparation failures shown, so a published list is acted on once.
     handled_preparation: std::collections::HashMap<uuid::Uuid, u64>,
-    /// The failure message on show, kept across Session versions until the next submit.
-    failure_notice: Option<String>,
     /// The prompt failures already acted on, by prompt; see `apply_prompt_failures`.
     handled_prompt_failures:
         std::collections::HashMap<crate::agent::types::PromptKey, Arc<PromptFailure>>,
     /// The Stream Section: the Model plans it and commits its stable lines to scrollback; its
     /// Component draws the live tail.
     stream: Shared<StreamSection>,
-    turn: TurnSummary,
-    /// The Interrupted hold: the ordinal, among assistant turns, of the cancelled turn. Held
-    /// until that turn settles; `None` when no interruption is being held.
-    interrupt_hold: Option<usize>,
-    /// A user turn is still being materialized: set by `derive_turn`, read by the Activity Row.
-    materializing: bool,
+    /// What the Session says about the turn, scanned once per root and shared with the Activity
+    /// Row. The turn summary itself is derived (`store::turn`); its history lives in the UI Store.
+    session_turn: Shared<SessionTurnMemo>,
     /// When the animation phase counts from; see `Model::phase`.
     animation_start: Instant,
     composer_line_count: usize,
@@ -505,9 +501,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     theme_name: String,
     selection_metadata: StartupSelectionMetadata,
     pending_model: Option<ModelId>,
-    /// The Agent error already acted on, so a later frame that still carries it does not clear a
-    /// newer `pending_model` again.
-    handled_error: Option<Arc<crate::agent::protocol::AgentError>>,
     active_picker: Option<ActivePicker>,
     file_references: Vec<FileReference>,
     agent_catalog: Option<Arc<crate::agent::definitions::AgentCatalog>>,
@@ -649,12 +642,9 @@ impl<T: MisoTerminal> Model<T> {
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
             handled_preparation: std::collections::HashMap::new(),
-            failure_notice: None,
             handled_prompt_failures: std::collections::HashMap::new(),
             stream: Shared::default(),
-            turn: TurnSummary::Idle,
-            interrupt_hold: None,
-            materializing: false,
+            session_turn: Shared::default(),
             animation_start: (opts.clock)(),
             composer_line_count: 1,
             git: None,
@@ -668,7 +658,6 @@ impl<T: MisoTerminal> Model<T> {
             theme_name,
             selection_metadata: opts.selection_metadata,
             pending_model: None,
-            handled_error: None,
             active_picker: None,
             file_references: Vec::new(),
             agent_catalog: None,
@@ -736,12 +725,9 @@ impl<T: MisoTerminal> Model<T> {
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
             handled_preparation: std::collections::HashMap::new(),
-            failure_notice: None,
             handled_prompt_failures: std::collections::HashMap::new(),
             stream: Shared::default(),
-            turn: TurnSummary::Idle,
-            interrupt_hold: None,
-            materializing: false,
+            session_turn: Shared::default(),
             animation_start: (opts.clock)(),
             composer_line_count: 1,
             git: None,
@@ -755,7 +741,6 @@ impl<T: MisoTerminal> Model<T> {
             theme_name,
             selection_metadata: opts.selection_metadata,
             pending_model: None,
-            handled_error: None,
             active_picker: None,
             file_references: Vec::new(),
             agent_catalog: None,
@@ -810,7 +795,11 @@ impl<T: MisoTerminal> Model<T> {
     fn mount_footer(&mut self) -> ApplicationResult<()> {
         self.app.mount(
             Id::ActivityRow,
-            Box::new(ActivityRow::new(self.agent.clone(), self.ui.clone())),
+            Box::new(ActivityRow::new(
+                self.agent.clone(),
+                self.ui.clone(),
+                self.session_turn.clone(),
+            )),
             Vec::new(),
         )?;
         self.app.mount(
@@ -916,11 +905,59 @@ impl<T: MisoTerminal> Model<T> {
     /// before it, with the keys re-derived in between.
     const POLL_STRATEGY: PollStrategy = PollStrategy::BlockCollectUpTo(1);
 
-    /// Commit a turn change, and ask for a fresh Git Snapshot when active work ended.
-    fn set_turn(&mut self, turn: TurnSummary) {
-        let work_ended = self.turn.ends_work_when_replaced_by(&turn);
-        self.turn = turn;
-        if work_ended {
+    /// The turn summary and whether a user turn is materializing, derived from the Agent Store's
+    /// root and the UI Store's turn state.
+    fn shown_turn(&self) -> ShownTurn {
+        self.ui.borrow().select(|state| {
+            shown_turn(
+                &self.agent.borrow(),
+                &state.turn,
+                &mut self.session_turn.borrow_mut(),
+            )
+        })
+    }
+
+    /// The turn summary: what the Activity Row shows, less the Agent being gone.
+    fn turn_summary(&self) -> TurnSummary {
+        self.shown_turn().summary
+    }
+
+    fn dispatch_turn(&self, action: TurnAction) {
+        self.ui.borrow_mut().dispatch(UiAction::Turn(action));
+    }
+
+    /// The UI writes a summary. It applies until the turn inputs change, so the last writer wins
+    /// until the Session moves on.
+    fn write_turn(&mut self, summary: TurnSummary) {
+        let inputs = self.agent.borrow().select(TurnInputs::of);
+        self.dispatch_turn(TurnAction::Override(TurnOverride { summary, inputs }));
+    }
+
+    /// Asks for a fresh Git Snapshot, once, when work ended: the summary shown went from active
+    /// to settled, or the Session's own summary did while no interruption is held. The second
+    /// covers work that ends under an error shown over it. The cursors are `last_shown` and
+    /// `last_own`; an interruption was probed when it was shown, so the cancelled run draining
+    /// afterwards probes nothing more.
+    fn probe_when_work_ends(&mut self) {
+        let ShownTurn { summary, own, .. } = self.shown_turn();
+        let (last_shown, last_own, held) = self.ui.borrow().select(|state| {
+            (
+                state.turn.last_shown.clone(),
+                state.turn.last_own.clone(),
+                state.turn.hold.is_some(),
+            )
+        });
+        if last_shown == summary && last_own == own {
+            return;
+        }
+        let drained = held || last_shown == TurnSummary::Interrupted;
+        let ended = last_shown.ends_work_when_replaced_by(&summary)
+            || (!drained && last_own.ends_work_when_replaced_by(&own));
+        self.dispatch_turn(TurnAction::Seen {
+            shown: summary,
+            own,
+        });
+        if ended {
             self.request_git_probe();
         }
     }
@@ -971,10 +1008,7 @@ impl<T: MisoTerminal> Model<T> {
     /// What the Activity Row needs from the Model, which still owns it.
     fn activity_facts(&self) -> ActivityFacts {
         ActivityFacts {
-            turn: self.turn.clone(),
-            hold: self.interrupt_hold.is_some(),
             disconnected: self.agent_disconnected,
-            materializing: self.materializing,
             awaiting: self.awaiting.is_some(),
             tick: self.phase(),
         }
@@ -1005,39 +1039,15 @@ impl<T: MisoTerminal> Model<T> {
 
     /// The Activity Row's props as the Row selects them.
     fn activity_row_props(&self) -> ActivityProps {
-        activity_props(&self.agent, &self.activity_facts())
+        activity_props(&self.agent, &self.ui, &self.session_turn)
     }
 
     fn activity(&self) -> Activity {
         self.activity_row_props().activity()
     }
 
-    /// Recompute the turn from the Session, then re-assert the failure that stays on show until
-    /// the next submit. An interruption is held from Ctrl-C until the assistant turn at the hold
-    /// ordinal settles or the derived turn goes inactive: the Agent keeps draining the cancelled
-    /// stream and a delta it publishes derives an active turn, which must not bring the spinner
-    /// back.
-    fn derive_turn(&mut self, session: &Session) {
-        self.materializing = session.turns().iter().any(|turn| {
-            matches!(&**turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing)
-        });
-        let derived = Self::turn_from_session(session);
-        if self.holds_interrupted(session) && derived.is_active() {
-            // Keep the turn as Interrupted left it, so the end of the work probes git once.
-        } else {
-            self.interrupt_hold = None;
-            self.set_turn(derived);
-        }
-        if let Some(notice) = self.failure_notice.clone() {
-            self.set_turn(TurnSummary::Error(notice));
-        }
-    }
-
-    /// Whether the cancelled turn is still unsettled: absent from the Session or still open.
-    fn holds_interrupted(&self, session: &Session) -> bool {
-        let Some(ordinal) = self.interrupt_hold else {
-            return false;
-        };
+    /// Whether the cancelled turn at `ordinal` is still unsettled: absent from the Session or still open.
+    fn holds_interrupted(session: &Session, ordinal: usize) -> bool {
         session
             .turns()
             .iter()
@@ -1070,39 +1080,6 @@ impl<T: MisoTerminal> Model<T> {
             count += 1;
         }
         open.unwrap_or(count)
-    }
-
-    /// Shows the Agent's last error over the turn. A rejected model switch leaves the old model
-    /// in force, so a newly seen error also drops the pending model.
-    fn show_live_error(&mut self, session: &Session) {
-        let Some(error) = session.live().error() else {
-            return;
-        };
-        if !self
-            .handled_error
-            .as_ref()
-            .is_some_and(|handled| Arc::ptr_eq(handled, error))
-        {
-            self.handled_error = Some(Arc::clone(error));
-            self.pending_model = None;
-        }
-        self.set_turn(TurnSummary::Error(error.to_string()));
-    }
-
-    fn turn_from_session(session: &Session) -> TurnSummary {
-        if session.is_in_flight()
-            || session.has_pending_user_turn()
-            || session.has_submitting_user_turn()
-            || session.turns().iter().any(|turn| matches!(&**turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing))
-        {
-            TurnSummary::Streaming
-        } else if session.has_active_assistant_turn() {
-            TurnSummary::AwaitingToolResponse
-        } else if session.last_turn_interrupted() {
-            TurnSummary::Interrupted
-        } else {
-            TurnSummary::Idle
-        }
     }
 
     fn composer_text(&self) -> String {
@@ -1146,6 +1123,7 @@ impl<T: MisoTerminal> Model<T> {
         if closed {
             self.on_agent_closed();
         }
+        self.probe_when_work_ends();
         self.sync_focus(false);
     }
 
@@ -1167,8 +1145,8 @@ impl<T: MisoTerminal> Model<T> {
         {
             self.quit = true;
         } else {
-            if !matches!(self.turn, TurnSummary::Error(_)) {
-                self.set_turn(TurnSummary::Error(
+            if !matches!(self.turn_summary(), TurnSummary::Error(_)) {
+                self.write_turn(TurnSummary::Error(
                     AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
                 ));
             }
@@ -1176,10 +1154,11 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// Applies the published Session when it is new or changed. An unchanged Session (a frame with
-    /// no publish) is ignored; otherwise each effect runs only when the slice it reads is not the same
-    /// as in the Session before, so a publish that moves one slice repeats none of the others.
-    /// `live.error` is re-asserted only when the turn inputs change or a preparation failure was
-    /// reported, so a UI-set turn such as Ctrl-C is not overwritten by an unrelated publish.
+    /// no publish) is ignored; otherwise each step acts only on the slice it reads when that slice
+    /// moved (the pending-model reconcile also runs on every new root), so a publish that moves
+    /// one slice repeats none of the others.
+    /// The turn summary is not a step: it is derived (`store::turn`), and a summary the UI wrote
+    /// (Ctrl-C) lapses when the turn inputs change.
     fn observe_session(&mut self) {
         self.agent.borrow_mut().pin_root();
         let Some(session) = self.agent.borrow().select(Session::clone) else {
@@ -1211,11 +1190,6 @@ impl<T: MisoTerminal> Model<T> {
         } else if delta.todos_replaced() {
             self.checklist_command(CHECKLIST_CMD_RESET_SCROLL);
         }
-        // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
-        // model already in force, which changes no Session slice.
-        if self.pending_model.as_ref() == Some(&session.settings().model) {
-            self.pending_model = None;
-        }
         if delta.children_changed() {
             picker_stale |= self.agents.sync(session.live().children());
         }
@@ -1227,32 +1201,97 @@ impl<T: MisoTerminal> Model<T> {
             self.refresh_agent_picker();
         }
 
-        let turn_inputs = delta.turn_inputs_changed();
-        if turn_inputs {
-            self.derive_turn(&session);
-        }
-        if delta.restorations_changed() {
-            self.buffer_restorations(&session);
-        }
-        let reported = delta.preparation_changed() && self.report_preparation_failures_of(&session);
-        if turn_inputs || reported {
-            self.show_live_error(&session);
-        }
-        if delta.prompt_failures_changed() {
-            self.apply_session_prompt_failures(&session);
-        }
+        self.settle_submission(&delta, &session);
+        self.insert_restorations(&delta, &session);
+        self.apply_prompt_failure_step(&delta, &session);
+        self.observe_error(&delta, &session);
+        self.release_hold(&delta, &session);
+    }
+
+    /// Settles the awaited submission once its outcome is published. Consuming
+    /// `awaiting` is the cursor, so a frame that sees the outcome again does nothing.
+    fn settle_submission(&mut self, delta: &SessionDelta<'_>, session: &Session) {
         if delta.submission_changed() {
-            self.apply_submission(&session);
+            self.apply_submission(session);
+        }
+    }
+
+    /// Puts the restored user turns in the Composer. It runs after settlement, because
+    /// `flush_restorations` waits while a submission is awaited. Each turn is inserted once
+    /// (`inserted_restorations`).
+    fn insert_restorations(&mut self, delta: &SessionDelta<'_>, session: &Session) {
+        if delta.restorations_changed() {
+            self.buffer_restorations(session);
+        }
+    }
+
+    /// Offers a prompt again for each decision or reply the Agent did not apply. The
+    /// handled failure pointers are the cursor.
+    fn apply_prompt_failure_step(&mut self, delta: &SessionDelta<'_>, session: &Session) {
+        if delta.prompt_failures_changed() {
+            self.apply_session_prompt_failures(session);
+        }
+    }
+
+    /// Shows new preparation failures, and drops the pending model when the Agent
+    /// reports a new error: a rejected model switch leaves the old model in force. The error
+    /// itself is shown by the derived turn summary. `handled_error` is the cursor.
+    fn observe_error(&mut self, delta: &SessionDelta<'_>, session: &Session) {
+        // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
+        // model already in force, which changes no Session slice.
+        if self.pending_model.as_ref() == Some(&session.settings().model) {
+            self.pending_model = None;
+        }
+        let reported = delta.preparation_changed() && self.report_preparation_failures_of(session);
+        let Some(error) = session.live().error() else {
+            return;
+        };
+        if reported {
+            // The Agent's error is shown over a failure reported in the same publish.
+            self.write_turn(TurnSummary::Error(error.to_string()));
+        }
+        if !(reported || delta.turn_inputs_changed()) {
+            return;
+        }
+        let handled = self
+            .ui
+            .borrow()
+            .select(|state| state.turn.handled_error.clone());
+        if !handled
+            .as_ref()
+            .is_some_and(|handled| Arc::ptr_eq(handled, error))
+        {
+            self.dispatch_turn(TurnAction::ErrorHandled(Arc::clone(error)));
+            self.pending_model = None;
+        }
+    }
+
+    /// Releases the Interrupted hold once the turn inputs have changed and the cancelled
+    /// turn has settled or the Session no longer says work is active. The Agent keeps draining
+    /// the cancelled stream and a delta it publishes derives an active turn, which must not bring
+    /// the spinner back. Release is permanent: a later open turn at the same ordinal shows the
+    /// spinner.
+    fn release_hold(&mut self, delta: &SessionDelta<'_>, session: &Session) {
+        if !delta.turn_inputs_changed() {
+            return;
+        }
+        let Some(ordinal) = self.ui.borrow().select(|state| state.turn.hold) else {
+            return;
+        };
+        if !(Self::holds_interrupted(session, ordinal)
+            && SessionTurn::of(session).summary.is_active())
+        {
+            self.dispatch_turn(TurnAction::Hold(None));
         }
     }
 
     /// A new Session starts with no prompt, no children and no failure on show. Returns whether
     /// the agent picker listed children that are gone.
     fn reset_for_new_session(&mut self) -> bool {
-        self.failure_notice = None;
+        self.dispatch_turn(TurnAction::Notice(None));
         let had_children = self.agents.has_children();
         self.agents.clear();
-        self.interrupt_hold = None;
+        self.dispatch_turn(TurnAction::Hold(None));
         self.set_prompt_focused(false);
         self.prompt_queue.clear();
         self.applied_prompt = AppliedPrompt::default();
@@ -1416,8 +1455,8 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Shows a failure message and keeps it on show across Session versions until the next submit.
     fn show_failure(&mut self, message: String) {
-        self.failure_notice = Some(message.clone());
-        self.set_turn(TurnSummary::Error(message));
+        self.dispatch_turn(TurnAction::Notice(Some(message.clone())));
+        self.write_turn(TurnSummary::Error(message));
     }
 
     /// The post-observe phase: prepares everything `view()` reads. Each frame runs it after
@@ -1496,6 +1535,8 @@ impl<T: MisoTerminal> Model<T> {
     /// whoever has them now.
     pub fn update(&mut self, msg: UiMsg) {
         self.handle(msg);
+        // A summary the event wrote (Ctrl-C) ends work now, whatever the next publish says.
+        self.probe_when_work_ends();
         self.sync_focus(false);
     }
 
@@ -1720,7 +1761,7 @@ impl<T: MisoTerminal> Model<T> {
         } else {
             self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
             if declined {
-                self.set_turn(TurnSummary::Error(
+                self.write_turn(TurnSummary::Error(
                     AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
                 ));
                 self.dismiss_question();
@@ -1887,8 +1928,8 @@ impl<T: MisoTerminal> Model<T> {
         self.disarm_exit();
         // A new submission supersedes an earlier interruption or error.
         if matches!(self.activity(), Activity::Interrupted | Activity::Error) {
-            self.interrupt_hold = None;
-            self.set_turn(TurnSummary::Idle);
+            self.dispatch_turn(TurnAction::Hold(None));
+            self.write_turn(TurnSummary::Idle);
         }
         // Without an Agent to answer, `/quit` is the one built-in the UI can honour.
         if self.agent_disconnected && crate::command::registry::is_quit(&text) {
@@ -1918,7 +1959,7 @@ impl<T: MisoTerminal> Model<T> {
             id: submission_id,
             source,
         });
-        self.failure_notice = None;
+        self.dispatch_turn(TurnAction::Notice(None));
         self.set_composer_locked(true);
     }
 
@@ -2131,7 +2172,7 @@ impl<T: MisoTerminal> Model<T> {
             self.theme.clone(),
         );
         if let Err(error) = self.app.mount(Id::Permissions, Box::new(panel), Vec::new()) {
-            self.turn = TurnSummary::Error(error.to_string());
+            self.write_turn(TurnSummary::Error(error.to_string()));
             return;
         }
         self.sync_focus(true);
@@ -2786,7 +2827,7 @@ impl<T: MisoTerminal> Model<T> {
                 };
                 match &entry.status {
                     CredentialStatus::Missing { hint } => {
-                        self.set_turn(TurnSummary::Error(format!(
+                        self.write_turn(TurnSummary::Error(format!(
                             "{} has no credential: {hint}",
                             entry.provider
                         )));
@@ -3067,12 +3108,12 @@ impl<T: MisoTerminal> Model<T> {
         let has_active_work = self.awaiting.is_some()
             || self.latest_session.as_ref().is_some_and(|session| {
                 matches!(
-                    Self::turn_from_session(session),
+                    SessionTurn::of(session).summary,
                     TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
                 )
             })
             || matches!(
-                self.turn,
+                self.turn_summary(),
                 TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
             );
         if has_active_work && !self.agent_disconnected {
@@ -3085,8 +3126,8 @@ impl<T: MisoTerminal> Model<T> {
             {
                 return;
             }
-            self.interrupt_hold = Some(self.hold_ordinal());
-            self.set_turn(TurnSummary::Interrupted);
+            self.dispatch_turn(TurnAction::Hold(Some(self.hold_ordinal())));
+            self.write_turn(TurnSummary::Interrupted);
             self.disarm_exit();
         } else if !self.composer_text().is_empty() {
             self.clear_composer();

@@ -3,8 +3,9 @@
 //! activity facts the Model still owns and publishes for the Status Bar, Mode Line and Activity
 //! Row to select, and the facts the Screen is derived from; later tasks add more facts.
 
-use crate::ui::realm::types::{GitSnapshot, TurnSummary};
+use crate::ui::realm::types::GitSnapshot;
 use crate::ui::store::screen::{PromptBand, PromptKind};
+use crate::ui::store::turn::{TurnAction, TurnState};
 
 /// The size used until the terminal has been read, and when it cannot be.
 pub(crate) const FALLBACK_TERMINAL_SIZE: (u16, u16) = (0, 24);
@@ -19,17 +20,11 @@ pub(crate) struct FooterFacts {
     pub exit_armed: bool,
 }
 
-/// What the Activity Row needs from the Model. The Model still derives and owns each of these;
-/// the frame steps take them over later.
+/// What the Activity Row needs from the Model besides the turn, which it derives itself (see
+/// `store::turn`). The Model still owns each of these.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ActivityFacts {
-    /// The turn as the Model derived it.
-    pub turn: TurnSummary,
-    /// The Interrupted hold is set: Ctrl-C was pressed and the cancelled turn has not settled.
-    pub hold: bool,
     pub disconnected: bool,
-    /// A user turn is still reading its referenced files.
-    pub materializing: bool,
     /// A submission was sent and the Agent has not answered.
     pub awaiting: bool,
     pub tick: usize,
@@ -47,7 +42,7 @@ pub(crate) struct AgentBlocksFacts {
 }
 
 /// What the UI Store knows.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct UiState {
     /// The terminal's `(width, height)` as of the latest `Resized`.
     pub size: (u16, u16),
@@ -57,6 +52,8 @@ pub(crate) struct UiState {
     pub footer: FooterFacts,
     pub activity: ActivityFacts,
     pub agent_blocks: AgentBlocksFacts,
+    /// The history-dependent state of the turn summary.
+    pub turn: TurnState,
     /// The permissions panel is open.
     pub permissions_open: bool,
     /// The child the inspector views, when it is open.
@@ -77,6 +74,7 @@ impl Default for UiState {
             footer: FooterFacts::default(),
             activity: ActivityFacts::default(),
             agent_blocks: AgentBlocksFacts::default(),
+            turn: TurnState::default(),
             permissions_open: false,
             inspecting: None,
             prompt: None,
@@ -86,7 +84,7 @@ impl Default for UiState {
 }
 
 /// Everything that changes the UI Store.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) enum UiAction {
     /// The terminal was read and has this `(width, height)`.
     Resized(u16, u16),
@@ -100,6 +98,8 @@ pub(crate) enum UiAction {
     ActivityChanged(ActivityFacts),
     /// The agent blocks' facts changed.
     AgentBlocksChanged(AgentBlocksFacts),
+    /// The turn summary's history changed.
+    Turn(TurnAction),
     /// The permissions panel opened or closed.
     PermissionsOpen(bool),
     /// The inspector views this child, or is closed.
@@ -131,6 +131,10 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
         UiAction::ActivityChanged(activity) => UiState { activity, ..state },
         UiAction::AgentBlocksChanged(agent_blocks) => UiState {
             agent_blocks,
+            ..state
+        },
+        UiAction::Turn(action) => UiState {
+            turn: state.turn.reduce(action),
             ..state
         },
         UiAction::PermissionsOpen(permissions_open) => UiState {
@@ -247,8 +251,7 @@ mod tests {
         };
         store.dispatch(UiAction::FooterChanged(footer.clone()));
         let activity = ActivityFacts {
-            turn: TurnSummary::Streaming,
-            hold: true,
+            awaiting: true,
             tick: 3,
             ..ActivityFacts::default()
         };

@@ -21,7 +21,7 @@ pub(crate) enum Activity {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ActivityProps {
-    /// The turn as the Model derived it (see `Model::derive_turn`).
+    /// The turn as derived (see `store::turn::shown_turn`).
     pub turn: TurnSummary,
     /// Ctrl-C was pressed and the Session has not caught up. It wins over a derived turn, so a
     /// delta the Agent publishes while it drains the cancelled stream does not bring the spinner back.

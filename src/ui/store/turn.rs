@@ -1,0 +1,385 @@
+//! The turn summary, derived. What the Activity Row and the git probe call "the turn" is read
+//! from the Session and the UI's own history, never stored: [`shown_turn`] derives it from the
+//! Agent Store's root, the failure on show, the Interrupted hold and the override the UI wrote.
+//!
+//! History-dependent state lives in [`TurnState`], a reducer slice of the UI Store: the override,
+//! the failure notice, the hold ordinal and the two acknowledgement cursors (`handled_error`,
+//! `last_shown`).
+
+use crate::agent::protocol::AgentError;
+use crate::agent::types::{
+    PromptFailure, PromptKey, Session, SubmissionOutcome, Turn, UserTurnStatus,
+};
+use crate::identity::{Same, same_map, same_vec_by};
+use crate::ui::realm::types::TurnSummary;
+use crate::ui::store::AgentStore;
+use std::sync::Arc;
+
+/// The slices of a Session the turn summary is derived from. A child's progress is none of them,
+/// so it does not lapse an override. The Model's hold release reads the same slices through
+/// `SessionDelta::turn_inputs_changed`.
+#[derive(Debug, Clone)]
+pub(crate) struct TurnInputs {
+    id: uuid::Uuid,
+    turns: imbl::Vector<Arc<Turn>>,
+    error: Option<Arc<AgentError>>,
+    submission: Option<Arc<SubmissionOutcome>>,
+    prompt_failures: imbl::HashMap<PromptKey, Arc<PromptFailure>>,
+    preparation_epoch: u64,
+}
+
+impl TurnInputs {
+    pub(crate) fn of(session: &Session) -> Self {
+        let live = session.live();
+        Self {
+            id: session.id(),
+            turns: session.turns().clone(),
+            error: live.error().cloned(),
+            submission: live.submission().cloned(),
+            prompt_failures: live.prompt_failures().clone(),
+            preparation_epoch: live.preparation_epoch(),
+        }
+    }
+
+    /// Whether `session` has the same inputs as when these were captured.
+    pub(crate) fn holds_for(&self, session: &Session) -> bool {
+        let live = session.live();
+        self.id == session.id()
+            && same_vec_by(&self.turns, session.turns(), Arc::ptr_eq)
+            && self.error.same(&live.error().cloned())
+            && self.submission.same(&live.submission().cloned())
+            && same_map(&self.prompt_failures, live.prompt_failures())
+            && self.preparation_epoch == live.preparation_epoch()
+    }
+}
+
+/// A summary the UI wrote (Interrupted on Ctrl-C, Idle on a submit, a failure notice, a closed
+/// channel) and the turn inputs it was written over. It applies while those inputs are unchanged,
+/// so the last writer wins until the inputs change. No Session yet is `None`.
+#[derive(Debug, Clone)]
+pub(crate) struct TurnOverride {
+    pub summary: TurnSummary,
+    pub inputs: Option<TurnInputs>,
+}
+
+impl TurnOverride {
+    fn applies_to(&self, session: Option<&Session>) -> bool {
+        match (&self.inputs, session) {
+            (Some(inputs), Some(session)) => inputs.holds_for(session),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// The History-dependent state of the turn summary.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TurnState {
+    pub turn_override: Option<TurnOverride>,
+    /// The failure message on show, kept across Session versions until the next submit.
+    pub notice: Option<String>,
+    /// The Interrupted hold: the ordinal, among assistant turns, of the cancelled turn. Held
+    /// until that turn settles; `None` when no interruption is being held, and for good once
+    /// released.
+    pub hold: Option<usize>,
+    /// The Agent error already acted on, so a later frame that still carries it does not clear a
+    /// newer `pending_model` again.
+    pub handled_error: Option<Arc<AgentError>>,
+    /// The summary shown when the git probe last looked.
+    pub last_shown: TurnSummary,
+    /// What the Session said on its own when the git probe last looked, so work that ends under
+    /// an error shown over it still probes.
+    pub last_own: TurnSummary,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum TurnAction {
+    /// The UI wrote a summary over the current turn inputs.
+    Override(TurnOverride),
+    /// A failure to keep on show until the next submit, or none.
+    Notice(Option<String>),
+    /// An interruption to hold, or none.
+    Hold(Option<usize>),
+    /// This Agent error was acted on.
+    ErrorHandled(Arc<AgentError>),
+    /// The git probe saw this shown summary and this Session summary.
+    Seen {
+        shown: TurnSummary,
+        own: TurnSummary,
+    },
+}
+
+impl TurnState {
+    pub(crate) fn reduce(mut self, action: TurnAction) -> Self {
+        match action {
+            TurnAction::Override(turn_override) => self.turn_override = Some(turn_override),
+            TurnAction::Notice(notice) => self.notice = notice,
+            TurnAction::Hold(hold) => self.hold = hold,
+            TurnAction::ErrorHandled(error) => self.handled_error = Some(error),
+            TurnAction::Seen { shown, own } => {
+                self.last_shown = shown;
+                self.last_own = own;
+            }
+        }
+        self
+    }
+}
+
+/// What a Session says about the turn on its own.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct SessionTurn {
+    pub summary: TurnSummary,
+    /// A user turn is still reading its referenced files.
+    pub materializing: bool,
+}
+
+impl SessionTurn {
+    pub(crate) fn of(session: &Session) -> Self {
+        let materializing = session.turns().iter().any(|turn| {
+            matches!(&**turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing)
+        });
+        let summary = if session.is_in_flight()
+            || session.has_pending_user_turn()
+            || session.has_submitting_user_turn()
+            || materializing
+        {
+            TurnSummary::Streaming
+        } else if session.has_active_assistant_turn() {
+            TurnSummary::AwaitingToolResponse
+        } else if session.last_turn_interrupted() {
+            TurnSummary::Interrupted
+        } else {
+            TurnSummary::Idle
+        };
+        Self {
+            summary,
+            materializing,
+        }
+    }
+}
+
+/// What the Session says about the turn, scanned once per version of its turns and shared by the
+/// selectors, so a frame neither repeats the scan nor clones the Session.
+#[derive(Debug, Default)]
+pub(crate) struct SessionTurnMemo {
+    cached: Option<(imbl::Vector<Arc<Turn>>, SessionTurn)>,
+}
+
+impl SessionTurnMemo {
+    fn of(&mut self, session: &Session) -> SessionTurn {
+        let fresh = matches!(&self.cached,
+            Some((turns, _)) if same_vec_by(turns, session.turns(), Arc::ptr_eq));
+        if !fresh {
+            self.cached = Some((session.turns().clone(), SessionTurn::of(session)));
+        }
+        match &self.cached {
+            Some((_, from_session)) => from_session.clone(),
+            None => unreachable!("cached was just filled"),
+        }
+    }
+}
+
+/// The summary and whether a user turn is materializing, as shown, and what the Session says on
+/// its own.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ShownTurn {
+    pub summary: TurnSummary,
+    pub materializing: bool,
+    /// The Session's own summary, before the UI's override, the error and the hold.
+    pub own: TurnSummary,
+}
+
+/// Selector: the turn summary, from the Agent Store's root, the failure on show, the hold and
+/// the UI's override. A summary the UI wrote wins while the turn inputs are unchanged. Otherwise
+/// the Agent's live error wins over the failure on show, which wins over an interruption that is
+/// held while the Session still says work is active, which wins over the Session.
+pub(crate) fn shown_turn(
+    agent: &AgentStore,
+    state: &TurnState,
+    memo: &mut SessionTurnMemo,
+) -> ShownTurn {
+    let shown = |session: Option<&Session>, from_session: SessionTurn| ShownTurn {
+        summary: shown_summary(state, session, from_session.summary.clone()),
+        materializing: from_session.materializing,
+        own: from_session.summary,
+    };
+    agent
+        .select(|session| shown(Some(session), memo.of(session)))
+        .unwrap_or_else(|| shown(None, SessionTurn::default()))
+}
+
+fn shown_summary(
+    state: &TurnState,
+    session: Option<&Session>,
+    from_session: TurnSummary,
+) -> TurnSummary {
+    if let Some(turn_override) = &state.turn_override
+        && turn_override.applies_to(session)
+    {
+        return turn_override.summary.clone();
+    }
+    if let Some(error) = session.and_then(|session| session.live().error()) {
+        return TurnSummary::Error(error.to_string());
+    }
+    if let Some(notice) = &state.notice {
+        return TurnSummary::Error(notice.clone());
+    }
+    if state.hold.is_some() && from_session.is_active() {
+        return TurnSummary::Interrupted;
+    }
+    from_session
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::protocol::AgentError;
+
+    fn with_error(session: &Session, text: &str) -> Session {
+        let mut next = session.clone();
+        next.live_mut().set_error(AgentError::Other(text.into()));
+        next
+    }
+
+    fn written(summary: TurnSummary, over: &Session) -> TurnState {
+        TurnState::default().reduce(TurnAction::Override(TurnOverride {
+            summary,
+            inputs: Some(TurnInputs::of(over)),
+        }))
+    }
+
+    #[test]
+    fn an_override_wins_over_a_live_error_while_the_inputs_are_unchanged() {
+        let session = with_error(&Session::default(), "boom");
+        let state = written(TurnSummary::Interrupted, &session);
+
+        let shown = shown_summary(&state, Some(&session), TurnSummary::Idle);
+
+        assert_eq!(shown, TurnSummary::Interrupted);
+    }
+
+    #[test]
+    fn an_override_lapses_when_a_turn_input_changes() {
+        let session = with_error(&Session::default(), "boom");
+        let state = written(TurnSummary::Interrupted, &session);
+        let next = with_error(&session, "again");
+
+        let shown = shown_summary(&state, Some(&next), TurnSummary::Idle);
+
+        assert_eq!(shown, TurnSummary::Error("again".into()));
+    }
+
+    #[test]
+    fn an_override_over_no_session_lapses_when_one_arrives() {
+        let state = TurnState::default().reduce(TurnAction::Override(TurnOverride {
+            summary: TurnSummary::Interrupted,
+            inputs: None,
+        }));
+
+        assert_eq!(
+            shown_summary(&state, None, TurnSummary::Idle),
+            TurnSummary::Interrupted
+        );
+        assert_eq!(
+            shown_summary(&state, Some(&Session::default()), TurnSummary::Idle),
+            TurnSummary::Idle
+        );
+    }
+
+    #[test]
+    fn an_error_beats_the_notice_which_beats_the_hold_which_beats_the_session() {
+        let session = Session::default();
+        let state = TurnState::default()
+            .reduce(TurnAction::Hold(Some(0)))
+            .reduce(TurnAction::Notice(Some("notice".into())));
+
+        assert_eq!(
+            shown_summary(&state, Some(&session), TurnSummary::Streaming),
+            TurnSummary::Error("notice".into())
+        );
+        let errored = with_error(&session, "boom");
+        assert_eq!(
+            shown_summary(&state, Some(&errored), TurnSummary::Streaming),
+            TurnSummary::Error("boom".into())
+        );
+        let held = TurnState::default().reduce(TurnAction::Hold(Some(0)));
+        assert_eq!(
+            shown_summary(&held, Some(&session), TurnSummary::Streaming),
+            TurnSummary::Interrupted
+        );
+        assert_eq!(
+            shown_summary(&held, Some(&session), TurnSummary::Idle),
+            TurnSummary::Idle
+        );
+    }
+
+    fn moved(session: &Session, change: impl FnOnce(&mut Session)) -> Session {
+        let mut next = session.clone();
+        change(&mut next);
+        next
+    }
+
+    #[test]
+    fn each_turn_input_slice_lapses_an_override_and_nothing_else_does() {
+        use crate::agent::protocol::{AcceptedSubmission, PreparationFailure};
+        use crate::agent::types::{PromptFailure, PromptKey, UserMessage};
+        let base = Session::default();
+        let inputs = TurnInputs::of(&base);
+        assert!(inputs.holds_for(&base.clone()));
+
+        let changes: Vec<(&str, Session)> = vec![
+            ("id", Session::default()),
+            (
+                "turns",
+                moved(&base, |s| {
+                    s.create_pending_user_turn(UserMessage::new("x")).unwrap();
+                }),
+            ),
+            (
+                "error",
+                moved(&base, |s| {
+                    s.live_mut().set_error(AgentError::Other("e".into()))
+                }),
+            ),
+            (
+                "submission",
+                moved(&base, |s| {
+                    s.live_mut()
+                        .set_submission(uuid::Uuid::new_v4(), Ok(AcceptedSubmission::UserTurn))
+                }),
+            ),
+            (
+                "prompt failures",
+                moved(&base, |s| {
+                    let session_id = s.id();
+                    s.live_mut().fail_prompt(
+                        PromptKey {
+                            session_id,
+                            tool_item_id: uuid::Uuid::new_v4(),
+                        },
+                        PromptFailure::Question(AgentError::Other("no".into())),
+                    )
+                }),
+            ),
+            (
+                "preparation epoch",
+                moved(&base, |s| {
+                    s.live_mut()
+                        .set_preparation_failures(vec![PreparationFailure {
+                            token: "@x".into(),
+                            reason: crate::agent::protocol::PreparationFailureReason::MissingFile,
+                        }])
+                }),
+            ),
+        ];
+        for (slice, changed) in &changes {
+            assert!(
+                !inputs.holds_for(changed),
+                "{slice} should lapse the override"
+            );
+        }
+
+        let unrelated = moved(&base, |s| s.set_model("openai/other".parse().unwrap()));
+        assert!(inputs.holds_for(&unrelated));
+    }
+}
