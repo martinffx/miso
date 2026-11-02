@@ -978,7 +978,7 @@ mod tests {
         use ratatui::{Terminal, backend::TestBackend};
         let props = views.inspector_props(80, 0, &UiTheme::default())?;
         let mut inspector = InspectorView::default();
-        inspector.set_props(props);
+        inspector.apply_props(props);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
             .draw(|frame| inspector.draw(0, frame.area(), frame))

@@ -18,7 +18,6 @@ use crate::agent::types::{
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
-use crate::ui::component::WatchPort;
 use crate::ui::realm::agents::{InspectAction, session_needs_tick_reprojection};
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
@@ -88,6 +87,10 @@ const UNSANDBOXED_WARNING: &str = "Approved commands run unsandboxed with full O
 /// Fewest rows a prompt needs to be usable above the composer: borders, a banner, the footer, a
 /// few options and a few rows of the call. Below this it takes the whole frame.
 const PROMPT_MIN_ROWS: u16 = 12;
+/// The frame clock: the Tick that draws.
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+/// How long one animation phase lasts: one spinner frame, one half of the inspector title pulse.
+const PHASE_PERIOD: Duration = Duration::from_millis(250);
 const STREAM_COMPOSER_GAP_HEIGHT: u16 = 1;
 const ACTIVITY_HEIGHT: u16 = 1;
 const STATUS_HEIGHT: u16 = 1;
@@ -487,7 +490,8 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     interrupt_hold: Option<usize>,
     /// A user turn is still being materialized: set by `derive_turn`, read by the Activity Row.
     materializing: bool,
-    status_tick: usize,
+    /// When the animation phase counts from; see `Model::phase`.
+    animation_start: Instant,
     composer_line_count: usize,
     git: Option<GitSnapshot>,
     git_probe: Option<GitProbeFn>,
@@ -518,6 +522,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     question_prompt: Shared<QuestionPrompt>,
     /// The question the prompt shows, and whether its reply is already on its way.
     question_shown: Option<(QuestionId, ItemState)>,
+    /// How many new roots `observe_session` has applied.
+    #[cfg(test)]
+    observed_roots: usize,
 }
 
 struct ModelOpts<T = RealmTerminal> {
@@ -545,6 +552,13 @@ impl ModelOpts<RealmTerminal> {
     }
 }
 
+/// A clock that never moves, so the first spinner frame and the cursor are stable in tests.
+#[cfg(test)]
+pub(crate) fn frozen_clock() -> Clock {
+    let now = Instant::now();
+    Arc::new(move || now)
+}
+
 #[cfg(test)]
 impl<T> ModelOpts<T> {
     fn test(theme: UiTheme) -> Self {
@@ -554,7 +568,7 @@ impl<T> ModelOpts<T> {
             terminal: None,
             theme,
             selection_metadata: StartupSelectionMetadata::default(),
-            clock: system_clock(),
+            clock: frozen_clock(),
         }
     }
 
@@ -603,11 +617,11 @@ impl<T: MisoTerminal> Model<T> {
         let background_tx = BackgroundSender::new(background_tx);
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
         let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
-        let listener_cfg = Self::event_listener_config(opts.agent.view(), &background_tx)?;
+        let listener_cfg = Self::event_listener_config();
         let ui = Shared::<UiStore>::default();
         let mut model = Self {
             app: Self::app_with_composer(
-                Composer::with_theme(opts.theme.clone()),
+                Composer::with_theme(opts.theme.clone()).with_clock(opts.clock.clone()),
                 listener_cfg,
                 ui.clone(),
             )
@@ -641,7 +655,7 @@ impl<T: MisoTerminal> Model<T> {
             turn: TurnSummary::Idle,
             interrupt_hold: None,
             materializing: false,
-            status_tick: 0,
+            animation_start: (opts.clock)(),
             composer_line_count: 1,
             git: None,
             git_probe: Some(Arc::new(git_probe::probe) as GitProbeFn),
@@ -670,6 +684,8 @@ impl<T: MisoTerminal> Model<T> {
                 opts.clock.clone(),
             )),
             question_shown: None,
+            #[cfg(test)]
+            observed_roots: 0,
         };
         model
             .mount_checklist()
@@ -692,7 +708,11 @@ impl<T: MisoTerminal> Model<T> {
         let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
         let ui = Shared::<UiStore>::default();
         let mut model = Self {
-            app: Self::app_with_composer(Composer::new(), EventListenerCfg::default(), ui.clone())?,
+            app: Self::app_with_composer(
+                Composer::new().with_clock(opts.clock.clone()),
+                EventListenerCfg::default(),
+                ui.clone(),
+            )?,
             terminal: opts.terminal,
             // The view is attached by the first `publish`, so a Model that never publishes
             // sees no Session.
@@ -722,7 +742,7 @@ impl<T: MisoTerminal> Model<T> {
             turn: TurnSummary::Idle,
             interrupt_hold: None,
             materializing: false,
-            status_tick: 0,
+            animation_start: (opts.clock)(),
             composer_line_count: 1,
             git: None,
             git_probe: None,
@@ -750,6 +770,8 @@ impl<T: MisoTerminal> Model<T> {
                 QuestionPrompt::new(opts.theme.clone(), opts.clock.clone()).without_dwell(),
             ),
             question_shown: None,
+            #[cfg(test)]
+            observed_roots: 0,
         };
         model.mount_checklist()?;
         model.mount_inspector()?;
@@ -865,11 +887,7 @@ impl<T: MisoTerminal> Model<T> {
         ui: Shared<UiStore>,
     ) -> ApplicationResult<RealmApp> {
         let mut app: RealmApp = Application::init(listener_cfg);
-        app.mount(
-            Id::Composer,
-            Box::new(composer),
-            vec![Sub::new(EventClause::Tick, SubClause::Always)],
-        )?;
+        app.mount(Id::Composer, Box::new(composer), vec![])?;
         app.mount(
             Id::GlobalEvents,
             Box::new(GlobalEvents::new(ui)),
@@ -883,49 +901,15 @@ impl<T: MisoTerminal> Model<T> {
         vec![
             Sub::new(EventClause::Tick, SubClause::Always),
             Sub::new(EventClause::WindowResize, SubClause::Always),
-            Sub::new(
-                EventClause::User(AppEvent::SessionChanged),
-                SubClause::Always,
-            ),
-            Sub::new(EventClause::User(AppEvent::AgentClosed), SubClause::Always),
-            Sub::new(EventClause::User(AppEvent::Background), SubClause::Always),
         ]
     }
 
-    /// Terminal input and the 250 ms Tick, plus a `WatchPort` per source that wakes the UI: the
-    /// Agent's published Session, and the background channel. Must be called inside the runtime
-    /// (the UI runs under `spawn_blocking`), whose handle runs the ports.
-    fn event_listener_config(
-        session: Option<&crate::agent::live_session::SessionView>,
-        background: &BackgroundSender,
-    ) -> io::Result<EventListenerCfg<AppEvent>> {
-        // Caps wakes from one source at about 60 a second.
-        const WAKE_INTERVAL: Duration = Duration::from_millis(16);
-        let mut cfg = EventListenerCfg::default()
-            .with_handle(tokio::runtime::Handle::try_current().map_err(io::Error::other)?)
+    /// Terminal input and the frame Tick. Nothing else wakes the UI: the Agent's Session, its
+    /// closing and the background channel are read at the start of each frame.
+    fn event_listener_config() -> EventListenerCfg<AppEvent> {
+        EventListenerCfg::default()
             .crossterm_input_listener(Duration::from_millis(16), 8)
-            .tick_interval(Duration::from_millis(250))
-            .add_async_port(
-                Box::new(WatchPort::new(
-                    background.subscribe(),
-                    AppEvent::Background,
-                    AppEvent::Background,
-                )),
-                WAKE_INTERVAL,
-                1,
-            );
-        if let Some(session) = session {
-            cfg = cfg.add_async_port(
-                Box::new(WatchPort::new(
-                    session.subscribe(),
-                    AppEvent::SessionChanged,
-                    AppEvent::AgentClosed,
-                )),
-                WAKE_INTERVAL,
-                1,
-            );
-        }
-        Ok(cfg)
+            .tick_interval(FRAME_INTERVAL)
     }
 
     /// The loop takes one event per tick, so each key is routed after the effects of the one
@@ -992,7 +976,7 @@ impl<T: MisoTerminal> Model<T> {
             disconnected: self.agent_disconnected,
             materializing: self.materializing,
             awaiting: self.awaiting.is_some(),
-            tick: self.status_tick,
+            tick: self.phase(),
         }
     }
 
@@ -1007,7 +991,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// What the agent blocks need from the Model, which still owns launch order and delivery.
     fn agent_blocks_facts(&self) -> AgentBlocksFacts {
-        self.agents.blocks_facts(self.status_tick)
+        self.agents.blocks_facts(self.phase())
     }
 
     /// Hands the Status Bar, Mode Line, Activity Row and agent blocks the Model-owned facts they
@@ -1141,15 +1125,32 @@ impl<T: MisoTerminal> Model<T> {
         self.agent.borrow().send(command)
     }
 
-    /// Applies the Session the Agent has published so far, and notices if it is already gone.
-    /// The loop calls it once before the first frame; later changes arrive as events.
-    pub fn observe_agent(&mut self) {
-        self.on_session_changed();
-        self.on_agent_closed();
+    /// The steps of a frame before its draw, in order: the terminal size, the background results,
+    /// then `observe_agent` (the published Session, whether the Agent is gone, then focus).
+    /// Nothing wakes the UI for these; the frame Tick reads them. Events handled between frames
+    /// see the previous frame's Session.
+    fn begin_frame(&mut self) {
+        self.read_terminal_size();
+        self.drain_background_messages();
+        self.observe_agent();
+    }
+
+    /// The frame steps that read the Agent. Whether it is gone is read before the Session is
+    /// pinned: the closed flag and the Session version share one atomic, so a pin taken after
+    /// seeing the close sees every publish made before it, and an outcome published just before
+    /// the Agent closed still settles its submission. Acting on the earlier reading means a
+    /// publish between the pin and the check cannot be failed by the close.
+    fn observe_agent(&mut self) {
+        let closed = self.agent.borrow().is_closed();
+        self.observe_session();
+        if closed {
+            self.on_agent_closed();
+        }
+        self.sync_focus(false);
     }
 
     /// The Agent is gone: quit if nothing is left to send, else show the channel-closed error.
-    /// Idempotent, so a repeated event does nothing.
+    /// Idempotent, so a later frame that sees the Agent still gone does nothing.
     fn on_agent_closed(&mut self) {
         if self.agent_disconnected || !self.agent.borrow().is_closed() {
             return;
@@ -1174,12 +1175,12 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// Applies the published Session when it is new or changed. An unchanged Session (a repeated
-    /// event) is ignored; otherwise each effect runs only when the slice it reads is not the same
+    /// Applies the published Session when it is new or changed. An unchanged Session (a frame with
+    /// no publish) is ignored; otherwise each effect runs only when the slice it reads is not the same
     /// as in the Session before, so a publish that moves one slice repeats none of the others.
     /// `live.error` is re-asserted only when the turn inputs change or a preparation failure was
     /// reported, so a UI-set turn such as Ctrl-C is not overwritten by an unrelated publish.
-    pub(crate) fn on_session_changed(&mut self) {
+    fn observe_session(&mut self) {
         self.agent.borrow_mut().pin_root();
         let Some(session) = self.agent.borrow().select(Session::clone) else {
             return;
@@ -1190,6 +1191,10 @@ impl<T: MisoTerminal> Model<T> {
             .is_some_and(|latest| latest.same(&session))
         {
             return;
+        }
+        #[cfg(test)]
+        {
+            self.observed_roots += 1;
         }
         let previous = self.latest_session.replace(session.clone());
         let delta = SessionDelta {
@@ -1415,8 +1420,8 @@ impl<T: MisoTerminal> Model<T> {
         self.set_turn(TurnSummary::Error(message));
     }
 
-    /// The post-update phase: prepares everything `view()` reads. The loop runs it once per
-    /// wake, after the update batch and before the draw. While an Agent Inspector is open the
+    /// The post-observe phase: prepares everything `view()` reads. Each frame runs it after
+    /// `begin_frame` and before the draw. While an Agent Inspector is open the
     /// root transcript is left alone.
     pub(crate) fn sync(&mut self) {
         self.publish_screen_facts();
@@ -1433,9 +1438,9 @@ impl<T: MisoTerminal> Model<T> {
         let width = self.terminal_width();
         if let Some(props) = self
             .agents
-            .inspector_props(width, self.status_tick, &self.theme)
+            .inspector_props(width, self.phase(), &self.theme)
         {
-            self.inspector.borrow_mut().set_props(props);
+            self.inspector.borrow_mut().apply_props(props);
         }
     }
 
@@ -1447,15 +1452,15 @@ impl<T: MisoTerminal> Model<T> {
     /// Prepares the views and draws once. A component's draw clamps its own state, so what it
     /// shows needs no second draw.
     fn draw_frame(&mut self) -> io::Result<()> {
-        self.read_terminal_size();
+        self.begin_frame();
         self.sync();
         self.view()
     }
 
-    /// Plans the Stream Section and commits newly stable lines to scrollback. The loop runs it once
-    /// per iteration, after the update batch and before `view()`. It is memoised on what shapes the
-    /// plan, so repeating it replans nothing, and it runs outside `update` because the width, the
-    /// inspector and the animation tick change without a publish.
+    /// Plans the Stream Section and commits newly stable lines to scrollback. Each frame runs it
+    /// once, after `begin_frame` and before `view()`. It is memoised on what shapes the plan, so
+    /// repeating it replans nothing, and it runs outside `observe_session` because the width, the
+    /// inspector and the animation phase change without a publish.
     fn sync_transcript(&mut self) {
         let Some(session) = self.latest_session.as_ref() else {
             return;
@@ -1473,7 +1478,7 @@ impl<T: MisoTerminal> Model<T> {
             theme: &self.theme,
             width: self.terminal_width(),
             thinking_tick: if session_needs_tick_reprojection(session) {
-                self.status_tick
+                self.phase()
             } else {
                 0
             },
@@ -1537,11 +1542,6 @@ impl<T: MisoTerminal> Model<T> {
             }
             UiMsg::PermissionsClose => self.close_permissions(),
             UiMsg::Tick => self.tick(),
-            UiMsg::SessionChanged => self.on_session_changed(),
-            UiMsg::AgentClosed => self.on_agent_closed(),
-            UiMsg::BackgroundReady => {
-                self.drain_background_messages();
-            }
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
             UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
@@ -2983,9 +2983,17 @@ impl<T: MisoTerminal> Model<T> {
         &self.theme_name
     }
 
+    /// The frame Tick only expires the exit window; the animation reads the clock itself.
     fn tick(&mut self) {
-        self.status_tick = self.status_tick.wrapping_add(1);
         self.exit.expire(self.now());
+    }
+
+    /// The one animation phase: whole `PHASE_PERIOD`s of clock time since the model started. The
+    /// spinner frame, the inspector title pulse and the thinking title all read it, so a frame
+    /// that falls in the same period as the last one changes none of them.
+    fn phase(&self) -> usize {
+        let elapsed = self.now().saturating_duration_since(self.animation_start);
+        (elapsed.as_millis() / PHASE_PERIOD.as_millis()) as usize
     }
 
     fn composer_changed(&mut self, line_count: usize) {
@@ -3128,8 +3136,6 @@ impl<T: MisoTerminal> Model<T> {
     fn run_loop(&mut self) -> io::Result<()> {
         self.insert_startup_banner_once();
         self.request_git_probe();
-        // A new receiver has already seen the Session it holds, so no event announces it.
-        self.observe_agent();
         self.draw_frame()?;
 
         while !self.quit {
@@ -3145,16 +3151,21 @@ impl<T: MisoTerminal> Model<T> {
                 .app
                 .tick(Self::POLL_STRATEGY)
                 .map_err(|err| io::Error::other(err.to_string()))?;
-            self.wake(messages)?;
+            self.frame_or_wake(messages)?;
         }
 
         Ok(())
     }
 
-    /// One event wake: apply the messages, bring the transcript up to date, draw.
-    fn wake(&mut self, messages: Vec<UiMsg>) -> io::Result<()> {
+    /// One event's messages: apply them, and draw only if one is the frame Tick. Every event
+    /// queued before the Tick is handled first, so a burst costs one draw, not one per event.
+    fn frame_or_wake(&mut self, messages: Vec<UiMsg>) -> io::Result<()> {
+        let frame = messages.contains(&UiMsg::Tick);
         self.process_realm_messages(messages);
-        self.draw_frame()
+        if frame {
+            self.draw_frame()?;
+        }
+        Ok(())
     }
 
     fn insert_startup_banner_once(&mut self) {
@@ -3246,7 +3257,7 @@ impl<T: MisoTerminal> Model<T> {
             session,
             &self.theme,
             self.terminal_width(),
-            self.status_tick,
+            self.phase(),
         );
         let Some(terminal) = self.terminal.as_mut() else {
             return;
@@ -3654,7 +3665,7 @@ impl<T: MisoTerminal> Model<T> {
         let publisher = self.publisher.take().expect("test model has a publisher");
         self.agent.borrow_mut().attach_view(publisher.view.clone());
         drop(publisher.live);
-        self.update(UiMsg::AgentClosed);
+        self.observe_agent();
     }
 
     /// The root lists a new version of a child's Session in its published live state.
@@ -3662,7 +3673,7 @@ impl<T: MisoTerminal> Model<T> {
         self.update_published(|root| root.live_mut().put_child(child));
     }
 
-    /// Syncs, then draws one frame: the test stand-in for one loop wake.
+    /// Runs the whole frame (`begin_frame`, `sync`, `view`): the test stand-in for one frame Tick.
     pub(crate) fn draw(&mut self) {
         self.draw_frame().unwrap();
     }
@@ -3671,8 +3682,8 @@ impl<T: MisoTerminal> Model<T> {
     /// applies it.
     pub(crate) fn update_published(&mut self, f: impl FnOnce(&mut Session)) {
         self.update_published_unsynced(f);
-        self.update(UiMsg::SessionChanged);
         self.read_terminal_size();
+        self.observe_agent();
         self.sync();
     }
 
@@ -3705,8 +3716,8 @@ impl<T: MisoTerminal> Model<T> {
     /// Publishes `session` and applies it, the way one loop iteration does.
     pub(crate) fn publish(&mut self, session: Session) {
         self.publish_unsynced(session);
-        self.update(UiMsg::SessionChanged);
         self.read_terminal_size();
+        self.observe_agent();
         self.sync();
     }
 }

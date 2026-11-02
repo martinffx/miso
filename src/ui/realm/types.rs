@@ -93,12 +93,6 @@ pub enum UiMsg {
     InspectKey(tuirealm::event::KeyEvent),
     Interrupt(InterruptSource),
     Tick,
-    /// The Agent published a new Session.
-    SessionChanged,
-    /// The Agent is gone: its published Session will not change again.
-    AgentClosed,
-    /// A background task queued a `UiMsg` on the background channel.
-    BackgroundReady,
     /// A background git probe finished. `None` means it failed or timed out, and the
     /// previous Git Snapshot stays on screen.
     GitProbeFinished(Option<GitSnapshot>),
@@ -129,45 +123,30 @@ impl TurnSummary {
     }
 }
 
-/// Where background work (git probe, file search) posts its `UiMsg`. Every send also pokes a
-/// watch channel, which a `WatchPort` turns into `AppEvent::Background` so the UI wakes to drain it.
+/// Where background work (git probe, file search) posts its `UiMsg`. The Model drains the channel
+/// at the start of each frame; nothing wakes it.
 #[derive(Debug, Clone)]
 pub struct BackgroundSender {
     tx: mpsc::UnboundedSender<UiMsg>,
-    notify: std::sync::Arc<tokio::sync::watch::Sender<()>>,
 }
 
 impl BackgroundSender {
     pub fn new(tx: mpsc::UnboundedSender<UiMsg>) -> Self {
-        Self {
-            tx,
-            notify: std::sync::Arc::new(tokio::sync::watch::channel(()).0),
-        }
-    }
-
-    /// The receiver whose changes mean a message is waiting.
-    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<()> {
-        self.notify.subscribe()
+        Self { tx }
     }
 
     pub fn send(&self, msg: UiMsg) {
-        if self.tx.send(msg).is_ok() {
-            self.notify.send_replace(());
-        }
+        let _ = self.tx.send(msg);
     }
 }
 
 pub use crate::ui::store::agent::AgentCommandSink;
 pub type RealmApp = Application<Id, UiMsg, AppEvent>;
 
-/// The wakes the UI receives besides keys and Ticks. Payload-free: the data is read from the
-/// `SessionView` or the background channel, so a burst of sends is one wake of the latest value.
+/// The user events the UI receives besides keys and Ticks: none. The Session, the Agent closing and
+/// the background channel are read at the start of each frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppEvent {
-    SessionChanged,
-    AgentClosed,
-    Background,
-}
+pub enum AppEvent {}
 
 #[cfg(test)]
 mod tests {
@@ -175,15 +154,12 @@ mod tests {
     use crate::agent::protocol::Command;
 
     #[test]
-    fn a_background_send_queues_the_message_and_wakes_the_subscriber() {
+    fn a_background_send_queues_the_message() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let sender = BackgroundSender::new(tx);
-        let wake = sender.subscribe();
-        assert!(!wake.has_changed().unwrap());
 
         sender.send(UiMsg::Tick);
 
-        assert!(wake.has_changed().unwrap());
         assert_eq!(rx.try_recv().unwrap(), UiMsg::Tick);
     }
 

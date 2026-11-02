@@ -50,9 +50,6 @@ impl AppComponent<UiMsg, AppEvent> for GlobalEvents {
             }
             Event::Keyboard(key) => Some(UiMsg::InspectKey(*key)),
             Event::Tick => Some(UiMsg::Tick),
-            Event::User(AppEvent::SessionChanged) => Some(UiMsg::SessionChanged),
-            Event::User(AppEvent::AgentClosed) => Some(UiMsg::AgentClosed),
-            Event::User(AppEvent::Background) => Some(UiMsg::BackgroundReady),
             _ => None,
         }
     }
@@ -83,23 +80,5 @@ mod tests {
         assert_eq!(component.on(&Event::WindowResize(100, 30)), None);
 
         assert_eq!(ui.borrow().select(terminal_size), (100, 30));
-    }
-
-    #[test]
-    fn maps_user_events_to_their_messages() {
-        let (mut component, _ui) = component();
-
-        assert_eq!(
-            component.on(&Event::User(AppEvent::SessionChanged)),
-            Some(UiMsg::SessionChanged)
-        );
-        assert_eq!(
-            component.on(&Event::User(AppEvent::AgentClosed)),
-            Some(UiMsg::AgentClosed)
-        );
-        assert_eq!(
-            component.on(&Event::User(AppEvent::Background)),
-            Some(UiMsg::BackgroundReady)
-        );
     }
 }

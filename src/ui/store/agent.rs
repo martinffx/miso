@@ -67,7 +67,7 @@ impl AgentStore {
     }
 
     /// Reads the latest published Session once and pins it as the root, so every selector until
-    /// the next pin sees the same Session. Called once per applied publish, so the pinned root is the Session the Model applied.
+    /// the next pin sees the same Session. The Model pins once per frame, so the pinned root is the Session the frame's `observe_session` compares and applies.
     pub(crate) fn pin_root(&mut self) {
         if let Some(view) = &self.view {
             self.state.root = Some(view.observe());
@@ -85,11 +85,6 @@ impl AgentStore {
 
     pub(crate) fn state(&self) -> &AgentState {
         &self.state
-    }
-
-    /// The view, for the wake port that waits on published Sessions.
-    pub(crate) fn view(&self) -> Option<&SessionView> {
-        self.view.as_ref()
     }
 
     /// True once the Agent is gone.

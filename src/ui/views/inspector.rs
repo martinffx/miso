@@ -73,7 +73,7 @@ impl InspectorView {
     }
 
     /// Absorbs `props` unless they are `Same` as the last ones. Returns whether `update` ran.
-    pub(crate) fn set_props(&mut self, props: InspectorProps) -> bool {
+    pub(crate) fn apply_props(&mut self, props: InspectorProps) -> bool {
         if self.last.as_ref().is_some_and(|last| props.same(last)) {
             return false;
         }
@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn an_unlisted_child_shows_a_bare_title() {
         let mut view = InspectorView::default();
-        view.set_props(props(None));
+        view.apply_props(props(None));
         assert_eq!(rows(&mut view, 0, 4)[0], "Agent");
     }
 
@@ -249,7 +249,7 @@ mod tests {
             .live_mut()
             .set_error(crate::agent::protocol::AgentError::Other("boom".into()));
         let mut view = InspectorView::default();
-        view.set_props(props(Some(session)));
+        view.apply_props(props(Some(session)));
         let shown = rows(&mut view, usize::MAX, 6);
         assert!(shown[0].contains("reviewer label"));
         assert!(shown.iter().any(|row| row.contains("boom")));
@@ -260,13 +260,13 @@ mod tests {
         use ratatui::style::Modifier;
         let running = child();
         let mut view = InspectorView::default();
-        view.set_props(props(Some(running.clone())));
+        view.apply_props(props(Some(running.clone())));
         let first = view.rendered_for_test().unwrap();
         let modifier_at_0 = view.title.spans[0].style.add_modifier;
 
         let mut later = props(Some(running));
         later.tick = 2;
-        view.set_props(later);
+        view.apply_props(later);
         let second = view.rendered_for_test().unwrap();
 
         assert!(Arc::ptr_eq(&first, &second), "idle tick must not reproject");

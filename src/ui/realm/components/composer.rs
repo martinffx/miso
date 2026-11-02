@@ -1,9 +1,10 @@
 use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
-use crate::ui::realm::components::prompt::is_focus_prompt_key;
+use crate::ui::realm::components::prompt::{Clock, is_focus_prompt_key, system_clock};
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::{AppEvent, InterruptSource, UiMsg};
 use crate::ui::theme::{UiTheme, default_theme, resolve};
+use std::time::{Duration, Instant};
 use tui_realm_textarea::{
     TEXTAREA_CMD_DEL_LINE_BY_END, TEXTAREA_CMD_DEL_LINE_BY_HEAD, TEXTAREA_CMD_DEL_NEXT_WORD,
     TEXTAREA_CMD_DEL_WORD, TEXTAREA_CMD_MOVE_WORD_BACK, TEXTAREA_CMD_MOVE_WORD_FORWARD,
@@ -178,12 +179,13 @@ impl PickerState {
     }
 }
 
-/// The cursor blinks once per this many Ticks.
-const BLINK_TICKS: usize = 2;
+/// The cursor flips this often, counted on the clock from when it was last shown steady.
+const BLINK_PERIOD: Duration = Duration::from_millis(500);
 
 pub struct Composer {
-    /// Ticks seen since the cursor was last shown steady; the cursor flips every `BLINK_TICKS`.
-    blink_ticks: usize,
+    clock: Clock,
+    /// When the cursor was last shown steady; it is shown for the first period and flips each one.
+    blink_origin: Instant,
     cursor_visible: bool,
     limit_error: bool,
     plain_text: bool,
@@ -224,8 +226,10 @@ impl Composer {
     }
 
     pub fn with_theme(theme: UiTheme) -> Self {
+        let clock = system_clock();
         Self {
-            blink_ticks: 0,
+            blink_origin: clock(),
+            clock,
             cursor_visible: true,
             limit_error: false,
             plain_text: false,
@@ -421,12 +425,20 @@ impl Composer {
         );
     }
 
-    /// Counts a Tick; every `BLINK_TICKS` it flips the cursor.
+    /// The blink is a pure function of clock time, so drawing more often does not change it.
     fn blink(&mut self) {
-        self.blink_ticks = self.blink_ticks.wrapping_add(1);
-        if self.blink_ticks.is_multiple_of(BLINK_TICKS) {
-            self.set_cursor_visible(!self.cursor_visible);
+        let elapsed = (self.clock)().saturating_duration_since(self.blink_origin);
+        let visible = (elapsed.as_millis() / BLINK_PERIOD.as_millis()).is_multiple_of(2);
+        if visible != self.cursor_visible {
+            self.set_cursor_visible(visible);
         }
+    }
+
+    /// Reads time from `clock` instead of the wall clock.
+    pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
+        self.blink_origin = clock();
+        self.clock = clock;
+        self
     }
 
     fn current_text(&self) -> String {
@@ -508,6 +520,7 @@ impl Component for Composer {
         if area.height == 0 || area.width == 0 {
             return;
         }
+        self.blink();
 
         if self.plain_text {
             let mut editor_area = area;
@@ -642,7 +655,7 @@ impl Component for Composer {
         }
 
         if cmd == Cmd::Custom(COMPOSER_CMD_RESET_CURSOR) {
-            self.blink_ticks = 0;
+            self.blink_origin = (self.clock)();
             self.set_cursor_visible(true);
             return CmdResult::NoChange;
         }
@@ -677,10 +690,6 @@ impl Component for Composer {
 
 impl AppComponent<UiMsg, AppEvent> for Composer {
     fn on(&mut self, ev: &Event<AppEvent>) -> Option<UiMsg> {
-        if matches!(ev, Event::Tick) {
-            self.blink();
-            return None;
-        }
         if self.locked {
             return ev
                 .as_keyboard()

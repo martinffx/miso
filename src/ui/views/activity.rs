@@ -31,9 +31,9 @@ pub(crate) struct ActivityProps {
     pub materializing: bool,
     /// A submission was sent and the Agent has not answered.
     pub awaiting: bool,
-    /// The animation tick while a spinner shows, otherwise 0, so ticks do not change the props
+    /// The animation phase while a spinner shows, otherwise 0, so phase changes do not change the props
     /// of a row that does not animate.
-    pub status_tick: usize,
+    pub phase: usize,
 }
 
 impl ActivityProps {
@@ -43,7 +43,7 @@ impl ActivityProps {
         disconnected: bool,
         materializing: bool,
         awaiting: bool,
-        status_tick: usize,
+        phase: usize,
     ) -> Self {
         let mut props = Self {
             interrupted: interrupted || turn == TurnSummary::Interrupted,
@@ -51,10 +51,10 @@ impl ActivityProps {
             disconnected,
             materializing,
             awaiting,
-            status_tick: 0,
+            phase: 0,
         };
         if props.spinner_shows() {
-            props.status_tick = status_tick;
+            props.phase = phase;
         }
         props
     }
@@ -93,7 +93,7 @@ impl ActivityProps {
         }
         match self.activity() {
             _ if self.disconnected => self.exception_text(),
-            Activity::Awaiting | Activity::Streaming => live_activity_status(self.status_tick),
+            Activity::Awaiting | Activity::Streaming => live_activity_status(self.phase),
             Activity::AwaitingToolResponse => "awaiting tool response".to_string(),
             Activity::Interrupted | Activity::Error | Activity::Idle => self.exception_text(),
         }
