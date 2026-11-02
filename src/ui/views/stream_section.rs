@@ -111,12 +111,19 @@ pub(crate) struct StreamSection {
     rendered: Arc<RenderedSession>,
     committed_line_cursor: usize,
     committed_boundary: Option<CommittedBoundary>,
+    /// The Session all of the above belongs to. A different Session id starts an empty section,
+    /// so a new Session needs no imperative reset; `None` until the first sync adopts one.
+    session_id: Option<uuid::Uuid>,
 }
 
 impl StreamSection {
-    /// Forget everything: a different Session starts a different stream section.
-    pub(crate) fn reset(&mut self) {
-        *self = Self::default();
+    /// Keys the section to `id`: another Session's id empties it (nothing of the old Session's
+    /// scrollback position or render survives), and the first id is adopted as it is.
+    fn keyed_to(&mut self, id: uuid::Uuid) {
+        if self.session_id.is_some_and(|keyed| keyed != id) {
+            *self = Self::default();
+        }
+        self.session_id = Some(id);
     }
 
     #[cfg(test)]
@@ -145,6 +152,7 @@ impl StreamSection {
         inputs: &SyncInputs,
         insert: impl FnOnce(Vec<Line<'static>>) -> io::Result<()>,
     ) {
+        self.keyed_to(inputs.session.id());
         if self.memo.as_ref().is_some_and(|memo| memo.matches(inputs)) {
             return;
         }
@@ -210,9 +218,11 @@ impl StreamSection {
     /// Commit every stable line of `rendered` not yet in scrollback, for the final flush before exit.
     pub(crate) fn flush_stable(
         &mut self,
+        session_id: uuid::Uuid,
         rendered: &RenderedSession,
         insert: impl FnOnce(Vec<Line<'static>>) -> io::Result<()>,
     ) {
+        self.keyed_to(session_id);
         let flush_until = rendered.stable_line_count.min(rendered.len());
         let committed = self.committed_line_cursor.min(flush_until);
         if committed >= flush_until {

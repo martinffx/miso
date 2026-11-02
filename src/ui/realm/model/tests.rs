@@ -12665,3 +12665,142 @@ fn a_handled_error_does_not_clear_a_later_pending_model() {
 
     assert_eq!(status_text(&model), "openai/gpt-5.5");
 }
+
+#[test]
+fn a_root_that_starts_waiting_after_a_child_leaves_the_childs_prompt_shown() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "child call")]);
+    let frame = harness.frame();
+    assert!(frame.contains("child call"), "{frame}");
+
+    // The root's own call arrives while the user is answering the child: it queues behind it,
+    // however the Session lists the two.
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
+
+    let frame = harness.frame();
+    assert!(frame.contains("child call"), "{frame}");
+    assert!(!frame.contains("root call"), "{frame}");
+}
+
+#[test]
+fn a_root_compaction_keeps_the_prompt_order_and_the_delivered_outcomes() {
+    use crate::agent::types::RunOutcome;
+    let mut harness = UiHarness::new();
+    let mut root = Session::new();
+    let root_id = harness.root(root.clone());
+
+    // One child finished and its result reached the root's turns: it is delivered.
+    let mut done = viewport_child_labeled(&root, "Finished", None, "Finished Task".into());
+    harness.child(root_id, done.clone());
+    done.settle_delegation(RunOutcome::Completed {
+        response: "done".into(),
+    })
+    .unwrap();
+    harness.child(root_id, done.clone());
+    root.import_child_result(&done);
+    root.test_select_child_results(true);
+    root.test_accept_child_results();
+    harness.root(root.clone());
+    assert!(
+        !agent_viewport_text(&mut harness.model).contains("Finished"),
+        "a delivered child is not live"
+    );
+
+    // Another child waits first; the root waits after it.
+    harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "child call")]);
+    let waiting_root = session_awaiting(
+        root.clone(),
+        vec![simple_call(uuid::Uuid::new_v4(), "root call")],
+    );
+    harness.model.publish(waiting_root.clone());
+    let frame = harness.frame();
+    assert!(frame.contains("child call") && !frame.contains("root call"));
+
+    // Compaction drops the root's `DelegatedResult` turn and leaves the rest.
+    let mut compacted = waiting_root;
+    compacted.turns_mut_for_test().remove(0);
+    harness.model.publish(compacted);
+
+    let frame = harness.frame();
+    assert!(frame.contains("child call"), "{frame}");
+    assert!(!frame.contains("root call"), "{frame}");
+    let live = agent_viewport_text(&mut harness.model);
+    assert!(live.contains("Reviewing Authentication"), "{live}");
+    assert!(
+        !live.contains("Finished"),
+        "the delivered outcome outlives the turn that carried it:\n{live}"
+    );
+}
+
+fn agent_viewport_text(model: &mut Model<FakeTerminal>) -> String {
+    agent_viewport_lines(model, 80, 10)
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn after_a_clear_the_new_sessions_streamed_lines_reach_scrollback_and_the_old_ones_do_not_replay() {
+    let mut model = scrollback_model(40);
+    let mut old = Session::new();
+    for index in 0..4 {
+        old.turns_mut_for_test()
+            .push(user_turn(&format!("old q{index}")));
+        old.turns_mut_for_test().push(assistant_turn(
+            &format!("old a{index}"),
+            TurnStatus::Finalized,
+        ));
+    }
+    model.publish(old.clone());
+    assert!(model.stream.borrow().committed_line_cursor() > 4);
+
+    // `/clear`: a new Session starts streaming, then settles.
+    let mut fresh = Session::new();
+    fresh.turns_mut_for_test().push(user_turn("new q"));
+    fresh
+        .turns_mut_for_test()
+        .push(assistant_turn("new a", TurnStatus::Streaming));
+    model.publish(fresh.clone());
+    assert!(!inserted_text(&model).contains("new a"));
+    fresh.turns_mut_for_test().pop();
+    fresh
+        .turns_mut_for_test()
+        .push(assistant_turn("new a", TurnStatus::Finalized));
+    model.publish(fresh.clone());
+    model.draw();
+
+    let history = inserted_text(&model);
+    assert_once_in_order(
+        &history,
+        &["old q0", "old a0", "old q3", "old a3", "new q", "new a"],
+    );
+}
+
+#[test]
+fn todos_rebuilt_with_the_same_content_keep_the_checklist_scroll_and_replaced_ones_reset_it_once() {
+    let mut model = todo_model();
+    model.publish(todo_session(20));
+    model.update(UiMsg::ToggleTodos);
+    let top = rendered_todos(&mut model);
+    model.update(UiMsg::PageTodos(true));
+    let scrolled = rendered_todos(&mut model);
+    assert_ne!(scrolled, top);
+
+    // The same todos in a new allocation: equal by value, so the scroll stays.
+    model.update_published(|session| {
+        let items: Vec<_> = session.todos().iter().cloned().collect();
+        *session.todos_mut_for_test() = items.into_iter().collect();
+    });
+    assert_eq!(rendered_todos(&mut model), scrolled);
+
+    // A replaced list resets the scroll once; later unrelated publishes leave it.
+    model.update_published(|session| session.todos_mut_for_test()[1].content = "changed".into());
+    assert_eq!(rendered_todos(&mut model), top);
+    model.update(UiMsg::PageTodos(true));
+    let paged = rendered_todos(&mut model);
+    assert_ne!(paged, top);
+    model.update_published(|session| session.live_mut().set_mode("plan"));
+    assert_eq!(rendered_todos(&mut model), paged);
+}

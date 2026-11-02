@@ -3,7 +3,8 @@
 //! activity facts the Model still owns and publishes for the Status Bar, Mode Line and Activity
 //! Row to select, and the facts the Screen is derived from; later tasks add more facts.
 
-use crate::ui::realm::types::GitSnapshot;
+use crate::agent::types::ItemId;
+use crate::ui::realm::types::{AppliedPrompt, GitSnapshot, PromptQueue, WaitingSession};
 use crate::ui::store::screen::{PromptBand, PromptKind};
 use crate::ui::store::turn::{TurnAction, TurnState};
 
@@ -64,6 +65,12 @@ pub(crate) struct UiState {
     /// no picker open, on Ctrl-O, and when a key types through to the composer; never recomputed
     /// from the draft.
     pub prompt_focused: bool,
+    /// The sessions with something waiting in first-waited order, and the decisions and replies
+    /// already sent. Advanced once per new root: the order cannot be re-derived from a Session
+    /// that no longer says when each began to wait.
+    pub prompts: PromptQueue,
+    /// The prompt head last applied to the screen.
+    pub applied_prompt: AppliedPrompt,
 }
 
 impl Default for UiState {
@@ -79,8 +86,25 @@ impl Default for UiState {
             inspecting: None,
             prompt: None,
             prompt_focused: false,
+            prompts: PromptQueue::default(),
+            applied_prompt: AppliedPrompt::default(),
         }
     }
+}
+
+/// What can happen to the prompt queue.
+#[derive(Debug, Clone)]
+pub(crate) enum PromptAction {
+    /// A new root lists these sessions as waiting.
+    Observed(Vec<WaitingSession>),
+    /// The decision or reply for this item was sent.
+    Sent(ItemId),
+    /// The Agent rejected the decision or reply for this item.
+    Rejected(ItemId),
+    /// This head is now on screen.
+    Applied(AppliedPrompt),
+    /// A new Session starts with nothing waiting.
+    Cleared,
 }
 
 /// Everything that changes the UI Store.
@@ -110,6 +134,8 @@ pub(crate) enum UiAction {
     PromptRows(u16),
     /// A waiting prompt has the keys, or the composer does.
     PromptFocused(bool),
+    /// The prompt queue changed.
+    Prompts(PromptAction),
 }
 
 /// The pure reducer: `fn(state, action) -> state`.
@@ -161,6 +187,20 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             prompt_focused,
             ..state
         },
+        UiAction::Prompts(action) => {
+            let mut state = state;
+            match action {
+                PromptAction::Observed(waiting) => state.prompts.observe(waiting),
+                PromptAction::Sent(id) => state.prompts.mark_sent(id),
+                PromptAction::Rejected(id) => state.prompts.reject(id),
+                PromptAction::Applied(applied) => state.applied_prompt = applied,
+                PromptAction::Cleared => {
+                    state.prompts = PromptQueue::default();
+                    state.applied_prompt = AppliedPrompt::default();
+                }
+            }
+            state
+        }
     }
 }
 

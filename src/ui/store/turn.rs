@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 /// The slices of a Session the turn summary is derived from. A child's progress is none of them,
 /// so it does not lapse an override. The Model's hold release reads the same slices through
-/// `SessionDelta::turn_inputs_changed`.
+/// the error and hold-release steps' cursors (`StepCursors`).
 #[derive(Debug, Clone)]
 pub(crate) struct TurnInputs {
     id: uuid::Uuid,

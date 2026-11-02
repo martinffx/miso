@@ -47,7 +47,7 @@ use crate::ui::realm::footer::{ExitConfirmation, GitSnapshot};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
 use crate::ui::realm::projection::render_session_lines_with_style_and_tick;
 use crate::ui::realm::prompts::{
-    ApprovalCall, ItemState, Owner, PromptHead, PromptQueue, WaitingQuestion, waiting_sessions,
+    AppliedPrompt, ApprovalCall, ItemState, Owner, WaitingQuestion, waiting_sessions,
 };
 use crate::ui::realm::slash::{
     ModeCatalogEntry, PickerItem, PickerKind, PickerState, mode_catalog, model_catalog,
@@ -59,11 +59,14 @@ use crate::ui::realm::types::{
     AppEvent, BackgroundSender, Id, InterruptSource, RealmApp, TurnSummary, UiMsg,
 };
 use crate::ui::store::agent::AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
+use crate::ui::store::cursors::{ChecklistMove, StepCursors};
 use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnInputs, TurnOverride, shown_turn,
 };
-use crate::ui::store::ui::{ActivityFacts, AgentBlocksFacts, FooterFacts, UiAction, terminal_size};
+use crate::ui::store::ui::{
+    ActivityFacts, AgentBlocksFacts, FooterFacts, PromptAction, UiAction, terminal_size,
+};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{
@@ -76,8 +79,6 @@ use tuirealm::command::Cmd;
 use tuirealm::listener::EventListenerCfg;
 use tuirealm::props::{AttrValue, Attribute, PropPayload, PropValue};
 use tuirealm::subscription::{EventClause, Sub, SubClause};
-
-use session_delta::SessionDelta;
 
 const MIN_STREAM_HEIGHT: u16 = 1;
 /// Most rows the permission prompt may take above the composer.
@@ -99,13 +100,6 @@ const MODE_LINE_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
 const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
 const MAX_PICKER_STATUS_HEIGHT: u16 = 10;
-
-/// The prompt head and the number of waiting sessions the chip counts, as last applied.
-#[derive(Default, PartialEq)]
-struct AppliedPrompt {
-    head: Option<PromptHead>,
-    waiting: usize,
-}
 
 /// What the prompt above the composer shows.
 enum Shown {
@@ -459,10 +453,8 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     permission_prompt: Shared<PermissionPrompt>,
     /// The calls the permission prompt shows, with the session that owns them.
     prompt_calls: Option<(Owner, Vec<(ApprovalCall, ItemState)>)>,
-    prompt_queue: PromptQueue,
-    /// What was last pushed to the prompt components, so a snapshot that leaves it unchanged
-    /// does not reset their scroll or selection.
-    applied_prompt: AppliedPrompt,
+    /// The cursor of each named step of `observe_session`.
+    cursors: StepCursors,
     /// The Checklist's wrapped rows, shared with its Component so the layout reads their height.
     checklist_rows: Shared<ChecklistView>,
     /// The agent blocks' view, shared with their Component; the layout reads its height.
@@ -631,8 +623,7 @@ impl<T: MisoTerminal> Model<T> {
                 opts.clock.clone(),
             )),
             prompt_calls: None,
-            prompt_queue: Default::default(),
-            applied_prompt: AppliedPrompt::default(),
+            cursors: StepCursors::default(),
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             inspector: Shared::default(),
@@ -714,8 +705,7 @@ impl<T: MisoTerminal> Model<T> {
                 PermissionPrompt::new(opts.theme.clone(), opts.clock.clone()).without_dwell(),
             ),
             prompt_calls: None,
-            prompt_queue: Default::default(),
-            applied_prompt: AppliedPrompt::default(),
+            cursors: StepCursors::default(),
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             inspector: Shared::default(),
@@ -1175,43 +1165,80 @@ impl<T: MisoTerminal> Model<T> {
         {
             self.observed_roots += 1;
         }
-        let previous = self.latest_session.replace(session.clone());
-        let delta = SessionDelta {
-            old: previous.as_ref(),
-            new: &session,
-        };
+        self.latest_session = Some(session.clone());
 
         let mut picker_stale = false;
-        if delta.replaced() {
-            picker_stale |= self.reset_for_new_session();
-        }
-        if delta.replaced() || (delta.todos_changed() && session.todos().is_empty()) {
-            self.collapse_checklist();
-        } else if delta.todos_replaced() {
-            self.checklist_command(CHECKLIST_CMD_RESET_SCROLL);
-        }
-        if delta.children_changed() {
-            picker_stale |= self.agents.sync(session.live().children());
-        }
-        if delta.turns_changed() || delta.children_changed() {
-            picker_stale |= self.agents.record_delivered_results(&session);
-            self.refresh_prompts();
-        }
+        picker_stale |= self.observe_new_session(&session);
+        self.observe_todos(&session);
+        picker_stale |= self.observe_agents(&session);
+        self.observe_prompts(&session);
         if picker_stale {
             self.refresh_agent_picker();
         }
 
-        self.settle_submission(&delta, &session);
-        self.insert_restorations(&delta, &session);
-        self.apply_prompt_failure_step(&delta, &session);
-        self.observe_error(&delta, &session);
-        self.release_hold(&delta, &session);
+        self.settle_submission(&session);
+        self.insert_restorations(&session);
+        self.apply_prompt_failure_step(&session);
+        self.observe_error(&session);
+        self.release_hold(&session);
+    }
+
+    /// A new Session starts with no prompt, no children and no failure on show. Keyed by the
+    /// Session id (`PartialEq`): it runs once when the id is replaced, never for a first Session.
+    /// The stream section and the Question drafts are keyed by the id themselves and need no
+    /// reset. Returns whether the agent picker listed children that are gone.
+    fn observe_new_session(&mut self, session: &Session) -> bool {
+        if !self.cursors.new_session(session) {
+            return false;
+        }
+        self.dispatch_turn(TurnAction::Notice(None));
+        let had_children = self.agents.has_children();
+        self.agents.clear();
+        self.dispatch_turn(TurnAction::Hold(None));
+        self.set_prompt_focused(false);
+        self.dispatch_prompts(PromptAction::Cleared);
+        self.show_prompt(None);
+        self.sync_focus(true);
+        had_children
+    }
+
+    /// Collapses the checklist for a new Session or when the todos are cleared, and scrolls it
+    /// to the top when they are replaced. The todos compare by value, so a version that leaves
+    /// them as they were keeps the scroll.
+    fn observe_todos(&mut self, session: &Session) {
+        match self.cursors.checklist(session) {
+            ChecklistMove::Collapse => self.collapse_checklist(),
+            ChecklistMove::ResetScroll => self.checklist_command(CHECKLIST_CMD_RESET_SCROLL),
+            ChecklistMove::Keep => {}
+        }
+    }
+
+    /// Reads the children (launch order) and the results the root delivered. Returns whether the
+    /// agent picker is stale.
+    fn observe_agents(&mut self, session: &Session) -> bool {
+        let moved = self.cursors.agents(session);
+        let mut picker_stale = false;
+        if moved.children {
+            picker_stale |= self.agents.sync(session.live().children());
+        }
+        if moved.delivery {
+            picker_stale |= self.agents.record_delivered_results(session);
+        }
+        picker_stale
+    }
+
+    /// Takes the waiting sessions into the prompt queue when the turns or the children changed,
+    /// and shows the head unless it is the one already shown.
+    fn observe_prompts(&mut self, session: &Session) {
+        if self.cursors.prompts(session) {
+            self.refresh_prompts();
+        }
     }
 
     /// Settles the awaited submission once its outcome is published. Consuming
     /// `awaiting` is the cursor, so a frame that sees the outcome again does nothing.
-    fn settle_submission(&mut self, delta: &SessionDelta<'_>, session: &Session) {
-        if delta.submission_changed() {
+    fn settle_submission(&mut self, session: &Session) {
+        if self.cursors.submission(session) {
             self.apply_submission(session);
         }
     }
@@ -1219,16 +1246,16 @@ impl<T: MisoTerminal> Model<T> {
     /// Puts the restored user turns in the Composer. It runs after settlement, because
     /// `flush_restorations` waits while a submission is awaited. Each turn is inserted once
     /// (`inserted_restorations`).
-    fn insert_restorations(&mut self, delta: &SessionDelta<'_>, session: &Session) {
-        if delta.restorations_changed() {
+    fn insert_restorations(&mut self, session: &Session) {
+        if self.cursors.restorations(session) {
             self.buffer_restorations(session);
         }
     }
 
     /// Offers a prompt again for each decision or reply the Agent did not apply. The
     /// handled failure pointers are the cursor.
-    fn apply_prompt_failure_step(&mut self, delta: &SessionDelta<'_>, session: &Session) {
-        if delta.prompt_failures_changed() {
+    fn apply_prompt_failure_step(&mut self, session: &Session) {
+        if self.cursors.prompt_failures(session) {
             self.apply_session_prompt_failures(session);
         }
     }
@@ -1236,13 +1263,15 @@ impl<T: MisoTerminal> Model<T> {
     /// Shows new preparation failures, and drops the pending model when the Agent
     /// reports a new error: a rejected model switch leaves the old model in force. The error
     /// itself is shown by the derived turn summary. `handled_error` is the cursor.
-    fn observe_error(&mut self, delta: &SessionDelta<'_>, session: &Session) {
+    fn observe_error(&mut self, session: &Session) {
+        let preparation_moved = self.cursors.preparation(session);
+        let inputs_moved = self.cursors.error_inputs(session);
         // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
         // model already in force, which changes no Session slice.
         if self.pending_model.as_ref() == Some(&session.settings().model) {
             self.pending_model = None;
         }
-        let reported = delta.preparation_changed() && self.report_preparation_failures_of(session);
+        let reported = preparation_moved && self.report_preparation_failures_of(session);
         let Some(error) = session.live().error() else {
             return;
         };
@@ -1250,7 +1279,7 @@ impl<T: MisoTerminal> Model<T> {
             // The Agent's error is shown over a failure reported in the same publish.
             self.write_turn(TurnSummary::Error(error.to_string()));
         }
-        if !(reported || delta.turn_inputs_changed()) {
+        if !(reported || inputs_moved) {
             return;
         }
         let handled = self
@@ -1271,8 +1300,8 @@ impl<T: MisoTerminal> Model<T> {
     /// the cancelled stream and a delta it publishes derives an active turn, which must not bring
     /// the spinner back. Release is permanent: a later open turn at the same ordinal shows the
     /// spinner.
-    fn release_hold(&mut self, delta: &SessionDelta<'_>, session: &Session) {
-        if !delta.turn_inputs_changed() {
+    fn release_hold(&mut self, session: &Session) {
+        if !self.cursors.hold_inputs(session) {
             return;
         }
         let Some(ordinal) = self.ui.borrow().select(|state| state.turn.hold) else {
@@ -1283,22 +1312,6 @@ impl<T: MisoTerminal> Model<T> {
         {
             self.dispatch_turn(TurnAction::Hold(None));
         }
-    }
-
-    /// A new Session starts with no prompt, no children and no failure on show. Returns whether
-    /// the agent picker listed children that are gone.
-    fn reset_for_new_session(&mut self) -> bool {
-        self.dispatch_turn(TurnAction::Notice(None));
-        let had_children = self.agents.has_children();
-        self.agents.clear();
-        self.dispatch_turn(TurnAction::Hold(None));
-        self.set_prompt_focused(false);
-        self.prompt_queue.clear();
-        self.applied_prompt = AppliedPrompt::default();
-        self.show_prompt(None);
-        self.sync_focus(true);
-        self.stream.borrow_mut().reset();
-        had_children
     }
 
     /// Buffers the restored user turns not yet inserted, then puts them in the composer. They are
@@ -1627,7 +1640,7 @@ impl<T: MisoTerminal> Model<T> {
     /// A decision the agent did not apply leaves its call as it was. Only that call is offered
     /// again, and only if a snapshot still lists it as waiting; the user is told why either way.
     fn decision_rejected(&mut self, id: crate::agent::types::ItemId, reason: DecisionRejection) {
-        self.prompt_queue.reject(id);
+        self.dispatch_prompts(PromptAction::Rejected(id));
         self.refresh_prompts();
         let message = match reason {
             DecisionRejection::AlreadyDecided => {
@@ -1725,7 +1738,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Offers question `id` again with `error`, keeping what the user answered.
     fn fail_question(&mut self, id: QuestionId, error: &str) {
-        self.prompt_queue.reject(id.tool_item_id);
+        self.dispatch_prompts(PromptAction::Rejected(id.tool_item_id));
         self.question_prompt.borrow_mut().fail(&id, error);
         if self.question_shown.is_none_or(|(shown, _)| shown != id) {
             self.show_failure(format!("the answer was not applied: {error}"));
@@ -1736,10 +1749,8 @@ impl<T: MisoTerminal> Model<T> {
     /// Hides the question without an answer going to the agent, when none ever can.
     fn dismiss_question(&mut self) {
         self.show_prompt(None);
-        self.applied_prompt = AppliedPrompt {
-            head: self.prompt_queue.head(),
-            waiting: self.prompt_queue.sessions_waiting(),
-        };
+        let applied = self.applied_prompt_now();
+        self.dispatch_prompts(PromptAction::Applied(applied));
     }
 
     fn reply_to_question(&mut self, response: QuestionResponse) {
@@ -1756,7 +1767,7 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         if self.send_agent_command(Command::QuestionResponse(response)) {
-            self.prompt_queue.mark_sent(id.tool_item_id);
+            self.dispatch_prompts(PromptAction::Sent(id.tool_item_id));
             self.refresh_prompts();
         } else {
             self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
@@ -1973,16 +1984,13 @@ impl<T: MisoTerminal> Model<T> {
                 waiting_sessions(root, root.live().children().iter().map(|(_, child)| child))
             })
             .unwrap_or_default();
-        self.prompt_queue.observe(waiting);
-        let head = self.prompt_queue.head();
-        let applied = AppliedPrompt {
-            head: head.clone(),
-            waiting: self.prompt_queue.sessions_waiting(),
-        };
-        if applied == self.applied_prompt {
+        self.dispatch_prompts(PromptAction::Observed(waiting));
+        let applied = self.applied_prompt_now();
+        if self.ui.borrow().select(|ui| ui.applied_prompt == applied) {
             return;
         }
-        self.applied_prompt = applied;
+        let head = applied.head.clone();
+        self.dispatch_prompts(PromptAction::Applied(applied));
 
         // A session shows its calls first, and a question only once none of its calls remain.
         let shown = head.and_then(|head| {
@@ -1997,6 +2005,18 @@ impl<T: MisoTerminal> Model<T> {
             Some(Shown::Question(question.clone(), *state))
         });
         self.show_prompt(shown);
+    }
+
+    fn dispatch_prompts(&mut self, action: PromptAction) {
+        self.ui.borrow_mut().dispatch(UiAction::Prompts(action));
+    }
+
+    /// The prompt head and the number of waiting sessions the chip counts, as the queue has them.
+    fn applied_prompt_now(&self) -> AppliedPrompt {
+        self.ui.borrow().select(|ui| AppliedPrompt {
+            head: ui.prompts.head(),
+            waiting: ui.prompts.sessions_waiting(),
+        })
     }
 
     /// Shows the head's prompt, or hides whatever is shown when nothing waits.
@@ -2031,7 +2051,7 @@ impl<T: MisoTerminal> Model<T> {
                 let (Owner::Root(id) | Owner::Child(id)) = owner;
                 let name = self.agents.session_label(id).unwrap_or("Session");
                 let label = format!("{name} ({id})");
-                let waiting = self.prompt_queue.sessions_waiting();
+                let waiting = self.ui.borrow().select(|ui| ui.prompts.sessions_waiting());
                 self.permission_prompt
                     .borrow_mut()
                     .set_calls(&label, waiting, &calls);
@@ -2084,7 +2104,7 @@ impl<T: MisoTerminal> Model<T> {
             },
         );
         if self.agent.borrow_mut().dispatch(command).sent {
-            self.prompt_queue.mark_sent(id);
+            self.dispatch_prompts(PromptAction::Sent(id));
             self.refresh_prompts();
         }
     }
@@ -3074,7 +3094,7 @@ impl<T: MisoTerminal> Model<T> {
         // Every call of a child is already decided and its decisions are on their way: a
         // repeated Esc must neither send them again nor fall through and cancel the root's turn.
         if prompt_decides
-            && let Some(head) = self.prompt_queue.head()
+            && let Some(head) = self.ui.borrow().select(|ui| ui.prompts.head())
             && matches!(head.owner, Owner::Child(_))
             && head.has_sent()
             && !head
@@ -3305,7 +3325,9 @@ impl<T: MisoTerminal> Model<T> {
         };
         self.stream
             .borrow_mut()
-            .flush_stable(&rendered, |lines| terminal.insert_history(lines));
+            .flush_stable(session.id(), &rendered, |lines| {
+                terminal.insert_history(lines)
+            });
     }
 
     /// Draws one frame from the props `sync` handed over; it changes nothing on the Model, only a component's own state (a clamped scroll).
@@ -3763,6 +3785,5 @@ impl<T: MisoTerminal> Model<T> {
     }
 }
 
-mod session_delta;
 #[cfg(test)]
 mod tests;

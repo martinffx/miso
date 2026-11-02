@@ -12,6 +12,7 @@ pub(crate) use crate::ui::realm::components::todos::TodoView;
 #[cfg(test)]
 pub(crate) use crate::ui::realm::footer::DiffStat;
 pub(crate) use crate::ui::realm::footer::{GitSnapshot, mode_line_armed, status_bar_line};
+pub(crate) use crate::ui::realm::prompts::{AppliedPrompt, PromptQueue, WaitingSession};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Id {
