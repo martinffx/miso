@@ -4,15 +4,15 @@ Each item names the rule it breaks. Fuller explanations: `docs/ui-architecture.m
 
 ## UI
 
-- **Mirroring a Session slice into a Model field and also passing it as props.** Breaks one owner per piece of state. Select it instead.
-- **A draw that changes State** (`view()` recording the prompt's arming/drawn state and `ScrollList`'s seen/scroll, miso-tksp). Return a report, apply it in `update` via `UiMsg::Drawn`.
-- **An unguarded effect in `on_session_changed`.** Guard with a `SessionDelta` slice and add a harness test.
-- **A selector that walks the transcript.** Selectors stay O(1); do the walk in `update` when props changed.
-- **A memo that changes output.** Memos are keyed and dropped in `update`.
-- **A clock read in a draw.** Pass the fact (such as `exit_armed`) as a prop.
-- **A third writer next to `update` and `sync_transcript`.**
-- **A redraw flag, a store, or `UiMsg::<Component>(Msg)` wrappers.** Rejected in ADR-0013 and ADR-0014.
-- **A non-idempotent user-event handler.** `AgentInspector` also receives user events.
+- **Mirroring a Session slice into a Model field and also selecting it in a component.** Breaks one owner per piece of state. Select it instead.
+- **A draw that writes anything but its own clamped state** (the miso-tksp class: dispatching to a store or arming another component from `view`). Keep the fact in the component that owns it.
+- **An unguarded Session step.** Give it a cursor in `StepCursors` and a harness test.
+- **Comparing a reset key with `Same`.** The session id and the todo list compare with `PartialEq`.
+- **A selector that walks the transcript.** Selectors stay O(1); put the walk in a `Memo` keyed on the slice.
+- **Storing what a Session already says.** Derive the turn summary and the Screen; store only history.
+- **A clock read in a draw other than through the `Clock`.**
+- **A generic `Store<S, A>`, subscriptions, a `use_effect` primitive, or `UiMsg::<Component>(Msg)` wrappers.** Rejected in ADR-0013 and ADR-0014.
+- **A non-idempotent user-event handler.**
 
 ## Layers
 

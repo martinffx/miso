@@ -23,13 +23,13 @@ Read the ADR itself before changing the area. One line each:
 | 0005-workspace-boundary-guard | Commands reaching outside the workspace always prompt. |
 | 0006-alpha-release-and-versioning | `0.x` semver; breaking change bumps minor. |
 | 0007-minimal-terminal-only-scope | Terminal-only, keyboard-first, plugin-free. |
-| 0008-event-driven-layered-architecture | Elm-style UI, Agent actor owns Session. |
+| 0008-event-driven-layered-architecture | Layered UI / Agent / Provider; Agent actor owns Session. |
 | 0009-native-scrollback-inline-viewport | Inline Viewport plus Native Scrollback. |
 | 0010-stateless-provider-calls | Every provider request carries the whole projection. |
 | 0011-session-as-persistent-shared-state | Session is persistent immutable data on a `watch` channel. |
 | 0012-change-detection-by-structural-sharing | Copy-on-write plus `Same` by pointer; no-ops publish nothing. |
-| 0013-lazy-typed-views-over-the-published-session | Publishes are messages; views take typed props and skip when `Same`. |
-| 0014-elm-architecture-for-ui-components | Component convention: State, Props, Msg, update, pure draw (Proposed until the migration lands). |
+| 0013-lazy-typed-views-over-the-published-session | Typed props from O(1) selectors, `Same`-gated; the frame tick replaces the wake (amended). |
+| 0014-react-style-components-stores-and-a-frame-tick | tuirealm components with local state, Agent and UI Stores, a 16 ms frame tick with named steps. |
 
 ## CONTEXT.md rules
 
@@ -42,4 +42,4 @@ Files: `CONTEXT.md` (product and session), `src/agent/CONTEXT.md`, `src/auth/CON
 
 ## When to write an ADR
 
-Only when the decision is hard to reverse, surprising without context, and a real trade-off. Copy the section shape of `docs/adr/0014-*.md` (Status, Context, Decision, Considered Options, Consequences), take the next number, and add it to the Documentation Map in `AGENTS.md`. Otherwise record the decision in the PR or the owning `CONTEXT.md` if it is vocabulary.
+Only when the decision is hard to reverse, surprising without context, and a real trade-off. Copy the section shape of `docs/adr/0014-react-style-components-stores-and-a-frame-tick.md` (Status, Context, Decision, Considered Options, Consequences), take the next number, and add it to the Documentation Map in `AGENTS.md`. Otherwise record the decision in the PR or the owning `CONTEXT.md` if it is vocabulary.

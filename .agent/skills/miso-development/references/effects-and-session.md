@@ -1,26 +1,26 @@
-# Effects and the Session
+# The Session and the frame steps
 
-Flow and diagram: `docs/ui-architecture.md` section 1. Decisions: ADR-0011 (Session as shared state), ADR-0012 (`Same`), ADR-0013 (lazy views).
+Flow and diagram: `docs/ui-architecture.md` section 1. Decisions: ADR-0011 (Session as shared state), ADR-0012 (`Same`), ADR-0013 (typed views, amended), ADR-0014 (frame tick).
 
 ## Path of a publish
 
 1. Agent: `LiveSession` (`src/agent/live_session.rs`) updates the Session copy-on-write and publishes on a `watch` channel only if `!before.same(&after)`.
-2. UI: `SessionView` subscribes; `WatchPort` (`src/ui/component/watch_port.rs`) emits a payload-free `AppEvent::SessionChanged`, or `AppEvent::AgentClosed` when the sender drops. `Model::event_listener_config` registers it.
-3. `GlobalEvents` (`src/ui/realm/components/global_events.rs`) maps it to `UiMsg::SessionChanged`.
-4. `Model::on_session_changed` builds a `SessionDelta` and runs each effect for the slice that moved.
-5. `Model::sync_transcript` runs once after the update batch, before the draw.
+2. Nothing wakes the UI. The 16 ms frame `Tick` runs `Model::begin_frame` (`src/ui/realm/model.rs`): terminal size, background results, then `observe_agent`.
+3. `observe_agent` reads the Agent-closed flag first, then `observe_session`, which calls `AgentStore::pin_root`, then `on_agent_closed` if it was closed, then `probe_when_work_ends` and `sync_focus`. The closed flag is read first so a publish made before the close still settles its submission.
+4. `observe_session` returns early when the root is `Same` as the last one. Otherwise it runs the named steps, each with its own cursor (`StepCursors`, `src/ui/store/cursors.rs`): new-session reset, checklist, agents, prompt queue and arrival, picker refresh, then settle the submission, restorations, prompt failures, error and `pending_model`, hold release.
+5. `Model::sync` then runs `sync_transcript` once, before `view`. A keypress or a publish shows up to one frame later.
 
-## Write an effect
+## Write a step
 
-1. Add or reuse a slice method on `SessionDelta` (`todos_changed`, `turns_changed`, `children_changed`, `restorations_changed`, `error_changed`, `submission_changed`, `preparation_changed`, `prompt_failures_changed`, `turn_inputs_changed`). A new slice compares the previous and new Session with `Same`.
-2. Call the effect from `on_session_changed` inside `if delta.<slice>_changed() { ... }`. An unguarded effect reruns on every publish and is a bug.
-3. Make it idempotent: a second run over the same Session changes nothing.
-4. If the effect calls the world, emit a `Command` via `send_agent_command_or_error`; never write the Session.
-5. Add a `UiHarness` test: publish with `update_published`, assert the effect ran, then publish an unrelated change and assert it did not run again.
+1. Add a cursor and a method to `StepCursors`. Read the slice together with the session id (`Seen::moved`). Every method must run on every new root so its cursor advances.
+2. Reset keys (the session id, the todo list) compare with `PartialEq`, never `Same`: a false "moved" there loses scroll, selection or the dwell. Other slices compare with `Same`.
+3. Call it from `observe_session` in order; it must be idempotent. An unguarded step reruns every frame and is a bug.
+4. If it calls the world, dispatch a `Command` through `AgentStore::dispatch`; never write the Session.
+5. Add a `UiHarness` test: publish, assert the step ran, then publish an unrelated change and assert it did not run again.
 
-## Sync
+## Derived, not stored
 
-`sync_transcript` is the one writer besides `update` (ADR-0013); do not add a third. `sync_checklist` and `sync_agent_blocks` also hand props to views and `sync_checklist` writes Model state inside `view()`; it is an exception that T18 deletes, not a pattern. New views use plain `set_props(self.foo_props())`, as `activity_view` does.
+The turn summary is `shown_turn` (`src/ui/store/turn.rs`): the UI's override while the turn inputs are unchanged, the live error, the notice, the Interrupted hold, then the Session's own summary. The git probe fires when the shown summary, or the Session's own summary, goes from active to settled (`probe_when_work_ends`; cursors `last_shown`, `last_own`). The Screen is `screen` in `src/ui/store/screen.rs`. Store only history a Session no longer states.
 
 ## Same and ADR-0012
 
@@ -28,7 +28,3 @@ Flow and diagram: `docs/ui-architecture.md` section 1. Decisions: ADR-0011 (Sess
 - It may say "changed" for equal values, never "same" for different ones. Do not hide an interior-mutable value behind an `Arc` that `Same` compares.
 - A mutator with nothing to change returns before `make_mut` so the pointer stays the same and nothing publishes.
 - Small `imbl` vectors have no pointer identity and fall back to element-wise comparison.
-
-## WatchPort
-
-Wraps a `watch::Receiver`, one fixed event per change, no payload, so coalesced sends still show the latest Session. Tested with a real `watch` channel (in `src/ui/component/watch_port.rs`): once per send, nothing for a `send_if_modified` that reports no change, the close event once.

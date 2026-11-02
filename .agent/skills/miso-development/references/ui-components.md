@@ -1,53 +1,56 @@
 # UI components
 
-Convention (ADR-0014, a convention not a trait): `State` (owned, never mirrored) + `Props` (selector output) + `Msg` + `update(&mut State, &Props, Msg)` + a draw that never changes `State`. A draw returns a report of what it showed; the loop dispatches `UiMsg::Drawn(report)`. Full how-to: `docs/ui-architecture.md`. ADR-0014 is Proposed and the `Drawn` report is still being migrated in, so check the code for how far it has landed.
+Convention (ADR-0014): a component is a tuirealm component that owns its local state, selects what it shows from the stores in `view`, keeps expensive derived values in a `Memo`, and handles its own events in `on`. Shared state lives in the Agent Store and the UI Store. Full how-to: `docs/ui-architecture.md`.
 
 ## Where pieces live
 
 | Piece | Path |
 | --- | --- |
-| `View` trait, `Component<V>` (`set_props`, `draw`, `view`) | `src/ui/component/view.rs` |
-| `WatchPort` (publish to `AppEvent`) | `src/ui/component/watch_port.rs` |
-| `ScrollList` | `src/ui/component/scroll_list.rs` |
-| Typed views | `src/ui/views/` (`checklist.rs` is the worked example; also `mode_line.rs`, `status_bar.rs`, `activity.rs`, `stream_section.rs`, `agent_blocks.rs`, `inspector.rs`, `permissions.rs`) |
-| Model, `update`, selectors (`checklist_props`, `status_props`, `mode_line_props`), `sync_*` | `src/ui/realm/model.rs` |
-| `UiMsg`, `AppEvent` | `src/ui/realm/types.rs` |
-| `SessionDelta` | `src/ui/realm/model/session_delta.rs` |
-| Key forwarders and tuirealm mounts | `src/ui/realm/components/` (`global_events.rs`, `prompt.rs`, `permissions.rs`, `composer.rs`) |
-| Prompt ownership | `src/ui/realm/prompts.rs` |
+| `Memo`, `ScrollList` (miso-free kit) | `src/ui/component/memo.rs`, `src/ui/component/scroll_list.rs` |
+| `AgentStore` (pinned root, `dispatch(Command)`, Agent-gone error) | `src/ui/store/agent.rs` |
+| `UiStore` (reducer: `UiState`, `UiAction`, selectors) | `src/ui/store/ui.rs` |
+| `Shared<S>` handle | `src/ui/store/mod.rs` |
+| `Screen { base, prompt, keys }` | `src/ui/store/screen.rs` |
+| Derived turn summary (`shown_turn`, `TurnState`) | `src/ui/store/turn.rs` |
+| Frame-step cursors (`StepCursors`) | `src/ui/store/cursors.rs` |
+| Props and row-building over the Session | `src/ui/views/` (`checklist.rs` has the `Memo` example) |
+| Components and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_blocks_props`) | `src/ui/realm/components/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_blocks.rs`, `inspector.rs`, `permissions.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`) |
+| Model: frame loop, steps, layout | `src/ui/realm/model.rs` (`begin_frame`, `observe_agent`, `observe_session`, `sync`, `sync_focus`, `view`) |
+| `UiMsg`, `AppEvent`, `Id` | `src/ui/realm/types.rs` |
+| Prompt queue and ownership | `src/ui/realm/prompts.rs` |
+| Child sessions and the inspector's state | `src/ui/realm/agents.rs` (`AgentViews`, Model-owned; open decision miso-n7i6.45) |
 | Theme | `src/ui/theme.rs` |
 
-## Checklist: add a view
+## Checklist: add a component
 
-1. Define `FooProps` (`Clone`) holding only selector output plus UI state that shapes the draw; implement `Same` with `same_vec`, `same_vec_by`, `same_map` or `==` (`src/identity.rs`).
-2. Implement `View for FooView` (`type Props`, `update`, `render`). `update` derives data and drops memos; `render` reads state and props and never writes state. Model it on `src/ui/views/checklist.rs`; `mode_line.rs` is the smallest example.
-3. Add a selector `Model::foo_props` in `model.rs`. It must be O(1): clone `imbl` vectors and `Arc`s, never walk the transcript.
-4. Hold `Component<FooView>` on the Model, call `set_props(self.foo_props())` where the others do (see `activity_view.set_props(self.activity_props())` in `Model::view`; `sync_checklist` is an exception that writes Model state inside `view()` and stays until T18), and draw it from `Model::view`.
-5. Register it in `src/ui/views/mod.rs`.
-6. Add a test: props in, buffer text out (see testing.md), plus "equal props skip update".
+1. Write the Selector: a pure O(1) `fn foo_props(agent, ui, ..) -> FooProps` that clones `imbl` vectors and `Arc`s, never walks the transcript. Implement `Same` for `FooProps` (`src/identity.rs` has `same_vec`, `same_vec_by`, `same_map`).
+2. Put derived rows in a `Memo` keyed by the props (and the width). Model it on `src/ui/views/checklist.rs`; `src/ui/realm/components/mode_line.rs` is the smallest component.
+3. Write the tuirealm `Component`: it holds `Shared<AgentStore>` / `Shared<UiStore>` handles, selects in `view`, and writes nothing in a draw except its own clamped state.
+4. Lift a fact into the UI Store (a `UiState` field and a `UiAction`) only when the root layout or another component needs it. Otherwise keep it local.
+5. Mount it in `Model` and register its `Id` in `src/ui/realm/types.rs`; draw it from `Model::view`.
+6. Test with injected stores, a frozen clock and a ratatui buffer (see testing.md), plus "equal props do no rebuild".
 7. Add any new term to `src/ui/CONTEXT.md`.
 
-## Checklist: convert stateful UI
+## Checklist: add a Session-reacting step
 
-1. List every piece of state the UI keeps; give each exactly one owner (the view, or a Model field when several places read or write it).
-2. Move anything mirrored from the Session into a selector; delete the mirror.
-3. Move any write done inside a draw into `update`: have the draw return a report, apply it via `UiMsg::Drawn`.
-4. State that exists only sometimes becomes `Option<State>`, not a flag plus a default.
-5. Prove it with a harness test: draw twice gives the same buffer and unrelated publishes leave the state alone.
+1. Add a method to `StepCursors` (`src/ui/store/cursors.rs`) that reads the slice with its session id and says whether it moved. Use `Seen::moved` with `Same`; use `PartialEq` for a reset key.
+2. Call it from `Model::observe_session` in the right order, and make the step idempotent.
+3. Add a `UiHarness` test: publish, assert the step ran; publish an unrelated change and assert it did not run again.
 
 ## Checklist: add a key handler
 
-1. Add a `UiMsg` variant in `src/ui/realm/types.rs` only when needed; keep today's `*Key(KeyEvent)` routing and map key to message inside the component's module. No `UiMsg::<Component>(Msg)` wrappers.
-2. Handle it in `Model::update`. The handler must be idempotent: `AgentInspector` also receives user events.
-3. If the Agent must act, send a `Command` with `send_agent_command_or_error`; do not touch the Session.
+1. The component whose Screen `keys` match handles the key in its `on` and changes its own state. Return a `UiMsg` only for an effect the Model still owns, and add the variant in `src/ui/realm/types.rs` only then.
+2. Handle that `UiMsg` in `Model::update`. The handler must be idempotent.
+3. If the Agent must act, call `AgentStore::dispatch(Command)`; read the returned state's error where a draft must be kept. Never touch the Session.
 4. Test through `UiHarness::key` and assert on commands sent and frames.
 
 ## Checklist: add or change a prompt
 
 UI prompt (a question or approval panel):
 
-1. Panels live in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab`, `PanelOutcome`, `PromptKeys`; `permissions.rs` has `PermissionsKeys`; `permission_prompt.rs`, `question_prompt.rs` are the concrete prompts). Ownership is in `src/ui/realm/prompts.rs` (`Owner`).
-2. Do not arm timers or dwell in `view()`; apply the drawn report in `update` (miso-tksp).
-3. Outcomes leave as `Command`s; test through `UiHarness` with a scripted Session.
+1. Panels are components in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted as `ApprovalMount` and `QuestionMount`; `permissions.rs` is the permissions panel). Ownership is in `src/ui/realm/prompts.rs` (`Owner`, `PromptQueue`).
+2. The prompt's arming and dwell are the prompt's own state, against the `Clock`.
+3. Who has the keys is `Screen::keys`, derived in `src/ui/store/screen.rs`; `prompt_focused` is the one stored fact.
+4. Outcomes leave as `Command`s; test through `UiHarness` with a scripted Session.
 
 System prompt (model-facing text): modes are `src/prompts/code.md` and `src/prompts/plan.md`, loaded by `src/prompt.rs` through `include_str!`; instruction files go through `src/instructions.rs`. Prompts are glossary-bound (see `src/agent/CONTEXT.md`); update tests in `src/prompt.rs` when wording is asserted.
