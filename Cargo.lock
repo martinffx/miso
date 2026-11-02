@@ -572,7 +572,6 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
- "futures-core",
  "mio",
  "parking_lot",
  "rustix",
@@ -3995,16 +3994,12 @@ version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f7d70af0dff16882cfeb423cbec374055e941ac25b205a31f9f5607e831ebac"
 dependencies = [
- "async-trait",
  "bitflags 2.13.1",
  "crossterm",
  "dyn-clone",
- "futures-util",
  "lazy-regex",
  "ratatui",
  "thiserror 2.0.19",
- "tokio",
- "tokio-util",
  "tuirealm_derive",
 ]
 

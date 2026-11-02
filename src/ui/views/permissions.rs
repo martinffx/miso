@@ -6,7 +6,6 @@
 //! `components::permissions` owns the entry state and the keys that change it.
 
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
-use crate::identity::Same;
 use crate::ui::realm::text::{sanitize_terminal_text, wrapped_rows};
 use crate::ui::theme::UiTheme;
 use ratatui::{
@@ -52,12 +51,6 @@ pub(crate) struct PermissionsProps {
     pub adding: Option<String>,
     pub error: Option<String>,
     pub theme: UiTheme,
-}
-
-impl Same for PermissionsProps {
-    fn same(&self, other: &Self) -> bool {
-        self == other
-    }
 }
 
 /// Draws the panel into `area`. `scroll` is the first visible row and belongs to the caller: the

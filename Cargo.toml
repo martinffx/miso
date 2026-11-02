@@ -44,7 +44,7 @@ nucleo-matcher = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
-tuirealm = { version = "4", features = ["async-ports"] }
+tuirealm = "4"
 tui-realm-textarea = "4"
 unicode-width = "0.2"
 libc = "0.2"
