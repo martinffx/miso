@@ -85,8 +85,8 @@ impl ActivityRow {
 
 impl Component for ActivityRow {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let text = self.current_text().to_string();
-        frame.render_widget(Paragraph::new(text), area);
+        let text = self.current_text();
+        frame.render_widget(Paragraph::new(&*text), area);
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {

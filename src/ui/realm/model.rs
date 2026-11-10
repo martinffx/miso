@@ -2246,20 +2246,13 @@ impl<T: MisoTerminal> Model<T> {
 
     fn view_inspector(&mut self) -> io::Result<()> {
         use ratatui::widgets::Paragraph;
-        let prompt_active = self.prompt_active();
-        let question_active = self.question_active();
-        let prompt_id = if question_active {
-            Id::Question
-        } else {
-            Id::Approval
-        };
+        // The band `sync` published for this frame, so the draw does not wrap the prompt again.
+        let band = self.screen().prompt;
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
         let height = self.ui.borrow().select(terminal_size).1;
         let app = &mut self.app;
-        let permission = self.permission_prompt.clone();
-        let question = self.question_prompt.clone();
         terminal.draw_with_height(height, |frame| {
             let area = frame.area();
             app.view(&Id::AgentInspector, frame, area);
@@ -2269,13 +2262,12 @@ impl<T: MisoTerminal> Model<T> {
                     Rect::new(area.x, area.bottom() - 1, area.width, 1),
                 );
             }
-            if prompt_active {
-                let wanted = if question_active {
-                    question.borrow().desired_height(area.width)
-                } else {
-                    permission.borrow().desired_height(area.width)
+            if let Some(band) = band {
+                let prompt_id = match band.kind {
+                    PromptKind::Question => Id::Question,
+                    PromptKind::Approval => Id::Approval,
                 };
-                let rows = wanted.min(area.height / 2);
+                let rows = band.rows.min(area.height / 2);
                 let at = Rect::new(area.x, area.bottom().saturating_sub(rows), area.width, rows);
                 app.view(&prompt_id, frame, at);
             }
@@ -3238,8 +3230,9 @@ impl<T: MisoTerminal> Model<T> {
     ///
     /// The listener sends a Tick every `FRAME_INTERVAL` whether or not the last was consumed, so
     /// frames slower than that leave Ticks queued, interleaved with keys. A Tick that comes less
-    /// than half an interval after the last Tick's frame finished is merged into that frame: a
-    /// backlog then drains at dispatch speed and the keys queued in it are handled promptly.
+    /// than a quarter interval after the last Tick's frame finished is merged into that frame: a
+    /// backlog then drains at dispatch speed and the keys queued in it are handled promptly,
+    /// while a frame that fits in the interval still leaves the next Tick room to draw.
     fn frame_or_wake(&mut self, messages: Vec<UiMsg>) -> io::Result<()> {
         let frame = messages.contains(&UiMsg::Tick) && self.tick_frame_due();
         self.process_realm_messages(messages);
@@ -3251,11 +3244,11 @@ impl<T: MisoTerminal> Model<T> {
         Ok(())
     }
 
-    /// Whether a frame Tick draws: the first always does, later ones once half a frame interval
-    /// has passed since the last Tick's frame.
+    /// Whether a frame Tick draws: the first always does, later ones once a quarter frame
+    /// interval has passed since the last Tick's frame.
     fn tick_frame_due(&self) -> bool {
         self.last_tick_frame
-            .is_none_or(|last| self.now().saturating_duration_since(last) >= FRAME_INTERVAL / 2)
+            .is_none_or(|last| self.now().saturating_duration_since(last) >= FRAME_INTERVAL / 4)
     }
 
     fn insert_startup_banner_once(&mut self) {

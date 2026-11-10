@@ -129,7 +129,7 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_prompt_has_the_keys_only_once_prompt_focused_is_stored() {
+    fn a_waiting_prompt_has_the_keys_only_once_its_band_is_focused() {
         let mut store = store();
         store.dispatch(UiAction::PromptShown(Some(PromptKind::Approval)));
         assert_eq!(derive(&store).keys, Keys::Composer);

@@ -31,6 +31,8 @@ struct FakeTerminal {
     last_height: u16,
     screen_height: Option<u16>,
     buffer: Option<ratatui::buffer::Buffer>,
+    /// How long each draw takes, on the clock the Model reads: a slow terminal or a large frame.
+    draw_cost: Option<(FakeClock, Duration)>,
 }
 
 impl Default for FakeTerminal {
@@ -47,6 +49,7 @@ impl Default for FakeTerminal {
             last_height: 0,
             screen_height: None,
             buffer: None,
+            draw_cost: None,
         }
     }
 }
@@ -68,6 +71,9 @@ impl MisoTerminal for FakeTerminal {
     {
         self.last_height = height;
         self.draws += 1;
+        if let Some((clock, cost)) = &self.draw_cost {
+            clock.advance(*cost);
+        }
         if self.screen_height.is_some() && !self.fail_draw {
             let backend = ratatui::backend::TestBackend::new(self.width, height);
             let mut terminal = ratatui::Terminal::new(backend).unwrap();
@@ -514,6 +520,21 @@ impl UiHarness {
     fn with_terminal(terminal: FakeTerminal) -> Self {
         let fake = FakeClock::new();
         let mut harness = Self::build(terminal, fake.clock());
+        harness.fake_clock = Some(fake);
+        harness
+    }
+
+    /// An 80x24 terminal whose every draw moves the harness clock by `cost`.
+    fn with_draw_cost(cost: Duration) -> Self {
+        let fake = FakeClock::new();
+        let mut harness = Self::build(
+            FakeTerminal {
+                screen_height: Some(24),
+                draw_cost: Some((fake.clone(), cost)),
+                ..Default::default()
+            },
+            fake.clock(),
+        );
         harness.fake_clock = Some(fake);
         harness
     }
@@ -5393,6 +5414,46 @@ fn draws(harness: &UiHarness) -> usize {
 }
 
 #[test]
+fn ticks_queued_during_a_slow_draw_merge_into_it() {
+    let mut harness = UiHarness::with_draw_cost(Duration::from_millis(50));
+    harness.advance(Duration::from_millis(16));
+    harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    let before = draws(&harness);
+
+    // The Ticks sent at 16, 32 and 48 ms into the draw are dispatched the moment it ends.
+    for _ in 0..3 {
+        harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    }
+
+    assert_eq!(
+        draws(&harness) - before,
+        0,
+        "the frame is timed from its end"
+    );
+    harness.advance(Duration::from_millis(16));
+    harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    assert_eq!(draws(&harness) - before, 1, "the next spaced Tick draws");
+}
+
+#[test]
+fn a_tick_soon_after_a_frame_that_fits_the_interval_still_draws() {
+    let mut harness = UiHarness::with_draw_cost(Duration::from_millis(12));
+    harness.advance(Duration::from_millis(16));
+    harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    let before = draws(&harness);
+
+    // The next Tick comes 16 ms after the last, so 4 ms after its 12 ms frame ended.
+    harness.advance(Duration::from_millis(4));
+    harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+
+    assert_eq!(
+        draws(&harness) - before,
+        1,
+        "every Tick draws while frames fit"
+    );
+}
+
+#[test]
 fn ticks_stacked_behind_a_slow_frame_draw_once() {
     let mut harness = UiHarness::new();
     harness.advance(Duration::from_millis(16));
@@ -6800,6 +6861,33 @@ fn sink_model() -> (
     )
     .unwrap();
     (model, rx)
+}
+
+/// A `sink_model` whose clock the test moves, so successive frame Ticks each draw.
+fn sink_model_with_clock() -> (
+    Model<FakeTerminal>,
+    tokio::sync::mpsc::UnboundedReceiver<Command>,
+    FakeClock,
+) {
+    let clock = FakeClock::new();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(tx)
+            .with_clock(clock.clock())
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    (model, rx, clock)
+}
+
+/// One frame Tick, a frame interval after the last.
+fn spaced_tick(model: &mut Model<FakeTerminal>, clock: &FakeClock) {
+    clock.advance(Duration::from_millis(16));
+    model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 }
 
 /// Puts `text` in the Composer, presses Enter and returns the one submission
@@ -9706,7 +9794,7 @@ fn a_publish_between_frames_is_shown_by_the_next_frame_tick_without_any_event() 
 
 #[test]
 fn a_new_root_takes_effect_once_and_frames_over_an_unchanged_root_repeat_nothing() {
-    let (mut model, mut rx) = sink_model();
+    let (mut model, mut rx, clock) = sink_model_with_clock();
     let id = submit_pasted(&mut model, &mut rx, "hello");
     model.accept_published(id, crate::agent::protocol::AcceptedSubmission::UserTurn);
     assert_eq!(
@@ -9720,13 +9808,13 @@ fn a_new_root_takes_effect_once_and_frames_over_an_unchanged_root_repeat_nothing
             .turns_mut_for_test()
             .push(assistant_turn("first answer", TurnStatus::Finalized))
     });
-    model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    spaced_tick(&mut model, &clock);
     let history = inserted_text(&model);
     assert_eq!(history.matches("first answer").count(), 1, "{history}");
     let frame = frame_text(&mut model);
 
     for _ in 0..3 {
-        model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+        spaced_tick(&mut model, &clock);
     }
     assert_eq!(
         inserted_text(&model),
@@ -9750,8 +9838,8 @@ fn a_new_root_takes_effect_once_and_frames_over_an_unchanged_root_repeat_nothing
             .turns_mut_for_test()
             .push(assistant_turn("second answer", TurnStatus::Finalized))
     });
-    model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
-    model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    spaced_tick(&mut model, &clock);
+    spaced_tick(&mut model, &clock);
     let history = inserted_text(&model);
     assert_eq!(history.matches("first answer").count(), 1, "{history}");
     assert_eq!(history.matches("second answer").count(), 1, "{history}");
@@ -9761,7 +9849,7 @@ fn a_new_root_takes_effect_once_and_frames_over_an_unchanged_root_repeat_nothing
 
 #[test]
 fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the_error() {
-    let (mut model, mut rx) = sink_model();
+    let (mut model, mut rx, clock) = sink_model_with_clock();
     model.publish(Session::default());
     submit_pasted(&mut model, &mut rx, "keep me");
     assert!(model.awaiting.is_some());
@@ -9770,7 +9858,7 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
     drop(publisher.live);
     assert!(!model.agent_disconnected);
 
-    model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    spaced_tick(&mut model, &clock);
 
     assert!(model.agent_disconnected);
     assert!(
@@ -9781,7 +9869,7 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
     assert_eq!(model.composer_text(), "keep me");
     assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
     // Further frames do nothing more.
-    model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    spaced_tick(&mut model, &clock);
     assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
 }
 
@@ -13011,7 +13099,8 @@ fn the_prompt_band_is_wrapped_at_the_frames_width_for_the_prompt_on_screen() {
     assert!(narrow > wide, "{narrow} rows at 30 columns, {wide} at 80");
     assert_eq!(published_prompt_rows(&harness.model), Some(narrow));
 
-    // A key between frames leaves the published rows as the last frame wrapped them.
+    // After a key moves the prompt's selection, the next frame publishes the rows the prompt
+    // now wants at the same width.
     harness.key(tuirealm::event::Key::Down);
     harness.frame();
     assert_eq!(

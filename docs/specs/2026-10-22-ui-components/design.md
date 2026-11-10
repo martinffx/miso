@@ -55,7 +55,7 @@ MisoApp                      wires the parts
 
 ### The frame loop
 
-`tick_interval` (16 ms, `FRAME_INTERVAL`) is the frame clock. `app.tick(BlockCollectUpTo(1))` blocks on the listener channel and returns one event; queued events are returned one per call, in arrival order, each handled fully before the next is read, and focus is re-derived after each. Only the frame `Tick` draws (`frame_or_wake`), so every event queued before it is handled first. A `Tick` that arrives within half an interval of the last drawn frame is merged into it and does not draw (`tick_frame_due`), so Ticks stacked behind a slow frame drain at dispatch speed. Key handlers between frames see the previous frame's root; a keypress or a publish shows up to one frame later. `Model::begin_frame` runs, in order:
+`tick_interval` (16 ms, `FRAME_INTERVAL`) is the frame clock. `app.tick(BlockCollectUpTo(1))` blocks on the listener channel and returns one event; queued events are returned one per call, in arrival order, each handled fully before the next is read, and focus is re-derived after each. Only the frame `Tick` draws (`frame_or_wake`), so every event queued before it is handled first. A `Tick` that arrives within a quarter interval of the end of the last drawn frame is merged into it and does not draw (`tick_frame_due`), so Ticks stacked behind a slow frame drain at dispatch speed. Key handlers between frames see the previous frame's root; a keypress or a publish shows up to one frame later. `Model::begin_frame` runs, in order:
 
 1. Read the terminal size and dispatch `Resized` to the UiStore.
 2. Drain the background channel (git probe and file-search results).
@@ -155,4 +155,4 @@ The hold ordinal, the blocking `app.tick`, `Arc`-shared turn lines, `ChecklistSt
 - **Rejected: a zustand-style store with per-selector subscriptions.** ADR-0013's reason stands; this store is pull-based with one root pointer per frame and no subscriptions.
 - **Rejected: tuirealm attributes or `PropPayload::Any`.** Untyped, boxed on every push.
 - **Rejected: caching rendered buffers.** Copying a buffer costs about as much as drawing it.
-- **Known costs.** Idle CPU at the frame rate and an idle tty write and flush per frame (miso-n7i6.47); up to 16 ms input latency. Component handlers are no longer pure; state changes in `on`, in the frame steps, and in a component's own draw. Layout depends on state lifted into the UiStore.
+- **Known costs.** Idle CPU at the frame rate and an idle tty write and flush per frame (miso-n7i6.47); up to 16 ms input latency while frames fit in the interval. Ticks within a quarter interval of the last drawn frame are merged into it, so a slow frame costs one frame of latency, not one per Tick queued behind it. Component handlers are no longer pure; state changes in `on`, in the frame steps, and in a component's own draw. Layout depends on state lifted into the UiStore.
