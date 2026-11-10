@@ -8,6 +8,7 @@ use crate::ui::theme::UiTheme;
 use crate::ui::views::ModeLineProps;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
+use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
@@ -43,10 +44,7 @@ pub(crate) struct ModeLine {
     ui: Shared<UiStore>,
     startup_mode: String,
     theme: UiTheme,
-    line: Memo<ModeLineProps, Line<'static>>,
-    /// How many times the line was built.
-    #[cfg(test)]
-    builds: usize,
+    line: Memo<ModeLineProps, Arc<Line<'static>>>,
 }
 
 impl ModeLine {
@@ -62,8 +60,6 @@ impl ModeLine {
             startup_mode,
             theme,
             line: Memo::new(),
-            #[cfg(test)]
-            builds: 0,
         }
     }
 
@@ -71,26 +67,19 @@ impl ModeLine {
         self.theme = theme;
     }
 
-    #[cfg(test)]
-    pub fn builds(&self) -> usize {
-        self.builds
+    /// The line for the props the stores hold now, built only when they changed since the last
+    /// call; an unchanged line is the same `Arc`.
+    pub(crate) fn current_line(&mut self) -> Arc<Line<'static>> {
+        let props = mode_line_props(&self.agent, &self.ui, &self.startup_mode, &self.theme);
+        Arc::clone(self.line.get(props, |props| Arc::new(props.line())))
     }
 }
 
 impl Component for ModeLine {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let props = mode_line_props(&self.agent, &self.ui, &self.startup_mode, &self.theme);
-        let style = props.theme.secondary;
-        #[cfg(test)]
-        let builds = &mut self.builds;
-        let line = self.line.get(props, |props| {
-            #[cfg(test)]
-            {
-                *builds += 1;
-            }
-            props.line()
-        });
-        frame.render_widget(Paragraph::new(line.clone()).style(style), area);
+        let style = self.theme.secondary;
+        let line = Line::clone(&self.current_line());
+        frame.render_widget(Paragraph::new(line).style(style), area);
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -132,6 +121,11 @@ mod tests {
             mode.into(),
             UiTheme::default(),
         );
+        drawn(&mut line)
+    }
+
+    /// The row the Mode Line draws.
+    fn drawn(line: &mut ModeLine) -> String {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 1)).unwrap();
         terminal
@@ -143,6 +137,43 @@ mod tests {
             .collect::<String>()
             .trim_end()
             .to_string()
+    }
+
+    #[test]
+    fn an_unchanged_frame_reuses_the_line_and_an_armed_exit_or_new_theme_rebuilds_it() {
+        let ui = Shared::new(UiStore::default());
+        let mut line = ModeLine::new(
+            Shared::new(AgentStore::detached()),
+            ui.clone(),
+            "code".into(),
+            UiTheme::default(),
+        );
+        assert_eq!(drawn(&mut line), "code mode (shift+tab to cycle)");
+        let first = line.current_line();
+        assert_eq!(drawn(&mut line), "code mode (shift+tab to cycle)");
+        assert!(
+            Arc::ptr_eq(&line.current_line(), &first),
+            "an unchanged frame reuses the line"
+        );
+
+        ui.borrow_mut()
+            .dispatch(UiAction::FooterChanged(FooterFacts {
+                exit_armed: true,
+                ..FooterFacts::default()
+            }));
+        assert_eq!(drawn(&mut line), "Press Ctrl-C again to exit");
+        let armed = line.current_line();
+        assert!(
+            !Arc::ptr_eq(&armed, &first),
+            "an armed exit rebuilds the line"
+        );
+
+        line.set_theme(crate::ui::theme::resolve("dracula"));
+        assert_eq!(drawn(&mut line), "Press Ctrl-C again to exit");
+        assert!(
+            !Arc::ptr_eq(&line.current_line(), &armed),
+            "a new theme rebuilds the line"
+        );
     }
 
     #[test]

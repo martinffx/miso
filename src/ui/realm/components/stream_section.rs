@@ -13,6 +13,7 @@ use crate::ui::theme::UiTheme;
 use crate::ui::views::{StreamProps, StreamSection};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
+use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
@@ -39,10 +40,7 @@ impl Same for TailKey {
 pub(crate) struct Stream {
     section: Shared<StreamSection>,
     theme: UiTheme,
-    tail: Memo<TailKey, Vec<Line<'static>>>,
-    /// How many times the tail was cut.
-    #[cfg(test)]
-    builds: usize,
+    tail: Memo<TailKey, Arc<[Line<'static>]>>,
 }
 
 impl Stream {
@@ -52,8 +50,6 @@ impl Stream {
             section,
             theme,
             tail: Memo::new(),
-            #[cfg(test)]
-            builds: 0,
         }
     }
 
@@ -61,33 +57,30 @@ impl Stream {
         self.theme = theme;
     }
 
-    #[cfg(test)]
-    pub fn builds(&self) -> usize {
-        self.builds
-    }
-}
-
-impl Component for Stream {
-    fn view(&mut self, frame: &mut Frame, area: Rect) {
+    /// The tail that fits `height` rows of the section as it is now, cut only when the rendering,
+    /// the Committed Line Cursor, the theme or `height` changed since the last call; an uncut
+    /// tail is the same `Arc`.
+    pub(crate) fn tail(&mut self, height: u16) -> Arc<[Line<'static>]> {
         let key = TailKey {
             props: self.section.borrow().props(&self.theme),
-            height: area.height,
+            height,
         };
-        let style = key.props.theme.primary_bold;
-        #[cfg(test)]
-        let builds = &mut self.builds;
-        let tail = self.tail.get(key, |key| {
-            #[cfg(test)]
-            {
-                *builds += 1;
-            }
+        Arc::clone(self.tail.get(key, |key| {
             visible_tail(
                 &key.props.rendered,
                 key.props.committed_line_cursor,
                 key.height,
             )
-        });
-        frame.render_widget(Paragraph::new(Text::from(tail.clone())).style(style), area);
+            .into()
+        }))
+    }
+}
+
+impl Component for Stream {
+    fn view(&mut self, frame: &mut Frame, area: Rect) {
+        let style = self.theme.primary_bold;
+        let tail = self.tail(area.height).to_vec();
+        frame.render_widget(Paragraph::new(Text::from(tail)).style(style), area);
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -116,7 +109,6 @@ mod tests {
     use super::*;
     use crate::ui::realm::projection::RenderedSession;
     use ratatui::{Terminal, backend::TestBackend};
-    use std::sync::Arc;
 
     fn rendered(count: usize, stable: usize) -> Arc<RenderedSession> {
         let lines = (0..count)
@@ -228,22 +220,58 @@ mod tests {
         assert_ne!(first[(0, 0)].fg, second[(0, 0)].fg);
     }
 
+    fn rows(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..20)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
     #[test]
     fn the_tail_is_cut_again_only_when_the_rendering_cursor_theme_or_height_change() {
         let mut component = component(rendered(5, 0), 0, crate::ui::theme::default_theme());
-        draw_buffer(&mut component, 2);
-        draw_buffer(&mut component, 2);
-        assert_eq!(component.builds(), 1, "an unchanged frame reuses the tail");
-        draw_buffer(&mut component, 3);
-        assert_eq!(component.builds(), 2, "a new height cuts the tail again");
+        let first_draw = draw_buffer(&mut component, 2);
+        let first = component.tail(2);
+        assert_eq!(draw_buffer(&mut component, 2), first_draw);
+        assert!(
+            Arc::ptr_eq(&component.tail(2), &first),
+            "an unchanged frame reuses the tail"
+        );
+
+        assert_eq!(
+            rows(&draw_buffer(&mut component, 3)),
+            ["line 2", "line 3", "line 4"]
+        );
+        let taller = component.tail(3);
+        assert!(
+            !Arc::ptr_eq(&taller, &first),
+            "a new height cuts the tail again"
+        );
+
         component.set_theme(crate::ui::theme::dracula_theme());
         draw_buffer(&mut component, 3);
-        assert_eq!(component.builds(), 3, "a new theme cuts the tail again");
+        let themed = component.tail(3);
+        assert!(
+            !Arc::ptr_eq(&themed, &taller),
+            "a new theme cuts the tail again"
+        );
+
         component
             .section
             .borrow_mut()
-            .set_committed_line_cursor_for_test(2);
-        draw_buffer(&mut component, 3);
-        assert_eq!(component.builds(), 4, "a new cursor cuts the tail again");
+            .set_committed_line_cursor_for_test(3);
+        assert_eq!(
+            rows(&draw_buffer(&mut component, 3)),
+            ["line 3", "line 4", ""]
+        );
+        assert!(
+            !Arc::ptr_eq(&component.tail(3), &themed),
+            "a new cursor cuts the tail again"
+        );
     }
 }

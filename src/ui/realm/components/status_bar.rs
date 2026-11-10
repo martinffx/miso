@@ -8,6 +8,7 @@ use crate::ui::theme::UiTheme;
 use crate::ui::views::StatusBarProps;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
+use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
@@ -45,10 +46,7 @@ pub(crate) struct StatusBar {
     ui: Shared<UiStore>,
     startup_model: String,
     theme: UiTheme,
-    line: Memo<StatusBarProps, Line<'static>>,
-    /// How many times the line was built.
-    #[cfg(test)]
-    builds: usize,
+    line: Memo<StatusBarProps, Arc<Line<'static>>>,
 }
 
 impl StatusBar {
@@ -64,8 +62,6 @@ impl StatusBar {
             startup_model,
             theme,
             line: Memo::new(),
-            #[cfg(test)]
-            builds: 0,
         }
     }
 
@@ -73,26 +69,19 @@ impl StatusBar {
         self.theme = theme;
     }
 
-    #[cfg(test)]
-    pub fn builds(&self) -> usize {
-        self.builds
+    /// The line for the props the stores hold now, built only when they changed since the last
+    /// call; an unchanged line is the same `Arc`.
+    pub(crate) fn current_line(&mut self) -> Arc<Line<'static>> {
+        let props = status_bar_props(&self.agent, &self.ui, &self.startup_model, &self.theme);
+        Arc::clone(self.line.get(props, |props| Arc::new(props.line())))
     }
 }
 
 impl Component for StatusBar {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let props = status_bar_props(&self.agent, &self.ui, &self.startup_model, &self.theme);
-        let style = props.theme.secondary;
-        #[cfg(test)]
-        let builds = &mut self.builds;
-        let line = self.line.get(props, |props| {
-            #[cfg(test)]
-            {
-                *builds += 1;
-            }
-            props.line()
-        });
-        frame.render_widget(Paragraph::new(line.clone()).style(style), area);
+        let style = self.theme.secondary;
+        let line = Line::clone(&self.current_line());
+        frame.render_widget(Paragraph::new(line).style(style), area);
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -146,6 +135,11 @@ mod tests {
             "startup".into(),
             UiTheme::default(),
         );
+        drawn(&mut bar)
+    }
+
+    /// The row the Status Bar draws.
+    fn drawn(bar: &mut StatusBar) -> String {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 1)).unwrap();
         terminal
@@ -157,6 +151,56 @@ mod tests {
             .collect::<String>()
             .trim_end()
             .to_string()
+    }
+
+    #[test]
+    fn an_unchanged_frame_reuses_the_line_and_a_new_model_git_or_theme_rebuilds_it() {
+        let ui = Shared::new(UiStore::default());
+        let mut bar = StatusBar::new(
+            Shared::new(AgentStore::detached()),
+            ui.clone(),
+            "startup".into(),
+            UiTheme::default(),
+        );
+        let footer = |pending_model: &str, git| {
+            UiAction::FooterChanged(FooterFacts {
+                pending_model: Some(pending_model.into()),
+                git,
+                exit_armed: false,
+            })
+        };
+        ui.borrow_mut().dispatch(footer("gpt-5", None));
+        assert_eq!(drawn(&mut bar), "gpt-5");
+        let first = bar.current_line();
+        assert_eq!(drawn(&mut bar), "gpt-5");
+        assert!(
+            Arc::ptr_eq(&bar.current_line(), &first),
+            "an unchanged frame reuses the line"
+        );
+
+        ui.borrow_mut().dispatch(footer("gpt-6", None));
+        assert_eq!(drawn(&mut bar), "gpt-6");
+        let after_model = bar.current_line();
+        assert!(
+            !Arc::ptr_eq(&after_model, &first),
+            "a new model rebuilds the line"
+        );
+
+        ui.borrow_mut()
+            .dispatch(footer("gpt-6", Some(branch(Some((3, 1))))));
+        assert_eq!(drawn(&mut bar), "gpt-6  ⎇ main  (+3,-1)");
+        let after_git = bar.current_line();
+        assert!(
+            !Arc::ptr_eq(&after_git, &after_model),
+            "a new Git Snapshot rebuilds the line"
+        );
+
+        bar.set_theme(crate::ui::theme::resolve("dracula"));
+        assert_eq!(drawn(&mut bar), "gpt-6  ⎇ main  (+3,-1)");
+        assert!(
+            !Arc::ptr_eq(&bar.current_line(), &after_git),
+            "a new theme rebuilds the line"
+        );
     }
 
     #[test]

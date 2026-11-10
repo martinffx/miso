@@ -9,6 +9,7 @@ use crate::ui::store::ui::activity_facts;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::ActivityProps;
 use ratatui::widgets::Paragraph;
+use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
@@ -54,10 +55,7 @@ pub(crate) struct ActivityRow {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     session_turn: Shared<SessionTurnMemo>,
-    text: Memo<ActivityProps, String>,
-    /// How many times the text was built.
-    #[cfg(test)]
-    builds: usize,
+    text: Memo<ActivityProps, Arc<str>>,
 }
 
 impl ActivityRow {
@@ -71,30 +69,23 @@ impl ActivityRow {
             ui,
             session_turn,
             text: Memo::new(),
-            #[cfg(test)]
-            builds: 0,
         }
     }
 
-    #[cfg(test)]
-    pub fn builds(&self) -> usize {
-        self.builds
+    /// The text for the props the stores hold now, built only when they changed since the last
+    /// call; an unchanged text is the same `Arc`.
+    pub(crate) fn current_text(&mut self) -> Arc<str> {
+        let props = activity_props(&self.agent, &self.ui, &self.session_turn);
+        Arc::clone(self.text.get(props, |props| {
+            SafeText::from_raw(&props.text()).into_string().into()
+        }))
     }
 }
 
 impl Component for ActivityRow {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let props = activity_props(&self.agent, &self.ui, &self.session_turn);
-        #[cfg(test)]
-        let builds = &mut self.builds;
-        let text = self.text.get(props, |props| {
-            #[cfg(test)]
-            {
-                *builds += 1;
-            }
-            SafeText::from_raw(&props.text()).into_string()
-        });
-        frame.render_widget(Paragraph::new(text.as_str()), area);
+        let text = self.current_text().to_string();
+        frame.render_widget(Paragraph::new(text), area);
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -115,5 +106,58 @@ impl Component for ActivityRow {
 impl AppComponent<UiMsg, AppEvent> for ActivityRow {
     fn on(&mut self, _ev: &Event<AppEvent>) -> Option<UiMsg> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::store::ui::{ActivityFacts, UiAction};
+
+    /// The row the Activity Row draws.
+    fn drawn(row: &mut ActivityRow) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 1)).unwrap();
+        terminal
+            .draw(|frame| row.view(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..40)
+            .map(|x| buffer[(x, 0)].symbol())
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    #[test]
+    fn an_unchanged_frame_reuses_the_text_and_a_spinner_tick_rebuilds_it() {
+        let ui = Shared::new(UiStore::default());
+        let mut row = ActivityRow::new(
+            Shared::new(AgentStore::detached()),
+            ui.clone(),
+            Shared::new(SessionTurnMemo::default()),
+        );
+        let awaiting = |tick| {
+            UiAction::ActivityChanged(ActivityFacts {
+                disconnected: false,
+                awaiting: true,
+                tick,
+            })
+        };
+        ui.borrow_mut().dispatch(awaiting(0));
+        assert_eq!(drawn(&mut row), "⠋ working...");
+        let first = row.current_text();
+        assert_eq!(drawn(&mut row), "⠋ working...");
+        assert!(
+            Arc::ptr_eq(&row.current_text(), &first),
+            "an unchanged frame reuses the text"
+        );
+
+        ui.borrow_mut().dispatch(awaiting(1));
+        assert_eq!(drawn(&mut row), "⠙ working...");
+        assert!(
+            !Arc::ptr_eq(&row.current_text(), &first),
+            "a spinner tick rebuilds the text"
+        );
     }
 }

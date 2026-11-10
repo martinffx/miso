@@ -513,9 +513,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     question_prompt: Shared<QuestionPrompt>,
     /// The question the prompt shows, and whether its reply is already on its way.
     question_shown: Option<(QuestionId, ItemState)>,
-    /// How many new roots `observe_session` has applied.
-    #[cfg(test)]
-    observed_roots: usize,
 }
 
 struct ModelOpts<T = RealmTerminal> {
@@ -672,8 +669,6 @@ impl<T: MisoTerminal> Model<T> {
                 opts.clock.clone(),
             )),
             question_shown: None,
-            #[cfg(test)]
-            observed_roots: 0,
         };
         model
             .mount_checklist()
@@ -755,8 +750,6 @@ impl<T: MisoTerminal> Model<T> {
                 QuestionPrompt::new(opts.theme.clone(), opts.clock.clone()).without_dwell(),
             ),
             question_shown: None,
-            #[cfg(test)]
-            observed_roots: 0,
         };
         model.mount_checklist()?;
         model.mount_inspector()?;
@@ -1170,10 +1163,6 @@ impl<T: MisoTerminal> Model<T> {
             .is_some_and(|latest| latest.same(&session))
         {
             return;
-        }
-        #[cfg(test)]
-        {
-            self.observed_roots += 1;
         }
         self.latest_session = Some(session.clone());
 

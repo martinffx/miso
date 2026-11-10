@@ -8608,9 +8608,18 @@ fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
     assert_eq!(live_text(&harness.model), live_before);
 }
 
-/// How many times the Stream Component has cut its tail.
-fn stream_builds(model: &mut Model<FakeTerminal>) -> usize {
-    model.component_mut::<Stream>(Id::Stream).unwrap().builds()
+/// The tail the Stream Component holds for the section and the area the frame gives it now. A
+/// tail cut again is a new `Arc`.
+fn stream_tail(model: &mut Model<FakeTerminal>) -> Arc<[Line<'static>]> {
+    let remaining = model.stream.borrow().live_line_count();
+    let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
+    let height = model
+        .todo_layout_metrics(width, height, remaining)
+        .stream_height;
+    model
+        .component_mut::<Stream>(Id::Stream)
+        .unwrap()
+        .tail(height)
 }
 
 #[test]
@@ -8626,8 +8635,7 @@ fn a_child_only_publish_does_not_re_plan_or_re_cut_the_root_stream_section() {
     model.publish_child(child.clone());
     let before = frame_text(&mut model);
     let rendered = Arc::clone(model.stream.borrow().rendered());
-    let builds = stream_builds(&mut model);
-    assert_eq!(builds, 1);
+    let tail = stream_tail(&mut model);
 
     let mut updated = child;
     updated.start_assistant_turn().unwrap();
@@ -8637,7 +8645,10 @@ fn a_child_only_publish_does_not_re_plan_or_re_cut_the_root_stream_section() {
 
     assert!(after.contains("distinctive marker text"), "{after}");
     assert!(Arc::ptr_eq(&rendered, model.stream.borrow().rendered()));
-    assert_eq!(stream_builds(&mut model), builds);
+    assert!(
+        Arc::ptr_eq(&stream_tail(&mut model), &tail),
+        "the root tail is not cut again"
+    );
     let stream_rows = |frame: &str| frame.lines().take(3).map(str::to_owned).collect::<Vec<_>>();
     assert_eq!(stream_rows(&before), stream_rows(&after));
 }
@@ -9694,27 +9705,58 @@ fn a_publish_between_frames_is_shown_by_the_next_frame_tick_without_any_event() 
 }
 
 #[test]
-fn the_frame_observes_a_new_root_once_and_not_an_unchanged_one() {
-    let (mut model, _rx) = sink_model();
-    model.publish(Session::default());
-    assert_eq!(model.observed_roots, 1);
+fn a_new_root_takes_effect_once_and_frames_over_an_unchanged_root_repeat_nothing() {
+    let (mut model, mut rx) = sink_model();
+    let id = submit_pasted(&mut model, &mut rx, "hello");
+    model.accept_published(id, crate::agent::protocol::AcceptedSubmission::UserTurn);
+    assert_eq!(
+        model.composer_text(),
+        "",
+        "the new root settles the submission"
+    );
+    type_text(&mut model, "draft");
+    model.update_published(|session| {
+        session
+            .turns_mut_for_test()
+            .push(assistant_turn("first answer", TurnStatus::Finalized))
+    });
+    model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    let history = inserted_text(&model);
+    assert_eq!(history.matches("first answer").count(), 1, "{history}");
+    let frame = frame_text(&mut model);
 
     for _ in 0..3 {
         model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
     }
     assert_eq!(
-        model.observed_roots, 1,
-        "an unchanged root is not observed again"
+        inserted_text(&model),
+        history,
+        "an unchanged root commits nothing again"
     );
+    assert_eq!(
+        frame_text(&mut model),
+        frame,
+        "an unchanged root redraws the same frame"
+    );
+    assert_eq!(
+        model.composer_text(),
+        "draft",
+        "the settled submission is not settled again"
+    );
+    assert!(rx.try_recv().is_err(), "an unchanged root sends no command");
 
     model.update_published(|session| {
         session
             .turns_mut_for_test()
-            .push(assistant_turn("next", TurnStatus::Streaming))
+            .push(assistant_turn("second answer", TurnStatus::Finalized))
     });
-    assert_eq!(model.observed_roots, 2);
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
-    assert_eq!(model.observed_roots, 2);
+    model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    let history = inserted_text(&model);
+    assert_eq!(history.matches("first answer").count(), 1, "{history}");
+    assert_eq!(history.matches("second answer").count(), 1, "{history}");
+    assert_eq!(model.composer_text(), "draft");
+    assert!(rx.try_recv().is_err());
 }
 
 #[test]
@@ -12300,21 +12342,33 @@ fn selecting_the_current_model_leaves_no_pending_model() {
     assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
 }
 
-/// How many times the Status Bar, Mode Line and Activity Row have built their content.
-fn footer_builds(model: &mut Model<FakeTerminal>) -> (usize, usize, usize) {
+/// The content the Status Bar, Mode Line and Activity Row hold for the stores as they are now.
+/// Content built again is a new `Arc`.
+type FooterContent = (Arc<Line<'static>>, Arc<Line<'static>>, Arc<str>);
+
+fn footer_content(model: &mut Model<FakeTerminal>) -> FooterContent {
     (
         model
             .component_mut::<StatusBar>(Id::StatusBar)
             .unwrap()
-            .builds(),
+            .current_line(),
         model
             .component_mut::<ModeLine>(Id::ModeLine)
             .unwrap()
-            .builds(),
+            .current_line(),
         model
             .component_mut::<ActivityRow>(Id::ActivityRow)
             .unwrap()
-            .builds(),
+            .current_text(),
+    )
+}
+
+/// Which of the Status Bar, Mode Line and Activity Row kept the content they held at `before`.
+fn footer_kept(before: &FooterContent, now: &FooterContent) -> (bool, bool, bool) {
+    (
+        Arc::ptr_eq(&before.0, &now.0),
+        Arc::ptr_eq(&before.1, &now.1),
+        Arc::ptr_eq(&before.2, &now.2),
     )
 }
 
@@ -12329,7 +12383,7 @@ fn a_tool_progress_publish_leaves_the_status_and_mode_rows_unchanged() {
         true,
     ));
     let before = frame_text(&mut model);
-    let builds = footer_builds(&mut model);
+    let content = footer_content(&mut model);
 
     model.update_published(|session| {
         session.live_mut().set_tool_progress(
@@ -12342,7 +12396,10 @@ fn a_tool_progress_publish_leaves_the_status_and_mode_rows_unchanged() {
     });
     let after = frame_text(&mut model);
 
-    assert_eq!(footer_builds(&mut model), builds);
+    assert_eq!(
+        footer_kept(&content, &footer_content(&mut model)),
+        (true, true, true)
+    );
     assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
     assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
     let last_rows = |frame: &str| {
@@ -12364,9 +12421,7 @@ fn a_child_only_publish_does_not_rebuild_the_footer_rows() {
     let child = viewport_child(&root, "general");
     model.publish_child(child.clone());
     let before = frame_text(&mut model);
-    let builds = footer_builds(&mut model);
-    assert_eq!(builds.0, 1);
-    assert_eq!(builds.1, 1);
+    let content = footer_content(&mut model);
 
     let mut updated = child;
     updated.start_assistant_turn().unwrap();
@@ -12374,7 +12429,10 @@ fn a_child_only_publish_does_not_rebuild_the_footer_rows() {
     model.publish_child(updated);
     frame_text(&mut model);
 
-    assert_eq!(footer_builds(&mut model), builds);
+    assert_eq!(
+        footer_kept(&content, &footer_content(&mut model)),
+        (true, true, true)
+    );
     let last_rows = |frame: &str| {
         frame
             .lines()
@@ -12400,32 +12458,32 @@ fn each_footer_row_rebuilds_only_for_its_own_change() {
     .unwrap();
     model.publish(Session::new());
     frame_text(&mut model);
-    let base = footer_builds(&mut model);
+    let base = footer_content(&mut model);
 
     // A Git Snapshot reaches only the Status Bar.
     model.git_probe_finished(Some(git_snapshot(Some("main"), Some((3, 1)))));
     let drawn = frame_text(&mut model);
     assert!(drawn.contains("⎇ main  (+3,-1)"), "{drawn}");
-    let after_git = footer_builds(&mut model);
-    assert_eq!(after_git, (base.0 + 1, base.1, base.2));
+    let after_git = footer_content(&mut model);
+    assert_eq!(footer_kept(&base, &after_git), (false, true, true));
 
     // A new mode reaches only the Mode Line.
     model.update_published(|session| session.live_mut().set_mode("plan"));
     let drawn = frame_text(&mut model);
     assert!(drawn.contains("plan mode"), "{drawn}");
-    let after_mode = footer_builds(&mut model);
-    assert_eq!(after_mode, (after_git.0, after_git.1 + 1, after_git.2));
+    let after_mode = footer_content(&mut model);
+    assert_eq!(footer_kept(&after_git, &after_mode), (true, false, true));
 
     // A spinner tick reaches only the Activity Row, and only while a spinner shows.
     model.write_turn(TurnSummary::Streaming);
     frame_text(&mut model);
-    let streaming = footer_builds(&mut model);
-    assert_eq!(streaming, (after_mode.0, after_mode.1, after_mode.2 + 1));
+    let streaming = footer_content(&mut model);
+    assert_eq!(footer_kept(&after_mode, &streaming), (true, true, false));
     clock.advance(Duration::from_millis(250));
     frame_text(&mut model);
     assert_eq!(
-        footer_builds(&mut model),
-        (streaming.0, streaming.1, streaming.2 + 1)
+        footer_kept(&streaming, &footer_content(&mut model)),
+        (true, true, false)
     );
 }
 

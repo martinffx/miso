@@ -203,6 +203,27 @@ mod tests {
     }
 
     #[test]
+    fn equal_props_are_the_same_and_any_prop_change_is_a_change() {
+        let with = |interrupted, disconnected, materializing, awaiting| {
+            ActivityProps::new(
+                TurnSummary::Idle,
+                interrupted,
+                disconnected,
+                materializing,
+                awaiting,
+                0,
+            )
+        };
+        let base = with(false, false, false, false);
+        assert!(base.same(&props(TurnSummary::Idle)));
+        assert!(!base.same(&props(TurnSummary::AwaitingToolResponse)));
+        assert!(!base.same(&with(true, false, false, false)));
+        assert!(!base.same(&with(false, true, false, false)));
+        assert!(!base.same(&with(false, false, true, false)));
+        assert!(!base.same(&with(false, false, false, true)));
+    }
+
+    #[test]
     fn error_text_is_sanitized() {
         assert_eq!(
             row(props(TurnSummary::Error("bad\u{1b}[31mred".into()))),
