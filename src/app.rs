@@ -16,9 +16,8 @@ use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::session_store::{SessionStore, SessionStoreError};
-use crate::ui::realm::{
-    AgentCommandSink, ModeCatalogEntry, Model, PermissionsOverview, StartupSelectionMetadata,
-};
+use crate::ui::realm::{ModeCatalogEntry, Model, PermissionsOverview, StartupSelectionMetadata};
+use crate::ui::store::AgentStore;
 use crate::ui::theme::UiTheme;
 
 pub struct MisoApp {
@@ -111,7 +110,7 @@ impl MisoApp {
         let signals = shutdown_on_signals(shutdown_tx.clone(), quit.clone(), hard_exit)?;
 
         let (view, agent_handle) = self.agent.spawn(agent_cmd_rx);
-        let ui_result = self.ui.run(agent_cmd_tx, view, quit).await;
+        let ui_result = self.ui.run(AgentStore::new(view, agent_cmd_tx), quit).await;
 
         let _ = shutdown_tx.send(Command::Shutdown);
         match finish_agent(signals, agent_handle).await {
@@ -162,15 +161,14 @@ pub struct MisoUi {
 impl MisoUi {
     pub async fn run(
         self,
-        command_sink: AgentCommandSink,
-        view: SessionView,
+        agent: AgentStore,
         quit: Arc<std::sync::atomic::AtomicBool>,
     ) -> io::Result<()> {
         let theme = self.theme;
         let selection_metadata = self.selection_metadata;
         let catalog = self.catalog;
         tokio::task::spawn_blocking(move || {
-            let mut model = Model::new_with_io(command_sink, view, theme, selection_metadata)?;
+            let mut model = Model::new_with_io(agent, theme, selection_metadata)?;
             model.set_agent_catalog(catalog);
             model.set_external_quit(quit);
             model.run()

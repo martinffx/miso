@@ -1,0 +1,45 @@
+# Layers and ADRs
+
+## Boundaries (ADR-0008)
+
+- UI sends the Agent `Command`s (`src/agent/protocol.rs`) and reads the published Session through `SessionView` (`src/agent/live_session.rs`, `subscribe`). It never writes the Session.
+- The Agent reaches models only through `trait Provider` (`src/provider/trait_def.rs`) and the UI only through publishing.
+- The UI never imports providers; nothing below the UI imports it. `Same` lives in `src/identity.rs` so Agent and UI share it without the Agent importing the UI.
+- `src/ui/component` imports only `crate::identity`.
+- Composition root is `src/app.rs`; wire new cross-layer pieces there.
+
+Check before merging: `grep -rn "crate::ui" src/agent src/provider src/tool src/auth` and `grep -rn "crate::provider" src/ui` should find nothing new.
+
+## ADR index
+
+Read the ADR itself before changing the area. One line each:
+
+| ADR | Summary |
+| --- | --- |
+| 0001-approved-unsandboxed-shell-execution | Every shell call needs user approval; runs unsandboxed. (Note: a second 0001 file, prioritize-user-requested-tool-work, also exists.) |
+| 0002-private-session-store-permissions | Store dirs `0700`, record files `0600`. |
+| 0003-type-driven-simplification-and-file-size | Parse don't validate, impossible states, test at edges; file size is a signal. |
+| 0004-shell-permission-rules | Permission rules reduce prompts; not a security boundary. |
+| 0005-workspace-boundary-guard | Commands reaching outside the workspace always prompt. |
+| 0006-alpha-release-and-versioning | `0.x` semver; breaking change bumps minor. |
+| 0007-minimal-terminal-only-scope | Terminal-only, keyboard-first, plugin-free. |
+| 0008-event-driven-layered-architecture | Layered UI / Agent / Provider; Agent actor owns Session. |
+| 0009-native-scrollback-inline-viewport | Inline Viewport plus Native Scrollback. |
+| 0010-stateless-provider-calls | Every provider request carries the whole projection. |
+| 0011-session-as-persistent-shared-state | Session is persistent immutable data on a `watch` channel. |
+| 0012-change-detection-by-structural-sharing | Copy-on-write plus `Same` by pointer; no-ops publish nothing. |
+| 0013-lazy-typed-views-over-the-published-session | Typed props from O(1) selectors, `Same`-gated; the frame tick replaces the wake (amended). |
+| 0014-react-style-components-stores-and-a-frame-tick | tuirealm components with local state, Agent and UI Stores, a 16 ms frame tick with named steps. |
+
+## CONTEXT.md rules
+
+Files: `CONTEXT.md` (product and session), `src/agent/CONTEXT.md`, `src/auth/CONTEXT.md`, `src/provider/CONTEXT.md`, `src/ui/CONTEXT.md`.
+
+- Define a term once, in the file of the module that owns it.
+- Name types and functions with glossary terms; avoid the `_Avoid_` words listed with each term.
+- Update the owning file in the same change as the code.
+- Glossary only: no implementation detail, file paths or how-to.
+
+## When to write an ADR
+
+Only when the decision is hard to reverse, surprising without context, and a real trade-off. Copy the section shape of `docs/adr/0014-react-style-components-stores-and-a-frame-tick.md` (Status, Context, Decision, Considered Options, Consequences), take the next number, and add it to the Documentation Map in `AGENTS.md`. Otherwise record the decision in the PR or the owning `CONTEXT.md` if it is vocabulary.

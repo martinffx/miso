@@ -6,23 +6,34 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::prompt::{PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState};
+use super::prompt::{
+    PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState, prompt_msg,
+};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::question::{QuestionReply, QuestionSelection, ValidatedQuestionRequest};
 use crate::agent::types::normalize_note;
 use crate::ui::realm::prompts::{ItemState, WaitingQuestion};
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::{InterruptSource, UiMsg};
+use crate::ui::store::Shared;
 use crate::ui::theme::UiTheme;
 use ratatui::{Frame, layout::Rect};
+use tuirealm::command::{Cmd, CmdResult};
+use tuirealm::component::{AppComponent, Component};
+use tuirealm::event::Event;
 use tuirealm::event::KeyEvent;
+use tuirealm::event::NoUserEvent;
+use tuirealm::props::{AttrValue, Attribute, QueryResult};
+use tuirealm::state::State;
 
 const NONE_OF_THE_ABOVE: &str = "None of the above";
 
 pub(crate) struct QuestionPrompt {
     panel: PromptPanel<usize>,
     current: Option<(QuestionId, ValidatedQuestionRequest)>,
-    /// What the user answered per question call, kept while another call is shown.
+    /// What the user answered per question call, kept while another call is shown. A
+    /// [`QuestionId`] names its session, so a new session never finds an older one's answers;
+    /// a new Session forgets them (`forget_other_sessions`).
     states: HashMap<QuestionId, Answers>,
     sent: bool,
 }
@@ -74,9 +85,10 @@ impl QuestionPrompt {
         self.refresh();
     }
 
-    /// Forgets every answer, when a new session starts.
-    pub(crate) fn forget_all(&mut self) {
-        self.states.clear();
+    /// Forgets the answers to every question not asked in session `session_id`, so the drafts
+    /// of a Session that was replaced do not outlive it.
+    pub(crate) fn forget_other_sessions(&mut self, session_id: uuid::Uuid) {
+        self.states.retain(|id, _| id.session_id == session_id);
     }
 
     /// The agent refused the reply to question `id`. Its last answered tab (the first when none
@@ -249,6 +261,11 @@ impl QuestionPrompt {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_dwell(&mut self, dwell: std::time::Duration) {
+        self.panel.set_dwell(dwell);
+    }
+
+    #[cfg(test)]
     pub(crate) fn without_dwell(mut self) -> Self {
         self.panel.set_dwell(std::time::Duration::ZERO);
         self
@@ -256,6 +273,38 @@ impl QuestionPrompt {
 
     pub(crate) fn set_theme(&mut self, theme: UiTheme) {
         self.panel.set_theme(theme);
+    }
+}
+
+/// The mounted component: the prompt on screen. It draws itself and takes its own keys, and
+/// hands the Model a message for each; the Model pushes the shown question in through the
+/// shared handle and reads the height and whether a frame drew it back.
+pub(crate) struct QuestionMount(pub(crate) Shared<QuestionPrompt>);
+
+impl Component for QuestionMount {
+    fn view(&mut self, frame: &mut Frame, area: Rect) {
+        self.0.borrow_mut().view(frame, area);
+    }
+
+    fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
+        None
+    }
+
+    fn attr(&mut self, _attr: Attribute, _value: AttrValue) {}
+
+    fn state(&self) -> State {
+        State::None
+    }
+
+    fn perform(&mut self, cmd: Cmd) -> CmdResult {
+        CmdResult::Invalid(cmd)
+    }
+}
+
+impl AppComponent<UiMsg, NoUserEvent> for QuestionMount {
+    fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
+        let key = event.as_keyboard()?;
+        prompt_msg(key, |key| self.0.borrow_mut().on_key(key))
     }
 }
 
@@ -630,5 +679,32 @@ mod tests {
         assert!(shows(&rows, "disk full"), "{rows:#?}");
 
         assert_eq!(tap(&mut prompt, Key::Enter), original);
+    }
+
+    #[test]
+    fn a_new_session_forgets_the_answers_of_the_sessions_before_it() {
+        let (old, mut kept) = (waiting(), waiting());
+        let new_session = uuid::Uuid::new_v4();
+        kept.id.session_id = new_session;
+        let mut prompt = prompt_for(&old);
+        assert_eq!(tap(&mut prompt, Key::Enter), None);
+        prompt.set_question(&kept, ItemState::Open);
+        draw(&mut prompt, 80, 24);
+        assert_eq!(tap(&mut prompt, Key::Enter), None);
+
+        prompt.forget_other_sessions(new_session);
+
+        prompt.set_question(&old, ItemState::Open);
+        let rows = draw(&mut prompt, 80, 24);
+        assert!(
+            !shows(&rows, "✓"),
+            "the old session's answer is gone: {rows:#?}"
+        );
+        prompt.set_question(&kept, ItemState::Open);
+        let rows = draw(&mut prompt, 80, 24);
+        assert!(
+            shows(&rows, "✓"),
+            "the new session's answer is kept: {rows:#?}"
+        );
     }
 }

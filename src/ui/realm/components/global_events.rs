@@ -1,18 +1,24 @@
 use crate::ui::realm::types::UiMsg;
+use crate::ui::store::ui::UiAction;
+use crate::ui::store::{Shared, UiStore};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, NoUserEvent};
+use tuirealm::event::Event;
+use tuirealm::event::NoUserEvent;
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
-#[derive(Default)]
-pub struct GlobalEvents;
+/// Dispatches the events no Component owns: a resize goes to the UI Store, and the rest become the
+/// messages for effects the Model still owns. It holds no state of its own.
+pub struct GlobalEvents {
+    ui: Shared<UiStore>,
+}
 
 impl GlobalEvents {
-    pub fn new() -> Self {
-        Self
+    pub fn new(ui: Shared<UiStore>) -> Self {
+        Self { ui }
     }
 }
 
@@ -37,9 +43,14 @@ impl Component for GlobalEvents {
 impl AppComponent<UiMsg, NoUserEvent> for GlobalEvents {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         match ev {
+            Event::WindowResize(width, height) => {
+                self.ui
+                    .borrow_mut()
+                    .dispatch(UiAction::Resized(*width, *height));
+                None
+            }
             Event::Keyboard(key) => Some(UiMsg::InspectKey(*key)),
             Event::Tick => Some(UiMsg::Tick),
-            Event::WindowResize(_, _) => Some(UiMsg::Redraw),
             _ => None,
         }
     }
@@ -48,22 +59,27 @@ impl AppComponent<UiMsg, NoUserEvent> for GlobalEvents {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::store::ui::terminal_size;
     use tuirealm::component::AppComponent;
+
+    fn component() -> (GlobalEvents, Shared<UiStore>) {
+        let ui = Shared::<UiStore>::default();
+        (GlobalEvents::new(ui.clone()), ui)
+    }
 
     #[test]
     fn maps_tick_to_model_tick() {
-        let mut component = GlobalEvents::new();
+        let (mut component, _ui) = component();
 
         assert_eq!(component.on(&Event::Tick), Some(UiMsg::Tick));
     }
 
     #[test]
-    fn maps_window_resize_to_redraw() {
-        let mut component = GlobalEvents::new();
+    fn a_window_resize_goes_to_the_ui_store_and_sends_no_message() {
+        let (mut component, ui) = component();
 
-        assert_eq!(
-            component.on(&Event::WindowResize(80, 24)),
-            Some(UiMsg::Redraw)
-        );
+        assert_eq!(component.on(&Event::WindowResize(100, 30)), None);
+
+        assert_eq!(ui.borrow().select(terminal_size), (100, 30));
     }
 }

@@ -28,7 +28,7 @@ fn oversized_restored_composer_can_shrink_but_not_submit_or_grow() {
         Attribute::Custom(COMPOSER_TEXT_ATTR),
         AttrValue::String("x".repeat(32_002)),
     );
-    assert!(matches!(composer.submit(), Some(UiMsg::Redraw)));
+    assert!(composer.submit().is_none());
     composer.on(&key(Key::Char('x')));
     assert_eq!(composer.current_text().len(), 32_002);
     composer.on(&key(Key::Backspace));
@@ -82,7 +82,8 @@ fn composer_limit_covers_sanitized_paste_tabs_and_file_replacements() {
     assert_eq!(composer.cursor_index_hint, Some(31_999));
 }
 use tuirealm::component::AppComponent;
-use tuirealm::event::{Key, KeyEvent, KeyModifiers, NoUserEvent};
+use tuirealm::event::NoUserEvent;
+use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use tuirealm::props::Attribute;
 use tuirealm::state::StateValue;
 

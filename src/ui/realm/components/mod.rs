@@ -1,7 +1,11 @@
+pub mod activity;
+pub mod agent_blocks;
 pub mod composer;
 pub mod global_events;
-pub mod status;
-pub mod stream;
+pub mod inspector;
+pub mod mode_line;
+pub mod status_bar;
+pub mod stream_section;
 pub mod todos;
 
 pub use composer::{
@@ -10,8 +14,6 @@ pub use composer::{
     Composer,
 };
 pub use global_events::GlobalEvents;
-pub use status::StatusLine;
-pub use stream::StreamView;
 
 pub mod permission_prompt;
 pub mod permissions;

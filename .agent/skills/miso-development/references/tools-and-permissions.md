@@ -1,0 +1,33 @@
+# Tools and permissions
+
+Decisions: ADR-0001 (approved, unsandboxed shell), ADR-0004 (rules are not a security boundary), ADR-0005 (workspace boundary), ADR-0007 (minimal scope), ADR-0002 (store permissions).
+
+## Tool layer
+
+- `trait Tool` (`src/tool/protocol.rs`): `definition()` and `execute(arguments, ToolContext)`. `ToolDefinition` carries `ToolEligibility` (`AllModes` or `NonPlanModes`) and `ToolScope` (`AllSessions` or `RootOnly`; `for_child` in `src/tool/catalog.rs` drops root-only tools).
+- `ToolRegistry` (`src/tool/catalog.rs`): `register`, `register_all`, `lookup`, `eligible_definitions`, `for_child`. Argument validation and failures are `ToolError::failure(code, message)`.
+- Every tool asks the gate first: `context.permission(GateRequest::new(...)).await?` (`src/tool/context.rs`). The scheduler (`src/tool/scheduler.rs`, `Scheduler`) orders calls by arrival, serialises writes by `exclusive_resource`, and supports cancellation (`ToolCancellation`).
+- File tools (`read`, `write`, `edit`) are in `src/tool/` and resolve paths through `WorkspaceResolver` (`src/tool/workspace.rs`); `skill` is `src/tool/skill.rs`. Agent-owned tools are in `src/agent/tools/`: `shell.rs`, `todo.rs`, `question.rs`, `subagent.rs`.
+- Registration happens in `runtime_tools` (`src/agent/loop_task.rs`) and `delegation_tools` for the root.
+
+## Shell and permissions
+
+- `ShellTool::approval_for` (`src/agent/tools/shell.rs`) asks `ShellPermissions::evaluate` (`src/agent/shell_permissions.rs`) for a `Verdict`; only `Verdict::Prompt { offer }` reaches the user. Rules are `PermissionRule` values parsed once; sources are Default, Config (`[permissions] shell`), Session (`SessionRuleWriter`). `shell_segments.rs` splits a command into word-only segments and fails closed on anything else.
+- Workspace boundary (`src/agent/workspace_scope.rs`, `WorkspaceScope`, `ReadRoot`): a path outside the Workspace Root always prompts, whichever rule matches. It is lexical and is not a sandbox. `[permissions] read_roots` are read-only extras.
+- Decisions travel as `Command::ToolApproval { decision: Decision }`; `Remember` adds the offered rules. Rule edits are `AddSessionShellRules` and `RemoveSessionShellRule` (see `agent.md`).
+- Do not add flag denylists, deny rules or rule precedence: ADR-0004 rejects them.
+
+## Scope (ADR-0007)
+
+The built-in set is `read`, `write`, `edit`, `shell`, `skill`, `todo`, `question`, plus `spawn_agent` and `stop_agent` for the root. A new tool must be essential and not expressible as a skill or a subagent; otherwise write a skill under `.agents/skills`.
+
+## Add a tool
+
+Model: the todo tool, commit `2971e7e` (`src/agent/tools/todo.rs`, `todo.rs`, projection, store, tests, CONTEXT, README).
+
+1. Create `src/agent/tools/<name>.rs` (or `src/tool/` for a Session-independent one) with a `ToolDefinition` (JSON schema with `additionalProperties: false`, eligibility, scope) and `impl Tool`. Decode arguments into a typed value first and return `invalid_arguments` on failure. Call `context.permission` before any effect.
+2. Export it in `src/agent/tools/mod.rs` and register it in `runtime_tools` (`loop_task.rs`).
+3. If the result changes Session state, add the Session field and mutator (copy-on-write, `Same`-aware), persist it in `src/session_store.rs` (bump or extend the format with a golden fixture in `src/session_store/golden_tests.rs`), and surface it in the projection if the model must see it.
+4. Check ADR-0007 first and record the exception in the PR if you widen the set; update the list in that ADR only through a new ADR.
+5. Tests: unit tests in the tool file (see `todo.rs`), plus `tests/agent_loop/<name>.rs` registered in `tests/agent_loop.rs` as `todo.rs` is.
+6. Update `src/agent/CONTEXT.md`, `README.md` and `docs/usage.md`.

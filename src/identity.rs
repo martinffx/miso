@@ -35,13 +35,15 @@ impl<A: Same, B: Same> Same for (A, B) {
 
 macro_rules! same_by_eq {
     ($($ty:ty),*) => {
-        $(impl Same for $ty {
+        $(impl $crate::identity::Same for $ty {
             fn same(&self, other: &Self) -> bool {
                 self == other
             }
         })*
     };
 }
+
+pub(crate) use same_by_eq;
 
 same_by_eq!(bool, u64, usize, String, str, uuid::Uuid);
 

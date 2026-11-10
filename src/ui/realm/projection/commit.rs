@@ -137,7 +137,7 @@ pub(crate) fn committed_prefix_line_count(
 /// turn's first line, so the same value can be replayed at any position.
 #[derive(Clone)]
 struct TurnRender {
-    lines: Vec<RenderedLine>,
+    lines: Arc<[RenderedLine]>,
     /// The last stable prefix end inside the turn, and the boundary that names it.
     stable: Option<(usize, CommitBoundary)>,
     /// Whether the session's stable prefix is still open after this turn.
@@ -146,7 +146,15 @@ struct TurnRender {
     stopped: bool,
 }
 
-impl TurnRender {
+/// A turn's render while it is being built; `render_turn` freezes it into a `TurnRender`.
+struct TurnDraft {
+    lines: Vec<RenderedLine>,
+    stable: Option<(usize, CommitBoundary)>,
+    stable_open_out: bool,
+    stopped: bool,
+}
+
+impl TurnDraft {
     fn push(
         &mut self,
         lines: Vec<RenderedLine>,
@@ -156,6 +164,15 @@ impl TurnRender {
         self.lines.extend(lines);
         if let Some(stable_until) = stable_until {
             self.stable = Some((stable_until, boundary));
+        }
+    }
+
+    fn freeze(self) -> TurnRender {
+        TurnRender {
+            lines: self.lines.into(),
+            stable: self.stable,
+            stable_open_out: self.stable_open_out,
+            stopped: self.stopped,
         }
     }
 }
@@ -269,7 +286,7 @@ fn render_session_until(
     }
 
     for (turn_index, turn) in session.turns().iter().enumerate() {
-        let prior_empty = rendered.lines.is_empty();
+        let prior_empty = rendered.len() == 0;
         let tick = turn_tick(turn, thinking_tick);
         let cacheable = stop.is_none() && !turn_reads_shell_output(turn, live_shell_output);
         let replay = cache
@@ -318,8 +335,8 @@ fn render_session_until(
                 render
             }
         };
-        let base = rendered.lines.len();
-        rendered.lines.extend(turn_render.lines);
+        let base = rendered.len();
+        rendered.push_segment(turn_render.lines);
         if let Some((stable_until, boundary)) = turn_render.stable {
             rendered.stable_line_count = base + stable_until;
             rendered.boundary = Some(boundary);
@@ -340,14 +357,40 @@ fn render_turn(
     turn: &Turn,
     turn_index: usize,
     prior_empty: bool,
-    mut stable_prefix_open: bool,
+    stable_prefix_open: bool,
     theme: &UiTheme,
     width: u16,
     thinking_tick: usize,
     live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
     stop: Option<&CommitBoundary>,
 ) -> TurnRender {
-    let mut out = TurnRender {
+    draft_turn(
+        turn,
+        turn_index,
+        prior_empty,
+        stable_prefix_open,
+        theme,
+        width,
+        thinking_tick,
+        live_shell_output,
+        stop,
+    )
+    .freeze()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draft_turn(
+    turn: &Turn,
+    turn_index: usize,
+    prior_empty: bool,
+    mut stable_prefix_open: bool,
+    theme: &UiTheme,
+    width: u16,
+    thinking_tick: usize,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    stop: Option<&CommitBoundary>,
+) -> TurnDraft {
+    let mut out = TurnDraft {
         lines: Vec::new(),
         stable: None,
         stable_open_out: stable_prefix_open,
@@ -571,39 +614,34 @@ fn push_rendered_lines(
     stable_until: Option<usize>,
     boundary: CommitBoundary,
 ) {
-    rendered.lines.extend(lines);
+    rendered.push_segment(lines.into());
     if let Some(stable_until) = stable_until {
         rendered.stable_line_count = stable_until;
         rendered.boundary = Some(boundary);
     }
 }
 
+/// What to insert into scrollback now, and how many lines are committed afterwards. Depends on
+/// `stable_line_count` only, never on the viewport.
 pub(crate) fn plan_line_commit(
     rendered: &RenderedSession,
     committed_line_count: usize,
-    stream_height: u16,
 ) -> LineCommitPlan {
-    let stream_height = usize::from(stream_height);
-    let commit_until = rendered.stable_line_count;
-    let next_committed_line_count = committed_line_count.max(commit_until);
-
-    let newly_committed_start = committed_line_count.min(rendered.lines.len());
-    let newly_committed_end = next_committed_line_count.min(rendered.lines.len());
-    let newly_committed = if newly_committed_start < newly_committed_end {
-        rendered.lines[newly_committed_start..newly_committed_end].to_vec()
-    } else {
-        Vec::new()
-    };
-
-    // Viewport clipping does not commit or discard the hidden unstable lines.
-    let visible_start = next_committed_line_count
-        .max(rendered.lines.len().saturating_sub(stream_height))
-        .min(rendered.lines.len());
-    let visible_tail = rendered.lines[visible_start..].to_vec();
-
+    let next_committed_line_count = committed_line_count.max(rendered.stable_line_count);
     LineCommitPlan {
-        newly_committed,
+        newly_committed: rendered.range(committed_line_count..next_committed_line_count),
         next_committed_line_count,
-        visible_tail,
     }
+}
+
+/// The live lines that fit in `stream_height`. Viewport clipping does not commit or discard the
+/// hidden unstable lines.
+pub(crate) fn visible_tail(
+    rendered: &RenderedSession,
+    committed_line_count: usize,
+    stream_height: u16,
+) -> Vec<RenderedLine> {
+    let height = usize::from(stream_height);
+    let start = committed_line_count.max(rendered.len().saturating_sub(height));
+    rendered.range(start..rendered.len())
 }

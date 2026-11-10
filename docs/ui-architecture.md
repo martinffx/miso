@@ -1,0 +1,95 @@
+# UI architecture guide
+
+How the terminal UI is put together and how to add a component to it. This is a how-to; the decisions live in [ADR-0008](adr/0008-event-driven-layered-architecture.md) (layers), [ADR-0012](adr/0012-change-detection-by-structural-sharing.md) (`Same`), [ADR-0013](adr/0013-lazy-typed-views-over-the-published-session.md) (typed views over the published Session) and [ADR-0014](adr/0014-react-style-components-stores-and-a-frame-tick.md) (React-style components, stores and a frame tick). Terms such as Component, Store, Selector, Screen, Frame, Frame Step, Stream Section, Checklist and Composer are defined once in [`src/ui/CONTEXT.md`](../src/ui/CONTEXT.md) and are used here as defined there. The design behind the current shape is in [`specs/2026-10-22-ui-components/design.md`](specs/2026-10-22-ui-components/design.md).
+
+## 1. Layers and data flow
+
+```
+Components (tuirealm)  ──Command──▶  Agent Store ──▶ Agent (owns the Session)
+   ▲  │ select                           ▲                  │ LiveSession publishes
+   │  ▼                                  │ pin_root         ▼
+   │ Selectors ◀── UI Store         once per frame   watch::Receiver<Session>
+   │                                     │
+   └──── frame Tick (16 ms) ──▶ Model::begin_frame ──▶ sync ──▶ view (draw)
+```
+
+Session flow (`src/agent/live_session.rs`, `src/ui/store/agent.rs`, `src/ui/realm/model.rs`):
+
+1. The Agent's `LiveSession` publishes a new `Session` on a `tokio::sync::watch` channel. The UI holds only the read side, `SessionView`, inside the `AgentStore`. Nothing wakes the UI for a publish.
+2. Every 16 ms the listener sends a frame `Tick`. A `Tick` that draws (see step 5) runs `Model::begin_frame`, which reads the terminal size, drains the background results (git probe, file search), then `observe_agent`: it reads whether the Agent is closed first, then `observe_session` (which calls `AgentStore::pin_root`), then `on_agent_closed` if it was closed, then `probe_when_work_ends` and `sync_focus`. Reading the closed flag first keeps an outcome published just before the Agent closed.
+3. `observe_session` ignores a root that is `Same` as the last one. Otherwise it runs named steps, each with its own cursor in `StepCursors` (`src/ui/store/cursors.rs`): new-session reset, checklist, agents, prompt queue and arrival, picker refresh, then settle the submission, restorations, prompt failures, error and `pending_model`, and hold release. A publish that moves one slice repeats none of the others.
+4. `Model::sync` publishes the Screen facts, the prompt rows (the prompt is wrapped once per frame, here, and the layout reads the published rows) and the footer facts to the UI Store and runs `sync_transcript`, which plans the Stream Section and commits newly stable lines to scrollback. While an inspector is open the root transcript is left alone.
+5. `Model::view` draws: it asks the layout for the areas and calls each visible component's `view`. Only the frame `Tick` draws (`frame_or_wake`); a `Tick` within a quarter interval (4 ms) of the end of the last drawn frame is merged into it, so Ticks stacked behind a slow frame do not draw. The loop takes one event per `app.tick(BlockCollectUpTo(1))`, handles it fully, and re-derives focus, so a later key never routes to stale focus. A keypress or a publish shows up to one frame later.
+
+Time: one animation phase (`Model::phase`, 250 ms periods against the `Clock`) drives the spinner, the inspector title and the thinking title. The Composer's cursor blinks every 500 ms against the `Clock`. A draw reads the clock only through these.
+
+Key flow: crossterm key event, then tuirealm routes it to the component the Screen says has the keys (`sync_focus` derives it), then that component's `on` either changes its own state or returns a `UiMsg` for an effect the Model still owns, and `Model::update` handles that and, when the Agent must act, dispatches a `Command` through `AgentStore::dispatch`, which returns the state with an error if the Agent is gone. `GlobalEvents` (`src/ui/realm/components/global_events.rs`) is a thin component for resize, keys and Tick; it dispatches `Resized` to the UI Store and holds no other state. The Model still holds the stream and the prompts through `Shared` handles, because layout needs their `desired_height`, and mirrors footer, activity and agent-block facts into the UI Store.
+
+Boundaries: `src/ui/component` imports only `crate::identity` (it is miso-free: `Memo`, `ScrollList`). `src/ui/store` holds the stores and their selectors, `src/ui/views` holds typed props and row-building over the Session, and `src/ui/realm` holds the Model and the tuirealm components. The UI never imports providers.
+
+## 2. Anatomy of a component
+
+A component is a tuirealm component that owns its local state (scroll, selection, an arming timer), selects what it shows from the stores in `view`, and keeps expensive derived values in a `Memo`. The Checklist (`src/ui/realm/components/todos.rs`) is the worked example:
+
+- `checklist_props(agent, ui, theme)` is the Selector: it clones the `imbl` todo vector (O(1)) from the Agent Store's root and reads `checklist_expanded` from the UI Store. `ChecklistProps` (`src/ui/views/checklist.rs`) implements `Same` with `same_vec`, `==` and the theme.
+- `ChecklistView` keeps the wrapped rows in a `Memo<RowsKey, _>`; the rows are rebuilt only when the todos, the expansion, the theme or the width change.
+- `Checklist` owns `ChecklistState` (the scroll and the size it was last drawn at). Its `view` selects, fills the memo, clamps its own scroll and renders. It writes nothing else.
+- Whether the Checklist is expanded is in the UI Store (`UiState::checklist_expanded`) because the root layout needs it to size the Checklist. The scroll stays local.
+
+```rust
+// Selector: pure, O(1), owned by no component.
+pub(crate) fn checklist_props(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, theme: &UiTheme) -> ChecklistProps { /* ... */ }
+
+// Props: `Same` is the cheap "did it change" check (ADR-0012), used as the Memo's dependency.
+impl Same for ChecklistProps { fn same(&self, o: &Self) -> bool { /* same_vec(..) && .. */ } }
+
+// Component: tuirealm `Component::view(&mut self, frame, area)` selects, memoises, draws.
+```
+
+Where state lives: in the component when only it uses it; in the UI Store (`src/ui/store/ui.rs`) when the root layout or several components need it (terminal size, `checklist_expanded`, the prompt band with its rows and focus, the footer, activity and agent-block facts, the turn state); in the Agent Store only the pinned root and the Agent-gone error. A piece of state that exists only sometimes is an `Option` or an enum, not a flag plus a default. One owner per piece of state.
+
+The Screen (`src/ui/store/screen.rs`) is `Screen { base, prompt, keys }`, derived from the root and the UI Store and never stored. `base` is the root layout, the inspector or the permissions panel (the inspector outranks the panel); `prompt` is at most one band, so a question over the open permissions panel is one Screen; `keys` names who receives keys. The band's `focused` (`PromptBand { kind, rows, focused }`) is the one stored fact, and dropping the band drops it: it is set when a prompt arrives over an empty, idle composer, on Ctrl-O, and when a key types through, so deleting a draft while a prompt waits does not move the keys.
+
+## 3. React to this architecture
+
+| React | Here |
+| --- | --- |
+| Component function | A tuirealm `Component::view(&mut self, frame, area)`. |
+| props | A Selector's output (`checklist_props`), `Same`-comparable. |
+| `useState` | The component's own fields; or a UI Store fact when the layout needs it. |
+| `useReducer`, Redux | The UI Store's `reduce(state, action)`, a concrete pure reducer (`UiAction`). No generic `Store<S, A>`. |
+| `useContext`, `useSelector` | A `Shared<AgentStore>` or `Shared<UiStore>` handle held by the component, read through Selectors in `view`. |
+| `useMemo`, `React.memo` | `Memo<D: Same, T>` (`src/ui/component/memo.rs`): recomputes only when deps are not `Same`. |
+| `useEffect` | None. Work that reacts to the Session is a named step in `observe_session` with its own cursor in `StepCursors`. |
+| `useRef`, measure-then-render | Local state clamped in the draw (the Checklist's scroll); a UI Store fact when the layout needs it (`PromptRows`). |
+| Controlled input | The Model owns the text and the component renders it. |
+| Uncontrolled input | The Composer, which keeps its own input state. |
+| `onClick` | A component's `on(event)`: changes its own state, dispatches to a store, or returns a `UiMsg`. |
+| Data fetching | `AgentStore::dispatch(Command)` out, the pinned root in. |
+| Reconciliation | None. `Memo` and `Same` skip derived work; ratatui diffs the buffer. |
+
+Differences: no virtual DOM; no hook-order rules; no mount lifecycle (a component lives as long as its mount); the stores are pull-based, with no subscriptions, and a frame sees one pinned root.
+
+## 4. Rules and anti-patterns
+
+- **One owner per piece of UI state.** Anti-pattern: mirroring a Session slice into a Model field and also selecting it in the component. Example: the delivered-result fact is `AgentViews`' set, copied once into `AgentBlocksFacts` for the blocks.
+- **A draw writes nothing but its own clamped state.** Anti-pattern: a draw that dispatches to a store or arms another component.
+- **Session-reacting work is a named step with a cursor.** Anti-pattern: an unguarded step that reruns every frame. A new step gets a cursor in `StepCursors` and a harness test.
+- **Reset keys compare with `PartialEq`, never `Same`.** The session id and the todo list reset scroll, selection or the dwell, so a false "changed" is visible.
+- **Selectors stay O(1).** Clone `imbl` vectors and `Arc`s; a scan goes inside a `Memo` keyed on the slice, as `SessionTurnMemo` does for the turn.
+- **Derive, do not store, what a Session says.** The turn summary is `shown_turn` (`src/ui/store/turn.rs`); the Screen is `screen`. Store only history the Session no longer states (the prompt queue order, the hold, the override).
+- **`Same` may say "changed" for equal values, never "same" for different ones.** Do not put an interior-mutable value behind an `Arc` that `Same` compares.
+- **Handlers are idempotent** where a user event can reach more than one mount.
+- **No clock reads except through the `Clock`.** Time-based state (the dwell, the blink, the phase) is a function of the injected clock.
+- **Do not hold a `Shared` borrow across a call that borrows the same handle.**
+
+Known costs, from ADR-0014: idle CPU at the frame rate; an idle tty write and flush per frame, since ratatui still writes about 25 bytes for an unchanged draw (follow-up miso-n7i6.47); handlers are not pure; layout depends on state lifted into the UI Store; up to 16 ms input latency while frames fit in the interval; when they do not, the Ticks that queued behind a frame (within a quarter interval of its end) are merged into it, so keys wait behind at most one frame rather than one per queued Tick.
+
+## 5. Testing
+
+Test at the edges (ADR-0003):
+
+- **Components:** inline tests in `src/ui/realm/components/*.rs` build the component with injected stores (`AgentStore::detached`, `Shared<UiStore>`) and a frozen clock, draw it into a ratatui test buffer and assert on text; keys in, store state and commands out.
+- **Memo and stores:** `Memo` recomputes on changed deps and not on `Same` deps (`src/ui/component/memo.rs`); `AgentStore` tests cover `pin_root`, `select` and `dispatch` reaching, or failing to reach, the sink (`src/ui/store/agent.rs`).
+- **Frame steps and flows:** `UiHarness` in `src/ui/realm/model/tests.rs`, with `FakeTerminal` and `frozen_clock`. Publish a Session with `Model::update_published`, run a frame, and assert on scrollback, the Composer, focus and commands sent. Never assert on private fields.
+- **Idempotence:** a frame with no publish changes nothing; an unrelated publish leaves armed state (prompt dwell, Interrupted) untouched.

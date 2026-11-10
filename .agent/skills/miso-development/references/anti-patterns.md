@@ -1,0 +1,34 @@
+# Anti-patterns
+
+Each item names the rule it breaks. Fuller explanations: `docs/ui-architecture.md` section 4, ADR-0003, ADR-0014.
+
+## UI
+
+- **Mirroring a Session slice into a Model field and also selecting it in a component.** Breaks one owner per piece of state. Select it instead.
+- **A draw that writes anything but its own clamped state** (the miso-tksp class: dispatching to a store or arming another component from `view`). Keep the fact in the component that owns it.
+- **An unguarded Session step.** Give it a cursor in `StepCursors` and a harness test.
+- **Comparing a reset key with `Same`.** The session id and the todo list compare with `PartialEq`.
+- **A selector that walks the transcript.** Selectors stay O(1); put the walk in a `Memo` keyed on the slice.
+- **Storing what a Session already says.** Derive the turn summary and the Screen; store only history.
+- **A clock read in a draw other than through the `Clock`.**
+- **A generic `Store<S, A>`, subscriptions, a `use_effect` primitive, or `UiMsg::<Component>(Msg)` wrappers.** Rejected in ADR-0013 and ADR-0014.
+- **A non-idempotent user-event handler.**
+
+## Layers
+
+- **The UI importing a provider, or the Agent importing the UI.**
+- **The UI writing the Session.** Send a `Command`.
+- **Server-held conversation state in a provider.** ADR-0010 requires stateless calls.
+
+## Types and tests
+
+- **Re-validating input downstream** instead of parsing once at the boundary (`RawSession` to `Session::try_from`).
+- **Correlated `Option` or `bool` fields** where an enum would carry the rule.
+- **Asserting on private fields or `cfg(test)`-only counters.** Assert on frames, events, records and commands.
+- **Splitting a file only because it is long.** About 800 production lines is a prompt to look for an unencoded state machine.
+
+## Process
+
+- **Defining a term outside its owning `CONTEXT.md`, or putting implementation detail in one.**
+- **Writing an ADR for a reversible, unsurprising choice.**
+- **Using markdown TODO lists** instead of `bd`.

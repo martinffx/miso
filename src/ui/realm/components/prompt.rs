@@ -4,10 +4,12 @@
 //! keyed by `K` and map the [`PanelOutcome`] it returns back to commands. It never marks a tab
 //! sent; the adapters set [`TabState`] from the prompt queue.
 
+use crate::ui::component::ScrollList;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tuirealm::event::NoUserEvent;
 
 use super::composer::{COMPOSER_TEXT_ATTR, Composer};
 use crate::ui::realm::text::sanitize_terminal_text;
@@ -21,7 +23,7 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, NoUserEvent};
+use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute};
 
 /// Source of the current time. `Model` hands its own to the panels, so tests move time for all of them at once.
@@ -96,156 +98,6 @@ pub(crate) enum PanelOutcome<K> {
     TypeThrough,
 }
 
-/// Wrapped lines drawn through a scrolling window, rebuilt only when the width changes or the
-/// owner calls [`ScrollList::invalidate`]. The window follows a selected row once after
-/// [`ScrollList::follow_selection`], so manual scrolling is not undone on every frame.
-#[derive(Default)]
-pub(crate) struct ScrollList {
-    wrapped: Option<Wrapped>,
-    scroll: usize,
-    follow: bool,
-    /// How many rows from the top have been on screen, counting only windows that touched or
-    /// overlapped what was already seen, so jumping to the end does not count as reading.
-    seen: usize,
-    /// Rows the window showed at the last draw, the size of one page of scrolling.
-    window: usize,
-    /// The width the lines were last fitted to. `seen` and `scroll` are rows of that width.
-    fitted_width: Option<u16>,
-}
-
-/// What a [`ScrollList`] caches for one width.
-struct Wrapped {
-    width: u16,
-    lines: Vec<Line<'static>>,
-    selected_row: usize,
-    /// Rows from the top that must be seen, at most the number of lines.
-    required_rows: usize,
-}
-
-impl ScrollList {
-    /// Drops the cached lines so the next [`ScrollList::fit`] rebuilds them.
-    pub(crate) fn invalidate(&mut self) {
-        self.wrapped = None;
-    }
-
-    /// Starts from the top, then brings the selected row into view on the next draw.
-    pub(crate) fn reset(&mut self) {
-        self.wrapped = None;
-        self.scroll = 0;
-        self.follow = true;
-        self.seen = 0;
-        self.fitted_width = None;
-    }
-
-    /// Whether the rows the list was built to require have all been on screen.
-    pub(crate) fn has_seen_required(&self) -> bool {
-        self.wrapped
-            .as_ref()
-            .is_none_or(|wrapped| self.seen >= wrapped.required_rows)
-    }
-
-    pub(crate) fn follow_selection(&mut self) {
-        self.follow = true;
-    }
-
-    pub(crate) fn scroll_to_start(&mut self) {
-        self.scroll = 0;
-        self.follow = false;
-    }
-
-    pub(crate) fn scroll_to_end(&mut self) {
-        self.scroll = usize::MAX;
-        self.follow = false;
-    }
-
-    /// Scrolls by `delta` rows. Reading down never steps past the rows seen so far, so a window
-    /// smaller than the step cannot skip rows; only an explicit jump (Home/End) can.
-    pub(crate) fn scroll_by(&mut self, delta: isize) {
-        let next = self.scroll.saturating_add_signed(delta);
-        self.scroll = if delta > 0 && self.scroll <= self.seen {
-            next.min(self.seen)
-        } else {
-            next
-        };
-        self.follow = false;
-    }
-
-    /// Scrolls by one window of rows. A step the size of the window cannot skip a row, because
-    /// reading down never steps past the rows seen so far.
-    pub(crate) fn scroll_page(&mut self, down: bool) {
-        let page = isize::try_from(self.window.max(1)).unwrap_or(isize::MAX);
-        self.scroll_by(if down { page } else { -page });
-    }
-
-    /// Builds the lines for `width` if they are not cached, and returns how many there are.
-    /// `build` returns the lines, the row to keep in view, and how many rows from the top must
-    /// be seen.
-    pub(crate) fn fit(
-        &mut self,
-        width: u16,
-        build: impl FnOnce(u16) -> (Vec<Line<'static>>, usize, usize),
-    ) -> usize {
-        if self
-            .wrapped
-            .as_ref()
-            .is_none_or(|wrapped| wrapped.width != width)
-        {
-            let (lines, selected_row, required_rows) = build(width);
-            let required_rows = required_rows.min(lines.len());
-            // Rows read at another width say nothing about what this width draws, so reading
-            // starts again from the top.
-            if self.fitted_width.is_some_and(|fitted| fitted != width) {
-                self.seen = 0;
-                self.scroll = 0;
-                self.follow = true;
-            }
-            self.fitted_width = Some(width);
-            self.wrapped = Some(Wrapped {
-                width,
-                lines,
-                selected_row,
-                required_rows,
-            });
-        }
-        self.wrapped
-            .as_ref()
-            .map_or(0, |wrapped| wrapped.lines.len())
-    }
-
-    /// Draws the cached lines in `area`. Call [`ScrollList::fit`] first.
-    pub(crate) fn render(&mut self, frame: &mut Frame, area: Rect) {
-        let Some(Wrapped {
-            lines,
-            selected_row,
-            ..
-        }) = &self.wrapped
-        else {
-            return;
-        };
-        let height = usize::from(area.height);
-        if self.follow && height > 0 {
-            if *selected_row < self.scroll {
-                self.scroll = *selected_row;
-            } else if *selected_row >= self.scroll + height {
-                self.scroll = selected_row.saturating_sub(height - 1);
-            }
-            self.follow = false;
-        }
-        self.scroll = self.scroll.min(lines.len().saturating_sub(height));
-        self.window = height;
-        if self.scroll <= self.seen {
-            self.seen = self.seen.max((self.scroll + height).min(lines.len()));
-        }
-        let visible: Vec<Line<'static>> = lines
-            .iter()
-            .skip(self.scroll)
-            .take(height)
-            .cloned()
-            .collect();
-        frame.render_widget(Paragraph::new(visible), area);
-    }
-}
-
 /// Splits `line` into rows that are no wider than `width` as the terminal draws them. The
 /// measure is the one ratatui draws with: graphemes, each with its own cell width. A row measured
 /// any other way can be wider than it looks (a base character plus U+FE0F, Lam+Alef, halfwidth
@@ -294,34 +146,19 @@ fn wrapped_lines(text: &str, width: u16, style: ratatui::style::Style) -> Vec<Li
         .collect()
 }
 
-/// Forwards keys to the model while a prompt has the keyboard. The prompt itself lives in the
-/// model, which draws it and applies what the adapter returns; this only gives it a place in the
-/// focus order.
-pub(crate) struct PromptKeys;
-
-impl Component for PromptKeys {
-    fn view(&mut self, _frame: &mut Frame, _area: Rect) {}
-
-    fn query<'a>(&'a self, _attr: Attribute) -> Option<tuirealm::props::QueryResult<'a>> {
-        None
+/// The message for one key press a mounted prompt took. Ctrl-O hands the keyboard back before the
+/// prompt sees it; a printable key the prompt does not bind is meant for the composer.
+pub(crate) fn prompt_msg(
+    key: &KeyEvent,
+    event: impl FnOnce(&KeyEvent) -> Option<PromptEvent>,
+) -> Option<crate::ui::realm::types::UiMsg> {
+    use crate::ui::realm::types::UiMsg;
+    if is_focus_prompt_key(key) {
+        return Some(UiMsg::FocusPrompt);
     }
-
-    fn attr(&mut self, _attr: Attribute, _value: AttrValue) {}
-
-    fn state(&self) -> tuirealm::state::State {
-        tuirealm::state::State::None
-    }
-
-    fn perform(&mut self, cmd: tuirealm::command::Cmd) -> tuirealm::command::CmdResult {
-        tuirealm::command::CmdResult::Invalid(cmd)
-    }
-}
-
-impl AppComponent<crate::ui::realm::types::UiMsg, NoUserEvent> for PromptKeys {
-    fn on(&mut self, event: &Event<NoUserEvent>) -> Option<crate::ui::realm::types::UiMsg> {
-        event
-            .as_keyboard()
-            .map(|key| crate::ui::realm::types::UiMsg::PromptKey(*key))
+    match event(key)? {
+        PromptEvent::Msg(msg) => Some(msg),
+        PromptEvent::TypeThrough => Some(UiMsg::PromptTypeThrough(*key)),
     }
 }
 

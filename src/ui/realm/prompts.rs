@@ -124,23 +124,27 @@ impl PromptHead {
     }
 }
 
+/// The prompt head and the number of waiting sessions the chip counts, as last applied. It is the
+/// cursor of the prompt step: a head equal to it (compared by value) changes nothing on screen.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct AppliedPrompt {
+    pub head: Option<PromptHead>,
+    pub waiting: usize,
+}
+
 /// Local presentation state for prompts: the sessions in the order they first had something
 /// waiting, and one overlay of decisions and replies already sent, keyed by item.
 ///
 /// Snapshots say what waits. The overlay only says which of those items the user has already
 /// answered, so an entry is dropped as soon as a snapshot stops listing the item or the agent
 /// rejects the answer. A generic error clears nothing.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct PromptQueue {
     waiting: Vec<WaitingSession>,
     sent: HashSet<ItemId>,
 }
 
 impl PromptQueue {
-    pub(crate) fn clear(&mut self) {
-        *self = Self::default();
-    }
-
     /// Takes the latest snapshots' waiting sessions. Sessions keep the order in which they first
     /// waited, including while every one of their items is sent.
     pub(crate) fn observe(&mut self, mut waiting: Vec<WaitingSession>) {

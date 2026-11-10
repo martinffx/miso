@@ -1,21 +1,30 @@
-use crate::agent::protocol::Command;
 use crate::ui::realm::file_reference::FileReference;
-use crate::ui::realm::footer::GitSnapshot;
 use crate::ui::realm::slash::PickerKind;
-use crate::ui::realm::text::SafeText;
-use tokio::sync::mpsc;
 use tuirealm::application::Application;
+
+// The pieces the views read, gathered here so they import from one place.
+pub(crate) use crate::ui::realm::agents::{
+    OutcomeKind, header, header_for, last_non_blank_lines, running_tool_output,
+    session_needs_tick_reprojection,
+};
+pub(crate) use crate::ui::realm::components::todos::TodoView;
+#[cfg(test)]
+pub(crate) use crate::ui::realm::footer::DiffStat;
+pub(crate) use crate::ui::realm::footer::{GitSnapshot, mode_line_armed, status_bar_line};
+pub(crate) use crate::ui::realm::prompts::{AppliedPrompt, PromptQueue, WaitingSession};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Id {
-    Activity,
     Composer,
+    Checklist,
+    StatusBar,
+    ModeLine,
+    ActivityRow,
+    Stream,
+    AgentBlocks,
     Approval,
     Question,
     Permissions,
-    Stream,
-    Status,
-    ModeLine,
     GlobalEvents,
     AgentInspector,
 }
@@ -35,8 +44,9 @@ pub enum UiMsg {
     QuestionReply(crate::agent::protocol::QuestionResponse),
     /// Ctrl-O: move the keyboard between the composer and the prompt on screen.
     FocusPrompt,
-    /// A key for the prompt that has the keyboard.
-    PromptKey(tuirealm::event::KeyEvent),
+    /// A printable key the prompt on screen does not bind: the composer takes the keyboard and
+    /// the key.
+    PromptTypeThrough(tuirealm::event::KeyEvent),
     /// One decision for a waiting call, from the shared prompt panel; it takes effect at once.
     Decide(
         crate::agent::types::ItemId,
@@ -86,7 +96,6 @@ pub enum UiMsg {
     /// A background git probe finished. `None` means it failed or timed out, and the
     /// previous Git Snapshot stays on screen.
     GitProbeFinished(Option<GitSnapshot>),
-    Redraw,
     #[cfg(test)]
     Quit,
 }
@@ -114,13 +123,7 @@ impl TurnSummary {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct RenderProjection {
-    pub live_text: SafeText,
-    pub committed_line_count: usize,
-}
-
-pub type AgentCommandSink = mpsc::UnboundedSender<Command>;
+pub use crate::ui::store::agent::AgentCommandSink;
 pub type RealmApp = Application<Id, UiMsg, tuirealm::event::NoUserEvent>;
 
 #[cfg(test)]
@@ -163,20 +166,20 @@ mod tests {
     #[test]
     fn component_ids_cover_initial_realm_components() {
         let ids = [
-            Id::Activity,
             Id::Approval,
             Id::Composer,
-            Id::Stream,
-            Id::Status,
+            Id::Permissions,
             Id::GlobalEvents,
         ];
-        assert_eq!(ids.len(), 6);
+        assert_eq!(ids.len(), 4);
     }
 
     #[test]
     fn command_sink_alias_targets_existing_agent_command_protocol() {
-        let (tx, mut rx): (AgentCommandSink, mpsc::UnboundedReceiver<Command>) =
-            tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx): (
+            AgentCommandSink,
+            tokio::sync::mpsc::UnboundedReceiver<Command>,
+        ) = tokio::sync::mpsc::unbounded_channel();
         tx.send(Command::SubmitComposer {
             submission_id: uuid::Uuid::nil(),
             text: "hello".into(),

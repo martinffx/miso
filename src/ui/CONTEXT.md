@@ -8,6 +8,42 @@ This context defines the language for terminal rendering, session projection, an
 The rendered view the UI derives from the Session it reads through a Session View.
 _Avoid_: Session itself, Session View (the unrendered read access).
 
+**Component**:
+A part of the UI that owns its local state, reads Stores through Selectors, handles events and draws itself.
+_Avoid_: View, widget.
+
+**Props**:
+The typed value a Selector produces for a Component. Two Props that are the same mean nothing the Component shows has changed.
+_Avoid_: Session slice, attrs.
+
+**Store**:
+Shared, typed state that Components read through Selectors. The UI has an Agent Store and a UI Store.
+_Avoid_: Model, global state.
+
+**Agent Store**:
+The UI's one seam to the Agent: it holds the latest published Session, accepts Commands for the Agent, and records when the Agent is gone.
+_Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Session View (the unrendered read access it wraps), Agent handle.
+
+**UI Store**:
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded and whether a waiting prompt has the keys. It changes only by dispatching an action.
+_Avoid_: Session Store, Model, config.
+
+**Selector**:
+A function from the Stores' state to the value a Component needs; it caches any scan it needs. It belongs to no Component.
+_Avoid_: Getter, mapper.
+
+**Frame**:
+One pass of the UI: it reads the Agent's latest published Session, applies it through the Frame Steps, and draws the Viewport. A Frame is made on the 16 ms Tick, and Ticks that stack up behind a slow Frame are merged into it; a keypress or a publish shows up in the next one.
+_Avoid_: Redraw, wake.
+
+**Frame Step**:
+One named part of a Frame that applies one slice of the published Session to the UI, such as the checklist, the prompt queue or the settling of a submission. A Step runs only when its slice has changed.
+_Avoid_: Effect, reconcile, sync.
+
+**Screen**:
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band.
+_Avoid_: Page, mode.
+
 **Viewed Agent**:
 The root or child whose Session Projection the UI currently displays. Selecting a child opens an alternate-screen inspector without changing the active runtime Session, runtime ownership, or execution.
 _Avoid_: Active Session, resumed child.

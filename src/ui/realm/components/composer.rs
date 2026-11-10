@@ -1,9 +1,10 @@
 use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
-use crate::ui::realm::components::prompt::is_focus_prompt_key;
+use crate::ui::realm::components::prompt::{Clock, is_focus_prompt_key, system_clock};
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::{InterruptSource, UiMsg};
 use crate::ui::theme::{UiTheme, default_theme, resolve};
+use std::time::{Duration, Instant};
 use tui_realm_textarea::{
     TEXTAREA_CMD_DEL_LINE_BY_END, TEXTAREA_CMD_DEL_LINE_BY_HEAD, TEXTAREA_CMD_DEL_NEXT_WORD,
     TEXTAREA_CMD_DEL_WORD, TEXTAREA_CMD_MOVE_WORD_BACK, TEXTAREA_CMD_MOVE_WORD_FORWARD,
@@ -11,7 +12,8 @@ use tui_realm_textarea::{
 };
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, NoUserEvent};
+use tuirealm::event::NoUserEvent;
+use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{
     AttrValue, Attribute, BorderSides, Borders, PropPayload, PropValue, QueryResult,
 };
@@ -178,7 +180,14 @@ impl PickerState {
     }
 }
 
+/// The cursor flips this often, counted on the clock from when it was last shown steady.
+const BLINK_PERIOD: Duration = Duration::from_millis(500);
+
 pub struct Composer {
+    clock: Clock,
+    /// When the cursor was last shown steady; it is shown for the first period and flips each one.
+    blink_origin: Instant,
+    cursor_visible: bool,
     limit_error: bool,
     plain_text: bool,
     locked: bool,
@@ -197,6 +206,8 @@ pub const COMPOSER_TEXT_ATTR: &str = "miso.composer.text";
 /// Replaces the text and sets the cursor: a `(text, char offset)` pair payload.
 pub const COMPOSER_SET_TEXT_CURSOR_ATTR: &str = "miso.composer.set_text_cursor";
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
+/// Shows the cursor and restarts its blink, as after a picker selection.
+pub const COMPOSER_CMD_RESET_CURSOR: &str = "miso.composer.reset_cursor";
 pub const COMPOSER_CMD_PICKER_ACTIVE: &str = "miso.composer.picker.active";
 pub const COMPOSER_CMD_FILE_PICKER_ACTIVE: &str = "miso.composer.picker.file.active";
 pub const COMPOSER_CMD_PICKER_INACTIVE: &str = "miso.composer.picker.inactive";
@@ -216,12 +227,16 @@ impl Composer {
     }
 
     pub fn with_theme(theme: UiTheme) -> Self {
+        let clock = system_clock();
         Self {
+            blink_origin: clock(),
+            clock,
+            cursor_visible: true,
             limit_error: false,
             plain_text: false,
             locked: false,
             argument_hint: String::new(),
-            component: Self::textarea(theme.clone()),
+            component: Self::textarea(theme.clone(), true),
             theme,
             line_count: 1,
             picker: PickerState::Inactive,
@@ -267,12 +282,20 @@ impl Composer {
         }
     }
 
-    fn textarea(theme: UiTheme) -> TextArea<'static> {
+    fn cursor_style(theme: &UiTheme, visible: bool) -> Style {
+        if visible {
+            theme.accent_bold.reversed()
+        } else {
+            Style::default()
+        }
+    }
+
+    fn textarea(theme: UiTheme, cursor_visible: bool) -> TextArea<'static> {
         TextArea::default()
             .borders(Borders::default().sides(BorderSides::NONE))
             .layout_margin(0)
             .style(theme.primary_bold)
-            .cursor_style(theme.accent_bold.reversed())
+            .cursor_style(Self::cursor_style(&theme, cursor_visible))
             .cursor_line_style(theme.secondary)
             .tab_length(4)
     }
@@ -305,7 +328,7 @@ impl Composer {
     pub fn clear(&mut self) {
         self.argument_hint.clear();
         self.limit_error = false;
-        self.component = Self::textarea(self.theme.clone());
+        self.component = Self::textarea(self.theme.clone(), self.cursor_visible);
         self.line_count = 1;
         self.cursor_column_hint = Some(0);
         self.cursor_index_hint = Some(0);
@@ -345,7 +368,7 @@ impl Composer {
         }
         self.limit_error = !input_fits(&next_text);
 
-        self.component = Self::textarea(self.theme.clone());
+        self.component = Self::textarea(self.theme.clone(), self.cursor_visible);
         self.component.paste(&next_text);
         for _ in 0..suffix_len {
             let _ = self.component.perform(Cmd::Move(Direction::Left));
@@ -387,12 +410,36 @@ impl Composer {
             .attr(Attribute::Style, AttrValue::Style(theme.primary_bold));
         self.component.attr(
             Attribute::Custom(TEXTAREA_CURSOR_STYLE),
-            AttrValue::Style(theme.accent_bold.reversed()),
+            AttrValue::Style(Self::cursor_style(&theme, self.cursor_visible)),
         );
         self.component.attr(
             Attribute::Custom(TEXTAREA_CURSOR_LINE_STYLE),
             AttrValue::Style(theme.secondary),
         );
+    }
+
+    fn set_cursor_visible(&mut self, visible: bool) {
+        self.cursor_visible = visible;
+        self.component.attr(
+            Attribute::Custom(TEXTAREA_CURSOR_STYLE),
+            AttrValue::Style(Self::cursor_style(&self.theme, visible)),
+        );
+    }
+
+    /// The blink is a pure function of clock time, so drawing more often does not change it.
+    fn blink(&mut self) {
+        let elapsed = (self.clock)().saturating_duration_since(self.blink_origin);
+        let visible = (elapsed.as_millis() / BLINK_PERIOD.as_millis()).is_multiple_of(2);
+        if visible != self.cursor_visible {
+            self.set_cursor_visible(visible);
+        }
+    }
+
+    /// Reads time from `clock` instead of the wall clock.
+    pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
+        self.blink_origin = clock();
+        self.clock = clock;
+        self
     }
 
     fn current_text(&self) -> String {
@@ -413,7 +460,7 @@ impl Composer {
         }
         if !input_fits(&text) {
             self.limit_error = true;
-            return Some(UiMsg::Redraw);
+            return None;
         }
         // Clearing is owned by the model after accepting the submit.
         Some(UiMsg::SubmitComposer(text))
@@ -474,6 +521,7 @@ impl Component for Composer {
         if area.height == 0 || area.width == 0 {
             return;
         }
+        self.blink();
 
         if self.plain_text {
             let mut editor_area = area;
@@ -607,6 +655,12 @@ impl Component for Composer {
             return CmdResult::Changed(self.state());
         }
 
+        if cmd == Cmd::Custom(COMPOSER_CMD_RESET_CURSOR) {
+            self.blink_origin = (self.clock)();
+            self.set_cursor_visible(true);
+            return CmdResult::NoChange;
+        }
+
         if cmd == Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE) {
             self.picker = PickerState::Active;
             return CmdResult::Changed(self.state());
@@ -655,7 +709,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             }
             let sanitized = sanitize_terminal_text(text);
             if !self.allow_insertion(sanitized.chars().count()) {
-                return Some(UiMsg::Redraw);
+                return None;
             }
             let previous_text = self.current_text();
             self.component.paste(&sanitized);
@@ -686,7 +740,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         if let Some(added) = added
             && !self.allow_insertion(added)
         {
-            return Some(UiMsg::Redraw);
+            return None;
         }
         if !self.plain_text && is_focus_prompt_key(key) {
             return Some(UiMsg::FocusPrompt);

@@ -1,231 +1,158 @@
-# Typed, memoized UI components
+# Stores, React-style components and a frame tick
 
-Epic: miso-n7i6. Blocked on miso-m3hv (`docs/specs/2026-10-21-immutable-session-value/design.md`), which supplies `src/identity.rs` (`Same`, `same_vec_by`, `same_map`) and `impl Same for Session`. Follow-up: miso-xrq5 (extract the generic layer as a crate; also PromptFrame, PickerList and `tui-realm-stdlib`). Written against main after miso-m3hv (base b619376) and tuirealm 4.1.0. Decision record: [ADR-0013](../../adr/0013-lazy-typed-views-over-the-published-session.md).
+Epic: miso-n7i6. Built on `src/identity.rs` (`Same`, `same_vec_by`, `same_map`, `impl Same for Session`) from miso-m3hv. Follow-up: miso-xrq5 (extract the generic layer as a crate; also PromptFrame, PickerList and `tui-realm-stdlib`). tuirealm 4.1.0, ratatui 0.30.2.
+
+**Revision history.** The first iteration (T1-T13, built) replaced polling with event-driven typed lazy views ([ADR-0013](../../adr/0013-lazy-typed-views-over-the-published-session.md)). A second iteration (T14, T16-T19) put each component's state in the Model and made drawing report back; it was never merged. This revision, written 2026-10-30 after a design grill with the owner and settled on 2026-10-31, replaces the second iteration and part of the first ([ADR-0014](../../adr/0014-react-style-components-stores-and-a-frame-tick.md), Accepted): components are React-style (tuirealm's own grain), shared state lives in stores, and the UI renders on a frame tick. Effects are not a primitive: a frame runs ordered, named steps, each idempotent by its own cursor.
 
 ## Problem
 
-The UI learns about a Session change by polling, and then recomputes everything.
+After T1-T19 a change travelled through five places: a long reconcile function copied Session slices into Model fields behind per-slice guards; a props pusher handed typed props to the views; each view kept derived state; a draw report carried facts back from the draw; and a handler for that report could force a second draw. The reconcile was a long imperative function, `model.rs` was still the hub for every view's state, and the Elm "draw never changes State" rule of the earlier ADR-0014 draft forced the report machinery because a scroll extent is only known at draw time.
 
-- The run loop wakes at least every 16 ms (`PollStrategy::Once(16ms)`, `model.rs:847-853`) to read the `SessionView`, even when nothing happened. Each Tick (250 ms) also sets `redraw`.
-- When the Session changed, `sync_session` (`model.rs:1077-1177`) runs about a dozen derivation steps in order: turn summary, todo scans, `agents.sync` (a deep `Session ==`), prompt refresh, a root replan, and `apply_live_state`. A child-only or tool-progress publish pays for all of them.
-- The replan clones every cached turn's lines (`projection/commit.rs:285`, `:310`, `:322`) even when no turn changed. A child view deep-clones its whole transcript to keep its last three lines (`agents.rs:520`), at least twice per frame.
-- Data reaches components as string-keyed attrs (`Attribute::Custom`), and the permissions panel receives JSON on every sync (`model.rs:2143`). No component compares what it receives (`stream.rs`, `status.rs`, `permissions.rs`).
-- Half the UI is not a component at all: todos, agent blocks, prompts, pickers and the inspector are drawn directly in `Model::view` (`model.rs:3204-3317`). `model.rs` is about 3,500 production lines.
-
-Miso users get wasted work during streaming and subagent activity; developers get a Model that is the glue for everything.
+tuirealm is React-style: retained components with local state, data in through attributes, events out through `on`. The Elm convention fought that grain. The Session is already an immutable value shared by pointer, and ratatui already diffs buffers, so a draw costs little CPU and the machinery that avoids or schedules draws is not needed.
 
 ## Scope
 
 **In scope**
-- A miso-free generic layer, `src/ui/component/`: `View`, `Component<V>`, `WatchPort<T,E>` and one generic widget, `ScrollList`. It imports only `crate::identity` (`Same`, from spec 1).
-- Publishes arrive as a tuirealm user event (`AppEvent::SessionChanged`, handled as `UiMsg::SessionChanged`); the 16 ms poll goes.
-- Session-derived displays become app views with typed props and a selector: stream section, activity, status bar, mode line, checklist, agent blocks, agent inspector, permissions panel.
-- Session-driven side effects (scrollback commits, prompt arming, composer clear, restorations, failures) run once per change, guarded by `same`.
-- Turn rendered lines are shared through `Arc`; child views stop cloning transcripts.
-- One read-only Agent accessor, `SessionView::subscribe() -> watch::Receiver<Session>` (a clone of the receiver), so the port can await changes. `Same for Session` already exists from spec 1.
+- `AgentStore`: the UI's one seam to the Agent (read the latest Session, dispatch a `Command`, record that the Agent is gone), in `src/ui/store/agent.rs`, built in `MisoApp` from the Agent's `SessionView` and command sink.
+- `UiStore`: a concrete reducer for UI state the root layout and several components share. `Memo` in the generic layer.
+- Every view becomes a tuirealm component that owns local state, selects from the stores in its own `view(frame, area)`, and handles its own events.
+- A frame tick (about 16 ms) as the draw clock and a frame of ordered, named steps; a derived `Screen` that decides which components are viewed and who has focus.
+- Delete the sync/props/report machinery listed under Deleted.
+
+As built, three things differ from the first draft of this design and are recorded below: `AgentViews`, the stream and the prompts stay Model-owned `Shared` values; `UiMsg` and `Model::update` are not fully shrunk to loop wiring (open decisions); and the Agent-closed read moved after the frame's first steps.
 
 **Out of scope**
-- Extracting the crate, `PromptFrame`, `PickerList` and adopting `tui-realm-stdlib` (all miso-xrq5). Prompt arming keeps `AppliedPrompt` equality as its dedupe and the prompt and picker panels stay drawn as today.
-- Any visual change.
-- Replacing `tui-realm-textarea` or the composer's editing model.
-- Changing keyboard focus or input routing (still tuirealm).
-- A zustand-style store, or moving UI-owned state out of the Elm Model.
-- Any other Agent-side change (spec 1 owns sameness).
+- Extracting the crate, `PromptFrame`, `PickerList`, `tui-realm-stdlib` (miso-xrq5).
+- A `ConfigStore` and a generic `Store<S, A>`: the theme is the only config field and a generic store needs two consumers. Add them when a second `miso.toml` field arrives.
+- Hiding the composer while a prompt shows (one shared slot, a Ctrl-O hint): a follow-up bead, filed in T36.
+- Any visual change; replacing `tui-realm-textarea`; any Agent-side change (the Agent only swaps the Session root, as today).
 
 ## User Stories
 
-- **US-1 (must)** As a Miso user, I want a publish to do work only for the views whose data changed.
-  - Given a child-only publish, then the stream section is not re-planned and the status bar, mode line and checklist are not updated.
-  - Given a tool-progress publish, then only the stream section and activity update.
-  - Given an idle tick, then only time-based views update (spinner, cursor blink, exit countdown) and no Session data is derived.
-- **US-2 (must)** As a developer, I want every view to take typed props, so the compiler checks what it reads.
-  - No `Attribute::Custom` key and no JSON cross from the Model to a view. This includes the composer's cursor style: the `TEXTAREA_CURSOR_STYLE` push goes.
-  - Each view has one selector `fn(&Session, &Ui) -> Props`, the only code that knows which slice the view reads.
-- **US-3 (must)** As a Miso user, I want long sessions to stay responsive.
-  - Given unchanged turns, a replan copies none of their rendered lines.
-  - A child view does not clone a transcript to show its last lines, and the inspector and viewport do not evict each other's caches.
-- **US-4 (must)** As a Miso user, I want the UI to look and behave exactly as before.
-  - The existing frame and scrollback assertions pass unchanged, except tests that read a counter or a private field.
-  - The composer, prompts, pickers, permissions panel and inspector keep their key handling.
-- **US-5 (must)** As a developer, I want a generic layer with no miso imports, so miso-xrq5 moves it into a crate without a rewrite.
-- **US-6 (should)** As a developer, I want `model.rs` to shrink, because the sync glue and inline drawing move into views and selectors.
-- **US-7 (must)** As a Miso user, I want an idle Miso not to wake 60 times a second.
-  - Given no input and no publish, the loop wakes only for the 250 ms tick.
-  - Given a publish, the UI handles `UiMsg::SessionChanged` without waiting for a poll.
+- **US-1 (must)** As a Miso user, I want unchanged data to cost nothing. A `Memo` whose deps are `Same` does no work, and the frame's session steps run only when the root pointer is not `Same`; a child-only publish does not recompute the root stream section.
+- **US-2 (must)** As a developer, I want typed access to shared state. No `Attribute::Custom` key and no JSON cross from the Model to a component; components call selectors over typed store state.
+- **US-3 (must)** As a Miso user, I want long sessions to stay responsive. Unchanged turns copy no rendered lines (`Arc`-shared turn lines, built in T3).
+- **US-4 (must)** As a Miso user, I want the UI to look and behave as before. Existing frame and scrollback assertions pass; tests that pin the report mechanism are rewritten as behaviour tests.
+- **US-5 (must)** As a developer, I want a generic layer with no miso imports: `Same` and `Memo` and `ScrollList` import only `crate::identity`.
+- **US-6 (should)** As a developer, I want `model.rs` to shrink: no sync phase, no reconcile function, no per-view state.
+- **US-7 (must)** As a Miso user, I want a change on screen within one frame. This replaces the first iteration's "an idle Miso does not wake 60 times a second": the idle cost of the frame tick is accepted: about 60 wakes a second, each draw writing about 25 bytes (SGR reset, cursor hide) and flushing the tty even when no cell changed (main: about 4 writes a second). Skipping identical frames is miso-n7i6.47.
 
 ## Constraints
 
-- ADR-0008 (amended by ADR-0013): the UI is an Elm loop (`UiMsg` → `update` → `view`); the Agent is reached only through `Command` and the `SessionView`; nothing below the UI imports it. The generic layer imports neither the Agent nor the UI, only `crate::identity`.
-- ADR-0009: the inline viewport and native scrollback behave as today.
-- ADR-0003: parse at the boundary, test at the edges, about 800 production lines per file as a prompt to look for an unencoded state machine.
-- tuirealm 4.1.0: async ports need the `async-ports` feature (tokio). `AppComponent::on` still routes input.
-- Sameness follows ADR-0012: a false "changed" costs one extra update; a false "same" would hide a change, so `Same` never returns true for different values.
-- Spec 1 must land first: `src/identity.rs` with `Same`, `same_vec_by`, `same_map`, and `impl Same for Session`, `LiveState`, `SessionKind`.
-
-## Context
-
-### Research
-
-| Concern | Existing solution | Decision | Current requirement |
-|---|---|---|---|
-| Change gate | whole-Session `Same` (spec 1) at the UI gate in `sync_session` | modify (per-view selectors) | Child-only and live-only publishes must not rerun unrelated work |
-| Session wake | polled every 16 ms (`model.rs:847-853`, `:3078-3088`) | delete; new `WatchPort<T,E>` | US-7 |
-| tuirealm | 6 component types, 10 Ids (`ui/realm/types.rs:10-21`); `AppComponent::on` routes input | reuse for input; display-only mounts deleted | Keep input, focus, subscriptions |
-| Typed props | `Attribute::Custom` + String/Flag/Pair payloads; permissions JSON (`model.rs:2143`); nothing compares attrs | new typed `Props` per view | US-2 |
-| Display not in tuirealm | todos, agent blocks, prompts, pickers, inspector drawn in `view()` (`model.rs:3204-3317`) | modify (views for checklist, agent blocks, inspector); prompts and pickers unchanged | Same skip rule for every Session-derived display view |
-| Selector bodies | `turn_from_session`, `status_bar_line`, `mode_line`, `waiting_sessions`, `TodoView`, `picker_items`, `render_session_until` | reuse | Each view reads one slice |
-| Memo already present | `AppliedPrompt ==`, `SessionRenderCache`, `TurnRenderCache`, `ChildRenderCache`, `ScrollList` width cache, Stream live-text compare | fold into per-view private caches (`AppliedPrompt` stays) | One skip rule |
-| Turn render cache | clones lines on hit (`commit.rs:285`), on store (`:310`), flattens (`:322`), `plan_line_commit` copies (`:593`, `:602`) | modify (`Arc<[RenderedLine]>`) | US-3 |
-| Child views | deep `Session ==` (`agents.rs:186`); `viewport_lines` clones transcript (`:520`), ≥2×/frame; shared `turn_cache` at two widths | modify | US-1, US-3 |
-| Every-tick work | `refresh_activity` every tick; `replan_latest_session` every frame | modify (memo) | Idle frames derive nothing |
-| Widgets | hand-rolled `Paragraph` wrappers (`stream.rs`, `status.rs`) | keep ratatui `Paragraph` inside views; `tui-realm-stdlib` deferred to miso-xrq5 | No new UI dependency |
-| Test seams | `UiHarness`, `FakeTerminal.inserted`, buffer text; counter `TurnRenderCache::projected` (the `snapshot_applications` counter is removed by spec 1) | reuse | Test behaviour at the edges |
-| Size | `model.rs` ~3,520 production lines, `prompt.rs` 1,083, `composer.rs` 864 | modify | US-6 |
-
-### Elm fit
-
-Per-selector subscriptions that emit a `Msg` each (a zustand-style store) were considered and rejected. They mirror Session slices into Model fields, so two components can show different Session versions in one frame, and the Model stops being the single source of truth. The chosen shape keeps one source of truth: the Model holds the latest Session, and views read it through selectors in `view()`. Reference-equality skipping is Elm's `Html.lazy`.
-
-### Gotchas
-
-- Three clocks exist: the loop wake, the 250 ms Tick, and Session publishes. After this change a publish and a Tick are both events, and the loop blocks between them (`BlockCollectUpTo(8)` while a prompt is active so a key burst is still read, `BlockCollectUpTo(1)` otherwise). The Tick is the only idle wake. Time-based views (spinner, cursor blink, exit countdown) still depend on it.
-- Selectors run every frame, including idle frames, so they must be O(1) (clone `Arc`s or imbl roots). Scans such as `turn_from_session`, todo completion counts and `waiting_sessions` move inside the view's `update`, which runs only when the props changed.
-- Some current effects are not display: `insert_history`, prompt arming (with its dwell timer), focus moves, composer clear on an accepted submission, restoration flush, failure notices. These need a run-once-per-change rule, not a lazy view.
-- `ScrollList` reads Miso themes. It must take plain style fields before it can be generic. (`PromptPanel<K>` owning a Miso `Composer` blocks `PromptFrame`, which is why that is deferred.)
-- The inspector and the child viewport share one `turn_cache` per child at different widths, so `reset_for` wipes it on every switch.
-- Ctrl-C's `Interrupted` is UI-owned state (`model.rs:3015`); after this change it enters the Activity view as an override prop, `ActivityProps.interrupted`. It is held from Ctrl-C until `turn_from_session` reports Interrupted or Idle, or a new submit. After Ctrl-C the Agent keeps draining the cancelled stream and may publish deltas; those must not clear the override.
-- `AgentInspector` receives user events as well as `GlobalEvents`, so user-event handlers must be idempotent.
-
-## Terminology
-
-"Props", "View", "Component" and "selector" are used in the React/Elm sense. They are added to `src/ui/CONTEXT.md` (spec 2 T1 doc step), with `_Avoid_` notes: **View** is a typed, lazily updated renderer of one Session slice, not a **Session View** (the Agent's unrendered read access). New types use existing glossary names: `StreamSection` / `StreamSectionView` (not Transcript), `committed_line_cursor` (not `committed`), `ChecklistView` (not Todos). `Same` is defined by spec 1 (Session sameness).
+- ADR-0011: only the Agent writes the Session. ADR-0012: `Same` by pointer, a false "changed" is a wasted recompute, a false "same" must never occur. ADR-0009: inline viewport and scrollback unchanged. ADR-0003: parse at the boundary, test at the edges, make impossible states impossible.
+- ADR-0007: no new layer unless it earns its place; the stores are small and pull-based.
+- ADR-0008: the UI reaches the Agent only through `SessionView` and the `Command` sink. Nothing is added in `src/agent/`.
+- tuirealm 4.1.0: `Component::view(&mut self, frame, area)` has a fixed signature; components are `'static`; `Application::tick` forwards each event of a batch to the focused component before returning, so a batch routes later events by stale focus; the input listener delivers at most `max_poll` events per interval.
 
 ## Architecture
 
-### Layers
-
 ```
-Miso app (src/ui/)
-  Model (Elm)        update(UiMsg) + effects, sync_transcript, view() layout
-  views/             app views: Props + selector + impl View (know Session, theme)
-  realm/components/  input AppComponents: Composer, PromptKeys, GlobalEvents, permissions keys
-Generic layer (src/ui/component/, becomes a crate in miso-xrq5; no miso types)
-  View, Component<V>, WatchPort<T,E>, ScrollList        (imports only crate::identity)
-Crate root
-  src/identity.rs    Same, same_vec_by, same_map (spec 1)
-External
-  tuirealm (Application, listener, ports, focus, on() -> Msg)
-  tui-realm-textarea (composer editor)
-  ratatui (Frame, terminal)
+MisoApp                      wires the parts
+  MisoAgent                  owns the Session; swaps the shared immutable root; sends no message
+  AgentStore(MisoAgent)      { view: SessionView, sink: Sender<Command> }   src/ui/store/agent.rs
+  MisoUi(AgentStore)         tuirealm components + UiStore                  src/ui/store/ui.rs
 ```
 
-### Generic layer
+### The frame loop
 
-- `Same` comes from spec 1's `crate::identity` (impls for `Arc<T>` by `ptr_eq`, `Option`, tuples, scalars and strings by `==`, imbl `Vector` and `HashMap` via `same_vec_by` and `same_map`). Nothing moves; the generic layer imports it.
-- `View`: `type Props: Clone + Same; fn update(&mut self, &Self::Props); fn render(&mut self, Rect, &mut Frame)`. Caches are private fields of the view, which is why `render` takes `&mut self`. There is no separate `Props` trait.
-- `Component<V>`: keeps the last props. `set_props(P) -> bool` calls `View::update` only when `!props.same(last)` and returns whether it did; `draw(Rect, &mut Frame)` calls `render`; `view() -> &V` lets layout ask a concrete view for `desired_height`.
-- `WatchPort<T,E>`: an async tuirealm port that awaits `watch::Receiver::changed()` and emits a fixed user event `E` per change; when the sender drops it emits a close event once. It needs tuirealm's `async-ports` feature. Registered with a 16 ms interval and `max_poll` 1, which caps frames at about 60/s. The user event is `AppEvent { SessionChanged, AgentClosed, Background }` (payload-free, `Eq`). Background senders (git probe, file search) keep sending `UiMsg` on `background_tx` and poke a `watch::Sender<()>` that a second `WatchPort` turns into `AppEvent::Background`.
-- `ScrollList` (today `prompt.rs:103`) takes plain style fields in its props instead of a theme and keeps its width cache private.
+`tick_interval` (16 ms, `FRAME_INTERVAL`) is the frame clock. `app.tick(BlockCollectUpTo(1))` blocks on the listener channel and returns one event; queued events are returned one per call, in arrival order, each handled fully before the next is read, and focus is re-derived after each. Only the frame `Tick` draws (`frame_or_wake`), so every event queued before it is handled first. A `Tick` that arrives within a quarter interval of the end of the last drawn frame is merged into it and does not draw (`tick_frame_due`), so Ticks stacked behind a slow frame drain at dispatch speed. Key handlers between frames see the previous frame's root; a keypress or a publish shows up to one frame later. `Model::begin_frame` runs, in order:
 
-### Data flow
+1. Read the terminal size and dispatch `Resized` to the UiStore.
+2. Drain the background channel (git probe and file-search results).
+3. `observe_agent`: read whether the Agent is closed first, then `observe_session`, then `on_agent_closed` if it was closed, then `probe_when_work_ends`, then `sync_focus`. The closed flag is read before the Session is pinned so an outcome published just before the close still settles its submission (this keeps the publish-before-close semantics of the code before the change; an earlier draft of this list put Agent closed first).
 
-```
-Agent:  LiveSession.update(..)            (publishes iff the Session changed; spec 1)
-           |  watch
-           v
-WatchPort (async): SessionView changed  ->  AppEvent::SessionChanged
-           |
-update(UiMsg::SessionChanged):  latest = session.clone()
-           effects: for each guarded slice, if !new.slice().same(old.slice()) { act }
-           redraw = true
-           |
-(loop, after the update batch)  sync_transcript()   // idempotent, memoised
-           |
-view():  for each view:
-           props = select(&latest, &ui)       // O(1)
-           component.set_props(props)         // skips update when same (lazy)
-           component.draw(area, frame)
-```
+`observe_session` pins the AgentStore's root once (`pin_root`), returns if it is `Same` as the last frame's, and otherwise runs named steps, each with its own cursor in `StepCursors` (`src/ui/store/cursors.rs`): new-session reset, checklist, agents, prompt queue and arrival, picker refresh, then settle the submission, restorations, prompt failures, error and `pending_model`, and hold release. Then `sync` publishes the screen facts, the prompt rows (the prompt is wrapped once per frame, here; the layout reads the published rows) and the footer facts, and plans the stream (`sync_transcript`, which commits newly stable lines to scrollback; it is skipped while an inspector is open), and `view` lays out from the stores, borrows the open picker in place, and draws each visible `Id`. ratatui diffs the buffer, but each draw still writes and flushes the tty (US-7).
 
-### Views and effects
+The input listener's `max_poll` (8 per 16 ms) is unchanged.
 
-Pure views run lazily in `view()`. Effects run once per change in `update`, because they act on the world (scrollback, focus, composer, command sends) and must not depend on how often `view()` runs. Effects replace the steps of `sync_session`:
+**Animation.** One phase function (`Model::phase`), `elapsed / 250 ms` against the `Clock`, replaces `status_tick`: the activity row, inspector title and thinking title read it, so a reasoning turn re-plans the stream at most 4 times a second. Whether the root has a running reasoning item is a `Memo` on its turns vector (`TickReprojectionMemo` over `SessionTurns`), so an unchanged frame scans no turns. The Composer's cursor blinks every 500 ms against the `Clock`. The prompt dwell is unchanged (300 ms against `Clock`).
 
-| Effect | Guard slice | Today |
+### Components
+
+A component is a tuirealm component. It owns its local state (`useState`), selects from the stores in `view`, keeps expensive derived values in a `Memo`, and in `on(event)` interprets the event, changes its own state or dispatches to a store, and returns `None`. State that the root layout needs (checklist expanded, the prompt band with its rows and focus) is lifted into the UiStore; internal state (scroll) stays local. A draw may clamp what it shows and update its own state; it writes nothing else.
+
+The components: Checklist, AgentInspector, StatusBar, ModeLine, ActivityRow, Stream, AgentBlocks, PermissionsPanel (its wrapped lines memoised on its props and width in `PermissionsView`) and the Approval and Question mounts are tuirealm components that own local state and select from the stores in `view`. The per-component key forwarders and the second `GlobalEvents` mount are gone. Components use tuirealm's `NoUserEvent`; there is no custom user event. `GlobalEvents` stays a thin component with no state: it dispatches `Resized` to the UiStore and maps keys and `Tick` to `UiMsg`. There is no Quit or ExitConfirm event source; quit and the exit window stay in the Model.
+
+As built, the Model still holds the stream and the prompts through `Shared` handles, because layout needs their `desired_height`, and mirrors footer, activity and agent-block facts into the UiStore for the components to select. `AgentViews` stays Model-owned.
+
+### Stores
+
+| store | state | `dispatch` |
 |---|---|---|
-| Commit stable transcript lines to scrollback | `turns`, `delegation` | `apply_rendered_session`, `model.rs:1389` |
-| Arm or retire a prompt, move focus (`AppliedPrompt` equality is the inner dedupe) | root and child awaiting/asked | `refresh_prompts`, `:1916` |
-| Clear the composer, record history, open pickers on an accepted or failed submission | `live.submission` | `apply_live_state`, `:1101` |
-| Flush restorations and acknowledge | `pending_restorations` | `:1101` |
-| Show a failure notice | `live.error`, `prompt_failures`, `preparation_failures` | `:1101` |
-| Reset UI state on a new session | `id` | `apply_session_snapshot`, `:1259` |
+| **AgentStore** (agent seam) | `{ root, error, sent }`; one root pointer per frame (`pin_root`, applied at the start of each applied publish) | `dispatch(Command)` tries to send. If the Agent is gone the returned state carries the error and a selector shows it, replacing `send_agent_command_or_error` and its `TurnSummary::Error` write. Callers that must keep a draft (`decide`, `interrupt`) read that error. |
+| **UiStore** | `permissions_open`, `inspecting`, the prompt band (`PromptBand { kind, rows, focused }`), layout facts, terminal size, footer, activity and agent-block facts, the prompt queue and `applied_prompt`, and `TurnState` (override, notice, hold ordinal, acknowledgement cursors) | pure reducer `fn(state, action) -> state` |
 
-`derive_turn()` is the single effect behind the Activity view. It keeps today's precedence: submission failure, prompt or preparation failure, `live.error`, `failure_notice`, then `turn_from_session`. It runs when `turns`, `live.error`, `live.submission`, `prompt_failures` or the `preparation_epoch` (root only for the Interrupted rule) changed. `ActivityProps.interrupted` wins over a derived turn until cleared as described under Gotchas.
+`AgentStore` is its own type (the Session is swapped by the Agent, not reduced); `UiStore` is a concrete reducer. The name is not "Session Store": that term already means durable storage (root `CONTEXT.md`, `src/session_store.rs`). A selector is a function from the stores' state to the value a component needs; a scan goes through a `Memo` it is handed (`shown_turn(&AgentStore, &TurnState, &mut SessionTurnMemo)`). Selectors belong to no component. A `Shared<S>` handle is cheap to clone and is held by each component; the harness builds the stores and injects an `AgentStore::detached()` with no Agent. There is no generic `Store<S, A>`, no `ConfigStore` and no effect primitive.
 
-`sync_transcript()` is the one exception to "effects run in `update`". The loop runs it once per iteration, after the update batch and before `view()`. It plans the stream section and commits stable lines to scrollback, memoised on `turns`/`delegation`/`tool_progress` identity, width, theme, thinking tick and inspector-open. It runs outside `update` because its inputs include layout state that `update` does not own: the terminal width, the inspector-open flag and the animation tick can each change in the same batch as a publish, and a Resize or inspector toggle has no Session change at all. Running it per message would replan several times per batch; running it in `view()` would make a draw mutate scrollback. Once per iteration, memoised and idempotent, it replans at most once and `view()` never replans.
+### Screen and focus
 
-The composer cursor blink moves into the Composer. Today the Model counts ticks and pushes `TEXTAREA_CURSOR_STYLE` to the component as a custom attr, a Model-to-component custom attr that US-2 removes. Blink becomes Composer-local state, driven by its own Tick subscription (one blink per 2 Ticks, `accent_bold.reversed()` as today). The Model drops `cursor_tick`, `cursor_visible` and `refresh_cursor_style`.
+`screen(session, ui) -> Screen { base, prompt, keys }` is derived, never stored. `base` is the root layout, a Viewed Agent's inspector, or the permissions panel; `prompt` is at most one prompt band. Today's layout stays: the band above the composer, a bottom band over the permissions panel, and the full frame when a squeezed approval has focus. A question over an open permissions panel is one Screen. `keys` names who receives keys, and reads the band's stored `focused`, set when a prompt arrives over an empty, idle composer with no picker open, on Ctrl-O, and when a key types through to the composer. Dropping the band drops its focus; it is not recomputed each frame, so deleting the draft while a prompt waits leaves focus on the composer. What counts as pending includes the prompt queue's sent and rejected marks. An inspector whose child is gone derives to the root.
 
-### App views
+### Primitives (generic layer, `src/ui/component`, imports only `crate::identity`)
 
-| View | Session slice in props | UI state in props |
-|---|---|---|
-| StreamSectionView | `turns`, `delegation`, `tool_progress` (via the planned `Arc<RenderedSession>`) | width, theme, thinking tick, `committed_line_cursor` |
-| Activity | `turns`, `live.error` | `interrupted` override, tick |
-| Status bar | `settings.model` | pending model, git, theme |
-| Mode line | `live.mode` | exit countdown, theme |
-| ChecklistView | `todos`, `turns` | scroll, expanded |
-| Agent blocks, inspector | `live.children` | hidden, selection, inspector scroll |
-| Permissions panel | `kind.shell` rules | selected, adding, scroll |
+- `Memo<D: Same, T>` (`useMemo`): `get(deps, compute)` recomputes only when `deps` are not `Same`.
+- `Same`, `same_vec`, `same_vec_by`, `ScrollList`: unchanged.
 
-The agent picker is refreshed by an effect guarded on `live.children`. Prompt panels and slash pickers are not views here (deferred); the permissions panel is a Model-owned struct whose keys a key-only component forwards.
+There is no effect primitive. A frame's session steps are plain functions on the root, in the order above.
 
-UI-owned state stays in the Model and enters views only through props.
+### Derived state and named steps
 
-### Input
+History-dependent state is not derivable: `PromptQueue::observe` orders sessions by when each first waited; `AgentViews::sync` assigns launch order, never removes a child and keeps delivery across compaction; the hold releases for good; prompt focus is decided when a prompt arrives. The prompt queue and hold live in the UiStore, advanced once per new root by their named steps. `AgentViews` stays Model-owned, with its hidden and delivered sets copied into the UiStore's `AgentBlocksFacts` (open decision, below).
 
-Composer (`tui-realm-textarea`), PromptKeys and GlobalEvents remain tuirealm `AppComponent`s. The permissions panel's key handling moves to a small key-forwarding component; its display becomes a view. Only the `GlobalEvents` mount subscribes to user events (plus `AgentInspector` for its own keys); user-event handlers must be idempotent.
+The turn summary is derived (`shown_turn`, `src/ui/store/turn.rs`): the override the UI wrote (`TurnOverride { summary, inputs }`, Interrupted on Ctrl-C, Idle on submit, a closed-channel error) applies while the turn inputs are unchanged, then the live error, the failure notice, the Interrupted hold, then the Session's own summary. This keeps "last writer wins until the inputs change". The git probe (`probe_when_work_ends`) fires when the shown summary, or the Session's own summary while no interruption is held, goes from active to settled (cursors `last_shown`, `last_own`), which covers work that ends under an error shown over it. Reset keys (session id, todos, `AppliedPrompt`) compare with `PartialEq`, never `Same`, because a false "changed" there visibly loses scroll, selection or the dwell. Per-session UI state is keyed by session id (the scrollback cursor, Question drafts), replacing `reset_for_new_session`; a new Session prunes the Question drafts of earlier Sessions (`forget_other_sessions`).
 
-### Seams
+### Deleted
 
-- Business logic is in the Model's `update` and the selectors. IO is in `WatchPort` and the terminal. The external seam into the UI is `UiMsg` (keys, ticks, `SessionChanged`) and `SessionView`.
-- Views are tested through `Component` (props in, buffer out). Effects are tested through `UiHarness` (publish, then assert on scrollback, composer, focus and commands).
+The `View` trait and its component wrapper, with their props setter, are gone; neither are the draw report, its message and handler, and the second draw; the watch port, the custom user event and its wake variants (components take `NoUserEvent`), the background wake and its sender wrapper (background work holds the channel's `UnboundedSender<UiMsg>`), and the session-changed message; the session-changed reconcile, its delta type, `reset_for_new_session` and `derive_turn`; the 8-event batch and its re-forwarding hacks; `send_agent_command_or_error` (now `AgentStore::dispatch`); the scattered `terminal.size()` reads; the prompt and permissions key forwarders; the earlier ADR-0014 draft's rules.
 
-### Phasing inside one plan
+Not done (open): `UiMsg` and `Model::update` are not shrunk to loop wiring and quit. Only the wake messages went; `UiMsg` still has about 30 component-output variants that `Model::handle` dispatches.
 
-1. P1: the kit (`View`, `Component`) and `WatchPort`, with `UiMsg::SessionChanged` replacing the poll; Composer-owned blink.
-2. P2: `Arc`-shared turn lines; stream section view and `sync_transcript`.
-3. P3: footer views: activity (with `derive_turn` and the interrupted override), status bar, mode line.
-4. P4: checklist, agent blocks, inspector; `ScrollList` into the generic layer; permissions panel; remaining guarded effects.
-5. P5: cleanup and boundary check, ADR-0013, `CONTEXT.md` terms, AGENTS.md pointers.
+### Kept
 
-Tasks that touch `model.rs` or `types.rs` are serialised through `depends_on` (T5 → T6 → T7 → T11; T10 after T2).
+The hold ordinal, the blocking `app.tick`, `Arc`-shared turn lines, `ChecklistState` and `InspectorState` as local state, `ScrollList`, enums for closed states, the `UiHarness`/`FakeTerminal` behaviour tests.
 
-## API Design
+### Migration (done, forward, `make test` green at each step)
 
-One read-only accessor on the Agent seam: `SessionView::subscribe() -> watch::Receiver<Session>` (a clone of the receiver). New public items in the generic layer: `View`, `Component<V>`, `WatchPort<T,E>`, `ScrollList`; `Same` is spec 1's. In Miso's UI: `AppEvent` and `UiMsg::SessionChanged`/`AgentClosed` are added; the custom attr keys, the permissions JSON, `sync_session`, the 16 ms `PollStrategy`, the Model cursor-blink state and the display-only mounts (`Stream`, `Activity`, `Status`, `ModeLine`, `Permissions`) are removed together with their `Id` variants. New dependency feature: tuirealm `async-ports`. No `tui-realm-stdlib`.
+`AgentStore`, then `UiStore` and a size read per frame; the Checklist and Inspector as components; the stateless views; permissions and prompts as components with a derived `Screen` and focus; the frame clock and shared animation phase; the frame-driven loop (the wake port deleted); then the reconcile function split into the named steps with their cursors (its delta type deleted).
 
-## Data Model
+## Open decisions
 
-None. Only the UI changes; the Session and `miso-session-v4` are untouched.
+- **`UiMsg` and `Model::update` shrink** (bead miso-n7i6.43): either amend this design to say only the wake messages go, or schedule a task to move component outputs off `UiMsg`. Not decided here.
+- **`AgentViews` location** (bead miso-n7i6.45): move it into the UiStore as reducer state with agent blocks and picker rows as Memos over it, or keep it Model-owned and amend this design. Today hidden and delivered are copied into `AgentBlocksFacts`, so there are two owners; behaviour is correct. The same bead notes `cursors.rs` is not a store and the prompt head is not a `Memo`.
+
+## Gotchas
+
+- Selectors run every frame and must be O(1) (clone `Arc`s or imbl roots); scans go inside a `Memo` keyed on the relevant slice.
+- Ctrl-C's `Interrupted` is UI-owned state (`Model::interrupt`). The Model holds it as a hold ordinal (`Option<usize>`): the position among assistant turns of the open assistant turn at Ctrl-C, or the assistant-turn count when none is open. It is held while the derived turn is active and the assistant turn at that ordinal is absent or still Streaming or AwaitingToolResponse; once that turn settles (or the derived turn goes idle) it is released, as it is by a new submit or a new Session id. Release is permanent: a later open turn at the same ordinal shows the spinner. After Ctrl-C the Agent keeps draining the cancelled stream and may publish deltas on the open turn; those do not clear the hold. A steering reply that starts after the cancelled turn settles shows the spinner and its end probes git. Cancel promotes a queued steering turn at once, so `[User Done, Assistant Interrupted, User Submitting]` must not stay held.
+- Known residual race (recorded, not verified): Ctrl-C is handled while `latest_session` still shows A0 open but the Agent has already finished A0 and is streaming A1; hold ordinal 0 then releases when the UI sees A0 Finalized, and the spinner shows during the cancelled A1 drain. Also recorded, not verified: on idle Cancel with an active materialization the Agent allows a startup call when a Ready user turn exists (`src/agent/loop_task.rs` ~2349-2354, ~3019-3025), so the reply that starts can sit at the held ordinal and show Interrupted until it settles.
+- The inspector and the child viewports project at different widths. Each child's viewport keeps its own turn cache; the inspector shows one child at a time and clears its cache only on a theme change.
+- Prompt arming has a dwell: a prompt must have been on screen before it accepts keys. Today arming happens in the draw (miso-tksp). Under local-state components it is ordinary state of the prompt component (`Arming`); the dwell stays 300 ms against `Clock`, not a frame count.
+- Handlers must be idempotent where a user event can reach more than one mount.
+- Mode (`Command::SetMode`) is Session state, not config.
+- The queue order is first-waited order: a root that starts waiting after a child must not take over the child's prompt mid-answer.
+- `flush_restorations` returns early while a submission is awaited, so restorations run after settlement within the same frame, not before.
+
+## Terminology
+
+"Component", "Props", "Store", "Agent Store", "Selector" and "Screen" are defined in `src/ui/CONTEXT.md`. **View** is retired. **Session Store** keeps its root meaning, durable storage. A **Session View** remains the Agent's unrendered read access, wrapped by the Agent Store.
 
 ## Testing
 
-- Generic layer: `Component` calls `update` once for equal props and again after a change; `WatchPort` emits once per change, not on an unchanged send, and the close event once. (`Same` impls are tested by spec 1.)
-- Views: a table of props to buffer text for each app view, replacing attr-driven tests.
-- Effects, through `UiHarness`: a child-only publish does not re-plan the root stream section or touch the status, mode line and checklist (observable through buffer and scrollback, not a counter); Interrupted survives an unrelated publish and a streamed delta after Ctrl-C (cancel drain); scrollback receives each stable line once; prompt dwell stays armed across unrelated publishes; an accepted submission clears the composer once.
-- Existing frame and scrollback assertions stay as the regression suite; the two tests spec 1 T6 rewrote already cover the unchanged-publish and armed-prompt cases.
-- `TurnRenderCache::projected` can stay as a test counter for the Arc-sharing check, or be replaced by pointer assertions on the shared lines.
+- `Memo`: recomputes on changed deps, not on `Same` deps. `AgentStore`: `select` reads one root per frame; `dispatch` reaches the sink; a closed sink yields the error in the returned state.
+- Components through `UiHarness` with injected stores and a frozen `FakeClock`: store state in, buffer text out; keys in, state and commands out.
+- Event ordering: a burst such as `[PromptKey, publish, PromptKey]` is handled in order with focus re-derived between events; the publish is the next frame's root.
+- Idle and streaming runs: draws per second match the frame rate; a reasoning turn re-plans at most 4 times a second; measure CPU once.
+- New behaviour tests: a root that starts waiting after a child leaves the child's prompt shown; deleting the draft while a prompt waits leaves focus on the composer; after the hold is released a later turn at the same ordinal shows the spinner; Ctrl-C over a live error shows Interrupted until the turn inputs change; a root compaction keeps prompt order and delivered outcomes; `/clear` then streaming commits to scrollback; Question drafts do not survive a new session.
+- Tests that pinned the report mechanism became behaviour tests; the hold, screen/focus, child-prompt, key/draft and checklist tests stayed, and tests that read the turn use the derived summary.
 
 ## Trade-offs
 
-- **Chosen: Elm subscription plus lazy views** ([ADR-0013](../../adr/0013-lazy-typed-views-over-the-published-session.md)). One source of truth, no torn frames, small interface.
-- **Rejected: a zustand-style store with per-selector subscriptions.** It mirrors slices into Model fields, can show different Session versions in one frame, and duplicates `LiveSession` as a store.
-- **Rejected: caching rendered buffers.** Copying a buffer costs about as much as drawing it; the work worth skipping is deriving what to draw, so caches live inside views.
-- **Rejected: attrs through `PropPayload::Any`.** It stays inside the tuirealm API but boxes on every push, compares deeply by default, and fails at runtime on a wrong type.
-- **Known costs.** Selectors run every frame and must stay O(1). Effects need harness tests, because a missed guard reruns an effect. `sync_transcript` is a second place (besides `update`) where Session-derived work runs, recorded in the ADR-0008 amendment. Migrating every component is a large change, so it is phased. The `async-ports` tokio feature adds a dependency. Prompt and picker panels keep their current drawing until miso-xrq5.
-- **Limitations.** The Tick still redraws every 250 ms. Input still goes through tuirealm's thread-based crossterm listener. Identity checks that report "changed" falsely cost one extra update.
-
-## Open Questions
-
-None.
+- **Chosen: React-style components + pull-based stores + frame tick + named frame steps.** It follows tuirealm's grain and the owner's premise: immutable pointer-equal data and ratatui's buffer diff make draws cheap in CPU, so nothing needs to avoid or schedule them; the idle tty write is the accepted cost (US-7).
+- **Reverses part of ADR-0013:** "the loop blocks between events, nothing polls" becomes a frame tick; `WatchPort` goes. ADR-0013's `Same`-gated change detection and typed access stand.
+- **Replaces the earlier ADR-0014 draft:** its Elm state-in-Model rules and the draw report were never merged; ADR-0014 now records this design.
+- **Rejected: a `use_effect` primitive** (named only as rejected). Most of what it would run is history-dependent and not derivable, and a generic primitive hides the order that the steps make explicit.
+- **Rejected: deriving everything with `Memo`.** Queue order, launch order, delivery, the hold and arrival focus depend on earlier observations.
+- **Rejected: a zustand-style store with per-selector subscriptions.** ADR-0013's reason stands; this store is pull-based with one root pointer per frame and no subscriptions.
+- **Rejected: tuirealm attributes or `PropPayload::Any`.** Untyped, boxed on every push.
+- **Rejected: caching rendered buffers.** Copying a buffer costs about as much as drawing it.
+- **Known costs.** Idle CPU at the frame rate and an idle tty write and flush per frame (miso-n7i6.47); up to 16 ms input latency while frames fit in the interval. Ticks within a quarter interval of the last drawn frame are merged into it, so a slow frame costs one frame of latency, not one per Tick queued behind it. Component handlers are no longer pure; state changes in `on`, in the frame steps, and in a component's own draw. Layout depends on state lifted into the UiStore.
