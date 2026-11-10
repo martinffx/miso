@@ -6,13 +6,13 @@ Accepted. Refines [ADR-0008](0008-event-driven-layered-architecture.md) and amen
 
 ## Context
 
-ADR-0008 says `update` is the one place UI state changes, but a draw also recorded state (the prompt's arming, `ScrollList`'s seen/scroll), and a scroll extent is only known at draw time. An Elm-style fix (state in the Model, a draw report applied as a message, a second draw) fought tuirealm, whose components are retained, hold local state and take events through `on`. It left the Model as the hub for every view's state. The Session is an immutable value shared by pointer and ratatui diffs buffers, so a draw is cheap and the machinery that avoids or schedules draws earned little.
+ADR-0008 says `update` is the one place UI state changes, but a draw also recorded state (the prompt's arming, `ScrollList`'s seen/scroll), and a scroll extent is only known at draw time. An Elm-style fix (state in the Model, a draw report applied as a message, a second draw) fought tuirealm, whose components are retained, hold local state and take events through `on`. It left the Model as the hub for every view's state. The Session is an immutable value shared by pointer and ratatui diffs buffers, so a draw costs little CPU and the machinery that avoids or schedules draws earned little.
 
 ## Decision
 
 **A component is a tuirealm component.** It owns its local state, selects what it shows from the stores in `view`, keeps expensive derived values in a `Memo` (`src/ui/component/memo.rs`), and handles its own events in `on`. State that the root layout or several components need is lifted into the UI Store. A draw may clamp what it shows in its own state and writes nothing else.
 
-**Shared state lives in two stores.** The Agent Store (`src/ui/store/agent.rs`) is the UI's one seam to the Agent: it pins one root Session per frame, sends `Command`s, and records when the Agent is gone. The UI Store (`src/ui/store/ui.rs`) is a concrete reducer for UI facts. Both are held through `Shared<S>` handles. Selectors are pure functions over a store's state and belong to no component. The Screen (what is shown and who has the keys) is derived from them, never stored.
+**Shared state lives in two stores.** The Agent Store (`src/ui/store/agent.rs`) is the UI's one seam to the Agent: it pins one root Session per frame, sends `Command`s, and records when the Agent is gone. The UI Store (`src/ui/store/ui.rs`) is a concrete reducer for UI facts. Both are held through `Shared<S>` handles. A selector is a function from the stores' state to the value a component needs; a scan goes through a `Memo` it is handed. Selectors belong to no component. The Screen (what is shown and who has the keys) is derived from them, never stored.
 
 **The UI renders on a 16 ms frame tick.** Only the frame `Tick` draws. Each frame reads the terminal size, drains background results, observes the Agent (Agent-closed flag first, then the Session, then focus), and draws. Observing the Session runs named steps, each with its own cursor, so a publish repeats only the steps whose slice moved. Effects are not a primitive.
 
@@ -26,8 +26,9 @@ ADR-0008 says `update` is the one place UI state changes, but a draw also record
 ## Consequences
 
 - Idle CPU runs at the frame rate: the loop wakes 60 times a second even when nothing changed.
+- An unchanged draw is not free: ratatui writes no cells, but each draw still writes about 25 bytes (SGR reset, cursor hide) and flushes the tty, so an idle Miso writes to the terminal about 60 times a second (before this ADR, about 4). Accepted; skipping identical frames is the follow-up (miso-n7i6.47).
 - Component handlers are no longer pure: state changes in `on`, in the frame steps and in a component's own draw.
-- Layout depends on state lifted into the UI Store (checklist expansion, prompt rows, `prompt_focused`).
+- Layout depends on state lifted into the UI Store (checklist expansion, the prompt band with its rows and focus).
 - A keypress or a publish shows up to one frame (16 ms) later; each event is still handled fully, one per `app.tick`, before the next.
 - `Model::update` and `UiMsg` still carry component outputs, and `AgentViews` stays Model-owned; both are open decisions (miso-n7i6.43, miso-n7i6.45).
 - Resolves miso-tksp by ownership, not by rule: the prompt's arming (`Arming` in `src/ui/realm/components/prompt.rs`) is the prompt component's own state.

@@ -29,7 +29,7 @@ The Store of the UI facts the layout or several Components share, such as the te
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
-A pure function from one Store's state to a value a Component needs. It belongs to no Component.
+A function from the Stores' state to the value a Component needs; a scan goes through a Memo it is handed. It belongs to no Component.
 _Avoid_: Getter, mapper.
 
 **Frame**:

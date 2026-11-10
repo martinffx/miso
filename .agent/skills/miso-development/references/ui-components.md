@@ -16,14 +16,14 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | Props and row-building over the Session | `src/ui/views/` (`checklist.rs` has the `Memo` example) |
 | Components and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_blocks_props`) | `src/ui/realm/components/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_blocks.rs`, `inspector.rs`, `permissions.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`) |
 | Model: frame loop, steps, layout | `src/ui/realm/model.rs` (`begin_frame`, `observe_agent`, `observe_session`, `sync`, `sync_focus`, `view`) |
-| `UiMsg`, `AppEvent`, `Id` | `src/ui/realm/types.rs` |
+| `UiMsg`, `Id`, `RealmApp` (`NoUserEvent`: no custom user event) | `src/ui/realm/types.rs` |
 | Prompt queue and ownership | `src/ui/realm/prompts.rs` |
 | Child sessions and the inspector's state | `src/ui/realm/agents.rs` (`AgentViews`, Model-owned; open decision miso-n7i6.45) |
 | Theme | `src/ui/theme.rs` |
 
 ## Checklist: add a component
 
-1. Write the Selector: a pure O(1) `fn foo_props(agent, ui, ..) -> FooProps` that clones `imbl` vectors and `Arc`s, never walks the transcript. Implement `Same` for `FooProps` (`src/identity.rs` has `same_vec`, `same_vec_by`, `same_map`).
+1. Write the Selector: an O(1) `fn foo_props(agent, ui, ..) -> FooProps` that clones `imbl` vectors and `Arc`s and never walks the transcript; a scan goes through a `Memo` it is handed (as `activity_props` does with `SessionTurnMemo`). Implement `Same` for `FooProps` (`src/identity.rs` has `same_vec`, `same_vec_by`, `same_map`).
 2. Put derived rows in a `Memo` keyed by the props (and the width). Model it on `src/ui/views/checklist.rs`; `src/ui/realm/components/mode_line.rs` is the smallest component.
 3. Write the tuirealm `Component`: it holds `Shared<AgentStore>` / `Shared<UiStore>` handles, selects in `view`, and writes nothing in a draw except its own clamped state.
 4. Lift a fact into the UI Store (a `UiState` field and a `UiAction`) only when the root layout or another component needs it. Otherwise keep it local.
@@ -50,7 +50,7 @@ UI prompt (a question or approval panel):
 
 1. Panels are components in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted as `ApprovalMount` and `QuestionMount`; `permissions.rs` is the permissions panel). Ownership is in `src/ui/realm/prompts.rs` (`Owner`, `PromptQueue`).
 2. The prompt's arming and dwell are the prompt's own state, against the `Clock`.
-3. Who has the keys is `Screen::keys`, derived in `src/ui/store/screen.rs`; `prompt_focused` is the one stored fact.
+3. Who has the keys is `Screen::keys`, derived in `src/ui/store/screen.rs`; the prompt band's `focused` (`PromptBand`) is the one stored fact.
 4. Outcomes leave as `Command`s; test through `UiHarness` with a scripted Session.
 
 System prompt (model-facing text): modes are `src/prompts/code.md` and `src/prompts/plan.md`, loaded by `src/prompt.rs` through `include_str!`; instruction files go through `src/instructions.rs`. Prompts are glossary-bound (see `src/agent/CONTEXT.md`); update tests in `src/prompt.rs` when wording is asserted.

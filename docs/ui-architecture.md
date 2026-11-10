@@ -18,8 +18,8 @@ Session flow (`src/agent/live_session.rs`, `src/ui/store/agent.rs`, `src/ui/real
 1. The Agent's `LiveSession` publishes a new `Session` on a `tokio::sync::watch` channel. The UI holds only the read side, `SessionView`, inside the `AgentStore`. Nothing wakes the UI for a publish.
 2. Every 16 ms the frame `Tick` arrives. `Model::begin_frame` reads the terminal size, drains the background results (git probe, file search), then `observe_agent`: it reads whether the Agent is closed first, then `observe_session` (which calls `AgentStore::pin_root`), then `on_agent_closed` if it was closed, then `probe_when_work_ends` and `sync_focus`. Reading the closed flag first keeps an outcome published just before the Agent closed.
 3. `observe_session` ignores a root that is `Same` as the last one. Otherwise it runs named steps, each with its own cursor in `StepCursors` (`src/ui/store/cursors.rs`): new-session reset, checklist, agents, prompt queue and arrival, picker refresh, then settle the submission, restorations, prompt failures, error and `pending_model`, and hold release. A publish that moves one slice repeats none of the others.
-4. `Model::sync` publishes the Screen facts and footer facts to the UI Store and runs `sync_transcript`, which plans the Stream Section and commits newly stable lines to scrollback. While an inspector is open the root transcript is left alone.
-5. `Model::view` draws: it asks the layout for the areas and calls each visible component's `view`. Only the frame `Tick` draws (`frame_or_wake`). The loop takes one event per `app.tick(BlockCollectUpTo(1))`, handles it fully, and re-derives focus, so a later key never routes to stale focus. A keypress or a publish shows up to one frame later.
+4. `Model::sync` publishes the Screen facts, the prompt rows (the prompt is wrapped once per frame, here, and the layout reads the published rows) and the footer facts to the UI Store and runs `sync_transcript`, which plans the Stream Section and commits newly stable lines to scrollback. While an inspector is open the root transcript is left alone.
+5. `Model::view` draws: it asks the layout for the areas and calls each visible component's `view`. Only the frame `Tick` draws (`frame_or_wake`); a `Tick` within half an interval of the last drawn frame is merged into it, so Ticks stacked behind a slow frame do not draw. The loop takes one event per `app.tick(BlockCollectUpTo(1))`, handles it fully, and re-derives focus, so a later key never routes to stale focus. A keypress or a publish shows up to one frame later.
 
 Time: one animation phase (`Model::phase`, 250 ms periods against the `Clock`) drives the spinner, the inspector title and the thinking title. The Composer's cursor blinks every 500 ms against the `Clock`. A draw reads the clock only through these.
 
@@ -46,9 +46,9 @@ impl Same for ChecklistProps { fn same(&self, o: &Self) -> bool { /* same_vec(..
 // Component: tuirealm `Component::view(&mut self, frame, area)` selects, memoises, draws.
 ```
 
-Where state lives: in the component when only it uses it; in the UI Store (`src/ui/store/ui.rs`) when the root layout or several components need it (terminal size, `checklist_expanded`, the prompt band and rows, `prompt_focused`, the footer, activity and agent-block facts, the turn state); in the Agent Store only the pinned root and the Agent-gone error. A piece of state that exists only sometimes is an `Option` or an enum, not a flag plus a default. One owner per piece of state.
+Where state lives: in the component when only it uses it; in the UI Store (`src/ui/store/ui.rs`) when the root layout or several components need it (terminal size, `checklist_expanded`, the prompt band with its rows and focus, the footer, activity and agent-block facts, the turn state); in the Agent Store only the pinned root and the Agent-gone error. A piece of state that exists only sometimes is an `Option` or an enum, not a flag plus a default. One owner per piece of state.
 
-The Screen (`src/ui/store/screen.rs`) is `Screen { base, prompt, keys }`, derived from the root and the UI Store and never stored. `base` is the root layout, the inspector or the permissions panel (the inspector outranks the panel); `prompt` is at most one band, so a question over the open permissions panel is one Screen; `keys` names who receives keys. `prompt_focused` is the one stored fact: it is set when a prompt arrives over an empty, idle composer, on Ctrl-O, and when a key types through, so deleting a draft while a prompt waits does not move the keys.
+The Screen (`src/ui/store/screen.rs`) is `Screen { base, prompt, keys }`, derived from the root and the UI Store and never stored. `base` is the root layout, the inspector or the permissions panel (the inspector outranks the panel); `prompt` is at most one band, so a question over the open permissions panel is one Screen; `keys` names who receives keys. The band's `focused` (`PromptBand { kind, rows, focused }`) is the one stored fact, and dropping the band drops it: it is set when a prompt arrives over an empty, idle composer, on Ctrl-O, and when a key types through, so deleting a draft while a prompt waits does not move the keys.
 
 ## 3. React to this architecture
 
@@ -83,7 +83,7 @@ Differences: no virtual DOM; no hook-order rules; no mount lifecycle (a componen
 - **No clock reads except through the `Clock`.** Time-based state (the dwell, the blink, the phase) is a function of the injected clock.
 - **Do not hold a `Shared` borrow across a call that borrows the same handle.**
 
-Known costs, from ADR-0014: idle CPU at the frame rate; handlers are not pure; layout depends on state lifted into the UI Store; up to 16 ms input latency.
+Known costs, from ADR-0014: idle CPU at the frame rate; an idle tty write and flush per frame, since ratatui still writes about 25 bytes for an unchanged draw (follow-up miso-n7i6.47); handlers are not pure; layout depends on state lifted into the UI Store; up to 16 ms input latency.
 
 ## 5. Testing
 
