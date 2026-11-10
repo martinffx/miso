@@ -16,7 +16,7 @@ use crate::agent::types::{PromptFailure, RestoredUserTurn, Session, TurnStatus};
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
-use crate::ui::realm::agents::{InspectAction, session_needs_tick_reprojection};
+use crate::ui::realm::agents::{InspectAction, SessionTurns, TickReprojectionMemo};
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
 use crate::ui::realm::components::composer::COMPOSER_CMD_RESET_CURSOR;
@@ -475,6 +475,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// The Stream Section: the Model plans it and commits its stable lines to scrollback; its
     /// Component draws the live tail.
     stream: Shared<StreamSection>,
+    /// Whether the root Session has a running reasoning item, so the Stream Section reads the
+    /// animation phase; scanned once per root turns vector, not once per frame.
+    root_needs_tick: TickReprojectionMemo,
     /// What the Session says about the turn, scanned once per root and shared with the Activity
     /// Row. The turn summary itself is derived (`store::turn`); its history lives in the UI Store.
     session_turn: Shared<SessionTurnMemo>,
@@ -635,6 +638,7 @@ impl<T: MisoTerminal> Model<T> {
             handled_preparation: std::collections::HashMap::new(),
             handled_prompt_failures: std::collections::HashMap::new(),
             stream: Shared::default(),
+            root_needs_tick: TickReprojectionMemo::default(),
             session_turn: Shared::default(),
             animation_start: (opts.clock)(),
             composer_line_count: 1,
@@ -717,6 +721,7 @@ impl<T: MisoTerminal> Model<T> {
             handled_preparation: std::collections::HashMap::new(),
             handled_prompt_failures: std::collections::HashMap::new(),
             stream: Shared::default(),
+            root_needs_tick: TickReprojectionMemo::default(),
             session_turn: Shared::default(),
             animation_start: (opts.clock)(),
             composer_line_count: 1,
@@ -1529,7 +1534,10 @@ impl<T: MisoTerminal> Model<T> {
             session,
             theme: &self.theme,
             width: self.terminal_width(),
-            thinking_tick: if session_needs_tick_reprojection(session) {
+            thinking_tick: if *self.root_needs_tick.get(
+                SessionTurns::of(session),
+                SessionTurns::need_tick_reprojection,
+            ) {
                 self.phase()
             } else {
                 0

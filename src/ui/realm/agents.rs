@@ -19,13 +19,15 @@
 //! root's turns per render.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::slash::PickerItem;
 use super::text::sanitize_terminal_text;
 use crate::agent::types::{
     AgentColor, Item, ReasoningItemStatus, RunOutcome, Session, SessionKind, ToolItemStatus, Turn,
 };
-use crate::identity::Same;
+use crate::identity::{Same, same_vec_by};
+use crate::ui::component::Memo;
 use crate::ui::store::ui::AgentBlocksFacts;
 use crate::ui::theme::UiTheme;
 use crate::ui::views::InspectorProps;
@@ -456,7 +458,11 @@ pub(crate) fn running_tool_output(
 /// False otherwise, so a cache keyed on this (rather than the raw tick counter) stays valid
 /// across idle ticks.
 pub(crate) fn session_needs_tick_reprojection(session: &Session) -> bool {
-    session.turns().iter().any(|turn| match &**turn {
+    turns_need_tick_reprojection(session.turns())
+}
+
+fn turns_need_tick_reprojection(turns: &imbl::Vector<Arc<Turn>>) -> bool {
+    turns.iter().any(|turn| match &**turn {
         Turn::Assistant(assistant) => assistant.items().iter().any(|item| {
             matches!(
                 &**item,
@@ -466,6 +472,31 @@ pub(crate) fn session_needs_tick_reprojection(session: &Session) -> bool {
         Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => false,
     })
 }
+
+/// The turns of a Session as a [`Memo`] key. Turns change only by copy-on-write, so the same
+/// vector with the same turn pointers holds the same turns; anything else counts as changed.
+pub(crate) struct SessionTurns(imbl::Vector<Arc<Turn>>);
+
+impl SessionTurns {
+    pub(crate) fn of(session: &Session) -> Self {
+        Self(session.turns().clone())
+    }
+
+    /// [`session_needs_tick_reprojection`] for these turns, which are all it reads.
+    pub(crate) fn need_tick_reprojection(&self) -> bool {
+        turns_need_tick_reprojection(&self.0)
+    }
+}
+
+impl Same for SessionTurns {
+    fn same(&self, other: &Self) -> bool {
+        same_vec_by(&self.0, &other.0, Arc::ptr_eq)
+    }
+}
+
+/// Whether the root Session needs the thinking tick, scanned once per turns vector rather than
+/// once per frame.
+pub(crate) type TickReprojectionMemo = Memo<SessionTurns, bool>;
 
 fn tool_is_running(session: &Session, item_id: uuid::Uuid) -> bool {
     session.turns().iter().any(|turn| {
@@ -1529,5 +1560,60 @@ mod tests {
         publish(&mut views, &mut root, child.clone());
 
         assert_eq!(views.session_label(child.id()), Some("general label"));
+    }
+
+    fn reasoning_turn(status: ReasoningItemStatus) -> Turn {
+        Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::Streaming,
+            timestamp(),
+            vec![Item::Reasoning(crate::agent::types::ReasoningItem::new(
+                "checking", status,
+            ))],
+        ))
+    }
+
+    /// Asks the memo for `session`, counting the scans it runs.
+    fn needs_tick(memo: &mut TickReprojectionMemo, session: &Session, scans: &mut usize) -> bool {
+        *memo.get(SessionTurns::of(session), |turns| {
+            *scans += 1;
+            turns.need_tick_reprojection()
+        })
+    }
+
+    #[test]
+    fn tick_reprojection_is_scanned_once_per_turns_vector() {
+        let mut memo = TickReprojectionMemo::default();
+        let mut scans = 0;
+        let mut session = Session::default();
+        for _ in 0..12 {
+            session
+                .turns_mut_for_test()
+                .push(reasoning_turn(ReasoningItemStatus::Completed));
+        }
+
+        assert!(!needs_tick(&mut memo, &session, &mut scans));
+        // Frames over the same turns, including a clone of the Session, reuse the decision.
+        for _ in 0..5 {
+            assert!(!needs_tick(&mut memo, &session.clone(), &mut scans));
+        }
+        assert_eq!(scans, 1, "unchanged turns are not rescanned");
+
+        // The last turn's reasoning starts running: same length, a new turn pointer.
+        session.turns_mut_for_test().pop();
+        session
+            .turns_mut_for_test()
+            .push(reasoning_turn(ReasoningItemStatus::Running));
+        assert!(needs_tick(&mut memo, &session, &mut scans));
+        assert_eq!(scans, 2, "a changed turn is rescanned");
+        assert!(needs_tick(&mut memo, &session, &mut scans));
+        assert_eq!(scans, 2);
+
+        // An equal but separately built turns vector is not `Same`, so it is rescanned too.
+        let mut rebuilt = Session::default();
+        for turn in session.turns().iter() {
+            rebuilt.turns_mut_for_test().push((**turn).clone());
+        }
+        assert!(needs_tick(&mut memo, &rebuilt, &mut scans));
+        assert_eq!(scans, 3);
     }
 }

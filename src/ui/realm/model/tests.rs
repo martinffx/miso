@@ -4477,6 +4477,67 @@ fn running_thinking_replans_the_projection_on_every_phase() {
 }
 
 #[test]
+fn the_phase_replans_only_while_the_published_turns_have_running_reasoning() {
+    let reasoning = |status| {
+        assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![Item::Reasoning(ReasoningItem::new(
+                "checking files",
+                status,
+            ))],
+        )
+    };
+    let clock = FakeClock::new();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_clock(clock.clock())
+            .with_terminal(FakeTerminal {
+                width: 80,
+                last_height: 24,
+                ..FakeTerminal::default()
+            }),
+    )
+    .unwrap();
+    let plan = |model: &Model<FakeTerminal>| Arc::clone(model.stream.borrow().rendered());
+    // Whether the next 250 ms phase replans the Stream Section.
+    let phase_replans = |model: &mut Model<FakeTerminal>| {
+        let before = plan(model);
+        clock.advance(Duration::from_millis(250));
+        model.sync();
+        !Arc::ptr_eq(&before, &plan(model))
+    };
+
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(reasoning(ReasoningItemStatus::Completed));
+    model.publish(session.clone());
+    model.sync();
+    assert!(!phase_replans(&mut model), "finished reasoning is still");
+    assert!(!phase_replans(&mut model), "finished reasoning is still");
+
+    // The same number of turns, but the reasoning now runs.
+    session.turns_mut_for_test().pop();
+    session
+        .turns_mut_for_test()
+        .push(reasoning(ReasoningItemStatus::Running));
+    model.publish(session.clone());
+    model.sync();
+    assert!(phase_replans(&mut model), "running reasoning animates");
+    assert!(phase_replans(&mut model), "running reasoning animates");
+
+    // And it finishes again.
+    session.turns_mut_for_test().pop();
+    session
+        .turns_mut_for_test()
+        .push(reasoning(ReasoningItemStatus::Completed));
+    model.publish(session);
+    model.sync();
+    assert!(!phase_replans(&mut model), "finished reasoning is still");
+    assert!(!phase_replans(&mut model), "finished reasoning is still");
+}
+
+#[test]
 fn a_reasoning_turn_replans_the_stream_at_most_four_times_a_second() {
     let terminal = FakeTerminal {
         width: 80,
