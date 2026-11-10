@@ -488,6 +488,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     git_probe: Option<GitProbeFn>,
     git_schedule: ProbeSchedule,
     clock: Clock,
+    /// When the last frame Tick finished drawing, so Ticks that stacked up behind a slow frame
+    /// are merged into it instead of each drawing again.
+    last_tick_frame: Option<Instant>,
     exit: ExitConfirmation,
     quit: bool,
     /// Set by the process when a signal ends the run; the UI then quits whatever is unsent.
@@ -646,6 +649,7 @@ impl<T: MisoTerminal> Model<T> {
             git_probe: Some(Arc::new(git_probe::probe) as GitProbeFn),
             git_schedule: ProbeSchedule::Idle,
             clock: opts.clock.clone(),
+            last_tick_frame: None,
             exit: ExitConfirmation::Disarmed,
             quit: false,
             external_quit: None,
@@ -729,6 +733,7 @@ impl<T: MisoTerminal> Model<T> {
             git_probe: None,
             git_schedule: ProbeSchedule::Idle,
             clock: opts.clock.clone(),
+            last_tick_frame: None,
             exit: ExitConfirmation::Disarmed,
             quit: false,
             external_quit: None,
@@ -3228,13 +3233,27 @@ impl<T: MisoTerminal> Model<T> {
 
     /// One event's messages: apply them, and draw only if one is the frame Tick. Every event
     /// queued before the Tick is handled first, so a burst costs one draw, not one per event.
+    ///
+    /// The listener sends a Tick every `FRAME_INTERVAL` whether or not the last was consumed, so
+    /// frames slower than that leave Ticks queued, interleaved with keys. A Tick that comes less
+    /// than half an interval after the last Tick's frame finished is merged into that frame: a
+    /// backlog then drains at dispatch speed and the keys queued in it are handled promptly.
     fn frame_or_wake(&mut self, messages: Vec<UiMsg>) -> io::Result<()> {
-        let frame = messages.contains(&UiMsg::Tick);
+        let frame = messages.contains(&UiMsg::Tick) && self.tick_frame_due();
         self.process_realm_messages(messages);
         if frame {
             self.draw_frame()?;
+            // Read after the draw, so the Ticks that queued while it ran are merged into it.
+            self.last_tick_frame = Some(self.now());
         }
         Ok(())
+    }
+
+    /// Whether a frame Tick draws: the first always does, later ones once half a frame interval
+    /// has passed since the last Tick's frame.
+    fn tick_frame_due(&self) -> bool {
+        self.last_tick_frame
+            .is_none_or(|last| self.now().saturating_duration_since(last) >= FRAME_INTERVAL / 2)
     }
 
     fn insert_startup_banner_once(&mut self) {

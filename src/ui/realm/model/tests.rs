@@ -5387,6 +5387,70 @@ fn an_idle_run_draws_once_per_frame_tick() {
     assert_eq!(draws, 62, "one draw per frame Tick, about 60 a second");
 }
 
+/// The fake terminal's draw count since the harness was built.
+fn draws(harness: &UiHarness) -> usize {
+    harness.model.terminal.as_ref().unwrap().draws
+}
+
+#[test]
+fn ticks_stacked_behind_a_slow_frame_draw_once() {
+    let mut harness = UiHarness::new();
+    harness.advance(Duration::from_millis(16));
+    harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    let before = draws(&harness);
+
+    // The listener queued Ticks while that frame ran; they arrive with no time between them.
+    for _ in 0..10 {
+        harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    }
+
+    assert_eq!(
+        draws(&harness) - before,
+        0,
+        "the backlog merges into the frame"
+    );
+    harness.advance(Duration::from_millis(16));
+    harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    assert_eq!(draws(&harness) - before, 1, "the next spaced Tick draws");
+}
+
+#[test]
+fn a_key_queued_behind_stacked_ticks_is_handled_and_drawn_by_the_next_frame() {
+    let mut harness = UiHarness::new();
+    harness.advance(Duration::from_millis(16));
+    harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    let before = draws(&harness);
+
+    for _ in 0..5 {
+        harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    }
+    for ch in "xyzzy".chars() {
+        harness.key(tuirealm::event::Key::Char(ch));
+    }
+    for _ in 0..5 {
+        harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    }
+
+    assert_eq!(
+        harness.model.composer_text(),
+        "xyzzy",
+        "the keys are handled"
+    );
+    assert_eq!(
+        draws(&harness) - before,
+        0,
+        "without a frame per queued Tick"
+    );
+    assert!(!harness.last_frame().contains("xyzzy"));
+    harness.advance(Duration::from_millis(16));
+    harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    assert_eq!(draws(&harness) - before, 1);
+    assert!(
+        harness.last_frame().contains("xyzzy"),
+        "the next frame shows them"
+    );
+}
+
 #[test]
 fn a_streaming_run_draws_at_most_once_per_frame() {
     let mut harness = UiHarness::new();
