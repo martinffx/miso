@@ -1,0 +1,60 @@
+# ADR-0015: One Agent Daemon, Many Clients, an ACP-Shaped Protocol
+
+## Status
+
+Accepted, not yet implemented (tracked by its beads epic). Once implemented it amends [ADR-0007](0007-minimal-terminal-only-scope.md) (Miso ships a terminal client, and other clients become possible). It also supersedes the parts of [ADR-0008](0008-event-driven-layered-architecture.md), [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md) in which the UI reads the published Session through a Session View, and the Session-observation parts of [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) and [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md). Until then it runs side by side behind a default-off config flag (see Rollout).
+
+## Context
+
+The UI reads the Agent's in-memory Session through a `watch` channel. Four rounds of work (#38, #41, the revision counter, and eight `ptr_eq`, epoch and id tricks for spotting one-shot outcomes) went into making that shared memory safe and cheap to read. The arrangement ties every interface to one process and one Workspace Root. Turns die with the terminal, two Miso processes can overwrite the same Session (ADR-0011), and nothing else, such as an editor, can drive the Agent.
+
+Other agents keep their own protocol inside and add ACP at the edge. OpenCode uses an HTTP and SSE server with an `opencode acp` adapter. Codex uses its own app-server protocol, in-process, over stdio or over WebSocket. The goose CLI still embeds its core. ACP v2 is a flag-gated draft (14 alphas since July 2026), and the Rust SDK has had four major versions since June 2026. Its design is still the right model: upserts by id, a turn state that marks the end, resume with replay or a snapshot, config options, and elicitation.
+
+## Decision
+
+**Crash-only.** Things crash, non-deterministically, all the time. Every stop is treated as a crash, there is one recovery path, and upgrades get no special handling.
+
+- **One Agent daemon serves every client.** The TUI, `miso acp` and any later interface are clients, and no memory is shared. The daemon exists so that turns outlive clients, several clients can attach to one Session, and one process can serve many Projects.
+- **Clients start the daemon** when it is not running. A single instance lock keeps it to one. It exits after an idle grace period with no clients attached and no turn running.
+- **The Session owns its Workspace Root.**
+  - A new Session takes the git root of the client's directory. Attaching or resuming from anywhere keeps the Session's own root.
+  - The client's environment is captured when the Session is made live and kept in memory only, never in the Session Record.
+  - Project configuration (Skills, Instruction Files, Mode Prompts, project Permission Rules) is resolved at the same moment and fixed for the Live Session.
+  - User-level settings apply to the whole daemon. Theme belongs to the client.
+- **Miso's own protocol, shaped like ACP v2:**
+  - Requests get typed replies.
+  - Each Session publishes upserts keyed by id, with a sequence number. A client gets a snapshot when it attaches, and attaches again if it detects a gap.
+  - The protocol carries no terminal concepts.
+- **Clients don't stomp on each other.**
+  - One writer per Session applies requests in arrival order.
+  - Each request names its target, such as a turn or an item, and is rejected if that target has changed.
+  - Approvals and questions are Session state that every client sees, and the first decision wins.
+  - A change of Model or Mode applies from the next provider call.
+- **Pending decisions time out.** The timeout clock always runs. When it expires, the turn stops and the call settles as Timed Out, never as a user's Deny.
+- **Retries are safe.** Every request that changes a Session carries a client-generated request id, stored with its effect, so a retry gets the original reply and never acts twice. Clients reconnect, attach again and retry with the same id.
+- **Restarts are hard.** A new version kills the old daemon and starts the new one.
+  - Recovery follows the existing rules: unstarted calls become Cancelled, running ones Interrupted. Recovery never executes a tool.
+  - The new daemon then continues the cut-off turn with a fresh provider call. The cut-off call's result tells the model it may or may not have run, so the model can check with read-only tools before repeating a write or command.
+  - Permission Rules and the workspace boundary (ADR-0005) still apply.
+- **`miso acp` is a thin stdio proxy** from ACP to the shared daemon. Zed's Sessions are the TUI's Sessions. It targets ACP v1 now and v2 once that stabilises, and Miso-only features travel as `_miso` extensions.
+
+- **Rollout: side by side behind a feature flag.** The daemon is enabled with `[experimental] daemon = true` in `miso.toml`, and the flag is off by default. With the flag off, Miso runs in-process exactly as today. Work lands on `main` in small steps behind the flag, which is removed once the daemon is the default; only then is the shared-memory seam deleted.
+
+The transport (JSON-RPC 2.0 on a Unix socket, as NDJSON or WebSocket), the timeout default and the Session Store backend (SQLite is the leading candidate) are left to the spec.
+
+## Considered Options
+
+- **Keep shared memory (`watch` plus Session View):** rejected. It keeps the UI and the Agent in one process, keeps the identity tricks, and leaves no way for another client to attach.
+- **Make ACP the internal protocol:** rejected for now. v2 is a draft, the SDK churns, and Miso's richest features would all be extensions. The protocol is shaped so that switching later is cheap.
+- **gRPC:** not favoured. It adds a second type system to map, and browsers need a proxy.
+- **Drain or rolling handover on upgrade:** rejected as unnecessary. A second recovery path would be exercised rarely, and crash recovery has to exist anyway.
+- **Asking the user before resuming after a restart:** rejected. Headless clients and editors cannot answer.
+
+## Consequences
+
+- A rule-allowed Shell Call cut off by a restart may run again if the model decides to repeat it. Calls that match no Permission Rule need approval again.
+- The Session Record gains the Workspace Root, which means a format bump.
+- Process-wide startup state (the Workspace Root, Config, the Skill Catalog, Instruction Files) becomes per Session.
+- The UI keeps a replica of the Session built from protocol messages, and it no longer imports Agent types.
+- `UiPicker`, `Builtin`, Themes and `ProviderEntry` leave the protocol.
+- The Agent's `LoopHarness` and the UI's `TestPublisher` are replaced by tests that drive the protocol.

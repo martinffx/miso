@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes the `AgentEvent` contract of [ADR-0008](0008-event-driven-layered-architecture.md) and amends the approval-durability sentence of [ADR-0001](0001-approved-unsandboxed-shell-execution.md). Amended by [ADR-0012](0012-change-detection-by-structural-sharing.md): the Session publishes only when it changed, and a turnless root's existing record may hold Pending Restorations.
+Accepted. Supersedes the `AgentEvent` contract of [ADR-0008](0008-event-driven-layered-architecture.md) and amends the approval-durability sentence of [ADR-0001](0001-approved-unsandboxed-shell-execution.md). Amended by [ADR-0012](0012-change-detection-by-structural-sharing.md): the Session publishes only when it changed, and a turnless root's existing record may hold Pending Restorations. [ADR-0015](0015-agent-daemon-and-client-protocol.md) will supersede the UI reading the published Session once implemented. The Live Session and background saving stand.
 
 ## Context
 

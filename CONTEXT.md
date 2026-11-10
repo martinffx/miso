@@ -9,7 +9,7 @@ The product the user launches to work with a coding agent in the terminal.
 _Avoid_: App, client, shell when referring to the product.
 
 **MisoApp**:
-The application runtime that coordinates the UI and the Agent for one active run of Miso.
+The application runtime that coordinates the UI and the Agent for one active run of Miso. It is retired by ADR-0015: Clients reach the Daemon through the Protocol.
 _Avoid_: Product, shell when the distinction from Miso matters.
 
 **UI**:
@@ -20,6 +20,18 @@ _Avoid_: Agent, session owner, transcript owner.
 The assistant runtime that owns the active Session and advances it in response to user input and provider output, producing user-visible output and tool activity.
 _Avoid_: Bot, model, LLM when referring to the whole workflow; UI, product.
 
+**Daemon**:
+The single long-running Miso process that hosts the Agent and every Live Session, shared by all Clients. Every stop of the Daemon is treated as a crash.
+_Avoid_: Server process, backend, service.
+
+**Client**:
+An interface that drives Sessions through the Protocol, such as the terminal UI or an editor through ACP. A Client shows a replica of what it reads and never writes a Session.
+_Avoid_: Miso (the product); UI when the interface is not the terminal one.
+
+**Protocol**:
+The contract between Clients and the Daemon: requests with replies, and Session updates that every attached Client receives.
+_Avoid_: ACP (an external protocol Miso adapts to); Command when referring to the wire.
+
 **Session**:
 A conversation context, owned and written only by the Agent and read by the UI, that the user can later continue or resume. Only its durable part goes into a Session Record.
 _Avoid_: Transcript, chat log when the resumable scope matters.
@@ -29,7 +41,7 @@ The single writable instance of a Session during a run, held by the Agent loop t
 _Avoid_: Session runtime, session service.
 
 **Session View**:
-Read-only access to the latest published Session, held by the UI.
+Read-only access to the latest published Session, held by the UI. It is retired by ADR-0015, which replaces it with the Client's replica.
 _Avoid_: Session Projection, which is the rendered form.
 
 **Project**:
@@ -41,7 +53,7 @@ The storage-safe identifier derived from a `Project` and used in session-store p
 _Avoid_: Project, branch name.
 
 **Workspace Root**:
-The canonical root for file tools, the file picker, and Shell Call execution: the Git worktree top-level, or canonical launch directory outside Git.
+The canonical root a Session is scoped to for file tools, the file picker and Shell Call execution: the Git worktree top-level of the directory the Session was created from, or that directory outside Git. It is fixed when the Session is created, and attaching or resuming from elsewhere keeps it.
 _Avoid_: Project when referring to command execution.
 
 **Tool Registry**:

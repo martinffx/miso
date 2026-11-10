@@ -123,6 +123,10 @@ _Avoid_: Shell session, background job.
 What is waiting on the user, read from the Session and nothing else: the Tool Items awaiting approval, or asked Questionnaires. A Session is prompted once its Assistant Turn is `AwaitingToolResponse` and every call in the response is prepared. What waits changes through Commands (`ToolApproval`, `QuestionResponse`), each taking effect on its own (approving a call starts it, denying settles it), through a Permission Rule that clears a waiting call, and through an interrupt that withdraws it. Tools supply canonical arguments and approval facts; Shell Calls include the command, timeout, Workspace Root, and resolved interpreter.
 _Avoid_: Approval Batch, Provider stream, permission policy.
 
+**Prompt Timeout**:
+How long a Prompt may wait, whether or not any Client is attached. When it expires the turn stops, and the waiting call settles as `Unanswered` (Timed Out). It is never `Denied`, because no user refused it.
+_Avoid_: Auto-deny, approval expiry.
+
 **Permission Rule**:
 A shell glob (literal words with an optional trailing `*`) that lets a Shell Call skip approval when it matches every pipeline/`;`/`&&`/`||` segment of its canonical command. Rules come from three sources combined by union with no precedence: Default Permissions, user-authored Config, and Session Rules. A call with an unparseable command, or with even one unmatched segment, still prompts. Permission Rules only reduce prompts; they are not a security boundary.
 _Avoid_: Allowlist, permission policy, deny rule.
