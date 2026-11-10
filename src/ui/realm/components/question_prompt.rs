@@ -32,7 +32,8 @@ pub(crate) struct QuestionPrompt {
     panel: PromptPanel<usize>,
     current: Option<(QuestionId, ValidatedQuestionRequest)>,
     /// What the user answered per question call, kept while another call is shown. A
-    /// [`QuestionId`] names its session, so a new session never finds an older one's answers.
+    /// [`QuestionId`] names its session, so a new session never finds an older one's answers;
+    /// a new Session forgets them (`forget_other_sessions`).
     states: HashMap<QuestionId, Answers>,
     sent: bool,
 }
@@ -82,6 +83,12 @@ impl QuestionPrompt {
         self.current = Some((question.id, question.request.clone()));
         self.sent = state == ItemState::Sent;
         self.refresh();
+    }
+
+    /// Forgets the answers to every question not asked in session `session_id`, so the drafts
+    /// of a Session that was replaced do not outlive it.
+    pub(crate) fn forget_other_sessions(&mut self, session_id: uuid::Uuid) {
+        self.states.retain(|id, _| id.session_id == session_id);
     }
 
     /// The agent refused the reply to question `id`. Its last answered tab (the first when none
@@ -672,5 +679,32 @@ mod tests {
         assert!(shows(&rows, "disk full"), "{rows:#?}");
 
         assert_eq!(tap(&mut prompt, Key::Enter), original);
+    }
+
+    #[test]
+    fn a_new_session_forgets_the_answers_of_the_sessions_before_it() {
+        let (old, mut kept) = (waiting(), waiting());
+        let new_session = uuid::Uuid::new_v4();
+        kept.id.session_id = new_session;
+        let mut prompt = prompt_for(&old);
+        assert_eq!(tap(&mut prompt, Key::Enter), None);
+        prompt.set_question(&kept, ItemState::Open);
+        draw(&mut prompt, 80, 24);
+        assert_eq!(tap(&mut prompt, Key::Enter), None);
+
+        prompt.forget_other_sessions(new_session);
+
+        prompt.set_question(&old, ItemState::Open);
+        let rows = draw(&mut prompt, 80, 24);
+        assert!(
+            !shows(&rows, "✓"),
+            "the old session's answer is gone: {rows:#?}"
+        );
+        prompt.set_question(&kept, ItemState::Open);
+        let rows = draw(&mut prompt, 80, 24);
+        assert!(
+            shows(&rows, "✓"),
+            "the new session's answer is kept: {rows:#?}"
+        );
     }
 }

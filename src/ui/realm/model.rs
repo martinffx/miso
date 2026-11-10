@@ -1195,13 +1195,17 @@ impl<T: MisoTerminal> Model<T> {
 
     /// A new Session starts with no prompt, no children and no failure on show. Keyed by the
     /// Session id (`PartialEq`): it runs once when the id is replaced, never for a first Session.
-    /// The stream section and the Question drafts are keyed by the id themselves and need no
-    /// reset. Returns whether the agent picker listed children that are gone.
+    /// The stream section is keyed by the id itself and needs no reset; the Question drafts of
+    /// the Sessions before it are forgotten. Returns whether the agent picker listed children
+    /// that are gone.
     fn observe_new_session(&mut self, session: &Session) -> bool {
         if !self.cursors.new_session(session) {
             return false;
         }
         self.dispatch_turn(TurnAction::Notice(None));
+        self.question_prompt
+            .borrow_mut()
+            .forget_other_sessions(session.id());
         let had_children = self.agents.has_children();
         self.agents.clear();
         self.dispatch_turn(TurnAction::Hold(None));
@@ -1487,6 +1491,7 @@ impl<T: MisoTerminal> Model<T> {
     /// root transcript is left alone.
     pub(crate) fn sync(&mut self) {
         self.publish_screen_facts();
+        self.publish_prompt_rows();
         if matches!(self.screen().base, Base::Inspector(_)) {
             self.sync_inspector();
             return;
@@ -1697,15 +1702,22 @@ impl<T: MisoTerminal> Model<T> {
         } else {
             None
         };
-        let rows = kind.map(|_| self.prompt_desired_height(self.terminal_width()));
         let permissions_open = self.permissions_open();
         let mut ui = self.ui.borrow_mut();
         ui.dispatch(UiAction::PermissionsOpen(permissions_open));
         ui.dispatch(UiAction::Inspecting(inspecting));
         ui.dispatch(UiAction::PromptShown(kind));
-        if let Some(rows) = rows {
-            ui.dispatch(UiAction::PromptRows(rows));
+    }
+
+    /// Hands the UI Store the rows the prompt on screen wants at the terminal's width. Wrapping
+    /// a prompt's body is the costly part of the Screen, so it runs once a frame, here in `sync`
+    /// before the draw; deriving the keys between frames needs only the prompt's kind.
+    fn publish_prompt_rows(&mut self) {
+        if !self.prompt_active() {
+            return;
         }
+        let rows = self.prompt_desired_height(self.terminal_width());
+        self.ui.borrow_mut().dispatch(UiAction::PromptRows(rows));
     }
 
     /// Derives who has the keys and gives them the keyboard if they do not have it already. The
@@ -3378,7 +3390,6 @@ impl<T: MisoTerminal> Model<T> {
         };
         let prompt_rows_wanted = screen.prompt.map_or(0, |band| band.rows);
         let prompt_rows = prompt_rows_wanted.min(PROMPT_MAX_HEIGHT);
-        let picker = self.picker().cloned();
         let modal = self.modal_open();
         let theme = self.theme.clone();
         if self.terminal.is_none() {
@@ -3403,6 +3414,8 @@ impl<T: MisoTerminal> Model<T> {
             metrics.viewport_height
         };
 
+        // Field borrows, so the open picker is read in place beside the mutable app and terminal.
+        let picker = self.active_picker.as_ref().map(ActivePicker::state);
         let app = &mut self.app;
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
@@ -3435,7 +3448,7 @@ impl<T: MisoTerminal> Model<T> {
             if !modal {
                 app.view(&Id::Composer, frame, areas.composer);
             }
-            if let Some(picker) = picker.as_ref() {
+            if let Some(picker) = picker {
                 if modal {
                     render_modal(frame, areas.status, picker, &theme);
                 } else {
@@ -3516,13 +3529,12 @@ impl<T: MisoTerminal> Model<T> {
         // The prompt takes what it needs above the composer, up to a cap, and always leaves the
         // stream its minimum. It is placed before the subagent blocks, which share what is left:
         // a prompt squeezed to a few rows cannot show the call it asks about.
-        let prompt_height = if self.prompt_active() {
-            self.prompt_desired_height(width)
+        // The rows `sync` published for this frame, so the draw does not wrap the prompt again.
+        let prompt_height = self.screen().prompt.map_or(0, |band| {
+            band.rows
                 .min(PROMPT_MAX_HEIGHT)
                 .min(available.saturating_sub(MIN_STREAM_HEIGHT))
-        } else {
-            0
-        };
+        });
         let blocks =
             agent_blocks_props(&self.agent, &self.agent_blocks_facts(), width, &self.theme);
         let agents_height = self

@@ -6,12 +6,14 @@
 //! `components::permissions` owns the entry state and the keys that change it.
 
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
+use crate::identity::Same;
+use crate::ui::component::Memo;
 use crate::ui::realm::text::{sanitize_terminal_text, wrapped_rows};
 use crate::ui::theme::UiTheme;
 use ratatui::{
     Frame,
     layout::Rect,
-    text::{Line, Text},
+    text::{Line, Span, Text},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
 use std::sync::Arc;
@@ -53,34 +55,125 @@ pub(crate) struct PermissionsProps {
     pub theme: UiTheme,
 }
 
-/// Draws the panel into `area`. `scroll` is the first visible row and belongs to the caller: the
-/// draw moves it to keep the selected row on screen at the width and height drawn.
-pub(crate) fn draw(props: &PermissionsProps, scroll: &mut u16, area: Rect, frame: &mut Frame) {
-    let (lines, selected_line) = lines(props);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(props.theme.accent_bold)
-        .title(" Permissions ");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+impl Same for PermissionsProps {
+    /// By value: the startup sources by identity, the Session rules (bounded by
+    /// `MAX_SESSION_PERMISSION_RULES`) and the entry state by `==`.
+    fn same(&self, other: &Self) -> bool {
+        self == other
+    }
+}
 
-    // Keep the selected row on screen. Rows on screen, not lines: a long rule or path wraps
-    // onto several.
-    if let Some(line) = selected_line.filter(|line| *line < lines.len()) {
-        let start = wrapped_rows(&lines[..line], inner.width);
-        let end = wrapped_rows(&lines[..=line], inner.width);
-        if start < *scroll {
-            *scroll = start;
-        } else if inner.height > 0 && end > scroll.saturating_add(inner.height) {
-            *scroll = end.saturating_sub(inner.height);
+/// What the panel's rows depend on: the props and the width they wrap at.
+struct RowsKey {
+    props: PermissionsProps,
+    width: u16,
+}
+
+impl Same for RowsKey {
+    fn same(&self, other: &Self) -> bool {
+        self.width == other.width && self.props.same(&other.props)
+    }
+}
+
+/// The panel's lines at one width, and the rows the selected Session rule spans when wrapped.
+pub(crate) struct PermissionsRows {
+    pub lines: Vec<Line<'static>>,
+    /// The first row of the selected rule and the row after its last, at the width.
+    pub selected_rows: Option<(u16, u16)>,
+}
+
+impl PermissionsRows {
+    fn new(props: &PermissionsProps, width: u16) -> Self {
+        let (lines, selected_line) = lines(props);
+        let selected_rows = selected_line
+            .filter(|line| *line < lines.len())
+            .map(|line| {
+                (
+                    wrapped_rows(&lines[..line], width),
+                    wrapped_rows(&lines[..=line], width),
+                )
+            });
+        Self {
+            lines,
+            selected_rows,
         }
     }
-    frame.render_widget(
-        Paragraph::new(Text::from(lines))
-            .wrap(Wrap { trim: false })
-            .scroll((*scroll, 0)),
-        inner,
-    );
+}
+
+/// The panel's rows in a `Memo`, so a frame that changes neither the props nor the width
+/// neither rebuilds nor rewraps them. The panel owns it, beside its scroll.
+#[derive(Default)]
+pub(crate) struct PermissionsView {
+    rows: Memo<RowsKey, PermissionsRows>,
+}
+
+impl PermissionsView {
+    /// The rows for `props` at `width`, built only when either changed since the last call.
+    pub(crate) fn rows(&mut self, props: &PermissionsProps, width: u16) -> &PermissionsRows {
+        self.rows_with(props, width, PermissionsRows::new)
+    }
+
+    /// `rows` with the builder given, so a test can count the builds.
+    fn rows_with(
+        &mut self,
+        props: &PermissionsProps,
+        width: u16,
+        build: impl FnOnce(&PermissionsProps, u16) -> PermissionsRows,
+    ) -> &PermissionsRows {
+        let key = RowsKey {
+            props: props.clone(),
+            width,
+        };
+        self.rows.get(key, |key| build(&key.props, key.width))
+    }
+
+    /// Draws the panel into `area`. `scroll` is the first visible row and belongs to the caller:
+    /// the draw moves it to keep the selected row on screen at the width and height drawn.
+    pub(crate) fn draw(
+        &mut self,
+        props: &PermissionsProps,
+        scroll: &mut u16,
+        area: Rect,
+        frame: &mut Frame,
+    ) {
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(props.theme.accent_bold)
+            .title(" Permissions ");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let rows = self.rows(props, inner.width);
+
+        // Keep the selected row on screen. Rows on screen, not lines: a long rule or path wraps
+        // onto several.
+        if let Some((start, end)) = rows.selected_rows {
+            if start < *scroll {
+                *scroll = start;
+            } else if inner.height > 0 && end > scroll.saturating_add(inner.height) {
+                *scroll = end.saturating_sub(inner.height);
+            }
+        }
+        let text = Text::from(rows.lines.iter().map(borrowed).collect::<Vec<_>>());
+        frame.render_widget(
+            Paragraph::new(text)
+                .wrap(Wrap { trim: false })
+                .scroll((*scroll, 0)),
+            inner,
+        );
+    }
+}
+
+/// `line` borrowing its text, so a draw from the cached rows copies no strings.
+fn borrowed<'a>(line: &'a Line<'static>) -> Line<'a> {
+    Line {
+        style: line.style,
+        alignment: line.alignment,
+        spans: line
+            .spans
+            .iter()
+            .map(|span| Span::styled(span.content.as_ref(), span.style))
+            .collect(),
+    }
 }
 
 /// The lines to show, and the index of the selected Session row among them.
@@ -186,5 +279,71 @@ fn section<'a>(
     }));
     if lines.len() == before {
         lines.push(Line::styled("    (none)", theme.secondary));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(text: &str) -> PermissionRule {
+        PermissionRule::try_from(text.to_owned()).unwrap()
+    }
+
+    fn props(session: &[&str], selected: usize) -> PermissionsProps {
+        PermissionsProps {
+            data: PermissionsData {
+                sources: Arc::new(PermissionsSources::default()),
+                session: ShellRules::try_from(session.iter().map(|t| rule(t)).collect::<Vec<_>>())
+                    .unwrap(),
+            },
+            selected,
+            adding: None,
+            error: None,
+            theme: UiTheme::default(),
+        }
+    }
+
+    /// Asks `view` for the rows of `props` at `width` and says whether that built them.
+    fn built(view: &mut PermissionsView, props: &PermissionsProps, width: u16) -> bool {
+        let mut builds = 0;
+        view.rows_with(props, width, |props, width| {
+            builds += 1;
+            PermissionsRows::new(props, width)
+        });
+        builds == 1
+    }
+
+    #[test]
+    fn the_rows_are_built_only_when_the_props_or_the_width_change() {
+        let mut view = PermissionsView::default();
+        let base = props(&["make *", "just build"], 0);
+        assert!(built(&mut view, &base, 40), "the first draw builds");
+        assert!(!built(&mut view, &base.clone(), 40), "equal props reuse");
+
+        assert!(built(&mut view, &base, 20), "a width change rebuilds");
+        assert!(!built(&mut view, &base, 20));
+
+        let selected = props(&["make *", "just build"], 1);
+        assert!(
+            built(&mut view, &selected, 20),
+            "a selection change rebuilds"
+        );
+        assert!(!built(&mut view, &selected, 20));
+
+        let added = props(&["make *", "just build", "npm run *"], 1);
+        assert!(built(&mut view, &added, 20), "a rule change rebuilds");
+        assert!(!built(&mut view, &added, 20));
+    }
+
+    #[test]
+    fn the_selected_rows_follow_the_wrap_width() {
+        let mut view = PermissionsView::default();
+        let long = format!("echo {}", "x".repeat(30));
+        let props = props(&["make *", &long], 1);
+        let wide = view.rows(&props, 80).selected_rows.unwrap();
+        assert_eq!(wide.1 - wide.0, 1);
+        let narrow = view.rows(&props, 10).selected_rows.unwrap();
+        assert!(narrow.1 - narrow.0 > 1, "{narrow:?}");
     }
 }

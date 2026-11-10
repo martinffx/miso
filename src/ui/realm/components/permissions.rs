@@ -12,7 +12,7 @@ use crate::ui::realm::components::prompt::is_focus_prompt_key;
 use crate::ui::realm::types::{AppEvent, UiMsg};
 use crate::ui::store::{AgentStore, Shared};
 use crate::ui::theme::UiTheme;
-use crate::ui::views::{PermissionsData, PermissionsProps, PermissionsSources, draw_permissions};
+use crate::ui::views::{PermissionsData, PermissionsProps, PermissionsSources, PermissionsView};
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -34,6 +34,8 @@ pub(crate) struct PermissionsPanel {
     error: Option<String>,
     /// First visible row; the draw moves it to keep the selection on screen.
     scroll: u16,
+    /// The rows drawn, rebuilt only when the props or the width change.
+    rows: PermissionsView,
 }
 
 impl PermissionsPanel {
@@ -50,6 +52,7 @@ impl PermissionsPanel {
             adding: None,
             error: None,
             scroll: 0,
+            rows: PermissionsView::default(),
         }
     }
 
@@ -154,7 +157,7 @@ impl Component for PermissionsPanel {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
         let session = self.session_rules();
         let props = self.props(session);
-        draw_permissions(&props, &mut self.scroll, area, frame);
+        self.rows.draw(&props, &mut self.scroll, area, frame);
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
