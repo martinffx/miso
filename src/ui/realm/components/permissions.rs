@@ -9,13 +9,14 @@
 
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::ui::realm::components::prompt::is_focus_prompt_key;
-use crate::ui::realm::types::{AppEvent, UiMsg};
+use crate::ui::realm::types::UiMsg;
 use crate::ui::store::{AgentStore, Shared};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{PermissionsData, PermissionsProps, PermissionsSources, PermissionsView};
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
+use tuirealm::event::NoUserEvent;
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
@@ -175,8 +176,8 @@ impl Component for PermissionsPanel {
     }
 }
 
-impl AppComponent<UiMsg, AppEvent> for PermissionsPanel {
-    fn on(&mut self, event: &Event<AppEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, NoUserEvent> for PermissionsPanel {
+    fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
         let key = event.as_keyboard()?;
         let session = self.session_rules();
         self.on_key(key, &session)
@@ -190,7 +191,7 @@ mod tests {
     use crate::ui::views::PermissionsSources;
     use std::sync::Arc;
 
-    fn key(code: Key) -> Event<AppEvent> {
+    fn key(code: Key) -> Event<NoUserEvent> {
         Event::Keyboard(KeyEvent {
             code,
             modifiers: KeyModifiers::NONE,
@@ -208,7 +209,7 @@ mod tests {
     }
 
     impl Fixture {
-        fn on(&mut self, event: &Event<AppEvent>) -> Option<UiMsg> {
+        fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
             let key = event.as_keyboard().unwrap();
             self.panel.on_key(key, &self.session)
         }

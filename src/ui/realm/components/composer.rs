@@ -2,7 +2,7 @@ use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
 use crate::ui::realm::components::prompt::{Clock, is_focus_prompt_key, system_clock};
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::sanitize_terminal_text;
-use crate::ui::realm::types::{AppEvent, InterruptSource, UiMsg};
+use crate::ui::realm::types::{InterruptSource, UiMsg};
 use crate::ui::theme::{UiTheme, default_theme, resolve};
 use std::time::{Duration, Instant};
 use tui_realm_textarea::{
@@ -12,6 +12,7 @@ use tui_realm_textarea::{
 };
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::{AppComponent, Component};
+use tuirealm::event::NoUserEvent;
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{
     AttrValue, Attribute, BorderSides, Borders, PropPayload, PropValue, QueryResult,
@@ -688,8 +689,8 @@ impl Component for Composer {
     }
 }
 
-impl AppComponent<UiMsg, AppEvent> for Composer {
-    fn on(&mut self, ev: &Event<AppEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, NoUserEvent> for Composer {
+    fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         if self.locked {
             return ev
                 .as_keyboard()

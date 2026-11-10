@@ -1,7 +1,7 @@
 //! The Agent Blocks Component: a header and the last few lines of each child still running or
 //! awaiting delivery, below the stream.
 
-use crate::ui::realm::types::{AppEvent, UiMsg};
+use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::{AgentBlocksFacts, agent_blocks_facts, terminal_size};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
@@ -9,6 +9,7 @@ use crate::ui::views::{AgentBlocksProps, AgentBlocksView};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
+use tuirealm::event::NoUserEvent;
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -84,8 +85,8 @@ impl Component for AgentBlocks {
     }
 }
 
-impl AppComponent<UiMsg, AppEvent> for AgentBlocks {
-    fn on(&mut self, _ev: &Event<AppEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, NoUserEvent> for AgentBlocks {
+    fn on(&mut self, _ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         None
     }
 }

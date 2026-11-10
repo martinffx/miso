@@ -1,9 +1,10 @@
-use crate::ui::realm::types::{AppEvent, UiMsg};
+use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::UiAction;
 use crate::ui::store::{Shared, UiStore};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
+use tuirealm::event::NoUserEvent;
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -39,8 +40,8 @@ impl Component for GlobalEvents {
     }
 }
 
-impl AppComponent<UiMsg, AppEvent> for GlobalEvents {
-    fn on(&mut self, ev: &Event<AppEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, NoUserEvent> for GlobalEvents {
+    fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         match ev {
             Event::WindowResize(width, height) => {
                 self.ui

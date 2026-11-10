@@ -55,9 +55,7 @@ use crate::ui::realm::slash::{
 };
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::SafeText;
-use crate::ui::realm::types::{
-    AppEvent, BackgroundSender, Id, InterruptSource, RealmApp, TurnSummary, UiMsg,
-};
+use crate::ui::realm::types::{Id, InterruptSource, RealmApp, TurnSummary, UiMsg};
 use crate::ui::store::agent::AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
 use crate::ui::store::cursors::{ChecklistMove, StepCursors};
 use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
@@ -76,6 +74,7 @@ use crate::ui::views::{
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::command::Cmd;
+use tuirealm::event::NoUserEvent;
 use tuirealm::listener::EventListenerCfg;
 use tuirealm::props::{AttrValue, Attribute, PropPayload, PropValue};
 use tuirealm::subscription::{EventClause, Sub, SubClause};
@@ -505,7 +504,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     file_reference_search_generation: u64,
     active_file_reference_search_generation: Arc<AtomicU64>,
     file_reference_search_state: Arc<Mutex<FileReferenceSearchState>>,
-    background_tx: BackgroundSender,
+    background_tx: tokio::sync::mpsc::UnboundedSender<UiMsg>,
     background_rx: tokio::sync::mpsc::UnboundedReceiver<UiMsg>,
     spawn_file_reference_search: bool,
     startup_banner_inserted: bool,
@@ -602,7 +601,6 @@ impl<T: MisoTerminal> Model<T> {
     fn new(opts: ModelOpts<T>) -> io::Result<Self> {
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
-        let background_tx = BackgroundSender::new(background_tx);
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
         let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
         let listener_cfg = Self::event_listener_config();
@@ -686,7 +684,6 @@ impl<T: MisoTerminal> Model<T> {
         let test_publisher = TestPublisher::new();
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
-        let background_tx = BackgroundSender::new(background_tx);
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
         let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
         let ui = Shared::<UiStore>::default();
@@ -865,7 +862,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn app_with_composer(
         composer: Composer,
-        listener_cfg: EventListenerCfg<AppEvent>,
+        listener_cfg: EventListenerCfg<NoUserEvent>,
         ui: Shared<UiStore>,
     ) -> ApplicationResult<RealmApp> {
         let mut app: RealmApp = Application::init(listener_cfg);
@@ -879,7 +876,7 @@ impl<T: MisoTerminal> Model<T> {
         Ok(app)
     }
 
-    fn global_event_subscriptions() -> Vec<Sub<Id, AppEvent>> {
+    fn global_event_subscriptions() -> Vec<Sub<Id, NoUserEvent>> {
         vec![
             Sub::new(EventClause::Tick, SubClause::Always),
             Sub::new(EventClause::WindowResize, SubClause::Always),
@@ -888,7 +885,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Terminal input and the frame Tick. Nothing else wakes the UI: the Agent's Session, its
     /// closing and the background channel are read at the start of each frame.
-    fn event_listener_config() -> EventListenerCfg<AppEvent> {
+    fn event_listener_config() -> EventListenerCfg<NoUserEvent> {
         EventListenerCfg::default()
             .crossterm_input_listener(Duration::from_millis(16), 8)
             .tick_interval(FRAME_INTERVAL)
@@ -2045,16 +2042,15 @@ impl<T: MisoTerminal> Model<T> {
             }
             return;
         };
-        if !was_active {
-            // The prompt only takes the keyboard from an idle composer or the stream, never from
-            // the Permissions page or the inspector, never from a draft in progress and never
-            // from an open picker, so what the user is typing or choosing is not answered by
-            // accident.
-            let focused = self.screen().keys == Keys::Composer
+        // The prompt only takes the keyboard from an idle composer or the stream, never from the
+        // Permissions page or the inspector, never from a draft in progress and never from an
+        // open picker, so what the user is typing or choosing is not answered by accident. A
+        // prompt already on screen keeps its focus.
+        let focus_on_arrival = (!was_active).then(|| {
+            self.screen().keys == Keys::Composer
                 && self.composer_text().is_empty()
-                && self.active_picker.is_none();
-            self.set_prompt_focused(focused);
-        }
+                && self.active_picker.is_none()
+        });
         match next {
             Shown::Calls(owner, calls) => {
                 // A new permission prompt resets the checklist to its compact view so the prompt
@@ -2079,6 +2075,11 @@ impl<T: MisoTerminal> Model<T> {
                 self.prompt_calls = None;
                 self.question_shown = Some((question.id, state));
             }
+        }
+        if let Some(focused) = focus_on_arrival {
+            // The band the focus belongs to exists once the screen facts are published.
+            self.publish_screen_facts();
+            self.set_prompt_focused(focused);
         }
         self.sync_focus(true);
     }
@@ -2562,7 +2563,7 @@ impl<T: MisoTerminal> Model<T> {
                         file_count = files.len(),
                         "[DEBUG-file-ref] background scan thread finished"
                     );
-                    tx.send(UiMsg::FileReferenceSearchFinished { generation, files });
+                    let _ = tx.send(UiMsg::FileReferenceSearchFinished { generation, files });
                 }
             }
         });

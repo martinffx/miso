@@ -2,7 +2,7 @@
 
 use crate::ui::component::Memo;
 use crate::ui::realm::text::SafeText;
-use crate::ui::realm::types::{AppEvent, TurnSummary, UiMsg};
+use crate::ui::realm::types::{TurnSummary, UiMsg};
 use crate::ui::store::agent::agent_error;
 use crate::ui::store::turn::{SessionTurnMemo, shown_turn};
 use crate::ui::store::ui::activity_facts;
@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
+use tuirealm::event::NoUserEvent;
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -103,8 +104,8 @@ impl Component for ActivityRow {
     }
 }
 
-impl AppComponent<UiMsg, AppEvent> for ActivityRow {
-    fn on(&mut self, _ev: &Event<AppEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, NoUserEvent> for ActivityRow {
+    fn on(&mut self, _ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         None
     }
 }

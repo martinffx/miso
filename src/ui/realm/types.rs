@@ -1,6 +1,5 @@
 use crate::ui::realm::file_reference::FileReference;
 use crate::ui::realm::slash::PickerKind;
-use tokio::sync::mpsc;
 use tuirealm::application::Application;
 
 // The pieces the views read, gathered here so they import from one place.
@@ -124,45 +123,13 @@ impl TurnSummary {
     }
 }
 
-/// Where background work (git probe, file search) posts its `UiMsg`. The Model drains the channel
-/// at the start of each frame; nothing wakes it.
-#[derive(Debug, Clone)]
-pub struct BackgroundSender {
-    tx: mpsc::UnboundedSender<UiMsg>,
-}
-
-impl BackgroundSender {
-    pub fn new(tx: mpsc::UnboundedSender<UiMsg>) -> Self {
-        Self { tx }
-    }
-
-    pub fn send(&self, msg: UiMsg) {
-        let _ = self.tx.send(msg);
-    }
-}
-
 pub use crate::ui::store::agent::AgentCommandSink;
-pub type RealmApp = Application<Id, UiMsg, AppEvent>;
-
-/// The user events the UI receives besides keys and Ticks: none. The Session, the Agent closing and
-/// the background channel are read at the start of each frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppEvent {}
+pub type RealmApp = Application<Id, UiMsg, tuirealm::event::NoUserEvent>;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::protocol::Command;
-
-    #[test]
-    fn a_background_send_queues_the_message() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let sender = BackgroundSender::new(tx);
-
-        sender.send(UiMsg::Tick);
-
-        assert_eq!(rx.try_recv().unwrap(), UiMsg::Tick);
-    }
 
     #[test]
     fn only_streaming_and_awaiting_are_active() {
@@ -209,8 +176,10 @@ mod tests {
 
     #[test]
     fn command_sink_alias_targets_existing_agent_command_protocol() {
-        let (tx, mut rx): (AgentCommandSink, mpsc::UnboundedReceiver<Command>) =
-            tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx): (
+            AgentCommandSink,
+            tokio::sync::mpsc::UnboundedReceiver<Command>,
+        ) = tokio::sync::mpsc::unbounded_channel();
         tx.send(Command::SubmitComposer {
             submission_id: uuid::Uuid::nil(),
             text: "hello".into(),

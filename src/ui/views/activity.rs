@@ -3,7 +3,7 @@
 //! [`ActivityProps`] carries the turn and the UI state that shapes the line and turns it into text;
 //! the Activity Component selects the props and caches the text.
 
-use crate::identity::Same;
+use crate::identity::same_by_eq;
 use crate::ui::realm::text::SafeText;
 use crate::ui::realm::thinking_indicator::live_activity_status;
 use crate::ui::realm::types::TurnSummary;
@@ -110,15 +110,12 @@ impl ActivityProps {
     }
 }
 
-impl Same for ActivityProps {
-    fn same(&self, other: &Self) -> bool {
-        self == other
-    }
-}
+same_by_eq!(ActivityProps);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::Same;
 
     fn props(turn: TurnSummary) -> ActivityProps {
         ActivityProps::new(turn, false, false, false, false, 0)

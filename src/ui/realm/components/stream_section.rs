@@ -7,7 +7,7 @@
 use crate::identity::Same;
 use crate::ui::component::Memo;
 use crate::ui::realm::projection::visible_tail;
-use crate::ui::realm::types::{AppEvent, UiMsg};
+use crate::ui::realm::types::UiMsg;
 use crate::ui::store::Shared;
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{StreamProps, StreamSection};
@@ -17,6 +17,7 @@ use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
+use tuirealm::event::NoUserEvent;
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -98,8 +99,8 @@ impl Component for Stream {
     }
 }
 
-impl AppComponent<UiMsg, AppEvent> for Stream {
-    fn on(&mut self, _ev: &Event<AppEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, NoUserEvent> for Stream {
+    fn on(&mut self, _ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         None
     }
 }

@@ -1,7 +1,7 @@
 use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::ui::realm::projection::split_and_wrap_lines;
 use crate::ui::realm::text::SafeText;
-use crate::ui::realm::types::{AppEvent, UiMsg};
+use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::checklist_expanded;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
@@ -12,6 +12,7 @@ use ratatui::widgets::Paragraph;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
+use tuirealm::event::NoUserEvent;
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -314,9 +315,9 @@ impl Component for Checklist {
     }
 }
 
-impl AppComponent<UiMsg, AppEvent> for Checklist {
+impl AppComponent<UiMsg, NoUserEvent> for Checklist {
     /// Its keys reach it as commands from the Model, which knows when a prompt or picker owns them.
-    fn on(&mut self, _ev: &Event<AppEvent>) -> Option<UiMsg> {
+    fn on(&mut self, _ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         None
     }
 }

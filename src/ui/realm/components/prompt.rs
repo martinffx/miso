@@ -5,11 +5,11 @@
 //! sent; the adapters set [`TabState`] from the prompt queue.
 
 use crate::ui::component::ScrollList;
-use crate::ui::realm::types::AppEvent;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tuirealm::event::NoUserEvent;
 
 use super::composer::{COMPOSER_TEXT_ATTR, Composer};
 use crate::ui::realm::text::sanitize_terminal_text;
@@ -544,7 +544,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     }
 
     fn edit_note(&mut self, key: &KeyEvent) {
-        self.editor.on(&Event::<AppEvent>::Keyboard(*key));
+        self.editor.on(&Event::<NoUserEvent>::Keyboard(*key));
         let note = Composer::text_from_state(self.editor.state()).unwrap_or_default();
         if let Some(draft) = self.draft_mut()
             && draft.note != note

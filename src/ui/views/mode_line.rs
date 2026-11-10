@@ -3,7 +3,7 @@
 //! [`ModeLineProps`] carries the mode and whether the exit confirmation is armed and builds the
 //! line; the Mode Line Component selects the props and caches the line.
 
-use crate::identity::Same;
+use crate::identity::same_by_eq;
 use crate::ui::realm::types::mode_line_armed;
 use crate::ui::theme::UiTheme;
 use ratatui::text::Line;
@@ -16,11 +16,7 @@ pub(crate) struct ModeLineProps {
     pub theme: UiTheme,
 }
 
-impl Same for ModeLineProps {
-    fn same(&self, other: &Self) -> bool {
-        self == other
-    }
-}
+same_by_eq!(ModeLineProps);
 
 impl ModeLineProps {
     pub(crate) fn line(&self) -> Line<'static> {
@@ -31,6 +27,7 @@ impl ModeLineProps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::Same;
 
     fn props(mode: &str, exit_armed: bool) -> ModeLineProps {
         ModeLineProps {

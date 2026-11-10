@@ -1,7 +1,7 @@
 //! The Mode Line Component: the active mode, or the Exit Confirmation prompt while it is armed.
 
 use crate::ui::component::Memo;
-use crate::ui::realm::types::{AppEvent, UiMsg};
+use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::footer_facts;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
@@ -12,6 +12,7 @@ use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
+use tuirealm::event::NoUserEvent;
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -97,8 +98,8 @@ impl Component for ModeLine {
     }
 }
 
-impl AppComponent<UiMsg, AppEvent> for ModeLine {
-    fn on(&mut self, _ev: &Event<AppEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, NoUserEvent> for ModeLine {
+    fn on(&mut self, _ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         None
     }
 }

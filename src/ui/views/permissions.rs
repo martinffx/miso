@@ -6,7 +6,7 @@
 //! `components::permissions` owns the entry state and the keys that change it.
 
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
-use crate::identity::Same;
+use crate::identity::{Same, same_by_eq};
 use crate::ui::component::Memo;
 use crate::ui::realm::text::{sanitize_terminal_text, wrapped_rows};
 use crate::ui::theme::UiTheme;
@@ -55,13 +55,9 @@ pub(crate) struct PermissionsProps {
     pub theme: UiTheme,
 }
 
-impl Same for PermissionsProps {
-    /// By value: the startup sources by identity, the Session rules (bounded by
-    /// `MAX_SESSION_PERMISSION_RULES`) and the entry state by `==`.
-    fn same(&self, other: &Self) -> bool {
-        self == other
-    }
-}
+// By value: the startup sources by identity, the Session rules (bounded by
+// `MAX_SESSION_PERMISSION_RULES`) and the entry state by `==`.
+same_by_eq!(PermissionsProps);
 
 /// What the panel's rows depend on: the props and the width they wrap at.
 struct RowsKey {

@@ -3,7 +3,7 @@
 //! [`StatusBarProps`] carries the model and git state and builds the line; the Status Bar
 //! Component selects the props and caches the line.
 
-use crate::identity::Same;
+use crate::identity::same_by_eq;
 use crate::ui::realm::types::{GitSnapshot, status_bar_line};
 use crate::ui::theme::UiTheme;
 use ratatui::text::Line;
@@ -17,11 +17,7 @@ pub(crate) struct StatusBarProps {
     pub theme: UiTheme,
 }
 
-impl Same for StatusBarProps {
-    fn same(&self, other: &Self) -> bool {
-        self == other
-    }
-}
+same_by_eq!(StatusBarProps);
 
 impl StatusBarProps {
     pub(crate) fn line(&self) -> Line<'static> {
@@ -32,6 +28,7 @@ impl StatusBarProps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::Same;
     use crate::ui::realm::types::DiffStat;
 
     fn props(model: &str, git: Option<GitSnapshot>) -> StatusBarProps {

@@ -13,7 +13,6 @@ use crate::agent::protocol::Decision;
 use crate::agent::types::{ApprovalNote, ItemId};
 use crate::ui::realm::prompts::{ApprovalCall, ItemState};
 use crate::ui::realm::text::sanitize_terminal_text;
-use crate::ui::realm::types::AppEvent;
 use crate::ui::realm::types::{InterruptSource, UiMsg};
 use crate::ui::store::Shared;
 use crate::ui::theme::UiTheme;
@@ -21,6 +20,7 @@ use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
+use tuirealm::event::NoUserEvent;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::state::State;
@@ -329,8 +329,8 @@ impl Component for ApprovalMount {
     }
 }
 
-impl AppComponent<UiMsg, AppEvent> for ApprovalMount {
-    fn on(&mut self, event: &Event<AppEvent>) -> Option<UiMsg> {
+impl AppComponent<UiMsg, NoUserEvent> for ApprovalMount {
+    fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
         let key = event.as_keyboard()?;
         prompt_msg(key, |key| self.0.borrow_mut().on_key(key))
     }

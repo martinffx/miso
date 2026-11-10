@@ -1,6 +1,6 @@
 //! The Screen: what the UI shows and who receives keys, derived from the published Session and
-//! the UI Store, never stored. The stored `prompt_focused` flag decides whether a waiting prompt
-//! has the keys, so deleting a draft while a prompt waits does not move them.
+//! the UI Store, never stored. The prompt band's stored focus decides whether a waiting prompt has
+//! the keys, so deleting a draft while a prompt waits does not move them.
 
 use crate::agent::types::Session;
 use crate::ui::store::ui::UiState;
@@ -12,11 +12,14 @@ pub(crate) enum PromptKind {
     Question,
 }
 
-/// The one prompt band, and the rows it wants at the terminal's width.
+/// The one prompt band, the rows it wants at the terminal's width, and whether it has the keys.
+/// Focus is set when a prompt arrives over an empty, idle composer with no picker open, on
+/// Ctrl-O, and when a key types through to the composer; never recomputed from the draft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PromptBand {
     pub kind: PromptKind,
     pub rows: u16,
+    pub focused: bool,
 }
 
 /// What fills the frame under the prompt band.
@@ -74,7 +77,11 @@ pub(crate) fn screen(session: Option<&Session>, ui: &UiState) -> Screen {
         _ => Base::Root,
     };
     let keys = match ui.prompt {
-        Some(band) if ui.prompt_focused => Keys::Prompt(band.kind),
+        Some(PromptBand {
+            kind,
+            focused: true,
+            ..
+        }) => Keys::Prompt(kind),
         _ => match base {
             Base::Permissions => Keys::Permissions,
             Base::Inspector(_) => Keys::Inspector,
@@ -98,7 +105,11 @@ mod tests {
     use crate::ui::store::ui::{UiAction, UiStore};
 
     fn band(kind: PromptKind) -> PromptBand {
-        PromptBand { kind, rows: 6 }
+        PromptBand {
+            kind,
+            rows: 6,
+            focused: false,
+        }
     }
 
     fn store() -> UiStore {
