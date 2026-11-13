@@ -20,8 +20,11 @@ _Avoid_: Session slice, attrs.
 Shared, typed state that Components read through Selectors. The UI has an Agent Store and a UI Store.
 _Avoid_: Model, global state.
 
+**Agent Link**:
+Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or because the Session it publishes closed. It never returns to connected.
+
 **Agent Store**:
-The UI's one seam to the Agent: it holds the latest published Session, accepts Commands for the Agent, and records when the Agent is gone.
+The UI's one seam to the Agent: it holds the latest published Session, accepts Commands for the Agent, and records the Agent Link.
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Session View (the unrendered read access it wraps), Agent handle.
 
 **UI Store**:

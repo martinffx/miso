@@ -12,18 +12,34 @@ pub type AgentCommandSink = mpsc::UnboundedSender<Command>;
 /// The error shown when a Command cannot reach the Agent.
 pub(crate) const AGENT_COMMAND_CHANNEL_CLOSED_ERROR: &str = "agent command channel closed";
 
-/// What the Agent Store holds: the pinned root Session, and whether the Agent is gone.
+/// Whether the UI can still reach the Agent. It only moves away from `Connected`, as a closed
+/// channel stays closed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum AgentLink {
+    #[default]
+    Connected,
+    /// A Command found the Agent gone; the frame has not yet seen its Session view close.
+    SendFailed,
+    /// A frame saw the Agent's Session view close.
+    Closed,
+}
+
+/// What the Agent Store holds: the pinned root Session, and the Agent Link.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AgentState {
     /// The root Session pinned by the last `pin_root`; every selector reads it until the next pin.
     root: Option<Session>,
-    /// Set once a Command found the Agent gone; it never clears, as a closed channel stays closed.
-    pub error: Option<&'static str>,
+    link: AgentLink,
 }
 
-/// Selector: the error to show when the Agent is gone.
+/// Selector: the Agent can no longer be reached.
+pub(crate) fn agent_gone(state: &AgentState) -> bool {
+    state.link != AgentLink::Connected
+}
+
+/// Selector: the error to show when the Agent is gone, none while it is connected.
 pub(crate) fn agent_error(state: &AgentState) -> Option<&'static str> {
-    state.error
+    agent_gone(state).then_some(AGENT_COMMAND_CHANNEL_CLOSED_ERROR)
 }
 
 #[derive(Debug)]
@@ -90,15 +106,21 @@ impl AgentStore {
         self.view.as_ref().is_some_and(SessionView::is_closed)
     }
 
-    /// Sends `command` and says whether it reached the Agent. If the Agent is gone, the state
-    /// carries the error. A store with no sink delivers nothing and reports no error.
+    /// Records that a frame saw the Agent gone; false if it already had, so the caller handles
+    /// the loss once.
+    pub(crate) fn mark_closed(&mut self) -> bool {
+        std::mem::replace(&mut self.state.link, AgentLink::Closed) != AgentLink::Closed
+    }
+
+    /// Sends `command` and says whether it reached the Agent. If the Agent is gone, the link
+    /// says so. A store with no sink delivers nothing and reports no error.
     pub(crate) fn dispatch(&mut self, command: Command) -> bool {
         let sent = self
             .sink
             .as_ref()
             .is_some_and(|sink| sink.send(command).is_ok());
-        if !sent && self.sink.is_some() {
-            self.state.error = Some(AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
+        if !sent && self.sink.is_some() && self.state.link == AgentLink::Connected {
+            self.state.link = AgentLink::SendFailed;
         }
         sent
     }

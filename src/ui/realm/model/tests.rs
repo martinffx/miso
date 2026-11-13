@@ -9782,7 +9782,9 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
     spaced_tick(&mut model, &clock);
 
     let facts = model.ui.borrow().select(activity_facts);
-    assert!(facts.disconnected);
+    assert!(crate::ui::store::agent::agent_gone(
+        model.agent.borrow().state()
+    ));
     assert!(
         !facts.awaiting,
         "the submission is failed and the Composer unlocked"
@@ -9818,7 +9820,9 @@ fn an_outcome_published_just_before_the_agent_closes_still_settles_the_submissio
         "the accepted built-in took effect"
     );
     assert_eq!(model.composer_text(), "");
-    assert!(model.ui.borrow().select(activity_facts).disconnected);
+    assert!(crate::ui::store::agent::agent_gone(
+        model.agent.borrow().state()
+    ));
 }
 
 #[test]

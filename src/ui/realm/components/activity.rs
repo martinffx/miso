@@ -2,7 +2,7 @@
 
 use crate::ui::component::Memo;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::agent::agent_error;
+use crate::ui::store::agent::{agent_error, agent_gone};
 use crate::ui::store::turn::TurnSummary;
 use crate::ui::store::turn::{SessionTurnMemo, shown_turn};
 use crate::ui::store::ui::activity_facts;
@@ -34,17 +34,20 @@ pub(crate) fn activity_props(
         )
     });
     let facts = ui.borrow().select(activity_facts);
-    // The Agent being gone is shown over the turn, as a failure.
-    let turn = match agent_error(agent.borrow().state()) {
-        Some(error) => TurnSummary::Error(error.to_string()),
-        None => shown.summary,
+    // The Agent being gone is shown over the turn as a failure, unless the turn already failed.
+    let gone = agent_gone(agent.borrow().state());
+    let turn = match (agent_error(agent.borrow().state()), shown.summary) {
+        (Some(error), summary) if !matches!(summary, TurnSummary::Error(_)) => {
+            TurnSummary::Error(error.to_string())
+        }
+        (_, summary) => summary,
     };
     // A failure is shown over an interruption.
     let interrupted = hold && !matches!(turn, TurnSummary::Error(_));
     ActivityProps::new(
         turn,
         interrupted,
-        facts.disconnected,
+        gone,
         shown.materializing,
         facts.awaiting,
         facts.tick,
@@ -141,7 +144,6 @@ mod tests {
         );
         let awaiting = |tick| {
             UiAction::ActivityChanged(ActivityFacts {
-                disconnected: false,
                 awaiting: true,
                 tick,
             })
