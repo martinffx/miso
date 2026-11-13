@@ -25,7 +25,7 @@ The UI's one seam to the Agent: it holds the latest published Session, accepts C
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Session View (the unrendered read access it wraps), Agent handle.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded and whether a waiting prompt has the keys. It changes only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded and whether a prompt is on screen. It changes only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -41,7 +41,7 @@ One named part of a Frame that applies one slice of the published Session to the
 _Avoid_: Effect, reconcile, sync.
 
 **Screen**:
-What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band.
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. A prompt band has the keys and replaces the Composer while shown, over any base.
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
@@ -106,11 +106,11 @@ A Session, the root or a Subagent Run, whose Session shows something waiting on 
 _Avoid_: Approval owner, prompt queue entry.
 
 **Permission Prompt**:
-The panel above the Composer that shows a Waiting Session's calls awaiting approval, one tab per call. Each tab offers numbered options: run once, run and always allow (only when the call offers rules), and deny, each with an optional note. A choice takes effect on its own and is sent as one command. Literal command tabs display as spaces and the tab says so; a command over 12 lines is clipped until `V` unfolds it. It waits rather than take the keyboard from a draft or an open picker, and Ctrl-O hands the keyboard over and back.
+The panel that replaces the Composer while it is shown and shows a Waiting Session's calls awaiting approval, one tab per call. Each tab offers numbered options: run once, run and always allow (only when the call offers rules), and deny, each with an optional note. A choice takes effect on its own and is sent as one command. Literal command tabs display as spaces and the tab says so; a command over 12 lines is clipped until `V` unfolds it. It has the keyboard while shown and closes any open picker; the Composer keeps its draft and returns with it when the prompt goes. Esc or Ctrl-C cancels the turn (a Subagent Run's calls are denied instead).
 _Avoid_: Approval surface, approval overlay, approval page.
 
 **Question Prompt**:
-The panel in the same place that shows one tab per question of an asked `question` call, with the model's options plus "None of the above" and an optional note. It shows a Waiting Session's questions only once none of its calls await approval. Answers stay local and can be revised until every question has one; then one reply is sent. Esc declines the whole call. A refused reply reopens the prompt with the error and keeps the answers.
+The panel in the same place, replacing the Composer the same way, that shows one tab per question of an asked `question` call, with the model's options plus "None of the above" and an optional note. It shows a Waiting Session's questions only once none of its calls await approval. Answers stay local and can be revised until every question has one; then one reply is sent. Esc declines the whole call. A refused reply reopens the prompt with the error and keeps the answers.
 _Avoid_: Questionnaire panel, review tab, skipped answer.
 
 **Question Draft**:
@@ -220,7 +220,7 @@ _Avoid_: Persistent settings screen, Agent control.
 - Running Agent Blocks appear above the Composer by default. `/agents` Space toggles the selected running child's visibility. Identity colors remain consistent across blocks, picker, inspector, and scrollback.
 - Child inspection reuses transcript rendering without a Composer. `/agents` or plain Down from an empty unlocked Composer that is not browsing Composer History opens the picker (Ctrl+N never does); Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
-- Prompts keep immutable Session ownership and hand the keyboard back to where it was when they go. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. An interrupt from the Composer is the Composer's own and never answers a prompt.
+- Prompts keep immutable Session ownership. A prompt replaces the Composer and has the keyboard while shown; the Composer keeps its draft and gets the keyboard back when the prompt goes. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. A key the prompt does not bind is dropped, never typed into the Composer.
 
 - Retain submitted Composer text and block edits, paste, picker replacement, and duplicate submission until its matching acceptance. Send failure or correlated submission failure preserves text and unlocks editing.
 - Insert session-scoped restored User Item text in original order before any newer draft, separated by blank lines. Deduplicate by Session ID and Turn ID, and buffer restoration while submission acknowledgment is pending. Acknowledge restoration only after insertion; the resulting Composer text is then an ordinary unsaved draft.

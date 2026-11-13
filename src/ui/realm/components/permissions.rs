@@ -8,7 +8,6 @@
 //! scroll as local state; its draw clamps the selection and follows it with the scroll.
 
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
-use crate::ui::realm::components::prompt::is_focus_prompt_key;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::{AgentStore, Shared};
 use crate::ui::theme::UiTheme;
@@ -88,10 +87,6 @@ impl PermissionsPanel {
 
     /// Map a key to the message it asks for, given the Session rules now in force.
     pub(crate) fn on_key(&mut self, key: &KeyEvent, session: &ShellRules) -> Option<UiMsg> {
-        // Ctrl-O hands the keyboard to a prompt that is waiting; it never becomes rule text.
-        if is_focus_prompt_key(key) {
-            return Some(UiMsg::FocusPrompt);
-        }
         let last = session.iter().count().saturating_sub(1);
         self.selected = self.selected.min(last);
 

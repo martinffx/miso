@@ -251,7 +251,6 @@ impl PermissionPrompt {
                 };
                 Some(PromptEvent::Msg(UiMsg::Interrupt(source)))
             }
-            PanelOutcome::TypeThrough => Some(PromptEvent::TypeThrough),
         }
     }
 
@@ -277,10 +276,6 @@ impl PermissionPrompt {
 
     pub(crate) fn desired_height(&self, width: u16) -> u16 {
         self.panel.desired_height(width)
-    }
-
-    pub(crate) fn set_focused(&mut self, focused: bool) {
-        self.panel.set_focused(focused);
     }
 
     /// Whether a frame has drawn the selected tab since it took the keyboard.
@@ -574,12 +569,9 @@ mod tests {
     }
 
     #[test]
-    fn v_on_a_short_command_types_through() {
+    fn v_on_a_short_command_is_not_bound() {
         let mut prompt = prompt_for(&[shell_call("pwd", &[])]);
-        assert_eq!(
-            tap(&mut prompt, Key::Char('v')),
-            Some(PromptEvent::TypeThrough)
-        );
+        assert_eq!(tap(&mut prompt, Key::Char('v')), None);
     }
 
     #[test]
@@ -681,9 +673,6 @@ mod tests {
     #[test]
     fn j_and_k_are_not_bound() {
         let mut prompt = prompt_for(&[shell_call("pwd", &[])]);
-        assert_eq!(
-            tap(&mut prompt, Key::Char('j')),
-            Some(PromptEvent::TypeThrough)
-        );
+        assert_eq!(tap(&mut prompt, Key::Char('j')), None);
     }
 }

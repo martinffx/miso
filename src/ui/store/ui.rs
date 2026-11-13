@@ -125,13 +125,10 @@ pub(crate) enum UiAction {
     PermissionsOpen(bool),
     /// The inspector views this child, or is closed.
     Inspecting(Option<uuid::Uuid>),
-    /// This prompt is on screen, or none is. A newly shown band starts without the keys; a change
-    /// of kind forgets the rows and keeps the focus.
+    /// This prompt is on screen, or none is. A change of kind forgets the rows.
     PromptShown(Option<PromptKind>),
     /// The prompt on screen wants this many rows at the current width.
     PromptRows(u16),
-    /// The prompt on screen has the keys, or the composer does. Nothing happens with no prompt.
-    PromptFocused(bool),
     /// The prompt queue changed.
     Prompts(PromptAction),
 }
@@ -172,26 +169,13 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
         UiAction::PromptShown(kind) => UiState {
             prompt: match (kind, state.prompt) {
                 (Some(kind), Some(band)) if band.kind == kind => Some(band),
-                (Some(kind), Some(band)) => Some(PromptBand {
-                    kind,
-                    rows: 0,
-                    focused: band.focused,
-                }),
-                (Some(kind), None) => Some(PromptBand {
-                    kind,
-                    rows: 0,
-                    focused: false,
-                }),
+                (Some(kind), _) => Some(PromptBand { kind, rows: 0 }),
                 (None, _) => None,
             },
             ..state
         },
         UiAction::PromptRows(rows) => UiState {
             prompt: state.prompt.map(|band| PromptBand { rows, ..band }),
-            ..state
-        },
-        UiAction::PromptFocused(focused) => UiState {
-            prompt: state.prompt.map(|band| PromptBand { focused, ..band }),
             ..state
         },
         UiAction::Prompts(action) => {
@@ -311,34 +295,22 @@ mod tests {
         assert_eq!(store.select(activity_facts), activity);
     }
 
-    fn prompt_focused(state: &UiState) -> Option<bool> {
-        state.prompt.map(|band| band.focused)
+    fn prompt_rows(state: &UiState) -> Option<u16> {
+        state.prompt.map(|band| band.rows)
     }
 
     #[test]
-    fn hiding_the_prompt_drops_its_focus_and_a_later_band_starts_without_it() {
+    fn a_change_of_prompt_kind_forgets_the_rows_and_hiding_drops_the_band() {
         let mut store = UiStore::default();
-        store.dispatch(UiAction::PromptFocused(true));
-        assert_eq!(
-            store.select(prompt_focused),
-            None,
-            "no band, nothing to focus"
-        );
+        store.dispatch(UiAction::PromptRows(5));
+        assert_eq!(store.select(prompt_rows), None, "no band, no rows");
         store.dispatch(UiAction::PromptShown(Some(PromptKind::Approval)));
-        assert_eq!(store.select(prompt_focused), Some(false));
-        store.dispatch(UiAction::PromptFocused(true));
-        assert_eq!(store.select(prompt_focused), Some(true));
+        store.dispatch(UiAction::PromptRows(5));
+        store.dispatch(UiAction::PromptShown(Some(PromptKind::Approval)));
+        assert_eq!(store.select(prompt_rows), Some(5));
         store.dispatch(UiAction::PromptShown(Some(PromptKind::Question)));
-        assert_eq!(
-            store.select(prompt_focused),
-            Some(true),
-            "a change of kind keeps it"
-        );
+        assert_eq!(store.select(prompt_rows), Some(0));
         store.dispatch(UiAction::PromptShown(None));
-        assert_eq!(store.select(prompt_focused), None);
-        store.dispatch(UiAction::PromptShown(Some(PromptKind::Approval)));
-        assert_eq!(store.select(prompt_focused), Some(false));
-        store.dispatch(UiAction::PromptFocused(true));
-        assert_eq!(store.select(prompt_focused), Some(true));
+        assert_eq!(store.select(prompt_rows), None);
     }
 }

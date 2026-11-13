@@ -190,7 +190,6 @@ impl QuestionPrompt {
                 Some(PromptEvent::Msg(UiMsg::Interrupt(source)))
             }
             PanelOutcome::Interrupt => self.decline(),
-            PanelOutcome::TypeThrough => Some(PromptEvent::TypeThrough),
         }
     }
 
@@ -249,10 +248,6 @@ impl QuestionPrompt {
 
     pub(crate) fn desired_height(&self, width: u16) -> u16 {
         self.panel.desired_height(width)
-    }
-
-    pub(crate) fn set_focused(&mut self, focused: bool) {
-        self.panel.set_focused(focused);
     }
 
     /// Whether a frame has drawn the selected tab since it took the keyboard.

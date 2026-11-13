@@ -50,7 +50,7 @@ UI prompt (a question or approval panel):
 
 1. Panels are components in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted as `ApprovalMount` and `QuestionMount`; `permissions.rs` is the permissions panel). Ownership is in `src/ui/realm/prompts.rs` (`Owner`, `PromptQueue`).
 2. The prompt's arming and dwell are the prompt's own state, against the `Clock`.
-3. Who has the keys is `Screen::keys`, derived in `src/ui/store/screen.rs`; the prompt band's `focused` (`PromptBand`) is the one stored fact.
+3. Who has the keys is `Screen::keys`, derived in `src/ui/store/screen.rs` (a prompt band, once shown, has the keys and replaces the Composer; there is no Ctrl-O handoff).
 4. Outcomes leave as `Command`s; test through `UiHarness` with a scripted Session.
 
 System prompt (model-facing text): modes are `src/prompts/code.md` and `src/prompts/plan.md`, loaded by `src/prompt.rs` through `include_str!`; instruction files go through `src/instructions.rs`. Prompts are glossary-bound (see `src/agent/CONTEXT.md`); update tests in `src/prompt.rs` when wording is asserted.

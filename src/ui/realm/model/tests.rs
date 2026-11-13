@@ -999,8 +999,8 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
         root_id,
         vec![simple_call(uuid::Uuid::new_v4(), "Approval test")],
     );
-    // The composer holds a draft, so the prompt does not take the keyboard from the inspector.
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    // The prompt takes the keyboard from the inspector.
+    assert_eq!(harness.focus(), Some(Id::Approval));
     harness.model.terminal.as_mut().unwrap().width = 40;
     harness.model.terminal.as_mut().unwrap().screen_height = Some(8);
     // The prompt covers the foot of the inspector at the smaller size; render it once to
@@ -2638,62 +2638,6 @@ fn the_poll_takes_one_event_per_tick_whether_or_not_a_prompt_is_on_screen() {
 }
 
 #[test]
-fn keys_batched_behind_a_type_through_follow_it_into_the_composer() {
-    use tuirealm::event::{Key, KeyModifiers};
-    let mut harness = UiHarness::new();
-    let root = harness.root(Session::default());
-    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
-    assert_eq!(harness.focus(), Some(Id::Approval));
-    harness.frame();
-
-    // One event per tick, each routed to whoever has the keyboard after the one before it. The
-    // first hands the keyboard to the composer; the rest follow it there.
-    for code in [Key::Char('h'), Key::Char('i'), Key::Backspace] {
-        harness.key_with_modifiers(code, KeyModifiers::NONE);
-    }
-
-    assert_eq!(harness.model.composer_text(), "h");
-    assert_eq!(harness.commands(), vec![]);
-}
-
-#[test]
-fn a_burst_of_events_across_a_focus_change_is_handled_in_order_with_focus_derived_between() {
-    use tuirealm::event::Key;
-    let mut harness = UiHarness::new();
-    let root = harness.root(Session::default());
-    harness.child(root, viewport_child(&Session::new(), "Reviewer"));
-    harness.inspect_first_agent();
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
-
-    // The Agent publishes a call that waits for the root, which the UI reads at its next frame.
-    let waiting = session_awaiting(
-        harness.sessions[&root].clone(),
-        vec![simple_call(uuid::Uuid::new_v4(), "root call")],
-    );
-    harness.model.publish_unsynced(waiting);
-
-    // Two events queued before that frame. The first closes the inspector; the second is a key
-    // the root's prompt does not bind, which types into the composer only if the first has
-    // already put the root back on screen.
-    harness.model.process_realm_messages(vec![
-        UiMsg::InspectKey(tuirealm::event::KeyEvent {
-            code: Key::Esc,
-            modifiers: tuirealm::event::KeyModifiers::NONE,
-        }),
-        UiMsg::PromptTypeThrough(tuirealm::event::KeyEvent {
-            code: Key::Char('x'),
-            modifiers: tuirealm::event::KeyModifiers::NONE,
-        }),
-    ]);
-    assert_eq!(harness.model.composer_text(), "x");
-
-    let shown = harness.frame();
-    assert!(shown.contains("root call"), "{shown}");
-    assert_eq!(harness.model.composer_text(), "x");
-    assert_eq!(harness.commands(), vec![]);
-}
-
-#[test]
 fn an_inspector_whose_child_is_gone_derives_to_the_root() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::new());
@@ -2722,25 +2666,6 @@ fn an_inspector_whose_child_is_gone_derives_to_the_root() {
 }
 
 #[test]
-fn deleting_the_draft_while_a_prompt_waits_leaves_focus_on_the_composer() {
-    use tuirealm::event::Key;
-    let mut harness = UiHarness::new();
-    let root = harness.root(Session::default());
-    harness.key(Key::Char('x'));
-    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
-    assert_eq!(harness.focus(), Some(Id::Composer));
-
-    harness.key(Key::Backspace);
-    assert_eq!(harness.model.composer_text(), "");
-    assert_eq!(harness.focus(), Some(Id::Composer));
-
-    // A key that would answer the prompt is typed instead.
-    harness.key(Key::Char('a'));
-    assert_eq!(harness.model.composer_text(), "a");
-    assert_eq!(harness.commands(), vec![]);
-}
-
-#[test]
 fn a_question_over_an_open_permissions_panel_is_one_screen() {
     use crate::ui::store::screen::{Base, Keys, PromptKind};
     let mut harness = UiHarness::new();
@@ -2755,8 +2680,8 @@ fn a_question_over_an_open_permissions_panel_is_one_screen() {
         screen.prompt.map(|band| band.kind),
         Some(PromptKind::Question)
     );
-    assert_eq!(screen.keys, Keys::Permissions);
-    assert_eq!(harness.focus(), Some(Id::Permissions));
+    assert_eq!(screen.keys, Keys::Prompt(PromptKind::Question));
+    assert_eq!(harness.focus(), Some(Id::Question));
     let frame = harness.frame();
     assert!(frame.contains("┌ Question"), "{frame}");
 }
@@ -2925,16 +2850,18 @@ fn control_modified_decision_keys_send_no_command() {
 }
 
 #[test]
-fn a_prompt_arriving_mid_draft_leaves_typing_in_the_composer() {
+fn a_prompt_arriving_mid_draft_takes_the_keys_and_sends_no_composer_text() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.key(tuirealm::event::Key::Char('x'));
 
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "late call")]);
+    assert_eq!(harness.focus(), Some(Id::Approval));
     harness.key(tuirealm::event::Key::Char('a'));
     harness.key(tuirealm::event::Key::Char('d'));
+    harness.key(tuirealm::event::Key::Enter);
 
-    assert_eq!(harness.model.composer_text(), "xad");
+    assert_eq!(harness.model.composer_text(), "x");
     assert_eq!(harness.commands(), vec![]);
 }
 
@@ -3144,18 +3071,17 @@ fn escape_closes_the_panel_and_returns_focus_to_the_composer() {
 }
 
 #[test]
-fn an_approval_shows_over_the_permissions_panel_without_taking_its_keyboard() {
+fn an_approval_shows_over_the_permissions_panel_and_takes_its_keyboard() {
     let mut harness = harness_with_startup_rules();
     let root = harness.root(Session::default());
     harness.open_permissions();
 
     harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
-    // The panel is where the user is typing, so the prompt waits for Ctrl-O.
-    assert_eq!(harness.focus(), Some(Id::Permissions));
+    assert_eq!(harness.focus(), Some(Id::Approval));
     let frame = harness.frame();
     assert!(frame.contains("Approve ·"), "{frame}");
     assert!(frame.contains("Session rules (editable)"), "{frame}");
-    assert!(frame.contains("Ctrl-O then Esc: cancel"), "{frame}");
+    assert!(!frame.contains("Ctrl-O"), "{frame}");
 
     harness.clear_waiting(root);
     assert_eq!(harness.focus(), Some(Id::Permissions));
@@ -3163,33 +3089,16 @@ fn an_approval_shows_over_the_permissions_panel_without_taking_its_keyboard() {
 }
 
 #[test]
-fn ctrl_o_on_the_permissions_page_takes_the_prompt_and_gives_it_back() {
-    let mut harness = harness_with_startup_rules();
-    let root = harness.root(Session::default());
-    harness.open_permissions();
-    harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
-    let ctrl_o = tuirealm::event::KeyModifiers::CONTROL;
-
-    harness.key_with_modifiers(tuirealm::event::Key::Char('o'), ctrl_o);
-    assert_eq!(harness.focus(), Some(Id::Approval));
-
-    harness.key_with_modifiers(tuirealm::event::Key::Char('o'), ctrl_o);
-    assert_eq!(harness.focus(), Some(Id::Permissions));
-}
-
-#[test]
-fn ctrl_o_does_not_become_text_in_the_rule_entry() {
+fn a_prompt_arriving_mid_rule_entry_takes_the_keys_and_the_entry_survives() {
     let mut harness = harness_with_startup_rules();
     let root = harness.root(Session::default());
     harness.open_permissions();
     harness.key(tuirealm::event::Key::Char('a'));
     harness.key(tuirealm::event::Key::Char('x'));
     harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
-    let ctrl_o = tuirealm::event::KeyModifiers::CONTROL;
-
-    harness.key_with_modifiers(tuirealm::event::Key::Char('o'), ctrl_o);
     assert_eq!(harness.focus(), Some(Id::Approval));
-    harness.key_with_modifiers(tuirealm::event::Key::Char('o'), ctrl_o);
+    harness.key(tuirealm::event::Key::Char('z'));
+    harness.clear_waiting(root);
     assert_eq!(harness.focus(), Some(Id::Permissions));
 
     // The entry is as it was left: "x" plus what is typed now.
@@ -5381,7 +5290,7 @@ fn composer_height_keeps_minimum_for_small_viewports() {
 
 #[test]
 fn layout_metrics_use_full_terminal_height_cap() {
-    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None, 0);
+    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None, 0, false);
 
     assert_eq!(metrics.viewport_height, 10);
     assert_eq!(metrics.stream_height, 1);
@@ -5394,7 +5303,7 @@ fn layout_metrics_use_full_terminal_height_cap() {
 
 #[test]
 fn layout_areas_order_stream_composer_status_mode_line() {
-    let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, false, None, 0);
+    let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, false, None, 0, false);
     let areas = Model::<RealmTerminal>::layout_areas(
         ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
         metrics,
@@ -5411,7 +5320,7 @@ fn layout_areas_order_stream_composer_status_mode_line() {
 
 #[test]
 fn layout_areas_insert_activity_row_while_streaming() {
-    let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, true, None, 0);
+    let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, true, None, 0, false);
     let areas = Model::<RealmTerminal>::layout_areas(
         ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
         metrics,
@@ -6055,7 +5964,7 @@ fn mode_line_stays_visible_with_a_picker_open() {
 
 #[test]
 fn composer_height_cap_reserves_the_mode_line() {
-    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None, 0);
+    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None, 0, false);
 
     assert_eq!(metrics.mode_line_height, 1);
     assert_eq!(
@@ -8290,12 +8199,10 @@ fn root_question_is_visible_during_child_inspection_and_restores_focus() {
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
 
     let id = present_question(&mut harness.model);
-    // The question shows over the inspector, which keeps the keyboard until Ctrl-O.
+    // The question shows over the inspector and has the keyboard.
     let frame = harness.frame();
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
-    assert!(frame.contains("Choose language"), "{frame}");
-    harness.key_with_modifiers(Key::Char('o'), tuirealm::event::KeyModifiers::CONTROL);
     assert_eq!(harness.focus(), Some(Id::Question));
+    assert!(frame.contains("Choose language"), "{frame}");
     complete_question(&mut harness.model, id);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     harness.frame();
@@ -8303,41 +8210,7 @@ fn root_question_is_visible_during_child_inspection_and_restores_focus() {
 }
 
 #[test]
-fn closing_a_picker_leaves_the_keyboard_with_the_composer_while_a_question_waits() {
-    let clock = FakeClock::new();
-    let mut model = Model::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme())
-            .with_clock(clock.clock())
-            .with_terminal(FakeTerminal {
-                screen_height: Some(24),
-                ..Default::default()
-            }),
-    )
-    .unwrap();
-    present_question(&mut model);
-    // The question has the keyboard until Ctrl-O gives it back; a picker opens from the composer.
-    model.update(UiMsg::FocusPrompt);
-    model.open_picker(PickerKind::Commands);
-    assert!(
-        frame_text(&mut model).contains("/help"),
-        "the Commands picker must be showing before it is closed"
-    );
-    clock.advance(Duration::from_millis(750));
-
-    model.close_picker();
-
-    assert!(
-        !frame_text(&mut model).contains("/help"),
-        "close_picker must clear the picker"
-    );
-    assert_eq!(model.app.focus(), Some(&Id::Composer));
-    assert!(cursor_shown(&mut model));
-    clock.advance(Duration::from_millis(250));
-    assert!(cursor_shown(&mut model));
-}
-
-#[test]
-fn a_question_over_a_draft_leaves_the_keyboard_in_the_composer() {
+fn a_question_over_a_draft_takes_the_keyboard_and_gives_it_back() {
     let mut model = Model::new_test(
         ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
             screen_height: Some(24),
@@ -8360,25 +8233,9 @@ fn a_question_over_a_draft_leaves_the_keyboard_in_the_composer() {
         .select(Session::clone)
         .unwrap_or_default();
     let id = present_question(&mut model);
-    // The question is not drawn over the full todo view, and the draft keeps the keyboard.
-    assert_eq!(model.app.focus(), Some(&Id::Composer));
+    // The question is not drawn over the full todo view; it has the keyboard, the draft waits.
+    assert_eq!(model.app.focus(), Some(&Id::Question));
     assert_eq!(model.composer_text(), "x");
-    // Ctrl-O shows the question is the prompt on screen: it takes the keyboard and gives it back.
-    for expected in [Id::Question, Id::Composer] {
-        send_key_with_modifiers(
-            &mut model,
-            tuirealm::event::Key::Char('o'),
-            tuirealm::event::KeyModifiers::CONTROL,
-        );
-        assert_eq!(model.app.focus(), Some(&expected));
-    }
-    model.update(UiMsg::ToggleTodos);
-    model.update(UiMsg::PageTodos(true));
-    assert_eq!(
-        rendered_todos(&mut model),
-        scrolled,
-        "ToggleTodos and PageTodos must not affect the todo view while a question is active"
-    );
     // A call needing approval joins the response that holds the question: approvals come first.
     let waiting_id = uuid::Uuid::new_v4();
     model.publish(session_awaiting(
@@ -8393,12 +8250,6 @@ fn a_question_over_a_draft_leaves_the_keyboard_in_the_composer() {
     let frame = frame_text(&mut model);
     assert!(frame.contains("┌ Question"), "{frame}");
     assert!(!frame.contains("Approve ·"), "{frame}");
-    // Ctrl-O hands the keyboard to the question and back.
-    send_key_with_modifiers(
-        &mut model,
-        tuirealm::event::Key::Char('o'),
-        tuirealm::event::KeyModifiers::CONTROL,
-    );
     assert_eq!(model.app.focus(), Some(&Id::Question));
     complete_question(&mut model, id);
     assert_eq!(model.app.focus(), Some(&Id::Composer));
@@ -10406,7 +10257,7 @@ fn esc_still_clears_a_draft() {
 
 /// (status, mode line) heights chosen by `layout_metrics` for a Composer-heavy draft.
 fn footer_heights(height: u16, activity: bool) -> (u16, u16) {
-    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, height, activity, None, 0);
+    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, height, activity, None, 0, false);
     (metrics.status_height, metrics.mode_line_height)
 }
 
@@ -10426,7 +10277,8 @@ fn short_terminals_keep_a_composer_text_row() {
     for activity in [false, true] {
         let fixed = 5 + u16::from(activity);
         for height in fixed..=10 {
-            let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, height, activity, None, 0);
+            let metrics =
+                Model::<RealmTerminal>::layout_metrics(30, 0, height, activity, None, 0, false);
             let areas = Model::<RealmTerminal>::layout_areas(
                 ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
                 metrics,
@@ -10457,6 +10309,7 @@ fn an_open_picker_keeps_its_row_in_a_short_terminal() {
         false,
         Some(&ActivePicker::References(picker.clone())),
         0,
+        false,
     );
 
     assert_eq!(metrics.status_height, 1);
@@ -10482,6 +10335,7 @@ fn an_open_picker_keeps_a_composer_text_row_while_streaming() {
         true,
         Some(&ActivePicker::References(picker.clone())),
         0,
+        false,
     );
 
     assert_eq!(metrics.status_height, 1);
@@ -10511,6 +10365,7 @@ fn a_tall_enough_terminal_shows_the_whole_picker() {
         false,
         Some(&ActivePicker::References(picker.clone())),
         0,
+        false,
     );
 
     assert_eq!(metrics.status_height, 4);
@@ -10540,6 +10395,7 @@ fn rows_never_exceed_the_terminal_with_a_picker_open() {
                     activity,
                     Some(&ActivePicker::References(picker.clone())),
                     0,
+                    false,
                 );
                 let total = m.stream_height
                     + m.stream_composer_gap_height
@@ -10758,7 +10614,7 @@ fn a_plain_error_leaves_a_sent_decision_sent() {
 fn a_snapshot_that_does_not_change_the_head_keeps_the_scroll() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
-    let command = (0..60)
+    let command = (0..200)
         .map(|line| format!("echo marker-{line}"))
         .collect::<Vec<_>>()
         .join("\n");
@@ -10865,120 +10721,136 @@ fn approving_through_the_panel_starts_the_call() {
 }
 
 #[test]
-fn a_prompt_does_not_hide_the_composer_draft() {
+fn a_prompt_replaces_the_composer_and_the_draft_returns_after_it() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.key(tuirealm::event::Key::Char('h'));
     harness.key(tuirealm::event::Key::Char('i'));
+    assert!(harness.frame().contains("> hi"));
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "late call")]);
 
     let frame = harness.frame();
     assert!(frame.contains("Approve ·"), "{frame}");
+    assert!(!frame.contains("> hi"), "{frame}");
+    assert!(!frame.contains("Ctrl-O"), "{frame}");
+    // The prompt took the composer's rows: the status bar follows it with no gap.
+    let rows: Vec<&str> = frame.lines().collect();
+    let bottom = rows.iter().position(|row| row.starts_with('└')).unwrap();
+    assert!(!rows[bottom + 1].trim().is_empty(), "{frame}");
+
+    harness.clear_waiting(root);
+    let frame = harness.frame();
     assert!(frame.contains("> hi"), "{frame}");
-    assert!(frame.contains("Ctrl-O"), "{frame}");
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert_eq!(harness.model.composer_text(), "hi");
 }
 
 #[test]
-fn typing_over_a_freshly_focused_prompt_goes_to_the_composer_and_sends_nothing() {
+fn keys_answer_a_prompt_over_a_draft_and_the_draft_is_still_there_after() {
+    use tuirealm::event::Key;
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
-    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
-    assert_eq!(harness.focus(), Some(Id::Approval));
+    harness.key(Key::Char('h'));
+    harness.key(Key::Char('i'));
+    let call = uuid::Uuid::new_v4();
+    harness.waiting(root, vec![simple_call(call, "late call")]);
+    harness.frame();
+    harness.advance(Duration::from_millis(400));
     harness.frame();
 
-    for ch in "just run it".chars() {
-        harness.key(tuirealm::event::Key::Char(ch));
-    }
-    harness.key(tuirealm::event::Key::Enter);
+    harness.key(Key::Char('1'));
+    harness.key(Key::Enter);
 
-    assert_eq!(harness.model.composer_text(), "just run it");
-    assert_eq!(harness.commands(), vec![]);
-    assert_eq!(harness.focus(), Some(Id::Composer));
+    let commands = harness.commands();
+    assert!(
+        matches!(
+            commands.as_slice(),
+            [Command::SessionCommand { command, .. }]
+                if matches!(**command, Command::ToolApproval { tool_item_id, decision: Decision::Approve { .. } } if tool_item_id == call)
+        ),
+        "{commands:?}"
+    );
+    harness.clear_waiting(root);
+    let frame = harness.frame();
+    assert!(frame.contains("> hi"), "{frame}");
+    assert_eq!(harness.model.composer_text(), "hi");
 }
 
 #[test]
-fn esc_in_the_composer_with_an_unfocused_child_prompt_sends_nothing() {
+fn esc_on_a_child_prompt_over_a_draft_denies_its_call_and_keeps_the_draft() {
     let mut harness = UiHarness::new();
     harness.root(Session::default());
     harness.key(tuirealm::event::Key::Char('x'));
-    harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "child call")]);
-    assert_eq!(harness.focus(), Some(Id::Composer));
+    let child = harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "child call")]);
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    assert!(harness.frame().contains("child call"));
 
     harness.key(tuirealm::event::Key::Esc);
 
-    assert_eq!(harness.commands(), vec![]);
-    assert!(harness.frame().contains("child call"));
+    let commands = harness.commands();
+    assert!(
+        matches!(
+            commands.as_slice(),
+            [Command::SessionCommand { session_id, command }]
+                if *session_id == child
+                    && matches!(**command, Command::ToolApproval { decision: Decision::Deny { .. }, .. })
+        ),
+        "{commands:?}"
+    );
+    assert_eq!(harness.model.composer_text(), "x");
 }
 
 #[test]
-fn esc_in_the_composer_with_an_unfocused_root_prompt_does_not_cancel_the_turn() {
+fn esc_on_a_root_prompt_over_a_draft_cancels_the_turn_and_keeps_the_draft() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.model.write_turn(TurnSummary::AwaitingToolResponse);
     harness.key(tuirealm::event::Key::Char('x'));
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
-    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    harness.frame();
 
     harness.key(tuirealm::event::Key::Esc);
-    harness.key_with_modifiers(
-        tuirealm::event::Key::Char('c'),
-        tuirealm::event::KeyModifiers::CONTROL,
-    );
 
-    assert_eq!(harness.commands(), vec![]);
     assert_eq!(
-        harness.model.turn_summary(),
-        TurnSummary::AwaitingToolResponse
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: root,
+            command: Box::new(Command::Cancel),
+        }]
     );
-}
-
-#[test]
-fn ctrl_o_moves_focus_to_the_prompt_and_back() {
-    let mut harness = UiHarness::new();
-    let root = harness.root(Session::default());
-    harness.key(tuirealm::event::Key::Char('x'));
-    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
-    assert_eq!(harness.focus(), Some(Id::Composer));
-    let ctrl_o = tuirealm::event::KeyModifiers::CONTROL;
-
-    harness.key_with_modifiers(tuirealm::event::Key::Char('o'), ctrl_o);
-    assert_eq!(harness.focus(), Some(Id::Approval));
-    assert!(!harness.frame().contains("Ctrl-O: answer this prompt"));
-
-    harness.key_with_modifiers(tuirealm::event::Key::Char('o'), ctrl_o);
-    assert_eq!(harness.focus(), Some(Id::Composer));
-    assert!(harness.frame().contains("Ctrl-O: answer this prompt"));
     assert_eq!(harness.model.composer_text(), "x");
 }
 
 #[test]
-fn ctrl_o_reaches_the_prompt_from_the_inspector() {
+fn a_prompt_over_the_inspector_is_visible_and_answerable() {
+    use tuirealm::event::Key;
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.child(root, viewport_child(&Session::new(), "Reviewer"));
-    harness.key(tuirealm::event::Key::Char('x'));
-    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
     harness.inspect_first_agent();
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    let call = uuid::Uuid::new_v4();
 
-    harness.key_with_modifiers(
-        tuirealm::event::Key::Char('o'),
-        tuirealm::event::KeyModifiers::CONTROL,
-    );
+    harness.waiting(root, vec![simple_call(call, "root call")]);
 
     assert_eq!(harness.focus(), Some(Id::Approval));
-}
-
-#[test]
-fn ctrl_o_with_no_prompt_does_nothing() {
-    let mut harness = UiHarness::new();
-    harness.root(Session::default());
-    harness.key_with_modifiers(
-        tuirealm::event::Key::Char('o'),
-        tuirealm::event::KeyModifiers::CONTROL,
+    let frame = harness.frame();
+    assert!(frame.contains("root call"), "{frame}");
+    assert!(frame.contains("Reviewing Authentication"), "{frame}");
+    harness.advance(Duration::from_millis(400));
+    harness.frame();
+    harness.key(Key::Char('1'));
+    harness.key(Key::Enter);
+    let commands = harness.commands();
+    assert!(
+        matches!(
+            commands.as_slice(),
+            [Command::SessionCommand { command, .. }]
+                if matches!(**command, Command::ToolApproval { tool_item_id, decision: Decision::Approve { .. } } if tool_item_id == call)
+        ),
+        "{commands:?}"
     );
-    assert_eq!(harness.focus(), Some(Id::Composer));
-    assert_eq!(harness.model.composer_text(), "");
 }
 
 /// A `question` call with two questions, "a" and "b", waiting for the user's answer.
@@ -11292,60 +11164,47 @@ fn a_call_waiting_behind_an_open_picker_does_not_take_its_keys() {
 }
 
 #[test]
-fn ctrl_o_over_an_open_picker_hands_the_keyboard_to_the_prompt() {
+fn a_question_arriving_over_an_open_picker_closes_it_and_takes_the_keys() {
     use tuirealm::event::Key;
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.child(root, viewport_child(&Session::default(), "Reviewer"));
     harness.send(UiMsg::OpenPicker(PickerKind::Agents));
-    harness.waiting_child(proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]));
-
-    harness.key_with_modifiers(Key::Char('o'), tuirealm::event::KeyModifiers::CONTROL);
-
-    assert_eq!(harness.focus(), Some(Id::Approval));
-}
-
-#[test]
-fn a_question_behind_an_open_picker_does_not_take_its_keys() {
-    use tuirealm::event::Key;
-    let mut harness = UiHarness::new();
-    let root = harness.root(Session::default());
-    harness.child(root, viewport_child(&Session::default(), "Reviewer"));
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
-    assert_eq!(harness.model.composer_text(), "");
+    assert!(harness.model.picker().is_some());
 
     present_question(&mut harness.model);
+    assert!(harness.model.picker().is_none());
     harness.key(Key::Esc);
 
-    // The Esc went to the picker, not to the question, which is still waiting.
-    assert_eq!(harness.focus(), Some(Id::Composer));
-    assert_eq!(harness.commands(), vec![]);
+    // The Esc went to the question, not to a picker.
+    assert_eq!(harness.focus(), Some(Id::Question));
     let frame = harness.frame();
     assert!(frame.contains("Question"), "{frame}");
 }
 
 #[test]
-fn ctrl_o_over_a_picker_closes_it_and_the_prompt_takes_the_frame() {
-    use tuirealm::event::Key;
+fn an_approval_arriving_over_an_open_picker_closes_it_and_takes_the_frame() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.send(UiMsg::OpenPicker(PickerKind::Commands));
+    assert!(harness.frame().contains("/help"));
     harness.waiting(
         root,
         proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]),
     );
-    assert!(harness.frame().contains("/help"));
-
-    harness.key_with_modifiers(Key::Char('o'), tuirealm::event::KeyModifiers::CONTROL);
 
     let frame = harness.frame();
     assert_eq!(harness.focus(), Some(Id::Approval));
     assert!(!frame.contains("/help"), "{frame}");
+    assert!(frame.contains("cargo publish"), "{frame}");
 }
 
 #[test]
-fn an_unfocused_prompt_with_unread_rows_points_at_ctrl_o_not_at_scrolling() {
-    let mut harness = UiHarness::new();
+fn a_prompt_over_a_draft_with_unread_rows_points_at_scrolling() {
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(16),
+        ..Default::default()
+    });
     let root = harness.root(Session::default());
     for ch in "draft".chars() {
         harness.key(tuirealm::event::Key::Char(ch));
@@ -11357,13 +11216,13 @@ fn an_unfocused_prompt_with_unread_rows_points_at_ctrl_o_not_at_scrolling() {
     harness.waiting(root, proposing_batch_for(&command));
 
     let frame = harness.frame();
-    assert_eq!(harness.focus(), Some(Id::Composer));
-    assert!(frame.contains("Ctrl-O"), "{frame}");
-    assert!(!frame.contains("read the rest"), "{frame}");
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    assert!(frame.contains("read the rest"), "{frame}");
+    assert!(!frame.contains("Ctrl-O"), "{frame}");
 }
 
 #[test]
-fn a_small_terminal_keeps_the_draft_in_view_until_the_prompt_has_the_keyboard() {
+fn a_small_terminal_gives_the_prompt_the_whole_frame_and_the_draft_returns_after_it() {
     let mut harness = UiHarness::with_terminal(FakeTerminal {
         screen_height: Some(14),
         ..Default::default()
@@ -11376,21 +11235,33 @@ fn a_small_terminal_keeps_the_draft_in_view_until_the_prompt_has_the_keyboard() 
         root,
         proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]),
     );
-    assert_eq!(harness.focus(), Some(Id::Composer));
-
-    // The composer owns the keyboard, so it stays on screen with the draft it would clear.
-    let unfocused = harness.frame();
-    assert!(unfocused.contains("my precious draft"), "{unfocused}");
-
-    // Ctrl-O gives the keyboard to the prompt, which now takes the whole frame.
-    harness.key_with_modifiers(
-        tuirealm::event::Key::Char('o'),
-        tuirealm::event::KeyModifiers::CONTROL,
-    );
-    let focused = harness.frame();
     assert_eq!(harness.focus(), Some(Id::Approval));
-    assert!(focused.contains("cargo publish"), "{focused}");
-    assert!(!focused.contains("my precious draft"), "{focused}");
+
+    let frame = harness.frame();
+    assert!(frame.contains("cargo publish"), "{frame}");
+    assert!(!frame.contains("my precious draft"), "{frame}");
+
+    harness.clear_waiting(root);
+    let frame = harness.frame();
+    assert!(frame.contains("my precious draft"), "{frame}");
+}
+
+#[test]
+fn a_squeezed_question_fills_the_frame() {
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(8),
+        ..Default::default()
+    });
+    harness.root(Session::default());
+    present_question(&mut harness.model);
+
+    let frame = harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Question));
+    assert!(frame.contains("┌ Question"), "{frame}");
+    assert!(
+        !frame.contains("code mode"),
+        "the prompt fills the frame: {frame}"
+    );
 }
 
 #[test]
@@ -11422,17 +11293,15 @@ fn esc_on_a_child_prompt_denies_the_calls_still_open_after_one_was_approved() {
 }
 
 #[test]
-fn a_picker_opened_by_keys_batched_behind_ctrl_o_does_not_appear_under_the_prompt() {
+fn a_picker_opened_by_a_message_queued_behind_the_prompt_does_not_appear_under_it() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
-    harness.key(tuirealm::event::Key::Char('x'));
-    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert_eq!(harness.focus(), Some(Id::Approval));
 
-    harness.model.process_realm_messages(vec![
-        UiMsg::FocusPrompt,
-        UiMsg::OpenPicker(PickerKind::Commands),
-    ]);
+    harness
+        .model
+        .process_realm_messages(vec![UiMsg::OpenPicker(PickerKind::Commands)]);
 
     let frame = harness.frame();
     assert_eq!(harness.focus(), Some(Id::Approval));
