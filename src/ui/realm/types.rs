@@ -5,6 +5,26 @@ use tuirealm::application::Application;
 
 pub(crate) use crate::ui::realm::prompts::{AppliedPrompt, PromptQueue, WaitingSession};
 
+/// A Composer submission sent to the Agent and not yet answered. One value
+/// carries what the UI needs to keep the Composer locked and to react to the
+/// matching result.
+#[derive(Debug, Clone)]
+pub(crate) struct AwaitingSubmission {
+    pub id: uuid::Uuid,
+    pub source: SubmissionSource,
+}
+
+/// Where a submission's text came from, which decides what acceptance clears.
+#[derive(Debug, Clone)]
+pub(crate) enum SubmissionSource {
+    /// Composer Enter. The exact text sent is cleared on acceptance, but only
+    /// while the Composer still holds it.
+    Composer { draft: String },
+    /// A built-in chosen in the Command Picker. The Composer holds the draft
+    /// the user had before opening the picker, which acceptance leaves alone.
+    Picker,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Id {
     Composer,

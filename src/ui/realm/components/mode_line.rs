@@ -1,14 +1,15 @@
 //! The Mode Line Component: the active mode, or the Exit Confirmation prompt while it is armed.
 
 use crate::ui::component::Memo;
+use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::footer_facts;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::ModeLineProps;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
+use std::time::Instant;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
@@ -19,11 +20,13 @@ use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
 /// Selector: the Mode Line's props. The mode is the Session's once published (a blank mode
-/// changes nothing), the startup mode before that.
+/// changes nothing), the startup mode before that. The Exit Confirmation is armed while `now` is
+/// inside its window.
 pub(crate) fn mode_line_props(
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
     startup_mode: &str,
+    now: Instant,
     theme: &UiTheme,
 ) -> ModeLineProps {
     let mode = agent
@@ -33,7 +36,7 @@ pub(crate) fn mode_line_props(
         .unwrap_or_else(|| startup_mode.to_owned());
     ModeLineProps {
         mode,
-        exit_armed: ui.borrow().select(footer_facts).exit_armed,
+        exit_armed: ui.borrow().select(|ui| ui.exit.is_armed(now)),
         theme: theme.clone(),
     }
 }
@@ -44,6 +47,7 @@ pub(crate) struct ModeLine {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     startup_mode: String,
+    clock: Clock,
     theme: UiTheme,
     line: Memo<ModeLineProps, Arc<Line<'static>>>,
 }
@@ -53,12 +57,14 @@ impl ModeLine {
         agent: Shared<AgentStore>,
         ui: Shared<UiStore>,
         startup_mode: String,
+        clock: Clock,
         theme: UiTheme,
     ) -> Self {
         Self {
             agent,
             ui,
             startup_mode,
+            clock,
             theme,
             line: Memo::new(),
         }
@@ -71,7 +77,13 @@ impl ModeLine {
     /// The line for the props the stores hold now, built only when they changed since the last
     /// call; an unchanged line is the same `Arc`.
     pub(crate) fn current_line(&mut self) -> Arc<Line<'static>> {
-        let props = mode_line_props(&self.agent, &self.ui, &self.startup_mode, &self.theme);
+        let props = mode_line_props(
+            &self.agent,
+            &self.ui,
+            &self.startup_mode,
+            (self.clock)(),
+            &self.theme,
+        );
         Arc::clone(self.line.get(props, |props| Arc::new(props.line())))
     }
 }
@@ -107,19 +119,20 @@ impl AppComponent<UiMsg, NoUserEvent> for ModeLine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::store::ui::{FooterFacts, UiAction};
+    use crate::ui::realm::components::prompt::system_clock;
+    use crate::ui::store::ui::UiAction;
 
     fn row(mode: &str, exit_armed: bool) -> String {
         let ui = Shared::new(UiStore::default());
-        ui.borrow_mut()
-            .dispatch(UiAction::FooterChanged(FooterFacts {
-                exit_armed,
-                ..FooterFacts::default()
-            }));
+        if exit_armed {
+            ui.borrow_mut()
+                .dispatch(UiAction::Exit(Some(Instant::now())));
+        }
         let mut line = ModeLine::new(
             Shared::new(AgentStore::detached()),
             ui,
             mode.into(),
+            system_clock(),
             UiTheme::default(),
         );
         drawn(&mut line)
@@ -147,6 +160,7 @@ mod tests {
             Shared::new(AgentStore::detached()),
             ui.clone(),
             "code".into(),
+            system_clock(),
             UiTheme::default(),
         );
         assert_eq!(drawn(&mut line), "code mode (shift+tab to cycle)");
@@ -158,10 +172,7 @@ mod tests {
         );
 
         ui.borrow_mut()
-            .dispatch(UiAction::FooterChanged(FooterFacts {
-                exit_armed: true,
-                ..FooterFacts::default()
-            }));
+            .dispatch(UiAction::Exit(Some(Instant::now())));
         assert_eq!(drawn(&mut line), "Press Ctrl-C again to exit");
         let armed = line.current_line();
         assert!(
