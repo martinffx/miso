@@ -3,13 +3,12 @@
 //! [`InspectorProps`] carries the viewed child's Session and the UI state that frames it;
 //! [`InspectorView`] projects the transcript at most once per change.
 
+use super::tool_progress::tool_progress_output;
 use crate::agent::types::Session;
 use crate::identity::Same;
 use crate::ui::realm::projection::{RenderedSession, TurnRenderCache, render_session_cached};
 use crate::ui::realm::text::sanitize_terminal_text;
-use crate::ui::realm::types::{
-    OutcomeKind, header_for, running_tool_output, session_needs_tick_reprojection,
-};
+use crate::ui::realm::types::{OutcomeKind, header_for, session_needs_tick_reprojection};
 use crate::ui::theme::UiTheme;
 use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
 use std::sync::Arc;
@@ -83,7 +82,7 @@ impl InspectorView {
     }
 
     #[cfg(test)]
-    fn rendered_for_test(&self) -> Option<Arc<RenderedSession>> {
+    pub(super) fn rendered_for_test(&self) -> Option<Arc<RenderedSession>> {
         self.rendered.clone()
     }
 }
@@ -138,7 +137,7 @@ impl InspectorView {
                 &props.theme,
                 props.width,
                 tick,
-                &running_tool_output(child),
+                &tool_progress_output(child),
                 true,
                 &mut self.turns,
             )));

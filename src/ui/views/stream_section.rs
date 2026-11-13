@@ -4,8 +4,8 @@
 //! scrollback exactly once, and keeps the lines still live. The Stream Component draws the tail of
 //! those live lines from [`StreamProps`] and never plans or commits.
 
-use crate::agent::shell::ShellOutputChunk;
-use crate::agent::types::{DelegationMetadata, Item, ItemId, Session, ToolItemStatus, Turn};
+use super::tool_progress::tool_progress_output;
+use crate::agent::types::{DelegationMetadata, ItemId, Session, Turn};
 use crate::identity::{Same, same_map, same_vec_by};
 use crate::ui::realm::projection::{
     CommitBoundary, RenderedSession, TurnRenderCache, committed_prefix_line_count,
@@ -15,42 +15,6 @@ use crate::ui::theme::UiTheme;
 use ratatui::text::Line;
 use std::io;
 use std::sync::Arc;
-
-/// The live output of every running tool, derived from the progress the Agent published.
-fn live_shell_output(
-    session: &Session,
-) -> std::collections::HashMap<ItemId, Vec<ShellOutputChunk>> {
-    let progress = session.live().tool_progress();
-    if progress.is_empty() {
-        return Default::default();
-    }
-    session
-        .turns()
-        .iter()
-        .filter_map(|turn| match &**turn {
-            Turn::Assistant(assistant) => Some(assistant.items()),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|item| match &**item {
-            Item::Tool(tool) if tool.status() == ToolItemStatus::Running => {
-                let progress = progress.get(&tool.id())?;
-                let chunks = (tool.name() == "shell")
-                    .then(|| {
-                        progress
-                            .data
-                            .as_ref()
-                            .and_then(|data| data.get("chunks"))
-                            .and_then(|value| serde_json::from_value(value.clone()).ok())
-                    })
-                    .flatten()
-                    .unwrap_or_else(|| vec![ShellOutputChunk::Stdout(progress.text.clone())]);
-                Some((tool.id(), chunks))
-            }
-            _ => None,
-        })
-        .collect()
-}
 
 /// Where the last scrollback commit ended and the width it was measured at. Re-measured against the
 /// live Session when the width changes.
@@ -167,7 +131,7 @@ impl StreamSection {
             theme,
             width,
             thinking_tick,
-            &live_shell_output(session),
+            &tool_progress_output(session),
             true,
             &mut self.cache,
         ));

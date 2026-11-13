@@ -4,8 +4,7 @@ use tuirealm::application::Application;
 
 // The pieces the views read, gathered here so they import from one place.
 pub(crate) use crate::ui::realm::agents::{
-    OutcomeKind, header, header_for, last_non_blank_lines, running_tool_output,
-    session_needs_tick_reprojection,
+    OutcomeKind, header, header_for, last_non_blank_lines, session_needs_tick_reprojection,
 };
 pub(crate) use crate::ui::realm::components::todos::TodoView;
 #[cfg(test)]
