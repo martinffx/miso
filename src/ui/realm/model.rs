@@ -25,7 +25,7 @@ use crate::ui::realm::components::inspector::{AgentInspector, INSPECTOR_CMD_RESE
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::permission_prompt::{ApprovalMount, PermissionPrompt};
 use crate::ui::realm::components::permissions::PermissionsPanel;
-use crate::ui::realm::components::prompt::{Clock, is_focus_prompt_key, system_clock};
+use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::components::question_prompt::{QuestionMount, QuestionPrompt};
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
@@ -1192,7 +1192,6 @@ impl<T: MisoTerminal> Model<T> {
         let had_children = self.agents.has_children();
         self.agents.clear();
         self.dispatch_turn(TurnAction::Hold(None));
-        self.set_prompt_focused(false);
         self.dispatch_prompts(PromptAction::Cleared);
         self.show_prompt(None);
         self.sync_focus(true);
@@ -1578,8 +1577,6 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::QuestionReply(response) => self.reply_to_question(response),
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::Decide(id, decision) => self.decide(id, decision),
-            UiMsg::PromptTypeThrough(key) => self.type_through_prompt(key),
-            UiMsg::FocusPrompt => self.toggle_prompt_focus(),
             UiMsg::PermissionsAdd(rule) => {
                 self.agent
                     .borrow_mut()
@@ -1657,12 +1654,6 @@ impl<T: MisoTerminal> Model<T> {
             .select(|ui| screen(self.latest_session.as_ref(), ui))
     }
 
-    fn set_prompt_focused(&mut self, focused: bool) {
-        self.ui
-            .borrow_mut()
-            .dispatch(UiAction::PromptFocused(focused));
-    }
-
     /// Hands the UI Store the Model-owned facts the Screen is derived from.
     fn publish_screen_facts(&mut self) {
         let inspecting = self.agents.inspected();
@@ -1706,12 +1697,6 @@ impl<T: MisoTerminal> Model<T> {
         if reassert || self.app.focus() != Some(&target) {
             let _ = self.app.active(&target);
         }
-        self.permission_prompt
-            .borrow_mut()
-            .set_focused(target == Id::Approval);
-        self.question_prompt
-            .borrow_mut()
-            .set_focused(target == Id::Question);
     }
 
     fn question_active(&self) -> bool {
@@ -2017,20 +2002,14 @@ impl<T: MisoTerminal> Model<T> {
             self.prompt_calls = None;
             self.question_shown = None;
             if was_active {
-                self.set_prompt_focused(false);
                 self.sync_focus(true);
             }
             return;
         };
-        // The prompt only takes the keyboard from an idle composer or the stream, never from the
-        // Permissions page or the inspector, never from a draft in progress and never from an
-        // open picker, so what the user is typing or choosing is not answered by accident. A
-        // prompt already on screen keeps its focus.
-        let focus_on_arrival = (!was_active).then(|| {
-            self.screen().keys == Keys::Composer
-                && self.composer_text().is_empty()
-                && self.active_picker.is_none()
-        });
+        // A prompt replaces the composer and has the keyboard, so a picker has nothing to offer.
+        if !was_active {
+            self.close_picker();
+        }
         match next {
             Shown::Calls(owner, calls) => {
                 // A new permission prompt resets the checklist to its compact view so the prompt
@@ -2055,11 +2034,6 @@ impl<T: MisoTerminal> Model<T> {
                 self.prompt_calls = None;
                 self.question_shown = Some((question.id, state));
             }
-        }
-        if let Some(focused) = focus_on_arrival {
-            // The band the focus belongs to exists once the screen facts are published.
-            self.publish_screen_facts();
-            self.set_prompt_focused(focused);
         }
         self.sync_focus(true);
     }
@@ -2113,48 +2087,6 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// A key the prompt does not bind is meant for the composer: hand over the keyboard and type
-    /// it there, so nothing typed afterwards can answer the prompt.
-    fn type_through_prompt(&mut self, key: tuirealm::event::KeyEvent) {
-        // Over the Permissions page or the inspector the composer is not on screen, and handing
-        // the key to what is would turn it into a command there.
-        if self.screen().base != Base::Root {
-            return;
-        }
-        self.set_prompt_focus(false);
-        self.forward_key_to_focus(key);
-    }
-
-    /// Delivers `key` to the component that has the keyboard now, as input routing would have.
-    fn forward_key_to_focus(&mut self, key: tuirealm::event::KeyEvent) {
-        let Some(id) = self.app.focus().copied() else {
-            return;
-        };
-        let msg = self
-            .app
-            .get_component_mut(&id)
-            .and_then(|component| component.on(&tuirealm::event::Event::Keyboard(key)));
-        if let Some(msg) = msg {
-            self.update(msg);
-        }
-    }
-
-    /// Ctrl-O: the prompt takes the keyboard if it does not have it, and gives it back if it does.
-    fn toggle_prompt_focus(&mut self) {
-        if !self.prompt_active() {
-            return;
-        }
-        self.set_prompt_focus(!self.screen().prompt_has_keys());
-    }
-
-    fn set_prompt_focus(&mut self, focused: bool) {
-        if focused && self.active_picker.is_some() {
-            self.close_picker();
-        }
-        self.set_prompt_focused(focused);
-        self.sync_focus(true);
-    }
-
     /// The panel is open while its component is mounted.
     fn permissions_open(&self) -> bool {
         self.app.mounted(&Id::Permissions)
@@ -2201,10 +2133,6 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn inspect_key(&mut self, key: tuirealm::event::KeyEvent) {
-        if is_focus_prompt_key(&key) {
-            self.toggle_prompt_focus();
-            return;
-        }
         match self.agents.inspect_key(key) {
             InspectAction::None => {}
             InspectAction::Close => {}
@@ -2344,9 +2272,9 @@ impl<T: MisoTerminal> Model<T> {
         if self.awaiting.is_some() {
             return;
         }
-        // Keys queued in the same frame behind the one that gave the prompt the keyboard still reach the composer;
-        // a picker opened by them would sit under a prompt that answers its keys.
-        if self.screen().prompt_has_keys() {
+        // Keys queued in the same frame behind the one that showed the prompt can still reach
+        // the composer; a picker opened by them would sit under a prompt that answers its keys.
+        if self.prompt_active() {
             return;
         }
         // An empty Agents picker is never useful, whether reached via the composer's
@@ -3058,19 +2986,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn interrupt(&mut self, source: InterruptSource) {
-        // An interrupt that comes from the composer is the composer's own: it never denies or
-        // cancels through a prompt the user has not taken the keyboard for.
-        let prompt_has_keyboard = self.screen().prompt_has_keys();
-        if self.prompt_active() && !prompt_has_keyboard {
-            if !self.composer_text().is_empty() {
-                self.clear_composer();
-                self.disarm_exit();
-            }
-            return;
-        }
         // A prompt that has the keyboard but was never drawn did not get this key on purpose: it
         // meant what the composer's interrupt means, so it neither denies nor declines anything.
-        let prompt_decides = prompt_has_keyboard && self.prompt_drawn();
+        let prompt_decides = self.prompt_active() && self.prompt_drawn();
         // Every call of a child is already decided and its decisions are on their way: a
         // repeated Esc must neither send them again nor fall through and cancel the root's turn.
         if prompt_decides
@@ -3354,10 +3272,8 @@ impl<T: MisoTerminal> Model<T> {
             self.stream.borrow().live_line_count(),
         );
         let permissions_open = screen.base == Base::Permissions;
-        // A permission prompt squeezed below a usable height cannot show the command it asks
-        // about, so it takes the whole frame and the command can be read. A question only
-        // needs its first line, so it stays in its band. While the composer keeps the keyboard
-        // the composer stays on screen, so keys never land in a widget the user cannot see.
+        // A prompt squeezed below a usable height cannot show what it asks about, so it takes
+        // the whole frame and can be read.
         let prompt_fills_frame = screen.prompt_fills_frame(metrics.prompt_height, PROMPT_MIN_ROWS);
         let viewport_height = if permissions_open || prompt_fills_frame {
             terminal_height
@@ -3457,6 +3373,7 @@ impl<T: MisoTerminal> Model<T> {
         stream_line_count: usize,
     ) -> LayoutMetrics {
         let props = checklist_props(&self.agent, &self.ui, &self.theme);
+        let prompt_shown = self.prompt_active();
         let todo_height = self
             .checklist_rows
             .borrow_mut()
@@ -3468,6 +3385,7 @@ impl<T: MisoTerminal> Model<T> {
             self.activity_visible(),
             self.active_picker.as_ref(),
             todo_height,
+            prompt_shown,
         );
         let available = height.saturating_sub(
             base.composer_height
@@ -3499,6 +3417,7 @@ impl<T: MisoTerminal> Model<T> {
             self.activity_visible(),
             self.active_picker.as_ref(),
             todo_height,
+            prompt_shown,
         );
         metrics.agents_height = agents_height;
         metrics.prompt_height = prompt_height;
@@ -3592,8 +3511,9 @@ impl<T: MisoTerminal> Model<T> {
         activity_visible: bool,
         picker: Option<&ActivePicker>,
         desired_todo_height: u16,
+        prompt_shown: bool,
     ) -> LayoutMetrics {
-        let composer_hidden = picker.is_some_and(ActivePicker::is_modal);
+        let composer_hidden = prompt_shown || picker.is_some_and(ActivePicker::is_modal);
         let activity_height = if activity_visible { ACTIVITY_HEIGHT } else { 0 };
         let footer = Self::footer_rows(terminal_height, activity_visible, picker);
         let (status_height, mode_line_height) = (footer.status, footer.mode_line);

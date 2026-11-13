@@ -1,5 +1,5 @@
 use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
-use crate::ui::realm::components::prompt::{Clock, is_focus_prompt_key, system_clock};
+use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::types::{InterruptSource, UiMsg};
 use crate::ui::theme::{UiTheme, default_theme, resolve};
@@ -741,9 +741,6 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             && !self.allow_insertion(added)
         {
             return None;
-        }
-        if !self.plain_text && is_focus_prompt_key(key) {
-            return Some(UiMsg::FocusPrompt);
         }
         if self.picker.is_open() {
             let is_modified_enter = matches!(key.code, Key::Enter)

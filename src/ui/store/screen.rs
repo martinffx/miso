@@ -1,6 +1,5 @@
 //! The Screen: what the UI shows and who receives keys, derived from the published Session and
-//! the UI Store, never stored. The prompt band's stored focus decides whether a waiting prompt has
-//! the keys, so deleting a draft while a prompt waits does not move them.
+//! the UI Store, never stored. A prompt on screen has the keys and replaces the Composer.
 
 use crate::agent::types::Session;
 use crate::ui::store::ui::UiState;
@@ -12,14 +11,11 @@ pub(crate) enum PromptKind {
     Question,
 }
 
-/// The one prompt band, the rows it wants at the terminal's width, and whether it has the keys.
-/// Focus is set when a prompt arrives over an empty, idle composer with no picker open, on
-/// Ctrl-O, and when a key types through to the composer; never recomputed from the draft.
+/// The one prompt band and the rows it wants at the terminal's width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PromptBand {
     pub kind: PromptKind,
     pub rows: u16,
-    pub focused: bool,
 }
 
 /// What fills the frame under the prompt band.
@@ -50,18 +46,12 @@ pub(crate) struct Screen {
 }
 
 impl Screen {
-    /// Whether the prompt has the keys.
-    pub(crate) fn prompt_has_keys(&self) -> bool {
-        matches!(self.keys, Keys::Prompt(_))
-    }
-
-    /// Whether a permission prompt that has the keys takes the whole frame: the root layout leaves
-    /// it `room` rows, fewer than it needs (`min_rows`, or what it wants if that is less), so the
-    /// command it asks about could not be read. A question only needs its first line, and over the
-    /// permissions panel the prompt keeps its bottom band.
+    /// Whether a prompt over the root layout takes the whole frame: the layout leaves it `room`
+    /// rows, fewer than it needs (`min_rows`, or what it wants if that is less), so what it asks
+    /// about could not be read. Over the permissions panel or the inspector the prompt keeps its
+    /// bottom band.
     pub(crate) fn prompt_fills_frame(&self, room: u16, min_rows: u16) -> bool {
         self.base == Base::Root
-            && self.keys == Keys::Prompt(PromptKind::Approval)
             && self
                 .prompt
                 .is_some_and(|band| room < min_rows.min(band.rows))
@@ -76,17 +66,11 @@ pub(crate) fn screen(session: Option<&Session>, ui: &UiState) -> Screen {
         _ if ui.permissions_open => Base::Permissions,
         _ => Base::Root,
     };
-    let keys = match ui.prompt {
-        Some(PromptBand {
-            kind,
-            focused: true,
-            ..
-        }) => Keys::Prompt(kind),
-        _ => match base {
-            Base::Permissions => Keys::Permissions,
-            Base::Inspector(_) => Keys::Inspector,
-            Base::Root => Keys::Composer,
-        },
+    let keys = match (ui.prompt, base) {
+        (Some(band), _) => Keys::Prompt(band.kind),
+        (None, Base::Permissions) => Keys::Permissions,
+        (None, Base::Inspector(_)) => Keys::Inspector,
+        (None, Base::Root) => Keys::Composer,
     };
     Screen {
         base,
@@ -105,11 +89,7 @@ mod tests {
     use crate::ui::store::ui::{UiAction, UiStore};
 
     fn band(kind: PromptKind) -> PromptBand {
-        PromptBand {
-            kind,
-            rows: 6,
-            focused: false,
-        }
+        PromptBand { kind, rows: 6 }
     }
 
     fn store() -> UiStore {
@@ -129,15 +109,15 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_prompt_has_the_keys_only_once_its_band_is_focused() {
+    fn a_prompt_has_the_keys_over_any_base() {
         let mut store = store();
         store.dispatch(UiAction::PromptShown(Some(PromptKind::Approval)));
-        assert_eq!(derive(&store).keys, Keys::Composer);
-        store.dispatch(UiAction::PromptFocused(true));
         assert_eq!(derive(&store).keys, Keys::Prompt(PromptKind::Approval));
-        // Nothing else about the draft or the frame moves the keys back.
+        // Nothing about the frame moves the keys back.
         store.dispatch(UiAction::Resized(10, 10));
         assert_eq!(derive(&store).keys, Keys::Prompt(PromptKind::Approval));
+        store.dispatch(UiAction::PromptShown(None));
+        assert_eq!(derive(&store).keys, Keys::Composer);
     }
 
     #[test]
@@ -155,9 +135,7 @@ mod tests {
                 ..band(PromptKind::Question)
             })
         );
-        assert_eq!(screen.keys, Keys::Permissions);
-        store.dispatch(UiAction::PromptFocused(true));
-        assert_eq!(derive(&store).keys, Keys::Prompt(PromptKind::Question));
+        assert_eq!(screen.keys, Keys::Prompt(PromptKind::Question));
     }
 
     #[test]
@@ -170,21 +148,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_focused_approval_over_the_root_fills_a_squeezed_frame() {
-        let mut store = store();
-        store.dispatch(UiAction::PromptShown(Some(PromptKind::Approval)));
-        store.dispatch(UiAction::PromptRows(8));
-        assert!(
-            !derive(&store).prompt_fills_frame(1, 4),
-            "composer has the keys"
-        );
-        store.dispatch(UiAction::PromptFocused(true));
-        assert!(derive(&store).prompt_fills_frame(3, 4));
-        assert!(!derive(&store).prompt_fills_frame(4, 4));
-        store.dispatch(UiAction::PermissionsOpen(true));
-        assert!(
-            !derive(&store).prompt_fills_frame(0, 4),
-            "keeps its bottom band"
-        );
+    fn a_prompt_over_the_root_fills_a_squeezed_frame() {
+        for kind in [PromptKind::Approval, PromptKind::Question] {
+            let mut store = store();
+            store.dispatch(UiAction::PromptShown(Some(kind)));
+            store.dispatch(UiAction::PromptRows(8));
+            assert!(derive(&store).prompt_fills_frame(3, 4));
+            assert!(!derive(&store).prompt_fills_frame(4, 4));
+            store.dispatch(UiAction::PermissionsOpen(true));
+            assert!(
+                !derive(&store).prompt_fills_frame(0, 4),
+                "keeps its bottom band"
+            );
+        }
     }
 }

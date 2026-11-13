@@ -28,7 +28,7 @@ ADR-0008 says `update` is the one place UI state changes, but a draw also record
 - Idle CPU runs at the frame rate: the loop wakes 60 times a second even when nothing changed.
 - An unchanged draw is not free: ratatui writes no cells, but each draw still writes about 25 bytes (SGR reset, cursor hide) and flushes the tty, so an idle Miso writes to the terminal about 60 times a second (before this ADR, about 4). Accepted.
 - Component handlers are no longer pure: state changes in `on`, in the frame steps and in a component's own draw.
-- Layout depends on state lifted into the UI Store (checklist expansion, the prompt band with its rows and focus).
+- Layout depends on state lifted into the UI Store (checklist expansion, the prompt band with its rows).
 - A keypress or a publish shows up to one frame (16 ms) later; each event is still handled fully, one per `app.tick`, before the next.
 - `Model::update` and `UiMsg` still carry component outputs, and `AgentViews` stays Model-owned; both are open decisions (miso-n7i6.43, miso-n7i6.45).
 - Resolves miso-tksp by ownership, not by rule: the prompt's arming (`Arming` in `src/ui/realm/components/prompt.rs`) is the prompt component's own state.

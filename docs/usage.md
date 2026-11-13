@@ -62,10 +62,8 @@ appear in the picker; see [Skills](#skills).
 
 ### Ctrl+C and Esc
 
-1. While an approval or question [prompt](#approval-prompts) has the keyboard,
-   either one acts on it. While a prompt is on screen but the Composer has the
-   keyboard, they only clear a non-empty draft; they never answer a prompt or
-   cancel the turn.
+1. While an approval or question [prompt](#approval-prompts) is on screen,
+   either one acts on it.
 2. Otherwise, while the assistant is working, either one cancels the turn
    (`interrupted` appears).
 3. Otherwise, if the Composer has a draft, either one clears it.
@@ -321,7 +319,7 @@ reversible `unix-bytes:` hex values in approval text.
 
 ## Approval prompts
 
-When a tool call needs your approval, a panel opens above the Composer with one tab
+When a tool call needs your approval, a panel replaces the Composer with one tab
 per waiting call. A Subagent Run's calls name the run that owns them. Each call
 offers numbered options: **1 Run once**, **2 Run and always allow** (only when Miso
 can offer a [rule](#shell-permission-rules) for the command) and **3 Deny**. Deny
@@ -330,11 +328,10 @@ choice takes effect at once, and approving starts the call. A call shows
 `Sent; waiting for the agent` until the agent confirms. A command over 12 lines is
 clipped; `V` unfolds it.
 
-The panel takes the keyboard only from an empty Composer (or the transcript view),
-never from a draft, an open picker, the `/permissions` page or an agent inspector. Then it waits and
-says so, including that Ctrl+O then Esc cancels; press Ctrl+O to answer it, and
-Ctrl+O again to go back. A key the panel does not use returns you to the Composer and is typed there,
-so a reply you type can never answer a prompt. Enter acts only once the command as
+While the panel is shown it has the keyboard and the Composer is hidden; any open
+picker closes. Your draft is kept and comes back when the panel goes. The panel also
+appears over the `/permissions` page and an agent inspector. A key the panel does not
+use is ignored, so typing can never answer a prompt by accident. Enter acts only once the command as
 shown (the first 12 lines of a longer one, plus the rules that Run and always allow
 would store) has been drawn and 300 ms have passed since the last early Enter, digit
 or arrow, so a repeated or held key cannot decide a call you have not seen. Enter
@@ -350,7 +347,6 @@ Composer's own interrupt.
 | Left/Right, PageUp/PageDown | Previous/next tab |
 | Tab | Open or leave a note on the option |
 | Home/End, Ctrl-Up/Ctrl-Down | Scroll the text |
-| Ctrl+O | Move the keyboard between the Composer and the prompt |
 | Esc | Leaves an open note first. Otherwise, on the root's approval, cancels the turn; on a Subagent Run's, denies its waiting calls (a repeat before they settle does nothing); on a question, dismisses it |
 | Ctrl+C | The same actions at once, even with a note open |
 

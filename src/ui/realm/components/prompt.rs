@@ -29,12 +29,6 @@ use tuirealm::props::{AttrValue, Attribute};
 /// Source of the current time. `Model` hands its own to the panels, so tests move time for all of them at once.
 pub(crate) type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
-/// Ctrl-O: the key that hands the keyboard to a waiting prompt from the components that would
-/// otherwise take it.
-pub(crate) fn is_focus_prompt_key(key: &KeyEvent) -> bool {
-    matches!(key.code, Key::Char('o' | 'O')) && key.modifiers == KeyModifiers::CONTROL
-}
-
 /// The wall clock, for everything that is not a test.
 pub(crate) fn system_clock() -> Clock {
     Arc::new(Instant::now)
@@ -94,8 +88,6 @@ pub(crate) enum PanelOutcome<K> {
         note: String,
     },
     Interrupt,
-    /// A printable key the panel does not bind; the caller types it into the composer.
-    TypeThrough,
 }
 
 /// Splits `line` into rows that are no wider than `width` as the terminal draws them. The
@@ -146,28 +138,19 @@ fn wrapped_lines(text: &str, width: u16, style: ratatui::style::Style) -> Vec<Li
         .collect()
 }
 
-/// The message for one key press a mounted prompt took. Ctrl-O hands the keyboard back before the
-/// prompt sees it; a printable key the prompt does not bind is meant for the composer.
+/// The message for one key press a mounted prompt took.
 pub(crate) fn prompt_msg(
     key: &KeyEvent,
     event: impl FnOnce(&KeyEvent) -> Option<PromptEvent>,
 ) -> Option<crate::ui::realm::types::UiMsg> {
-    use crate::ui::realm::types::UiMsg;
-    if is_focus_prompt_key(key) {
-        return Some(UiMsg::FocusPrompt);
-    }
-    match event(key)? {
-        PromptEvent::Msg(msg) => Some(msg),
-        PromptEvent::TypeThrough => Some(UiMsg::PromptTypeThrough(*key)),
-    }
+    let PromptEvent::Msg(msg) = event(key)?;
+    Some(msg)
 }
 
 /// What an adapter hands the model after a key press.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PromptEvent {
     Msg(crate::ui::realm::types::UiMsg),
-    /// A printable key the prompt does not bind; the model types it into the composer.
-    TypeThrough,
 }
 
 /// What the user has entered on one tab.
@@ -177,8 +160,7 @@ struct Draft {
     note: String,
 }
 
-/// Whether Enter acts. The panel is disarmed whenever the selected tab changes or the
-/// prompt gains the keyboard. It is shown once a draw has had the tab's required rows on screen,
+/// Whether Enter acts. The panel is disarmed whenever the selected tab changes. It is shown once a draw has had the tab's required rows on screen,
 /// and acts only after the dwell, so a key meant for the previous tab cannot land on one the
 /// user has not had time to read.
 #[derive(Debug, Clone, Copy)]
@@ -199,12 +181,7 @@ pub(crate) struct PromptPanel<K> {
     drafts: HashMap<K, Draft>,
     editor: Composer,
     editing: bool,
-    /// Whether the prompt has the keyboard. Unfocused, it says how to take it.
-    focused: bool,
     arming: Arming,
-    /// The tab and highlight it had before keys inside the dwell moved the highlight, so text
-    /// that turns out to be typing for the composer does not leave a choice behind.
-    early_highlight: Option<(K, usize)>,
     /// The tab the last frame drew, so keys that arrive before a tab was ever drawn can be told
     /// from keys meant for it.
     drawn: Option<K>,
@@ -224,9 +201,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             drafts: HashMap::new(),
             editor: Composer::note_editor(theme),
             editing: false,
-            focused: true,
             arming: Arming::Disarmed,
-            early_highlight: None,
             drawn: None,
         }
     }
@@ -240,15 +215,6 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     pub(crate) fn without_dwell(mut self) -> Self {
         self.dwell = Duration::ZERO;
         self
-    }
-
-    /// Gaining the keyboard restarts the dwell: keys typed a moment ago were not meant for this.
-    pub(crate) fn set_focused(&mut self, focused: bool) {
-        if focused && !self.focused {
-            self.arming = Arming::Disarmed;
-            self.drawn = None;
-        }
-        self.focused = focused;
     }
 
     fn is_armed(&self) -> bool {
@@ -276,8 +242,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.selected
     }
 
-    /// Forgets every tab and draft but keeps the theme, clock and whether the prompt has the
-    /// keyboard.
+    /// Forgets every tab and draft but keeps the theme and clock.
     pub(crate) fn clear(&mut self) {
         self.tabs.clear();
         self.selected = None;
@@ -436,7 +401,6 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let Some(count) = self.selected_tab().map(|tab| tab.options.len()) else {
             return;
         };
-        self.remember_early_highlight();
         if let Some(draft) = self.draft_mut() {
             draft.highlight = draft
                 .highlight
@@ -446,37 +410,6 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.option_list.invalidate();
         self.option_list.follow_selection();
         self.restart_dwell_if_early();
-    }
-
-    /// Notes the highlight a tab had when keys first changed it inside the dwell.
-    fn remember_early_highlight(&mut self) {
-        if self.is_armed() {
-            self.early_highlight = None;
-            return;
-        }
-        let Some(key) = self.selected else { return };
-        if self.early_highlight.is_none_or(|(early, _)| early != key)
-            && let Some(draft) = self.draft_mut()
-        {
-            let highlight = draft.highlight;
-            self.early_highlight = Some((key, highlight));
-        }
-    }
-
-    /// Puts back the highlight from before the dwell's keys, when those keys turned out to be
-    /// text for the composer.
-    fn restore_early_highlight(&mut self) {
-        let early = self.early_highlight.take();
-        if self.is_armed() {
-            return;
-        }
-        if let Some((key, highlight)) = early
-            && self.selected == Some(key)
-            && let Some(draft) = self.draft_mut()
-        {
-            draft.highlight = highlight;
-            self.option_list.invalidate();
-        }
     }
 
     fn digit(&mut self, digit: usize) {
@@ -489,7 +422,6 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         if matches!(self.arming, Arming::Disarmed) {
             return;
         }
-        self.remember_early_highlight();
         if (1..=count).contains(&digit)
             && let Some(draft) = self.draft_mut()
         {
@@ -630,16 +562,6 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                     self.digit(usize::from(ch as u8 - b'0'));
                 }
                 None
-            }
-            Key::Char(ch)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                    && !ch.is_control() =>
-            {
-                self.restore_early_highlight();
-                self.arming = Arming::Disarmed;
-                Some(PanelOutcome::TypeThrough)
             }
             _ => None,
         }
@@ -873,9 +795,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let shown = matches!(self.arming, Arming::ShownAt(_))
             || (options_shown && self.body_list.has_seen_required());
         if footer_height > 0 {
-            let footer = if !self.focused {
-                "Ctrl-O: answer this prompt • Ctrl-O then Esc: cancel\nThe composer keeps your draft until then."
-            } else if !shown {
+            let footer = if !shown {
                 "Ctrl-↓: read the rest of the call before answering,\nor enlarge the terminal."
             } else {
                 "Enter: confirm • 1-9: choose • ↑/↓: option • Tab: note • Esc: cancel\n←/→: tab • Home/End, Ctrl-↑/↓: scroll"
@@ -1043,21 +963,15 @@ mod tests {
     }
 
     #[test]
-    fn an_unbound_printable_key_types_through_and_disarms() {
+    fn an_unbound_printable_key_does_nothing() {
         let mut panel = armed(&["a"]);
-        assert_eq!(
-            tap(&mut panel, Key::Char('j')),
-            Some(PanelOutcome::TypeThrough)
-        );
-        assert_eq!(
-            press(&mut panel, Key::Char('A'), KeyModifiers::SHIFT),
-            Some(PanelOutcome::TypeThrough)
-        );
-        assert_eq!(tap(&mut panel, Key::Enter), None);
+        assert_eq!(tap(&mut panel, Key::Char('j')), None);
+        assert_eq!(press(&mut panel, Key::Char('A'), KeyModifiers::SHIFT), None);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
     }
 
     #[test]
-    fn control_chords_do_not_type_through() {
+    fn control_chords_do_nothing() {
         let mut panel = armed(&["a"]);
         assert_eq!(
             press(&mut panel, Key::Char('a'), KeyModifiers::CONTROL),
@@ -1555,35 +1469,6 @@ mod tests {
     }
 
     #[test]
-    fn gaining_focus_restarts_the_dwell() {
-        let (clock, now) = test_clock();
-        let mut panel = PromptPanel::new(default_theme(), clock);
-        panel.set_tabs("chip", open(&["a"]));
-        panel.set_focused(false);
-        screen(&mut panel, 80, 24);
-        advance(&now, DWELL);
-
-        panel.set_focused(true);
-        screen(&mut panel, 80, 24);
-        advance(&now, Duration::from_millis(16));
-        assert_eq!(tap(&mut panel, Key::Enter), None);
-        advance(&now, DWELL);
-        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
-    }
-
-    #[test]
-    fn setting_focus_it_already_has_does_not_restart_the_dwell() {
-        let (clock, now) = test_clock();
-        let mut panel = PromptPanel::new(default_theme(), clock);
-        panel.set_tabs("chip", open(&["a"]));
-        screen(&mut panel, 80, 24);
-        advance(&now, DWELL);
-
-        panel.set_focused(true);
-        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
-    }
-
-    #[test]
     fn a_window_smaller_than_the_scroll_step_can_still_be_read_through() {
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![tab_with("a", 40, 10)]);
@@ -1766,23 +1651,6 @@ mod tests {
     }
 
     #[test]
-    fn text_typed_after_an_early_digit_puts_the_highlight_back() {
-        let (clock, now) = test_clock();
-        let mut panel = PromptPanel::new(default_theme(), clock);
-        panel.set_tabs("chip", open(&["a"]));
-        screen(&mut panel, 80, 24);
-
-        tap(&mut panel, Key::Char('2'));
-        assert_eq!(
-            tap(&mut panel, Key::Char('n')),
-            Some(PanelOutcome::TypeThrough)
-        );
-        screen(&mut panel, 80, 24);
-        advance(&now, DWELL);
-        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
-    }
-
-    #[test]
     fn rows_of_text_that_draw_wider_than_they_measure_are_wrapped_by_how_they_are_drawn() {
         // Lam+Alef and halfwidth katakana with a sound mark are measured narrower as strings
         // than the terminal draws them, one grapheme at a time.
@@ -1835,34 +1703,12 @@ mod tests {
     }
 
     #[test]
-    fn the_highlight_a_dwell_key_changed_is_not_restored_once_the_dwell_has_passed() {
-        let (clock, now) = test_clock();
-        let mut panel = PromptPanel::new(default_theme(), clock);
-        panel.set_tabs("chip", open(&["a"]));
-        screen(&mut panel, 80, 24);
-
-        tap(&mut panel, Key::Char('2'));
-        advance(&now, DWELL);
-        assert_eq!(
-            tap(&mut panel, Key::Char('n')),
-            Some(PanelOutcome::TypeThrough)
-        );
-        screen(&mut panel, 80, 24);
-        advance(&now, DWELL);
-        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 1));
-    }
-
-    #[test]
-    fn a_tab_is_drawn_once_a_frame_has_shown_it_and_not_again_after_the_keyboard_returns() {
+    fn a_tab_is_drawn_once_a_frame_has_shown_it() {
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", open(&["a"]));
         assert!(!panel.is_drawn());
         screen(&mut panel, 80, 24);
         assert!(panel.is_drawn());
-
-        panel.set_focused(false);
-        panel.set_focused(true);
-        assert!(!panel.is_drawn());
     }
 
     #[test]
