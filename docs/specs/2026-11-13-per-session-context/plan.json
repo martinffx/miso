@@ -1,0 +1,336 @@
+{
+  "feature": "per-session-context",
+  "spec": "docs/specs/2026-11-13-per-session-context/design.md",
+  "goal": "A Session owns its Workspace Root, Launch Directory, Client Environment and project configuration, so one process can host Sessions of many Projects.",
+  "preserved_behavior": [
+    "A fresh launch resolves the same Workspace Root, Instruction Files and Skills as today",
+    "Resume by id works within a Project",
+    "Child Sessions share the root's tools and keep their empty Skill and Agent Catalogs",
+    "Session Store directories and files stay private (ADR-0002)",
+    "Unknown record formats fail as UnsupportedFormat",
+    "Credential and config env lookups (auth.rs, config.rs, loop_task.rs:315) stay process-wide"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Origin and Project Context",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Resolve a Session Origin from an explicit directory",
+          "depends_on": [],
+          "inputs": [
+            "design.md Architecture: SessionOrigin",
+            "Project::resolve and Project::workspace_root (src/project.rs:44-82) read the process cwd today",
+            "Worktrees of one repository share a Project Key (src/project.rs:23-34)"
+          ],
+          "description": "Add SessionOrigin { workspace_root, launch_directory } (canonical absolute paths, serde) with from_launch(dir), reusing Project::resolve's git logic with the directory as a parameter instead of std::env::current_dir. Derive Project (key, branch) from an origin's Workspace Root. Keep Project::resolve's callers working (main.rs) until T6 by delegating to the new function with the process cwd. A missing directory is a typed error. Add Launch Directory and Session Origin to root CONTEXT.md.",
+          "files": {
+            "reuse": ["src/project.rs"],
+            "create": [],
+            "modify": ["src/project.rs", "CONTEXT.md"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "SessionOrigin",
+              "requirement": "US-1: a Session keeps the Workspace Root and Launch Directory it was created with",
+              "consumers": ["SessionRecord (T4)", "ProjectContext::resolve (T3)", "StartupTarget (T5)"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "from_launch in a nested directory of a git repo gives the repo root and the nested launch directory",
+              "two worktrees of one repo give the same Project Key and different Workspace Roots",
+              "outside git the launch directory is the Workspace Root",
+              "a missing directory is an error",
+              "SessionOrigin round-trips through serde"
+            ],
+            "acceptance": [
+              "No std::env::current_dir read inside the new origin resolution",
+              "Glossary entries added in CONTEXT.md",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Capture a Client Environment and resolve the shell from it",
+          "depends_on": [],
+          "inputs": [
+            "design.md Architecture: ClientEnv",
+            "resolved_shell reads $SHELL (src/agent/shell.rs:189-194); called at main.rs:234, loop_task.rs:84, projection.rs:459 and in tests"
+          ],
+          "description": "Add ClientEnv (ordered OsString map) with capture() from the process env and shell() resolving SHELL with the /bin/sh fallback. Replace every resolved_shell() caller with a ClientEnv and delete resolved_shell. Add Client Environment to root CONTEXT.md.",
+          "files": {
+            "reuse": ["src/agent/shell.rs"],
+            "create": [],
+            "modify": [
+              "src/project.rs",
+              "src/agent/shell.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/projection.rs",
+              "src/main.rs",
+              "src/provider/responses_client/tests.rs",
+              "CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ClientEnv",
+              "requirement": "US-4: Shell Calls run with the environment and shell captured when the Session was made live",
+              "consumers": ["ProjectContext (T3)", "ShellTool (T7)", "main.rs startup (T6)"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "shell() returns SHELL when set",
+              "shell() falls back to /bin/sh when SHELL is absent",
+              "capture() contains a variable present in the process env"
+            ],
+            "acceptance": [
+              "resolved_shell is deleted",
+              "grep finds no SHELL env read outside ClientEnv",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Resolve a Project Context from an origin and environment",
+          "depends_on": ["T1", "T2"],
+          "inputs": [
+            "design.md Architecture: ProjectContext, UserPaths",
+            "AgentCatalog::load (src/agent/definitions.rs:169-187)",
+            "SkillCatalog::discover (src/skills.rs:95-130)",
+            "load_startup_instruction_set (src/main.rs:320-346) and discover_project_instruction_files (src/instructions.rs:121-187)",
+            "User decision: a missing Launch Directory is replaced by the current directory; a missing Workspace Root is a typed error"
+          ],
+          "description": "Add UserPaths { config_path, home } and ProjectContext { origin, project, env, shell, instructions, skills, agents } with resolve(origin, env, &UserPaths, &limits), the only IO. It reuses the existing loaders with the origin's paths; move load_startup_instruction_set out of main.rs into it. A missing Workspace Root is a typed error; a missing Launch Directory is replaced by the given current directory and the context's origin reflects it. Add Project Context to root CONTEXT.md.",
+          "files": {
+            "reuse": ["src/agent/definitions.rs", "src/skills.rs", "src/instructions.rs"],
+            "create": [],
+            "modify": ["src/project.rs", "src/main.rs", "CONTEXT.md"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ProjectContext",
+              "requirement": "US-1: project configuration is resolved per Session from its origin",
+              "consumers": ["main.rs startup (T6)", "MisoApp / MisoAgent (T6)", "SessionStore handle (T5)"]
+            },
+            {
+              "name": "UserPaths",
+              "requirement": "Discovery needs user-level paths without reading process globals, so tests use temp dirs",
+              "consumers": ["ProjectContext::resolve (T3)", "main.rs (T6)"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Instruction Files and Skills are discovered from a nested Launch Directory (temp git repo, temp UserPaths)",
+              "the Agent Catalog reads the Workspace Root's .miso/agents",
+              "a missing Workspace Root is a typed error naming the path",
+              "a missing Launch Directory falls back to the current directory and the context's origin records it",
+              "shell and env come from the given ClientEnv"
+            ],
+            "acceptance": [
+              "No test reads the developer's real home or config",
+              "make lint and make test pass"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Record and startup",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Session Record v5 with origin; store handle carries the origin",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md Data Model",
+            "SessionFormat::V4 and parse_record (src/session_store.rs:11-89, 515-529)",
+            "checkpoint_recovery copies the record (src/session_store.rs:203-213); ActiveRecord (src/agent/live_session.rs:63-67, 381-386); Saved::write (src/agent/live_session/saver.rs:47-56)",
+            "Golden fixtures header (src/session_store/golden_tests.rs:1-13)"
+          ],
+          "description": "Add V5 with a required origin on root and child records. Remove format from the SessionRecord domain type; write the v5 marker on serialisation so every write (saver, checkpoint_recovery) is v5. The SessionStore handle gains the Session Origin (constructor takes it; method signatures unchanged): it is the v4 fallback at parse and the origin stamped on records it writes; ActiveRecord carries it. latest() returns only records whose Workspace Root equals the handle's (v4 records match). Update test constructors via a shared test helper. Regenerate golden fixtures as v5; keep one v4 fixture.",
+          "files": {
+            "reuse": [],
+            "create": ["src/session_store/fixtures/v4_root_session.json"],
+            "modify": [
+              "src/session_store.rs",
+              "src/session_store/tests.rs",
+              "src/session_store/golden_tests.rs",
+              "src/session_store/fixtures/",
+              "src/agent/live_session.rs",
+              "src/agent/live_session/saver.rs",
+              "src/agent/live_session/tests.rs",
+              "src/agent/loop_task/harness.rs",
+              "tests/agent_loop/common.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a v5 record round-trips with its origin",
+              "a v4 record reads with the handle's origin",
+              "an unknown format is UnsupportedFormat",
+              "two handles for two Projects on one store root write to separate sessions/<key>/ directories",
+              "latest() skips v5 records of another Workspace Root",
+              "recovering a v4 root with an unsettled v4 child rewrites both files as v5 with the origin"
+            ],
+            "acceptance": [
+              "SessionRecord has no format field",
+              "Every written file is miso-session-v5",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Startup reads the record once and keeps the Session's origin",
+          "depends_on": ["T3", "T4"],
+          "inputs": [
+            "design.md Flow: Continue / Resume, US-1, US-2, US-3",
+            "validate_startup and start read the record twice (src/agent/live_session.rs:81-124)",
+            "begin_new_session (src/agent/live_session.rs:203-219)",
+            "main.rs matches every LiveSessionError variant (src/main.rs:257-279)"
+          ],
+          "description": "validate_startup returns StartupTarget { origin, model, session: New | Stored(id) }, resolving Continue to an id once (latest with the current Workspace Root) and taking the origin from the record (v4: launch origin). start takes the target and loads by id. LiveSessionError wraps the Project Context's missing-root error; update the main.rs match. /new keeps the Live Session's origin via the store handle. NoStoredSessionForProject's message names the root. Redefine Continue in root CONTEXT.md.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/live_session.rs",
+              "src/agent/live_session/tests.rs",
+              "src/main.rs",
+              "CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "StartupTarget",
+              "requirement": "US-1/US-2: resolve the Session and its origin once, before the Project Context is built",
+              "consumers": ["main.rs startup (T6)", "LiveSession::start"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Continue in worktree B returns B's latest Session, never A's",
+              "Continue with no Session for this root fails naming the root",
+              "Resume by id from another directory of the Project returns the stored origin",
+              "a v4 record's target uses the launch origin",
+              "/new after resuming from elsewhere writes the new Session with the Live Session's origin"
+            ],
+            "acceptance": [
+              "The startup path reads the chosen record once",
+              "make lint and make test pass"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Wiring",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "The app runs on one Project Context",
+          "depends_on": ["T5"],
+          "inputs": [
+            "design.md Flow: New Session, Agent, UI",
+            "AppOpts / run_app (src/main.rs:348-405); MisoAppInputs / MisoApp / MisoAgent (src/app.rs:29-312)",
+            "UI metadata current_working_directory holds the root (src/app.rs:69)"
+          ],
+          "description": "main.rs orders startup as validate_startup -> ProjectContext::resolve (from the target's origin, ClientEnv::capture, UserPaths) -> provider. AppOpts, MisoAppInputs, MisoApp and MisoAgent take Arc<ProjectContext> and drop workspace_root, shell, instruction_set, skills, catalog; MisoAgent::new / spawn feed runtime_tools, WorkspaceScope, the Instruction Set, Skill Catalog and Agent Catalog from it. The Session Store handle is built from the context. UI startup metadata takes the root and skills from the context. The loop entry points, LoopEnv, children and loop harnesses are unchanged.",
+          "files": {
+            "reuse": ["src/agent/loop_task.rs"],
+            "create": [],
+            "modify": ["src/main.rs", "src/app.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "nested_git_startup_scopes_tools_and_picker_to_the_whole_worktree still holds when built through ProjectContext::resolve",
+              "MisoAgent tools run in the context's Workspace Root",
+              "a resumed Session's tools run in its stored root, not the launch directory"
+            ],
+            "acceptance": [
+              "No project-dependent value is resolved in main.rs outside ProjectContext::resolve",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Shell Calls run with the Client Environment",
+          "depends_on": ["T6"],
+          "inputs": [
+            "design.md Flow: Shell Tool, US-4",
+            "spawn_shell inherits the process env (src/agent/tools/shell.rs:578-595); ShellTool::with_permissions (src/agent/tools/shell.rs:37-57); runtime_tools (src/agent/loop_task.rs:166-213)"
+          ],
+          "description": "ShellTool holds the ClientEnv; spawn_shell clears the env and sets exactly the captured variables. runtime_tools passes the context's env. Update ShellTool test constructors.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/tools/shell.rs",
+              "src/agent/tools/shell/tests.rs",
+              "src/agent/tools/mod.rs",
+              "src/agent/loop_task.rs",
+              "src/app.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a Shell Call printing its environment sees a captured variable",
+              "a Shell Call does not see a variable absent from the captured ClientEnv"
+            ],
+            "acceptance": [
+              "spawn_shell never inherits the process env",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "ADR and glossary wording match the per-Session context",
+          "depends_on": ["T7"],
+          "inputs": [
+            "ADR-0015 lists project Permission Rules and Mode Prompts as per-Session; neither is project-scoped",
+            "src/agent/CONTEXT.md:216 and ADR-0011 say older records are never migrated"
+          ],
+          "description": "Reword ADR-0015 to drop project Permission Rules and Mode Prompts from the per-Session list until they exist; reword ADR-0011 and src/agent/CONTEXT.md so v4 records are read and rewritten as v5.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "docs/adr/0015-agent-daemon-and-client-protocol.md",
+              "docs/adr/0011-session-as-persistent-shared-state.md",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "No doc claims records are never migrated",
+              "ADR-0015 per-Session list matches design.md",
+              "make lint and make test pass"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
