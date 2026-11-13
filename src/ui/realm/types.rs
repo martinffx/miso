@@ -59,10 +59,6 @@ pub enum UiMsg {
         crate::agent::types::ItemId,
         crate::agent::protocol::Decision,
     ),
-    /// Add a rule to the root Session from the permissions panel.
-    PermissionsAdd(crate::agent::shell_permissions::PermissionRule),
-    /// Remove exactly this rule from the root Session.
-    PermissionsRemove(crate::agent::shell_permissions::PermissionRule),
     PermissionsClose,
     ComposerChanged(usize),
     OpenPicker(PickerKind),

@@ -7,6 +7,7 @@
 //! without reopening the panel. It keeps the selection, the rule being typed, the error and its
 //! scroll as local state; its draw clamps the selection and follows it with the scroll.
 
+use crate::agent::protocol::Command;
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::{AgentStore, Shared};
@@ -85,7 +86,8 @@ impl PermissionsPanel {
         }
     }
 
-    /// Map a key to the message it asks for, given the Session rules now in force.
+    /// Handle a key given the Session rules now in force: adding and removing a rule send the
+    /// Command straight to the Agent Store; closing is the only message left for the Model.
     pub(crate) fn on_key(&mut self, key: &KeyEvent, session: &ShellRules) -> Option<UiMsg> {
         let last = session.iter().count().saturating_sub(1);
         self.selected = self.selected.min(last);
@@ -101,7 +103,10 @@ impl PermissionsPanel {
                     Ok(rule) => {
                         self.adding = None;
                         self.error = None;
-                        Some(UiMsg::PermissionsAdd(rule))
+                        self.agent
+                            .borrow_mut()
+                            .dispatch(Command::AddSessionShellRules(vec![rule]));
+                        None
                     }
                     Err(error) => {
                         self.error = Some(error.to_string());
@@ -139,11 +144,14 @@ impl PermissionsPanel {
                 self.error = None;
                 None
             }
-            Key::Char('d' | 'D') | Key::Delete => session
-                .iter()
-                .nth(self.selected)
-                .cloned()
-                .map(UiMsg::PermissionsRemove),
+            Key::Char('d' | 'D') | Key::Delete => {
+                if let Some(rule) = session.iter().nth(self.selected).cloned() {
+                    self.agent
+                        .borrow_mut()
+                        .dispatch(Command::RemoveSessionShellRule(rule));
+                }
+                None
+            }
             _ => None,
         }
     }
@@ -201,6 +209,7 @@ mod tests {
     struct Fixture {
         panel: PermissionsPanel,
         session: ShellRules,
+        commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
     }
 
     impl Fixture {
@@ -217,6 +226,11 @@ mod tests {
         fn props(&mut self) -> PermissionsProps {
             self.panel.props(self.session.clone())
         }
+
+        /// The Commands the panel sent since the last call.
+        fn sent(&mut self) -> Vec<Command> {
+            std::iter::from_fn(|| self.commands.try_recv().ok()).collect()
+        }
     }
 
     fn panel(session: &[&str]) -> Fixture {
@@ -226,13 +240,15 @@ mod tests {
             config_path: "/home/u/.config/miso/miso.toml".into(),
             read_roots: vec!["/home/u/code/other-repo".into()],
         });
+        let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
         let mut fixture = Fixture {
             panel: PermissionsPanel::new(
-                Shared::new(AgentStore::detached()),
+                Shared::new(AgentStore::detached().with_sink(tx)),
                 sources,
                 UiTheme::default(),
             ),
             session: ShellRules::default(),
+            commands,
         };
         fixture.set_session(session);
         fixture
@@ -290,15 +306,17 @@ mod tests {
             !text.contains("> cargo test *") && !text.contains("> ls *"),
             "{text}"
         );
+        assert_eq!(panel.on(&key(Key::Char('d'))), None);
         assert_eq!(
-            panel.on(&key(Key::Char('d'))),
-            Some(UiMsg::PermissionsRemove(rule("just build")))
+            panel.sent(),
+            vec![Command::RemoveSessionShellRule(rule("just build"))]
         );
 
         // With no Session rules there is nothing to remove, whatever is on screen.
         let mut only_readonly = self::panel(&[]);
         assert_eq!(only_readonly.on(&key(Key::Char('d'))), None);
         assert_eq!(only_readonly.on(&key(Key::Delete)), None);
+        assert!(only_readonly.sent().is_empty());
         let text = rendered(&mut only_readonly);
         assert!(text.contains("(none)"), "{text}");
         assert!(!text.contains("D: remove"), "{text}");
@@ -312,9 +330,10 @@ mod tests {
         assert!(rendered(&mut panel).contains("Add rule: _"));
         type_text(&mut panel, "npm  run *");
         assert!(rendered(&mut panel).contains("Add rule: npm  run *_"));
+        assert_eq!(panel.on(&key(Key::Enter)), None);
         assert_eq!(
-            panel.on(&key(Key::Enter)),
-            Some(UiMsg::PermissionsAdd(rule("npm run *")))
+            panel.sent(),
+            vec![Command::AddSessionShellRules(vec![rule("npm run *")])]
         );
         assert!(
             !rendered(&mut panel).contains("Add rule:"),
@@ -322,9 +341,10 @@ mod tests {
         );
 
         panel.on(&key(Key::Down));
+        assert_eq!(panel.on(&key(Key::Delete)), None);
         assert_eq!(
-            panel.on(&key(Key::Delete)),
-            Some(UiMsg::PermissionsRemove(rule("just build")))
+            panel.sent(),
+            vec![Command::RemoveSessionShellRule(rule("just build"))]
         );
     }
 
@@ -334,6 +354,7 @@ mod tests {
         panel.on(&key(Key::Char('a')));
         type_text(&mut panel, "cargo * test");
         assert_eq!(panel.on(&key(Key::Enter)), None);
+        assert!(panel.sent().is_empty());
         let text = rendered(&mut panel);
         assert!(text.contains("final standalone word"), "{text}");
         assert!(
@@ -349,9 +370,10 @@ mod tests {
         assert!(rendered(&mut panel).contains("blank"));
 
         type_text(&mut panel, "make");
+        assert_eq!(panel.on(&key(Key::Enter)), None);
         assert_eq!(
-            panel.on(&key(Key::Enter)),
-            Some(UiMsg::PermissionsAdd(rule("make")))
+            panel.sent(),
+            vec![Command::AddSessionShellRules(vec![rule("make")])]
         );
     }
 
