@@ -7,6 +7,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use super::steps::{self, ChecklistMove};
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
 use crate::agent::protocol::{Command, Decision, DecisionRejection, FileReferenceFailureReason};
@@ -56,7 +57,6 @@ use crate::ui::realm::types::{
     AwaitingSubmission, Id, InterruptSource, RealmApp, SubmissionSource, UiMsg,
 };
 use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone};
-use crate::ui::store::cursors::{ChecklistMove, StepCursors};
 use crate::ui::store::screen::{Base, Keys, PromptBand, PromptKind, Screen, screen};
 use crate::ui::store::turn::TurnSummary;
 use crate::ui::store::turn::{
@@ -429,7 +429,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     ui: Shared<UiStore>,
     #[cfg(test)]
     publisher: Option<crate::ui::store::test_support::LiveFixture>,
-    latest_session: Option<Session>,
+    /// The root the last `observe_session` applied: what each named step compares the new root
+    /// with (`steps`).
+    observed: Option<Session>,
     agents: Shared<super::agents::AgentViews>,
     /// The prompt on screen and the rows it wants, so the layout need not wrap its body again.
     /// Written by `sync_prompt_band`; a change of kind forgets the rows.
@@ -439,8 +441,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     permission_prompt: Shared<PermissionPrompt>,
     /// The calls the permission prompt shows, with the session that owns them.
     prompt_calls: Option<(Owner, Vec<(ApprovalCall, ItemState)>)>,
-    /// The cursor of each named step of `observe_session`.
-    cursors: StepCursors,
     /// The Checklist's wrapped rows, shared with its Component so the layout reads their height.
     checklist_rows: Shared<ChecklistView>,
     /// The agent blocks' view, shared with their Component; the layout reads its height.
@@ -598,7 +598,7 @@ impl<T: MisoTerminal> Model<T> {
             ui,
             #[cfg(test)]
             publisher: None,
-            latest_session: None,
+            observed: None,
             agents: Default::default(),
             permission_prompt: Shared::new(PermissionPrompt::new(
                 opts.theme.clone(),
@@ -606,7 +606,6 @@ impl<T: MisoTerminal> Model<T> {
             )),
             prompt_calls: None,
             prompt_band: None,
-            cursors: StepCursors::default(),
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             inspector: Shared::default(),
@@ -675,14 +674,13 @@ impl<T: MisoTerminal> Model<T> {
             agent: Shared::new(opts.agent),
             ui,
             publisher: Some(test_publisher),
-            latest_session: None,
+            observed: None,
             agents: Default::default(),
             permission_prompt: Shared::new(
                 PermissionPrompt::new(opts.theme.clone(), opts.clock.clone()).without_dwell(),
             ),
             prompt_calls: None,
             prompt_band: None,
-            cursors: StepCursors::default(),
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             inspector: Shared::default(),
@@ -987,9 +985,14 @@ impl<T: MisoTerminal> Model<T> {
         )
     }
 
+    /// The root Session the Agent Store pinned this frame; none before the first frame.
+    fn root(&self) -> Option<Session> {
+        self.agent.borrow().root().cloned()
+    }
+
     /// The hold ordinal for a Ctrl-C: the open assistant turn, else the next one to start.
     fn hold_ordinal(&self) -> usize {
-        let Some(session) = self.latest_session.as_ref() else {
+        let Some(session) = self.root() else {
             return 0;
         };
         let (mut count, mut open) = (0, None);
@@ -1090,28 +1093,29 @@ impl<T: MisoTerminal> Model<T> {
             return;
         };
         if self
-            .latest_session
+            .observed
             .as_ref()
-            .is_some_and(|latest| latest.same(&session))
+            .is_some_and(|observed| observed.same(&session))
         {
             return;
         }
-        self.latest_session = Some(session.clone());
+        let previous = self.observed.replace(session.clone());
+        let previous = previous.as_ref();
 
         let mut picker_stale = false;
-        picker_stale |= self.observe_new_session(&session);
-        self.observe_todos(&session);
-        picker_stale |= self.observe_agents(&session);
-        self.observe_prompts(&session);
+        picker_stale |= self.observe_new_session(previous, &session);
+        self.observe_todos(previous, &session);
+        picker_stale |= self.observe_agents(previous, &session);
+        self.observe_prompts(previous, &session);
         if picker_stale {
             self.refresh_agent_picker();
         }
 
-        self.settle_submission(&session);
-        self.insert_restorations(&session);
-        self.apply_prompt_failure_step(&session);
-        self.observe_error(&session);
-        self.release_hold(&session);
+        self.settle_submission(previous, &session);
+        self.insert_restorations(previous, &session);
+        self.apply_prompt_failure_step(previous, &session);
+        self.observe_error(previous, &session);
+        self.release_hold(previous, &session);
     }
 
     /// A new Session starts with no prompt, no children and no failure on show. Keyed by the
@@ -1119,8 +1123,8 @@ impl<T: MisoTerminal> Model<T> {
     /// The stream section is keyed by the id itself and needs no reset; the Question drafts of
     /// the Sessions before it are forgotten. Returns whether the agent picker listed children
     /// that are gone.
-    fn observe_new_session(&mut self, session: &Session) -> bool {
-        if !self.cursors.new_session(session) {
+    fn observe_new_session(&mut self, previous: Option<&Session>, session: &Session) -> bool {
+        if !steps::new_session(previous, session) {
             return false;
         }
         self.dispatch_turn(TurnAction::Notice(None));
@@ -1139,8 +1143,8 @@ impl<T: MisoTerminal> Model<T> {
     /// Collapses the checklist for a new Session or when the todos are cleared, and scrolls it
     /// to the top when they are replaced. The todos compare by value, so a version that leaves
     /// them as they were keeps the scroll.
-    fn observe_todos(&mut self, session: &Session) {
-        match self.cursors.checklist(session) {
+    fn observe_todos(&mut self, previous: Option<&Session>, session: &Session) {
+        match steps::checklist(previous, session) {
             ChecklistMove::Collapse => self.collapse_checklist(),
             ChecklistMove::ResetScroll => self.checklist_command(CHECKLIST_CMD_RESET_SCROLL),
             ChecklistMove::Keep => {}
@@ -1149,8 +1153,8 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Reads the children (launch order) and the results the root delivered. Returns whether the
     /// agent picker is stale.
-    fn observe_agents(&mut self, session: &Session) -> bool {
-        let moved = self.cursors.agents(session);
+    fn observe_agents(&mut self, previous: Option<&Session>, session: &Session) -> bool {
+        let moved = steps::agents(previous, session);
         let mut picker_stale = false;
         if moved.children {
             picker_stale |= self.agents.borrow_mut().sync(session.live().children());
@@ -1163,16 +1167,16 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Takes the waiting sessions into the prompt queue when the turns or the children changed,
     /// and shows the head unless it is the one already shown.
-    fn observe_prompts(&mut self, session: &Session) {
-        if self.cursors.prompts(session) {
+    fn observe_prompts(&mut self, previous: Option<&Session>, session: &Session) {
+        if steps::prompts(previous, session) {
             self.refresh_prompts();
         }
     }
 
     /// Settles the awaited submission once its outcome is published. Consuming
     /// `awaiting` is the cursor, so a frame that sees the outcome again does nothing.
-    fn settle_submission(&mut self, session: &Session) {
-        if self.cursors.submission(session) {
+    fn settle_submission(&mut self, previous: Option<&Session>, session: &Session) {
+        if steps::submission(previous, session) {
             self.apply_submission(session);
         }
     }
@@ -1180,16 +1184,16 @@ impl<T: MisoTerminal> Model<T> {
     /// Puts the restored user turns in the Composer. It runs after settlement, because
     /// `flush_restorations` waits while a submission is awaited. Each turn is inserted once
     /// (`inserted_restorations`).
-    fn insert_restorations(&mut self, session: &Session) {
-        if self.cursors.restorations(session) {
+    fn insert_restorations(&mut self, previous: Option<&Session>, session: &Session) {
+        if steps::restorations(previous, session) {
             self.buffer_restorations(session);
         }
     }
 
     /// Offers a prompt again for each decision or reply the Agent did not apply. The
     /// handled failure pointers are the cursor.
-    fn apply_prompt_failure_step(&mut self, session: &Session) {
-        if self.cursors.prompt_failures(session) {
+    fn apply_prompt_failure_step(&mut self, previous: Option<&Session>, session: &Session) {
+        if steps::prompt_failures(previous, session) {
             self.apply_session_prompt_failures(session);
         }
     }
@@ -1197,9 +1201,9 @@ impl<T: MisoTerminal> Model<T> {
     /// Shows new preparation failures, and drops the pending model when the Agent
     /// reports a new error: a rejected model switch leaves the old model in force. The error
     /// itself is shown by the derived turn summary. `handled_error` is the cursor.
-    fn observe_error(&mut self, session: &Session) {
-        let preparation_moved = self.cursors.preparation(session);
-        let inputs_moved = self.cursors.error_inputs(session);
+    fn observe_error(&mut self, previous: Option<&Session>, session: &Session) {
+        let preparation_moved = steps::preparation(previous, session);
+        let inputs_moved = steps::turn_inputs(previous, session);
         // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
         // model already in force, which changes no Session slice.
         if self.pending_model().as_ref() == Some(&session.settings().model) {
@@ -1234,8 +1238,8 @@ impl<T: MisoTerminal> Model<T> {
     /// the cancelled stream and a delta it publishes derives an active turn, which must not bring
     /// the spinner back. Release is permanent: a later open turn at the same ordinal shows the
     /// spinner.
-    fn release_hold(&mut self, session: &Session) {
-        if !self.cursors.hold_inputs(session) {
+    fn release_hold(&mut self, previous: Option<&Session>, session: &Session) {
+        if !steps::turn_inputs(previous, session) {
             return;
         }
         let Some(ordinal) = self.ui.borrow().select(|state| state.turn.hold) else {
@@ -1444,9 +1448,10 @@ impl<T: MisoTerminal> Model<T> {
     /// repeating it replans nothing, and it runs outside `observe_session` because the width, the
     /// inspector and the animation phase change without a publish.
     fn commit_transcript(&mut self) {
-        let Some(session) = self.latest_session.as_ref() else {
+        let Some(root) = self.root() else {
             return;
         };
+        let session = &root;
         // Events can arrive between Esc and the next draw. Restore the root
         // screen before any newly stable lines enter native scrollback.
         if let Some(terminal) = self.terminal.as_mut()
@@ -1493,8 +1498,7 @@ impl<T: MisoTerminal> Model<T> {
                 if !self.prompt_active()
                     && self.active_picker.is_none()
                     && self
-                        .latest_session
-                        .as_ref()
+                        .root()
                         .is_some_and(|session| !session.todos().is_empty())
                 {
                     self.ui.borrow_mut().dispatch(UiAction::ToggleChecklist);
@@ -1588,7 +1592,7 @@ impl<T: MisoTerminal> Model<T> {
     /// The Screen for the published Session and the state the Model owns.
     fn screen(&self) -> Screen {
         screen(
-            self.latest_session.as_ref(),
+            self.root().as_ref(),
             self.agents.borrow().inspected(),
             self.permissions_open(),
             self.prompt_band,
@@ -1904,10 +1908,9 @@ impl<T: MisoTerminal> Model<T> {
     /// the first prompt, unless it is the one already shown.
     fn refresh_prompts(&mut self) {
         let waiting = self
-            .latest_session
-            .as_ref()
+            .root()
             .map(|root| {
-                waiting_sessions(root, root.live().children().iter().map(|(_, child)| child))
+                waiting_sessions(&root, root.live().children().iter().map(|(_, child)| child))
             })
             .unwrap_or_default();
         self.dispatch_prompts(PromptAction::Observed(waiting));
@@ -2266,7 +2269,7 @@ impl<T: MisoTerminal> Model<T> {
                     .map_or(&self.selection_metadata.provider_profile, |p| p.as_str()),
                 &self.current_model_name(),
             ),
-            PickerKind::Modes => mode_catalog(&self.selection_metadata.modes, self.current_mode()),
+            PickerKind::Modes => mode_catalog(&self.selection_metadata.modes, &self.current_mode()),
             PickerKind::Themes => theme_catalog(self.current_theme_name()),
         };
 
@@ -2869,7 +2872,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// The provider of the snapshot's model; the profile only before the first snapshot.
     fn current_provider(&self) -> Option<ProviderKind> {
-        match &self.latest_session {
+        match self.root() {
             Some(session) => Some(session.settings().model.provider()),
             None => ProviderKind::parse(&self.selection_metadata.provider_profile).ok(),
         }
@@ -2885,18 +2888,16 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn is_current_model(&self, model: &ModelId) -> bool {
-        self.latest_session
-            .as_ref()
+        self.root()
             .is_some_and(|session| &session.settings().model == model)
     }
 
     /// The mode in force: the Session's once published, the startup mode before that.
-    fn current_mode(&self) -> &str {
-        self.latest_session
-            .as_ref()
-            .map(|session| session.live().mode())
+    fn current_mode(&self) -> String {
+        self.root()
+            .map(|session| session.live().mode().to_owned())
             .filter(|mode| !mode.is_empty())
-            .unwrap_or(&self.selection_metadata.current_mode)
+            .unwrap_or_else(|| self.selection_metadata.current_mode.clone())
     }
 
     fn current_model_name(&self) -> String {
@@ -2904,8 +2905,7 @@ impl<T: MisoTerminal> Model<T> {
             return StartupSelectionMetadata::picker_model_name(&model);
         }
 
-        self.latest_session
-            .as_ref()
+        self.root()
             .map(|session| StartupSelectionMetadata::picker_model_name(&session.settings().model))
             .unwrap_or_else(|| self.selection_metadata.current_model.clone())
     }
@@ -2985,9 +2985,9 @@ impl<T: MisoTerminal> Model<T> {
             }
         }
         let has_active_work = self.is_awaiting_any()
-            || self.latest_session.as_ref().is_some_and(|session| {
+            || self.root().is_some_and(|session| {
                 matches!(
-                    SessionTurn::of(session).summary,
+                    SessionTurn::of(&session).summary,
                     TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
                 )
             })
@@ -3179,12 +3179,12 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn flush_stable_uncommitted_lines(&mut self) {
-        let Some(session) = &self.latest_session else {
+        let Some(session) = self.root() else {
             return;
         };
 
         let rendered = render_session_lines_with_style_and_tick(
-            session,
+            &session,
             &self.theme,
             self.terminal_width(),
             self.phase(),

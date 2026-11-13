@@ -88,6 +88,11 @@ impl AgentStore {
         }
     }
 
+    /// The pinned root: None until the first `pin_root` of an attached Agent.
+    pub(crate) fn root(&self) -> Option<&Session> {
+        self.state.root.as_ref()
+    }
+
     /// Reads the pinned root through `f`; before anything is pinned it reads the view's latest.
     /// None while no Agent is attached.
     pub(crate) fn select<T>(&self, f: impl FnOnce(&Session) -> T) -> Option<T> {

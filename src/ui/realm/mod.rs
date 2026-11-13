@@ -7,6 +7,7 @@ mod git_probe;
 mod model;
 mod prompts;
 mod slash;
+mod steps;
 mod terminal;
 pub(crate) mod types;
 

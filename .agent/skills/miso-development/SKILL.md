@@ -10,7 +10,7 @@ Miso is a minimal, terminal-only, plugin-free coding agent (ADR-0007). Binding d
 ## Repo map
 
 1. Agent (`src/agent/`): owns the Session through `LiveSession`, runs the loop (`loop_task.rs`), receives `Command`s, publishes Sessions.
-2. UI (`src/ui/`): a 16 ms frame tick over tuirealm components. `component/` miso-free kit (`Memo`, `ScrollList`), `store/` Agent Store, UI Store, Screen and step cursors, `views/` typed props, `realm/` Model and components.
+2. UI (`src/ui/`): a 16 ms frame tick over tuirealm components. `component/` miso-free kit (`Memo`, `ScrollList`), `store/` Agent Store, UI Store, Screen, `views/` typed props, `realm/` Model and components.
 3. Provider and Auth (`src/provider/`, `src/auth/`): models behind `trait Provider`; credentials and OAuth.
 4. Tools and storage (`src/tool/`, `src/agent/tools/`, `src/session_store.rs`): `trait Tool`, scheduler, Session Records.
 5. Composition root `src/app.rs` (`MisoApp`) wires channels, Agent, UI and provider; `src/main.rs` and `src/cli.rs` are the entry points.
@@ -30,7 +30,7 @@ make fmt    # fix formatting
 | Deciding where code goes, touching a layer boundary, naming a term, writing an ADR | [layers-and-adrs](references/layers-and-adrs.md) |
 | Adding or changing a component, key handler, prompt or any UI state | [ui-components](references/ui-components.md) |
 | Translating a React idea (state, memo, effect, context) into this UI | [react-mapping](references/react-mapping.md) |
-| Reacting to a Session change, adding a frame step, or touching `Same` and the step cursors | [effects-and-session](references/effects-and-session.md) |
+| Reacting to a Session change, adding a frame step, or touching `Same` and the step predicates | [effects-and-session](references/effects-and-session.md) |
 | Writing or fixing any test, at any layer | [testing](references/testing.md) |
 | Reviewing your own diff, or something feels like a shortcut | [anti-patterns](references/anti-patterns.md) |
 | Touching `LiveSession`, the loop, `Command`, cancel or steering, subagents, projection or materialization | [agent](references/agent.md) |

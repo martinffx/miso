@@ -39,7 +39,7 @@ impl TurnSummary {
 
 /// The slices of a Session the turn summary is derived from. A child's progress is none of them,
 /// so it does not lapse an override. The Model's hold release reads the same slices through
-/// the error and hold-release steps' cursors (`StepCursors`).
+/// the error and hold-release steps' predicate (`steps::turn_inputs`).
 #[derive(Debug, Clone)]
 pub(crate) struct TurnInputs {
     id: uuid::Uuid,

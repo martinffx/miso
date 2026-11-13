@@ -7,12 +7,12 @@ Flow and diagram: `docs/ui-architecture.md` section 1. Decisions: ADR-0011 (Sess
 1. Agent: `LiveSession` (`src/agent/live_session.rs`) updates the Session copy-on-write and publishes on a `watch` channel only if `!before.same(&after)`.
 2. Nothing wakes the UI. The 16 ms frame `Tick` runs `Model::begin_frame` (`src/ui/realm/model.rs`): terminal size, background results, then `observe_agent`.
 3. `observe_agent` reads the Agent-closed flag first, then `observe_session`, which calls `AgentStore::pin_root`, then `on_agent_closed` if it was closed, then `probe_when_work_ends` and `sync_focus`. The closed flag is read first so a publish made before the close still settles its submission.
-4. `observe_session` returns early when the root is `Same` as the last one. Otherwise it runs the named steps, each with its own cursor (`StepCursors`, `src/ui/store/cursors.rs`): new-session reset, checklist, agents, prompt queue and arrival, picker refresh, then settle the submission, restorations, prompt failures, error and `pending_model`, hold release.
+4. `observe_session` returns early when the root is `Same` as the last one. Otherwise it runs the named steps, each running only when its slice moved between the previous root (`Model.observed`) and the new one (`src/ui/realm/steps.rs`): new-session reset, checklist, agents, prompt queue and arrival, picker refresh, then settle the submission, restorations, prompt failures, error and `pending_model`, hold release.
 5. `Model::prepare_frame` then runs `commit_transcript` once, before `view`. A keypress or a publish shows up to one frame later.
 
 ## Write a step
 
-1. Add a cursor and a method to `StepCursors`. Read the slice together with the session id (`Seen::moved`). Every method must run on every new root so its cursor advances.
+1. Add a predicate to `src/ui/realm/steps.rs` over `(previous, now)`. Read the slice together with the session id (`moved`). A first root has no previous and moves every slice.
 2. Reset keys (the session id, the todo list) compare with `PartialEq`, never `Same`: a false "moved" there loses scroll, selection or the dwell. Other slices compare with `Same`.
 3. Call it from `observe_session` in order; it must be idempotent. An unguarded step reruns every frame and is a bug.
 4. If it calls the world, dispatch a `Command` through `AgentStore::dispatch`; never write the Session.

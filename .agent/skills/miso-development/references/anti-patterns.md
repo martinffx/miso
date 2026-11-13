@@ -6,7 +6,7 @@ Each item names the rule it breaks. Fuller explanations: `docs/ui-architecture.m
 
 - **Mirroring a Session slice into a Model field and also selecting it in a component.** Breaks one owner per piece of state. Select it instead.
 - **A draw that writes anything but its own clamped state** (the miso-tksp class: dispatching to a store or arming another component from `view`). Keep the fact in the component that owns it.
-- **An unguarded Session step.** Give it a cursor in `StepCursors` and a harness test.
+- **An unguarded Session step.** Give it a predicate in `src/ui/realm/steps.rs` and a harness test.
 - **Comparing a reset key with `Same`.** The session id and the todo list compare with `PartialEq`.
 - **A selector that walks the transcript.** Selectors stay O(1); put the walk in a `Memo` keyed on the slice.
 - **Storing what a Session already says.** Derive the turn summary and the Screen; store only history.
