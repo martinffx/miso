@@ -387,7 +387,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     let persisted = store.read(session.id()).unwrap();
     flush_store(&store).await;
     let (_runtime, restored_view) =
-        LiveSession::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+        LiveSession::start_mode(store, StartupSessionMode::Resume(session.id())).unwrap();
     let restored = restored_view.observe();
     let persisted_tool = &provider_tool_items(&persisted.session.turns()[1])[0];
     let restored_tool = &provider_tool_items(&restored.turns()[1])[0];
@@ -1237,7 +1237,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     );
     flush_store(&store).await;
     let (_runtime, restored_view) =
-        LiveSession::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+        LiveSession::start_mode(store, StartupSessionMode::Resume(session.id())).unwrap();
     let restored = restored_view.observe();
     assert_eq!(
         restored.tool_item_output(tool_item_id),

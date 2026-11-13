@@ -76,8 +76,8 @@ impl serde::Serialize for SessionRecord {
 }
 
 /// The input for a stored record, tagged by its format marker so a v4 record cannot carry an
-/// origin and a v5 record cannot lack one. `SessionRecord` is not `Deserialize`:
-/// `into_record` validates the session.
+/// origin and a v5 record cannot lack one. An `origin` field on a v4 record is ignored.
+/// `SessionRecord` is not `Deserialize`: `into_record` validates the session.
 #[derive(serde::Deserialize)]
 #[serde(tag = "format")]
 enum RawSessionRecord {
@@ -161,7 +161,7 @@ struct DirectoryScan {
 pub struct SessionStore {
     root: PathBuf,
     project: Project,
-    /// The v4 fallback at parse, and the origin stamped on records this handle starts.
+    /// The v4 fallback at parse, and the origin stamped on every write.
     origin: SessionOrigin,
     /// Test seam: how many fsyncs `write` issued.
     #[cfg(test)]
@@ -176,6 +176,14 @@ impl SessionStore {
             origin,
             #[cfg(test)]
             syncs: Default::default(),
+        }
+    }
+
+    /// The same store stamping `origin` instead.
+    pub fn with_origin(&self, origin: SessionOrigin) -> Self {
+        Self {
+            origin,
+            ..self.clone()
         }
     }
 

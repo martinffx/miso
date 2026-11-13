@@ -217,20 +217,19 @@ Miso stores each Session as JSON under
 `~/.config/miso/sessions/…`).
 
 - `miso` starts a new Session.
-- `miso --continue` (`-c`) reopens the most recently updated Session in this project.
-- `miso --resume <session-id>` (`-r`) reopens one exact full UUID in this project.
+- `miso --continue` (`-c`) reopens the most recently updated Session whose Workspace Root is the current one.
+- `miso --resume <session-id>` (`-r`) reopens one exact full UUID of this project, from any of its worktrees; the Session runs in its own stored Workspace Root.
 
-Sessions belong to a project, not a worktree path, so linked worktrees of one
-repository share their Sessions. Every root Session records its Model ID, and resuming
+Every root Session records its Model ID, and resuming
 restores it, so the next message goes to that provider. Other settings come from
 your current config; a Session saved before this change has no Model ID and uses your config.
 Child (subagent) Sessions are excluded from `--continue` and
 `--resume`.
 
-**Alpha warning.** Miso does not migrate Session files written by older versions.
+**Alpha warning.** Miso reads v4 Session files and rewrites them as v5 on their next save; it does not migrate anything older.
 `--continue` skips them with a logged warning and resumes the newest readable one;
-`--resume` on one fails with "written by an older miso, not migrated". Nothing is
-rewritten or deleted.
+`--resume` on one fails with "written by an older miso, not migrated". Those are
+not rewritten or deleted.
 
 ## Modes
 

@@ -19,7 +19,7 @@ Other agents keep their own protocol inside and add ACP at the edge. OpenCode us
 - **The Session owns its Workspace Root.**
   - A new Session takes the git root of the client's directory. Attaching or resuming from anywhere keeps the Session's own root.
   - The client's environment is captured when the Session is made live and kept in memory only, never in the Session Record.
-  - Project configuration (Skills, Instruction Files, Mode Prompts, project Permission Rules) is resolved at the same moment and fixed for the Live Session.
+  - Agent definitions are read from the Session's Workspace Root; Instruction Files and Skills from its Launch Directory, at the same moment and fixed for the Live Session. Project-level Mode Prompts and Permission Rules would also be per Session if added.
   - User-level settings apply to the whole daemon. Theme belongs to the client.
 - **Miso's own protocol, shaped like ACP v2:**
   - Requests get typed replies.
@@ -53,8 +53,8 @@ The transport (JSON-RPC 2.0 on a Unix socket, as NDJSON or WebSocket), the timeo
 ## Consequences
 
 - A rule-allowed Shell Call cut off by a restart may run again if the model decides to repeat it. Calls that match no Permission Rule need approval again.
-- The Session Record gains the Workspace Root, which means a format bump.
-- Process-wide startup state (the Workspace Root, Config, the Skill Catalog, Instruction Files) becomes per Session.
+- The Session Record gains the Workspace Root and Launch Directory, which means a format bump (v5). v4 records are still read and rewritten as v5.
+- Process-wide startup state (the Workspace Root, the Skill Catalog, Instruction Files) becomes per Session.
 - The UI keeps a replica of the Session built from protocol messages, and it no longer imports Agent types.
 - `UiPicker`, `Builtin`, Themes and `ProviderEntry` leave the protocol.
 - The Agent's `LoopHarness` and the UI's `TestPublisher` are replaced by tests that drive the protocol.

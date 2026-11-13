@@ -90,7 +90,7 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
             Project::from_cwd(dir.path()).unwrap(),
         );
         let (runtime, session_view) =
-            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let flush = runtime.flush_handle();
         let mut session = session_view.observe();
         let parent = child_session(&mut session);
@@ -198,7 +198,7 @@ async fn child_tools_require_approval_then_continue_assignment() {
         dir.path().to_path_buf(),
         Project::from_cwd(dir.path()).unwrap(),
     );
-    let (runtime, session_view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let (runtime, session_view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     child_session(&mut session);
     let prompts = Arc::new(Mutex::new(Vec::new()));
@@ -300,7 +300,7 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
         dir.path().to_path_buf(),
         Project::from_cwd(dir.path()).unwrap(),
     );
-    let (runtime, session_view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let (runtime, session_view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     child_session(&mut session);
     let prompts = Arc::new(Mutex::new(Vec::new()));
@@ -393,7 +393,7 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
         Project::from_cwd(dir.path()).unwrap(),
     );
     let (runtime, session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let flush = runtime.flush_handle();
     let mut session = session_view.observe();
     let parent = child_session(&mut session);
@@ -495,7 +495,8 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
             dir.path().to_path_buf(),
             Project::from_cwd(dir.path()).unwrap(),
         );
-        let (runtime, session_view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+        let (runtime, session_view) =
+            LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
         let mut session = session_view.observe();
         child_session(&mut session);
         let started = Arc::new(tokio::sync::Notify::new());
@@ -549,7 +550,7 @@ async fn recovered_child_cannot_restart() {
         dir.path().to_path_buf(),
         Project::from_cwd(dir.path()).unwrap(),
     );
-    let (runtime, session_view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let (runtime, session_view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     child_session(&mut session);
     session
@@ -588,7 +589,7 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
         Project::from_cwd(dir.path()).unwrap(),
     );
     let (runtime, session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let flush = runtime.flush_handle();
     let mut session = session_view.observe();
     let parent = child_session(&mut session);

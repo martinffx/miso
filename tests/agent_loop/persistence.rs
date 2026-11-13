@@ -753,7 +753,7 @@ async fn resuming_from_a_copy_of_the_store_taken_mid_run_interrupts_in_flight_wo
     agent.task.abort();
     let _ = agent.task.await;
 
-    let (_resumed, view) = miso::agent::live_session::LiveSession::start(
+    let (_resumed, view) = miso::agent::live_session::LiveSession::start_mode(
         session_store(killed.path()),
         StartupSessionMode::Resume(id),
     )
@@ -865,7 +865,8 @@ fn startup_settings(
     CallSettings,
 ) {
     let stored = miso::agent::live_session::LiveSession::validate_startup(&store, mode).unwrap();
-    let config = miso::agent::live_session::overlay_session_model(config.clone(), stored.as_ref());
+    let config =
+        miso::agent::live_session::overlay_session_model(config.clone(), stored.model.as_ref());
     let (runtime, session) = start_runtime(store, mode);
     let settings = CallSettings {
         model: config.model,

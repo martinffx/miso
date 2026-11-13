@@ -603,7 +603,7 @@ pub(crate) fn start_runtime(
     store: SessionStore,
     mode: StartupSessionMode,
 ) -> (LiveSession, Session) {
-    let (runtime, view) = LiveSession::start(store.clone(), mode).unwrap();
+    let (runtime, view) = LiveSession::start_mode(store.clone(), mode).unwrap();
     track_flush(&store, &runtime);
     remember_view(&view);
     (runtime, view.observe())
@@ -677,7 +677,7 @@ impl ShellTestAgent {
     ) -> Self {
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
         let observations = ProviderObservations::default();
-        let (runtime, view) = LiveSession::start(store.clone(), mode).unwrap();
+        let (runtime, view) = LiveSession::start_mode(store.clone(), mode).unwrap();
         track_flush(store, &runtime);
         remember_view(&view);
         let session = view.observe();

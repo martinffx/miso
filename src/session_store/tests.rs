@@ -187,7 +187,8 @@ fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
         assert!(store.read(record.id()).is_err(), "{status}, {field}");
         assert!(store.latest().is_err());
         assert!(
-            LiveSession::start(store.clone(), StartupSessionMode::Resume(record.id())).is_err()
+            LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(record.id()))
+                .is_err()
         );
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
@@ -1047,7 +1048,6 @@ fn a_v4_record_reads_with_the_handles_origin() {
     let store = SessionStore::new(dir.path().to_path_buf(), project(), handle_origin.clone());
     let record = session_record(Utc::now());
     let mut value = serde_json::to_value(&record).unwrap();
-    value["origin"] = serde_json::to_value(origin_at("/work/ignored")).unwrap();
     value["format"] = serde_json::json!("miso-session-v4");
     value.as_object_mut().unwrap().remove("origin");
     let path = store.session_path(record.id());
@@ -1200,7 +1200,7 @@ fn a_v5_record_is_rewritten_with_the_handles_origin_on_recovery_checkpoint() {
     writer.write(&record).unwrap();
     let handle_origin = origin_at("/work/b");
     let other = SessionStore::new(dir.path().to_path_buf(), project(), handle_origin.clone());
-    // Written by a handle with another origin: the handle's origin wins.
+    // A v5 record keeps its own origin on read; a later write by `other` stamps other's.
     let read = writer.read(record.id()).unwrap();
     assert_eq!(read.origin, origin_at("/work/a"));
 

@@ -127,7 +127,7 @@ Stable model-facing instructions and contextual guidance, composed from the acti
 _Avoid_: Session turn, transcript.
 
 **Continue**:
-Open the most recent existing Session in the current `Project`.
+Open the most recent existing Session whose Workspace Root is the current one.
 _Avoid_: Resume when the user is not selecting a specific Session.
 
 **Resume**:

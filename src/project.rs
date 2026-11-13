@@ -47,10 +47,6 @@ impl Project {
         })
     }
 
-    pub fn resolve() -> Result<Self, ProjectError> {
-        Self::resolve_at(&std::env::current_dir()?)
-    }
-
     /// Resolve the Project for an explicit directory.
     pub fn resolve_at(dir: &Path) -> Result<Self, ProjectError> {
         let dir = dir.canonicalize()?;
@@ -85,10 +81,6 @@ impl Project {
 
     pub fn repo_root(&self) -> Option<&Path> {
         self.repo_root.as_deref()
-    }
-
-    pub fn workspace_root<'a>(&'a self, canonical_launch_cwd: &'a Path) -> &'a Path {
-        self.repo_root().unwrap_or(canonical_launch_cwd)
     }
 }
 
@@ -138,6 +130,10 @@ impl ClientEnv {
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect(),
         )
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&OsString, &OsString)> {
+        self.0.iter()
     }
 
     pub fn get(&self, key: &str) -> Option<&OsString> {
@@ -335,21 +331,6 @@ mod tests {
 
         assert!(!has_git_ancestor(&plain));
         assert!(has_git_ancestor(&repo.join("nested")));
-    }
-
-    #[test]
-    fn git_project_workspace_root_is_the_worktree_root_not_the_launch_subdirectory() {
-        let project = Project::from_git_paths(
-            Path::new("/tmp/worktree/miso"),
-            Path::new("/tmp/repos/miso/.git"),
-            Some("main".to_string()),
-        )
-        .unwrap();
-
-        assert_eq!(
-            project.workspace_root(Path::new("/tmp/worktree/miso/src")),
-            Path::new("/tmp/worktree/miso")
-        );
     }
 
     use super::test_git::git;

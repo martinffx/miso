@@ -20,7 +20,7 @@ fn seeded_root(workspace: &std::path::Path) -> (tempfile::TempDir, SessionStore,
         Project::from_cwd(workspace).unwrap(),
     );
     let (_runtime, session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let session = session_view.observe();
     let id = session.id();
     seed(&store, &session);
@@ -265,7 +265,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             Project::from_cwd(workspace.path()).unwrap(),
         );
         let (_runtime, session_view) =
-            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let mut session = session_view.observe();
         let text = "/review plain arguments";
         let message = UserMessage::with_skill(
@@ -478,7 +478,7 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
         Project::from_cwd(state.path()).unwrap(),
     );
     let (mut runtime, session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     let id = running_todo(&mut session, "first");
     let expected = todo_snapshot("Keep the complete text", "in_progress");
@@ -523,7 +523,8 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, session_view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let (mut runtime, session_view) =
+        LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     session
         .replace_todos(
@@ -578,7 +579,7 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
         Project::from_cwd(state.path()).unwrap(),
     );
     let (mut runtime, session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     let first = running_todo(&mut session, "first");
     let second = running_todo(&mut session, "second");
@@ -664,7 +665,7 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
             Project::from_cwd(state.path()).unwrap(),
         );
         let (mut runtime, session_view) =
-            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let mut session = session_view.observe();
         let original_id = session.id();
         // The scheduler must perform the pending -> running transition itself.
@@ -752,7 +753,7 @@ fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
         Project::from_cwd(state.path()).unwrap(),
     );
     let (_runtime, session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     let turn_id = session
         .create_pending_user_turn(UserMessage::new("first"))
@@ -762,7 +763,7 @@ fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
     seed(&store, &session);
 
     let (_, recovered_view) =
-        LiveSession::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+        LiveSession::start_mode(store, StartupSessionMode::Resume(session.id())).unwrap();
     let recovered = recovered_view.observe();
     assert!(
         !recovered.has_ready_user_turn(),
@@ -983,7 +984,7 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
         Project::from_cwd(workspace.path()).unwrap(),
     );
     let (_runtime, session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     let turn_id = session
         .create_pending_user_turn(UserMessage::new("@first.txt"))
@@ -1248,7 +1249,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
         Project::from_cwd(workspace.path()).unwrap(),
     );
     let (mut runtime, session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     let mut work = WorkState::new(Scheduler::new(), false);
     let registry = crate::agent::projection::test_registry_at(workspace.path());
@@ -1555,7 +1556,7 @@ async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_sh
         assert!(!saved.has_ready_user_turn());
         assert_eq!(shell.executions(), 1);
         assert_eq!(read.executions(), 1);
-        let (_, recovered) = LiveSession::start(
+        let (_, recovered) = LiveSession::start_mode(
             harness.store.clone(),
             StartupSessionMode::Resume(harness.id),
         )
@@ -1584,6 +1585,7 @@ async fn configured_shell_rules_reach_runtime_tools() {
     let registry = runtime_tools(
         root.path().to_path_buf(),
         "/bin/sh".into(),
+        crate::project::ClientEnv::capture(),
         &ToolLimits::default(),
         Arc::default(),
         &[],
@@ -1650,6 +1652,7 @@ async fn configured_read_roots_reach_the_read_tool() {
     let registry = runtime_tools(
         workspace.path().to_path_buf(),
         "/bin/sh".into(),
+        crate::project::ClientEnv::capture(),
         &ToolLimits::default(),
         Arc::default(),
         std::slice::from_ref(&root),
@@ -1775,7 +1778,7 @@ async fn the_initial_root_snapshot_is_published() {
         state.path().to_path_buf(),
         Project::from_cwd(workspace.path()).unwrap(),
     );
-    let (runtime, mut view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let (runtime, mut view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     let session = view.observe();
     let initial = session.clone();
     let id = session.id();
@@ -1882,7 +1885,7 @@ async fn each_streamed_delta_is_published_once() {
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let (mut runtime, view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     runtime.update(|session| {
         let id = session
             .create_pending_user_turn(UserMessage::new("hi"))
@@ -1917,7 +1920,7 @@ async fn tool_argument_and_reasoning_text_deltas_under_the_limit_publish_nothing
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let (mut runtime, view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     runtime.update(|session| {
         let id = session
             .create_pending_user_turn(UserMessage::new("hi"))

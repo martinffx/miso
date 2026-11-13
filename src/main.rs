@@ -30,6 +30,51 @@ fn startup_session_mode(
     }
 }
 
+fn startup_session_error(
+    command: &miso::cli::Command,
+    e: miso::agent::live_session::LiveSessionError,
+) -> std::io::Error {
+    tracing::error!(error = %e, command = ?command, "failed to validate startup session");
+    match e {
+        miso::agent::live_session::LiveSessionError::Store(err) => match err {
+            miso::session_store::SessionStoreError::Io(err) => err,
+            miso::session_store::SessionStoreError::NotFound { .. } => {
+                startup_error(std::io::ErrorKind::NotFound, err)
+            }
+            miso::session_store::SessionStoreError::Parse(_)
+            | miso::session_store::SessionStoreError::Validation(_)
+            | miso::session_store::SessionStoreError::UnsupportedFormat { .. }
+            | miso::session_store::SessionStoreError::OnlyUnsupportedSessions { .. } => {
+                startup_error(std::io::ErrorKind::InvalidData, err)
+            }
+        },
+        miso::agent::live_session::LiveSessionError::NoStoredSessionForProject { .. } => {
+            startup_error(std::io::ErrorKind::NotFound, e)
+        }
+    }
+}
+
+fn startup_resolve_error(
+    command: &miso::cli::Command,
+    e: miso::startup::StartupError,
+) -> std::io::Error {
+    match e {
+        miso::startup::StartupError::Session(e) => startup_session_error(command, e),
+        miso::startup::StartupError::Project(e) => {
+            tracing::error!(error = %e, command = ?command, "failed to resolve project context");
+            let kind = match e {
+                miso::project::ProjectError::MissingWorkspaceRoot(_) => {
+                    std::io::ErrorKind::NotFound
+                }
+                miso::project::ProjectError::Io(_) | miso::project::ProjectError::Git(_) => {
+                    std::io::ErrorKind::InvalidData
+                }
+            };
+            startup_error(kind, e)
+        }
+    }
+}
+
 fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
     matches!(
         command,
@@ -217,74 +262,37 @@ fn main() -> std::io::Result<()> {
         tracing::error!(error = %e, "failed to canonicalize startup working directory");
         startup_error(std::io::ErrorKind::InvalidData, e)
     })?;
-    let project = miso::project::Project::resolve().map_err(|e| {
-        tracing::error!(error = %e, "failed to resolve project");
-        startup_error(std::io::ErrorKind::InvalidData, e)
-    })?;
-    let project_repo_root = project.repo_root().map(std::path::Path::to_path_buf);
-    let workspace_root = project.workspace_root(&canonical_launch_cwd).to_path_buf();
-    let catalog = std::sync::Arc::new(miso::agent::definitions::AgentCatalog::load(
-        &config_path,
-        &workspace_root,
-    ));
-    for diagnostic in catalog.diagnostics() {
+    let store_root = config_path
+        .parent()
+        .expect("config path always has a parent")
+        .to_path_buf();
+    let startup_mode = startup_session_mode(&command).expect("auth commands already returned");
+    let miso::startup::Startup {
+        store: session_store,
+        target: startup_target,
+        context: project,
+    } = miso::startup::resolve_startup(
+        store_root,
+        &miso::project::UserPaths {
+            config_path: config_path.clone(),
+            home: std::env::home_dir(),
+        },
+        miso::project::ClientEnv::capture(),
+        &config.tools.limits,
+        &canonical_launch_cwd,
+        startup_mode,
+    )
+    .map_err(|e| startup_resolve_error(&command, e))?;
+    for diagnostic in project.agents.diagnostics() {
         tracing::warn!(agent_file = %diagnostic.path.display(), warning = %diagnostic.message,
             "skipped agent definition");
     }
-    let shell = miso::project::ClientEnv::capture().shell();
-    let session_origin =
-        miso::project::SessionOrigin::from_launch(&canonical_launch_cwd).map_err(|e| {
-            tracing::error!(error = %e, "failed to resolve session origin");
-            startup_error(std::io::ErrorKind::InvalidData, e)
-        })?;
-    let session_store = miso::session_store::SessionStore::from_config_root(
-        config_path
-            .parent()
-            .expect("config path always has a parent")
-            .to_path_buf(),
-        project,
-        session_origin,
-    );
-    let instruction_set = miso::instructions::load_instruction_set(
-        &config_path,
-        &current_working_directory,
-        project_repo_root.as_deref(),
-    );
-    let skills = std::sync::Arc::new(miso::skills::SkillCatalog::discover(
-        std::env::home_dir().as_deref(),
-        &canonical_launch_cwd,
-        project_repo_root.as_deref(),
-        &config.tools.limits,
-    ));
-    for diagnostic in skills.diagnostics() {
+    for diagnostic in project.skills.diagnostics() {
         tracing::warn!(path = %diagnostic.path.display(), message = %diagnostic.message, "skill discovery failed");
     }
-    let startup_mode = startup_session_mode(&command).expect("auth commands already returned");
-    let stored_model = miso::agent::live_session::LiveSession::validate_startup(
-        &session_store,
-        startup_mode,
-    )
-    .map_err(|e| {
-        tracing::error!(error = %e, command = ?command, "failed to validate startup session");
-        match e {
-            miso::agent::live_session::LiveSessionError::Store(err) => match err {
-                miso::session_store::SessionStoreError::Io(err) => err,
-                miso::session_store::SessionStoreError::NotFound { .. } => {
-                    startup_error(std::io::ErrorKind::NotFound, err)
-                }
-                miso::session_store::SessionStoreError::Parse(_)
-                | miso::session_store::SessionStoreError::Validation(_)
-                | miso::session_store::SessionStoreError::UnsupportedFormat { .. }
-                | miso::session_store::SessionStoreError::OnlyUnsupportedSessions { .. } => {
-                    startup_error(std::io::ErrorKind::InvalidData, err)
-                }
-            },
-            miso::agent::live_session::LiveSessionError::NoStoredSessionForProject { .. } => {
-                startup_error(std::io::ErrorKind::NotFound, e)
-            }
-        }
-    })?;
-    let config = miso::agent::live_session::overlay_session_model(config, stored_model.as_ref());
+    let project = std::sync::Arc::new(project);
+    let config =
+        miso::agent::live_session::overlay_session_model(config, startup_target.model.as_ref());
 
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
@@ -295,7 +303,7 @@ fn main() -> std::io::Result<()> {
             &config,
             &auth_path,
             &auth_store,
-            stored_model.as_ref(),
+            startup_target.model.as_ref(),
         ))
         .map_err(|e| {
             tracing::error!(error = %e, "failed to resolve startup state");
@@ -307,13 +315,9 @@ fn main() -> std::io::Result<()> {
             provider,
             initial_settings,
             session_store,
-            startup_mode,
+            startup_target,
             prompt_modes,
-            instruction_set,
-            skills,
-            workspace_root,
-            shell,
-            catalog,
+            project,
             auth_path,
             config_path,
         }))
@@ -328,13 +332,9 @@ struct AppOpts {
     provider: miso::provider::factory::ActiveProvider,
     initial_settings: miso::agent::types::CallSettings,
     session_store: miso::session_store::SessionStore,
-    startup_mode: miso::agent::live_session::StartupSessionMode,
+    startup_target: miso::agent::live_session::StartupTarget,
     prompt_modes: miso::prompt::PromptModeRegistry,
-    instruction_set: miso::instructions::InstructionSet,
-    skills: std::sync::Arc<miso::skills::SkillCatalog>,
-    workspace_root: std::path::PathBuf,
-    shell: std::path::PathBuf,
-    catalog: std::sync::Arc<miso::agent::definitions::AgentCatalog>,
+    project: std::sync::Arc<miso::project::ProjectContext>,
     auth_path: std::path::PathBuf,
     config_path: std::path::PathBuf,
 }
@@ -345,13 +345,9 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         provider,
         initial_settings,
         session_store,
-        startup_mode,
+        startup_target,
         prompt_modes,
-        instruction_set,
-        skills,
-        workspace_root,
-        shell,
-        catalog,
+        project,
         auth_path,
         config_path,
     } = opts;
@@ -364,14 +360,10 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         provider,
         initial_settings,
         session_store,
-        startup_mode,
+        startup_target,
         config: &config,
         prompt_modes,
-        instruction_set,
-        skills,
-        workspace_root,
-        shell,
-        catalog,
+        project,
         auth_path,
         config_path,
     })?;
