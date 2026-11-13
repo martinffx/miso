@@ -1,7 +1,7 @@
 use crate::config::ToolLimits;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[cfg(test)]
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
@@ -184,13 +184,6 @@ fn normalize_command(command: &str) -> String {
         .chars()
         .filter(|ch| matches!(ch, '\t' | '\n') || !ch.is_control())
         .collect()
-}
-
-pub fn resolved_shell() -> PathBuf {
-    std::env::var_os("SHELL")
-        .filter(|shell| !shell.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/bin/sh"))
 }
 
 pub fn authority_path_display(path: &Path) -> String {

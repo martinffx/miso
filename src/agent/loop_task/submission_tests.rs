@@ -278,7 +278,7 @@ struct Forwarded {
 fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded {
     use crate::agent::live_session::StartupSessionMode;
     let dir = tempfile::tempdir().unwrap();
-    let store = crate::session_store::SessionStore::new(
+    let store = crate::session_store::SessionStore::for_test(
         dir.path().into(),
         crate::project::Project::from_cwd(dir.path()).unwrap(),
     );

@@ -1,7 +1,13 @@
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use thiserror::Error;
+
+mod context;
+pub use context::{ProjectContext, UserPaths};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectKey(String);
@@ -42,27 +48,31 @@ impl Project {
     }
 
     pub fn resolve() -> Result<Self, ProjectError> {
-        let cwd = std::env::current_dir()?.canonicalize()?;
-        let repo_root = resolve_git_repo_root(&cwd);
+        Self::resolve_at(&std::env::current_dir()?)
+    }
 
-        match repo_root {
-            Ok(Some(repo_root)) => {
+    /// Resolve the Project for an explicit directory.
+    pub fn resolve_at(dir: &Path) -> Result<Self, ProjectError> {
+        let dir = dir.canonicalize()?;
+        match resolve_git_repo_root(&dir)? {
+            Some(repo_root) => {
                 let git_common_dir = PathBuf::from(git_output(
-                    &cwd,
+                    &dir,
                     &["rev-parse", "--path-format=absolute", "--git-common-dir"],
                 )?)
                 .canonicalize()?;
-                let branch = git_output(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
+                let branch = git_output(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])
                     .ok()
                     .and_then(|branch| (branch != "HEAD").then_some(branch));
                 Self::from_git_paths(&repo_root, &git_common_dir, branch)
             }
-            Ok(None) => Self::from_cwd(&cwd),
-            Err(ProjectError::Git(_)) | Err(ProjectError::Io(_)) if !has_git_ancestor(&cwd) => {
-                Self::from_cwd(&cwd)
-            }
-            Err(err) => Err(err),
+            None => Self::from_cwd(&dir),
         }
+    }
+
+    /// The Project of an origin, resolved from its Workspace Root.
+    pub fn from_origin(origin: &SessionOrigin) -> Result<Self, ProjectError> {
+        Self::resolve_at(&origin.workspace_root)
     }
 
     pub fn key(&self) -> &ProjectKey {
@@ -79,6 +89,67 @@ impl Project {
 
     pub fn workspace_root<'a>(&'a self, canonical_launch_cwd: &'a Path) -> &'a Path {
         self.repo_root().unwrap_or(canonical_launch_cwd)
+    }
+}
+
+/// Where a Session was launched: the canonical Workspace Root and Launch Directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionOrigin {
+    pub workspace_root: PathBuf,
+    pub launch_directory: PathBuf,
+}
+
+impl SessionOrigin {
+    /// The Workspace Root is the git worktree top-level of `dir`, or `dir` outside git.
+    pub fn from_launch(dir: &Path) -> Result<Self, ProjectError> {
+        let launch_directory = dir.canonicalize()?;
+        let workspace_root =
+            resolve_git_repo_root(&launch_directory)?.unwrap_or_else(|| launch_directory.clone());
+        Ok(Self {
+            workspace_root,
+            launch_directory,
+        })
+    }
+}
+
+/// The environment variables captured from a Client for a Live Session; never stored.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ClientEnv(BTreeMap<OsString, OsString>);
+
+/// Prints only the variable names: values may be secrets.
+impl std::fmt::Debug for ClientEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientEnv")
+            .field("names", &self.0.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl ClientEnv {
+    pub fn capture() -> Self {
+        Self(std::env::vars_os().collect())
+    }
+
+    pub fn from_vars<K: Into<OsString>, V: Into<OsString>>(
+        vars: impl IntoIterator<Item = (K, V)>,
+    ) -> Self {
+        Self(
+            vars.into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+        )
+    }
+
+    pub fn get(&self, key: &str) -> Option<&OsString> {
+        self.0.get(OsStr::new(key))
+    }
+
+    /// `SHELL` when set and non-empty, otherwise `/bin/sh`.
+    pub fn shell(&self) -> PathBuf {
+        self.get("SHELL")
+            .filter(|shell| !shell.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/bin/sh"))
     }
 }
 
@@ -99,6 +170,8 @@ pub enum ProjectError {
     Io(#[from] std::io::Error),
     #[error("failed to resolve git project: {0}")]
     Git(String),
+    #[error("workspace root does not exist: {}", .0.display())]
+    MissingWorkspaceRoot(PathBuf),
 }
 
 fn git_output(cwd: &Path, args: &[&str]) -> Result<String, ProjectError> {
@@ -155,10 +228,49 @@ fn hex_hash(path: &Path) -> String {
     format!("{:x}", digest)[..12].to_string()
 }
 
+/// Git fixtures pinned away from the developer's git config.
+#[cfg(test)]
+pub(crate) mod test_git {
+    use std::path::Path;
+    use std::process::Command;
+
+    pub(crate) fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?} failed");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn client_env_shell_is_shell_var_when_set() {
+        let env = ClientEnv::from_vars([("SHELL", "/bin/zsh")]);
+        assert_eq!(env.shell(), PathBuf::from("/bin/zsh"));
+    }
+
+    #[test]
+    fn client_env_shell_falls_back_to_bin_sh() {
+        assert_eq!(ClientEnv::default().shell(), PathBuf::from("/bin/sh"));
+    }
+
+    #[test]
+    fn client_env_capture_contains_process_variables() {
+        assert!(ClientEnv::capture().get("PATH").is_some());
+    }
 
     #[test]
     fn git_backed_project_keys_are_deterministic_from_git_common_dir_input() {
@@ -237,6 +349,95 @@ mod tests {
         assert_eq!(
             project.workspace_root(Path::new("/tmp/worktree/miso/src")),
             Path::new("/tmp/worktree/miso")
+        );
+    }
+
+    use super::test_git::git;
+
+    fn init_repo(dir: &Path) {
+        git(dir, &["init", "-q"]);
+        git(dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    }
+
+    #[test]
+    fn client_env_debug_hides_values() {
+        let env = ClientEnv::from_vars([("API_KEY", "s3cret")]);
+        let debug = format!("{env:?}");
+        assert!(debug.contains("API_KEY"));
+        assert!(!debug.contains("s3cret"));
+    }
+
+    #[test]
+    fn origin_in_nested_git_directory_has_repo_root_and_nested_launch_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let nested = repo.join("a/b");
+        std::fs::create_dir_all(&nested).unwrap();
+        init_repo(&repo);
+
+        let origin = SessionOrigin::from_launch(&nested).unwrap();
+
+        assert_eq!(origin.workspace_root, repo.canonicalize().unwrap());
+        assert_eq!(origin.launch_directory, nested.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn two_worktrees_share_a_project_key_with_different_workspace_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        git(
+            &repo,
+            &["worktree", "add", "-q", other.to_str().unwrap(), "-b", "wt"],
+        );
+
+        let a = SessionOrigin::from_launch(&repo).unwrap();
+        let b = SessionOrigin::from_launch(&other).unwrap();
+
+        assert_ne!(a.workspace_root, b.workspace_root);
+        assert_eq!(
+            Project::from_origin(&a).unwrap().key(),
+            Project::from_origin(&b).unwrap().key()
+        );
+    }
+
+    #[test]
+    fn origin_outside_git_uses_the_launch_directory_as_workspace_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("plain");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let origin = SessionOrigin::from_launch(&dir).unwrap();
+
+        let canonical = dir.canonicalize().unwrap();
+        assert_eq!(origin.workspace_root, canonical);
+        assert_eq!(origin.launch_directory, canonical);
+        assert_eq!(Project::from_origin(&origin).unwrap().branch(), None);
+    }
+
+    #[test]
+    fn origin_from_a_missing_directory_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let err = SessionOrigin::from_launch(&tmp.path().join("gone")).unwrap_err();
+
+        assert!(matches!(err, ProjectError::Io(_)));
+    }
+
+    #[test]
+    fn session_origin_round_trips_through_serde() {
+        let origin = SessionOrigin {
+            workspace_root: PathBuf::from("/tmp/repo"),
+            launch_directory: PathBuf::from("/tmp/repo/src"),
+        };
+
+        let json = serde_json::to_string(&origin).unwrap();
+
+        assert_eq!(
+            serde_json::from_str::<SessionOrigin>(&json).unwrap(),
+            origin
         );
     }
 }

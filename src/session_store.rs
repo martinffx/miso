@@ -1,5 +1,5 @@
 use crate::agent::types::{RawSession, Session, SessionKind};
-use crate::project::Project;
+use crate::project::{Project, SessionOrigin};
 use chrono::{DateTime, Utc};
 use serde_json::Error as SerdeError;
 use std::fs;
@@ -8,17 +8,19 @@ use std::path::PathBuf;
 use thiserror::Error;
 use uuid::Uuid;
 
-/// The on-disk format marker. A record without exactly this marker was written
-/// by an older miso and is not migrated (`SessionStoreError::UnsupportedFormat`).
+/// The on-disk format marker. V4 records are read (they take the store handle's origin) and
+/// every write is V5. Any other marker is `SessionStoreError::UnsupportedFormat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum SessionFormat {
+enum SessionFormat {
     #[serde(rename = "miso-session-v4")]
     V4,
+    #[serde(rename = "miso-session-v5")]
+    V5,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRecord {
-    pub format: SessionFormat,
+    pub origin: SessionOrigin,
     pub branch: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -27,13 +29,14 @@ pub struct SessionRecord {
 
 impl SessionRecord {
     pub fn new(
+        origin: SessionOrigin,
         branch: Option<String>,
         created_at: DateTime<Utc>,
         updated_at: DateTime<Utc>,
         session: Session,
     ) -> Self {
         Self {
-            format: SessionFormat::V4,
+            origin,
             branch,
             created_at,
             updated_at,
@@ -48,15 +51,51 @@ impl SessionRecord {
     }
 }
 
-/// The input struct for a stored record. `SessionRecord` is not
-/// `Deserialize`: `SessionRecord::try_from(raw)` validates the session.
+impl serde::Serialize for SessionRecord {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        /// The v5 wire shape; the format marker is written here, not held by the record.
+        #[derive(serde::Serialize)]
+        struct Wire<'a> {
+            format: SessionFormat,
+            origin: &'a SessionOrigin,
+            branch: &'a Option<String>,
+            created_at: DateTime<Utc>,
+            updated_at: DateTime<Utc>,
+            session: &'a Session,
+        }
+        Wire {
+            format: SessionFormat::V5,
+            origin: &self.origin,
+            branch: &self.branch,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            session: &self.session,
+        }
+        .serialize(serializer)
+    }
+}
+
+/// The input for a stored record, tagged by its format marker so a v4 record cannot carry an
+/// origin and a v5 record cannot lack one. `SessionRecord` is not `Deserialize`:
+/// `into_record` validates the session.
 #[derive(serde::Deserialize)]
-struct RawSessionRecord {
-    format: SessionFormat,
-    branch: Option<String>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    session: RawSession,
+#[serde(tag = "format")]
+enum RawSessionRecord {
+    #[serde(rename = "miso-session-v4")]
+    V4 {
+        branch: Option<String>,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+        session: RawSession,
+    },
+    #[serde(rename = "miso-session-v5")]
+    V5 {
+        origin: SessionOrigin,
+        branch: Option<String>,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+        session: RawSession,
+    },
 }
 
 /// Test-only convenience so fixtures and round-trip tests can read a record
@@ -69,21 +108,43 @@ impl<'de> serde::Deserialize<'de> for SessionRecord {
         D: serde::Deserializer<'de>,
     {
         let raw = <RawSessionRecord as serde::Deserialize>::deserialize(deserializer)?;
-        SessionRecord::try_from(raw).map_err(serde::de::Error::custom)
+        raw.into_record(&test_origin())
+            .map_err(serde::de::Error::custom)
     }
 }
 
-impl TryFrom<RawSessionRecord> for SessionRecord {
-    type Error = SessionStoreError;
-
-    fn try_from(raw: RawSessionRecord) -> Result<Self, Self::Error> {
-        let session = Session::try_from(raw.session)
+impl RawSessionRecord {
+    /// `v4_origin` is the origin a v4 record (which stores none) takes.
+    fn into_record(self, v4_origin: &SessionOrigin) -> Result<SessionRecord, SessionStoreError> {
+        let (origin, branch, created_at, updated_at, session) = match self {
+            Self::V4 {
+                branch,
+                created_at,
+                updated_at,
+                session,
+            } => (v4_origin.clone(), branch, created_at, updated_at, session),
+            Self::V5 {
+                origin,
+                branch,
+                created_at,
+                updated_at,
+                session,
+            } => {
+                if !origin.workspace_root.is_absolute() || !origin.launch_directory.is_absolute() {
+                    return Err(SessionStoreError::Validation(
+                        "v5 record origin paths must be absolute".to_string(),
+                    ));
+                }
+                (origin, branch, created_at, updated_at, session)
+            }
+        };
+        let session = Session::try_from(session)
             .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
         Ok(SessionRecord {
-            format: raw.format,
-            branch: raw.branch,
-            created_at: raw.created_at,
-            updated_at: raw.updated_at,
+            origin,
+            branch,
+            created_at,
+            updated_at,
             session,
         })
     }
@@ -100,19 +161,28 @@ struct DirectoryScan {
 pub struct SessionStore {
     root: PathBuf,
     project: Project,
+    /// The v4 fallback at parse, and the origin stamped on records this handle starts.
+    origin: SessionOrigin,
     /// Test seam: how many fsyncs `write` issued.
     #[cfg(test)]
     syncs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl SessionStore {
-    pub fn new(root: PathBuf, project: Project) -> Self {
+    pub fn new(root: PathBuf, project: Project, origin: SessionOrigin) -> Self {
         Self {
             root,
             project,
+            origin,
             #[cfg(test)]
             syncs: Default::default(),
         }
+    }
+
+    /// Test constructor: every test store shares one fixed origin.
+    #[cfg(test)]
+    pub(crate) fn for_test(root: PathBuf, project: Project) -> Self {
+        Self::new(root, project, test_origin())
     }
 
     fn sync(&self, file: &std::fs::File) -> io::Result<()> {
@@ -121,12 +191,16 @@ impl SessionStore {
         file.sync_all()
     }
 
-    pub fn from_config_root(config_root: PathBuf, project: Project) -> Self {
-        Self::new(config_root, project)
+    pub fn from_config_root(config_root: PathBuf, project: Project, origin: SessionOrigin) -> Self {
+        Self::new(config_root, project, origin)
     }
 
     pub fn project_key(&self) -> &str {
         self.project.key().as_str()
+    }
+
+    pub fn origin(&self) -> &SessionOrigin {
+        &self.origin
     }
 
     pub fn project_branch(&self) -> Option<&str> {
@@ -206,6 +280,7 @@ impl SessionStore {
         session: Session,
     ) -> Result<(), SessionStoreError> {
         self.write(&SessionRecord {
+            origin: self.origin.clone(),
             session,
             ..record.clone()
         })
@@ -251,7 +326,7 @@ impl SessionStore {
             io::ErrorKind::NotFound => not_found(),
             _ => SessionStoreError::Io(err),
         })?;
-        let record = parse_record(&contents)?;
+        let record = parse_record(&contents, &self.origin)?;
         if record.id() != session_id {
             return Err(SessionStoreError::Validation(
                 "record id must match requested session id".to_string(),
@@ -271,9 +346,11 @@ impl SessionStore {
                 count: scan.unsupported,
             });
         }
+        // Only Sessions of this Workspace Root; v4 records took the handle's origin.
         Ok(scan
             .records
             .into_iter()
+            .filter(|record| record.origin.workspace_root == self.origin.workspace_root)
             .max_by_key(|record| record.updated_at))
     }
 
@@ -288,7 +365,7 @@ impl SessionStore {
     }
 
     fn scan_roots(&self) -> Result<DirectoryScan, SessionStoreError> {
-        let mut scan = Self::scan_directory(&self.project_dir(), false)?;
+        let mut scan = Self::scan_directory(&self.project_dir(), false, &self.origin)?;
         scan.records
             .retain(|record| matches!(record.session.kind(), SessionKind::Root { .. }));
         Ok(scan)
@@ -307,7 +384,7 @@ impl SessionStore {
             .project_dir()
             .join(delegating_session_id.to_string())
             .join("children");
-        Ok(Self::scan_directory(&dir, true)?
+        Ok(Self::scan_directory(&dir, true, &self.origin)?
             .records
             .into_iter()
             .filter(|record| match record.session.kind() {
@@ -322,6 +399,7 @@ impl SessionStore {
     fn scan_directory(
         dir: &std::path::Path,
         skip_invalid: bool,
+        origin: &SessionOrigin,
     ) -> Result<DirectoryScan, SessionStoreError> {
         match fs::symlink_metadata(dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -350,7 +428,7 @@ impl SessionStore {
             else {
                 continue;
             };
-            match Self::load_record(&entry.path(), expected_id) {
+            match Self::load_record(&entry.path(), expected_id, origin) {
                 Ok(record) => scan.records.push(record),
                 Err(error @ SessionStoreError::UnsupportedFormat { .. }) => {
                     // Not corruption: a file written by an older miso. Skipped
@@ -379,10 +457,11 @@ impl SessionStore {
     fn load_record(
         path: &std::path::Path,
         expected_id: Uuid,
+        origin: &SessionOrigin,
     ) -> Result<SessionRecord, SessionStoreError> {
         repair_private_file(path)?;
         let contents = fs::read_to_string(path)?;
-        let record = parse_record(&contents)?;
+        let record = parse_record(&contents, origin)?;
         if record.id() != expected_id {
             return Err(SessionStoreError::Validation(
                 "record id must match scanned session id".to_string(),
@@ -394,6 +473,14 @@ impl SessionStore {
 
     fn project_dir(&self) -> PathBuf {
         self.root.join("sessions").join(self.project.key().as_str())
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_origin() -> SessionOrigin {
+    SessionOrigin {
+        workspace_root: PathBuf::from("/tmp/projects/miso"),
+        launch_directory: PathBuf::from("/tmp/projects/miso"),
     }
 }
 
@@ -510,9 +597,12 @@ struct FormatProbe {
 }
 
 /// Parses stored bytes: JSON into the input structs, then the validating
-/// conversion. A rule violation is a `Validation` error carrying the rule's
+/// conversion (v4 takes `v4_origin`). A rule violation is a `Validation` error carrying the rule's
 /// message; malformed JSON is a `Parse` error.
-fn parse_record(contents: &str) -> Result<SessionRecord, SessionStoreError> {
+fn parse_record(
+    contents: &str,
+    v4_origin: &SessionOrigin,
+) -> Result<SessionRecord, SessionStoreError> {
     let probe = serde_json::from_str::<FormatProbe>(contents)?;
     let supported = probe.format.as_deref().is_some_and(|format| {
         serde_json::from_value::<SessionFormat>(serde_json::Value::String(format.to_owned()))
@@ -523,7 +613,7 @@ fn parse_record(contents: &str) -> Result<SessionRecord, SessionStoreError> {
             found: probe.format,
         });
     }
-    SessionRecord::try_from(serde_json::from_str::<RawSessionRecord>(contents)?)
+    serde_json::from_str::<RawSessionRecord>(contents)?.into_record(v4_origin)
 }
 
 /// Store policy (not a `Session` rule): a streaming assistant turn with no

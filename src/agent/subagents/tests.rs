@@ -47,7 +47,7 @@ fn fixture(
     SessionStore,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         dir.path().to_owned(),
         Project::from_cwd(dir.path()).unwrap(),
     );
@@ -221,7 +221,7 @@ async fn cancel_all_drains_and_allows_new_work_with_original_attribution() {
 fn config(dir: &tempfile::TempDir) -> CoordinatorConfig {
     CoordinatorConfig {
         delegating_session_id: Uuid::new_v4(),
-        store: SessionStore::new(
+        store: SessionStore::for_test(
             dir.path().to_owned(),
             Project::from_cwd(dir.path()).unwrap(),
         ),

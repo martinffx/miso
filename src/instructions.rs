@@ -341,6 +341,33 @@ fn append_unique_files(
     }
 }
 
+/// Global instruction files followed by project ones, warning on each skipped file.
+pub fn load_instruction_set(
+    config_path: &Path,
+    launch_directory: &Path,
+    git_root: Option<&Path>,
+) -> InstructionSet {
+    let global = discover_global_instruction_files(config_path);
+    let project = discover_project_instruction_files(launch_directory, git_root);
+
+    for warning in global.warnings.iter().chain(project.warnings.iter()) {
+        tracing::warn!(
+            instruction_file = %warning.path_label,
+            warning = %warning.message,
+            "skipped instruction file"
+        );
+    }
+
+    let files = global
+        .instructions
+        .files()
+        .iter()
+        .chain(project.instructions.files().iter())
+        .cloned()
+        .collect();
+    InstructionSet::new(files)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

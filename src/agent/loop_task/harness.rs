@@ -25,6 +25,7 @@ pub(super) fn seed(store: &SessionStore, session: &Session) {
     let now = chrono::Utc::now();
     store
         .write(&crate::session_store::SessionRecord::new(
+            crate::session_store::test_origin(),
             Some("main".to_string()),
             now,
             now,
@@ -77,7 +78,8 @@ impl LoopHarness {
         C: Provider + Send + Sync + 'static,
     {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (runtime, session_view) =
             LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         Self::spawn_root(
@@ -106,7 +108,8 @@ impl LoopHarness {
         C: Provider + Send + Sync + 'static,
     {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (runtime, session_view) =
             LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         let settings = CallSettings {
@@ -158,7 +161,8 @@ impl LoopHarness {
         C: Provider + Send + Sync + 'static,
     {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (runtime, session_view) =
             LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         Self::spawn_root(
@@ -206,7 +210,8 @@ impl LoopHarness {
         C: Provider + Send + Sync + 'static,
     {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (mut runtime, session_view) =
             LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         // The saver never writes a root without turns, so rule changes become durable only
@@ -420,7 +425,8 @@ impl LoopHarness {
         shell_rules: ShellPermissions,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (runtime, session_view) =
             LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
         let session = session_view.observe();

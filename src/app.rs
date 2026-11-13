@@ -428,7 +428,7 @@ mod tests {
     use std::path::Path;
 
     fn session_store() -> SessionStore {
-        SessionStore::new(
+        SessionStore::for_test(
             std::env::temp_dir(),
             Project::from_cwd(Path::new("/tmp/projects/miso")).unwrap(),
         )
@@ -599,7 +599,7 @@ mod tests {
                 OpenAiProvider::for_api_key_at(SecretValue::from("test"), server.uri()).unwrap(),
             ),
             initial_settings: CallSettings::default(),
-            session_store: SessionStore::new(
+            session_store: SessionStore::for_test(
                 state.path().into(),
                 Project::from_cwd(workspace.path()).unwrap(),
             ),
@@ -724,7 +724,7 @@ mod tests {
                 OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
             ),
             initial_settings: CallSettings::default(),
-            session_store: SessionStore::new(state.path().to_path_buf(), project),
+            session_store: SessionStore::for_test(state.path().to_path_buf(), project),
             startup_mode: StartupSessionMode::New,
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),

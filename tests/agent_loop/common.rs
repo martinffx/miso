@@ -336,12 +336,20 @@ pub(crate) fn project() -> Project {
     Project::from_cwd(Path::new("/tmp/projects/miso")).unwrap()
 }
 
+pub(crate) fn origin() -> miso::project::SessionOrigin {
+    miso::project::SessionOrigin {
+        workspace_root: "/tmp/projects/miso".into(),
+        launch_directory: "/tmp/projects/miso".into(),
+    }
+}
+
 pub(crate) fn session_store(root: &Path) -> SessionStore {
-    SessionStore::new(root.to_path_buf(), project())
+    SessionStore::new(root.to_path_buf(), project(), origin())
 }
 
 pub(crate) fn stored_record(session: Session, updated_at: chrono::DateTime<Utc>) -> SessionRecord {
     SessionRecord::new(
+        origin(),
         Some("main".to_string()),
         updated_at - Duration::seconds(5),
         updated_at,

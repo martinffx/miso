@@ -10,7 +10,6 @@ use crate::agent::protocol::{
 mod root_subagents;
 mod scheduler_reducer;
 use crate::agent::live_session::LiveSession;
-use crate::agent::shell::resolved_shell;
 use crate::agent::shell_permissions::{
     LoopRules, PermissionRule, SessionRuleWriter, ShellPermissions, Verdict,
 };
@@ -81,7 +80,7 @@ pub async fn agent_task_with_modes<P: Provider>(
         initial_mode_id,
         instruction_set,
         workspace_root,
-        resolved_shell(),
+        crate::project::ClientEnv::capture().shell(),
         tool_limits,
     )
     .await

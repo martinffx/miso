@@ -405,7 +405,8 @@ mod flush_tests {
 
     fn live() -> (tempfile::TempDir, LiveSession) {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (live, _view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
         (dir, live)
     }

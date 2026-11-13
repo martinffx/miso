@@ -15,7 +15,7 @@ use std::num::NonZeroUsize;
 /// the store themselves and resume it instead.
 fn seeded_root(workspace: &std::path::Path) -> (tempfile::TempDir, SessionStore, uuid::Uuid) {
     let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         state.path().to_path_buf(),
         Project::from_cwd(workspace).unwrap(),
     );
@@ -260,7 +260,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
         }
 
         let state = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(
+        let store = SessionStore::for_test(
             state.path().to_path_buf(),
             Project::from_cwd(workspace.path()).unwrap(),
         );
@@ -473,7 +473,7 @@ async fn finish_todo(
 #[tokio::test]
 async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completion() {
     let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
@@ -519,7 +519,7 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
 async fn todo_settlement_validates_success_and_preserves_state_for_other_outcomes() {
     use crate::tool::{ToolError, ToolResult};
     let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
@@ -573,7 +573,7 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
 #[tokio::test]
 async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder_or_clear() {
     let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
@@ -659,7 +659,7 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
     }
     for new_session in [false, true] {
         let state = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(
+        let store = SessionStore::for_test(
             state.path().into(),
             Project::from_cwd(state.path()).unwrap(),
         );
@@ -747,7 +747,7 @@ fn scoped_commands_cannot_retarget_root_or_nest_envelopes() {
 #[test]
 fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
     let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         state.path().to_path_buf(),
         Project::from_cwd(state.path()).unwrap(),
     );
@@ -978,7 +978,7 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
     std::fs::write(workspace.path().join("first.txt"), "first").unwrap();
     std::fs::write(workspace.path().join("second.txt"), "second").unwrap();
     let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         state.path().to_path_buf(),
         Project::from_cwd(workspace.path()).unwrap(),
     );
@@ -1243,7 +1243,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let workspace = tempfile::tempdir().unwrap();
     std::fs::write(workspace.path().join("context.txt"), "context").unwrap();
     let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         state.path().to_path_buf(),
         Project::from_cwd(workspace.path()).unwrap(),
     );
@@ -1771,7 +1771,7 @@ async fn the_initial_root_snapshot_is_published() {
 
     let workspace = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         state.path().to_path_buf(),
         Project::from_cwd(workspace.path()).unwrap(),
     );
@@ -1878,7 +1878,7 @@ async fn the_session_is_published_when_the_ui_goes_away_mid_tool() {
 #[tokio::test]
 async fn each_streamed_delta_is_published_once() {
     let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
@@ -1913,7 +1913,7 @@ async fn each_streamed_delta_is_published_once() {
 #[tokio::test]
 async fn tool_argument_and_reasoning_text_deltas_under_the_limit_publish_nothing() {
     let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );

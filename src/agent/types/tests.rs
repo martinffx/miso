@@ -976,7 +976,7 @@ fn durable_eq_sees_a_tool_change_in_a_streaming_turn_that_a_queued_user_turn_fol
 
     // The record builder agrees with `durable_eq` and passes the store's validation.
     let dir = tempfile::tempdir().unwrap();
-    let store = crate::session_store::SessionStore::new(
+    let store = crate::session_store::SessionStore::for_test(
         dir.path().into(),
         crate::project::Project::from_cwd(dir.path()).unwrap(),
     );
@@ -984,6 +984,7 @@ fn durable_eq_sees_a_tool_change_in_a_streaming_turn_that_a_queued_user_turn_fol
     let snapshot = session.durable_snapshot();
     store
         .write(&crate::session_store::SessionRecord::new(
+            crate::session_store::test_origin(),
             None,
             now,
             now,

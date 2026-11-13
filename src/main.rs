@@ -231,15 +231,21 @@ fn main() -> std::io::Result<()> {
         tracing::warn!(agent_file = %diagnostic.path.display(), warning = %diagnostic.message,
             "skipped agent definition");
     }
-    let shell = miso::agent::shell::resolved_shell();
+    let shell = miso::project::ClientEnv::capture().shell();
+    let session_origin =
+        miso::project::SessionOrigin::from_launch(&canonical_launch_cwd).map_err(|e| {
+            tracing::error!(error = %e, "failed to resolve session origin");
+            startup_error(std::io::ErrorKind::InvalidData, e)
+        })?;
     let session_store = miso::session_store::SessionStore::from_config_root(
         config_path
             .parent()
             .expect("config path always has a parent")
             .to_path_buf(),
         project,
+        session_origin,
     );
-    let instruction_set = load_startup_instruction_set(
+    let instruction_set = miso::instructions::load_instruction_set(
         &config_path,
         &current_working_directory,
         project_repo_root.as_deref(),
@@ -315,35 +321,6 @@ fn main() -> std::io::Result<()> {
             tracing::error!(error = %e, "application exited with error");
             e
         })
-}
-
-fn load_startup_instruction_set(
-    config_path: &std::path::Path,
-    current_working_directory: &std::path::Path,
-    project_repo_root: Option<&std::path::Path>,
-) -> miso::instructions::InstructionSet {
-    let global = miso::instructions::discover_global_instruction_files(config_path);
-    let project = miso::instructions::discover_project_instruction_files(
-        current_working_directory,
-        project_repo_root,
-    );
-
-    for warning in global.warnings.iter().chain(project.warnings.iter()) {
-        tracing::warn!(
-            instruction_file = %warning.path_label,
-            warning = %warning.message,
-            "skipped instruction file"
-        );
-    }
-
-    let files = global
-        .instructions
-        .files()
-        .iter()
-        .chain(project.instructions.files().iter())
-        .cloned()
-        .collect();
-    miso::instructions::InstructionSet::new(files)
 }
 
 struct AppOpts {

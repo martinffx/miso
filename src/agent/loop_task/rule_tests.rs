@@ -115,7 +115,7 @@ fn root_with_rules(config: ShellRules, session: ShellRules) -> (LoopHarness, She
 /// A store holding a persisted root session that already carries `stored` rules.
 fn seeded_store(stored: &[&str]) -> (tempfile::TempDir, SessionStore, uuid::Uuid) {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let (_runtime, session_view) =
         LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();

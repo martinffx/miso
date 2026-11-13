@@ -85,7 +85,7 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(
+        let store = SessionStore::for_test(
             dir.path().to_path_buf(),
             Project::from_cwd(dir.path()).unwrap(),
         );
@@ -194,7 +194,7 @@ fn tool_events(name: &str, arguments: &str) -> Vec<ProviderEvent> {
 #[tokio::test]
 async fn child_tools_require_approval_then_continue_assignment() {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         dir.path().to_path_buf(),
         Project::from_cwd(dir.path()).unwrap(),
     );
@@ -296,7 +296,7 @@ async fn child_tools_require_approval_then_continue_assignment() {
 #[tokio::test]
 async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         dir.path().to_path_buf(),
         Project::from_cwd(dir.path()).unwrap(),
     );
@@ -388,7 +388,7 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
         }
     }
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         dir.path().to_path_buf(),
         Project::from_cwd(dir.path()).unwrap(),
     );
@@ -491,7 +491,7 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
     }
     for startup in [true, false] {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(
+        let store = SessionStore::for_test(
             dir.path().to_path_buf(),
             Project::from_cwd(dir.path()).unwrap(),
         );
@@ -545,7 +545,7 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
 #[tokio::test]
 async fn recovered_child_cannot_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         dir.path().to_path_buf(),
         Project::from_cwd(dir.path()).unwrap(),
     );
@@ -583,7 +583,7 @@ async fn recovered_child_cannot_restart() {
 #[tokio::test]
 async fn child_tool_budget_overflow_fails_without_follow_up_call() {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         dir.path().to_path_buf(),
         Project::from_cwd(dir.path()).unwrap(),
     );

@@ -1,0 +1,219 @@
+use super::{ClientEnv, Project, ProjectError, SessionOrigin};
+use crate::agent::definitions::AgentCatalog;
+use crate::config::ToolLimits;
+use crate::instructions::{InstructionSet, load_instruction_set};
+use crate::skills::SkillCatalog;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The per-user locations a Project Context reads global state from.
+#[derive(Debug, Clone)]
+pub struct UserPaths {
+    pub config_path: PathBuf,
+    pub home: Option<PathBuf>,
+}
+
+/// Everything discovered for a Session from its origin and Client Environment.
+#[derive(Debug, Clone)]
+pub struct ProjectContext {
+    /// The origin the context was resolved from; records a Launch Directory replacement.
+    pub origin: SessionOrigin,
+    pub project: Project,
+    pub env: ClientEnv,
+    pub shell: PathBuf,
+    pub instructions: InstructionSet,
+    pub skills: Arc<SkillCatalog>,
+    pub agents: Arc<AgentCatalog>,
+}
+
+impl ProjectContext {
+    /// The only IO. A missing Workspace Root is an error; a missing Launch Directory
+    /// is replaced by `current_dir` when that is inside the Workspace Root, else by the Workspace Root.
+    pub fn resolve(
+        origin: SessionOrigin,
+        env: ClientEnv,
+        user: &UserPaths,
+        limits: &ToolLimits,
+        current_dir: &Path,
+    ) -> Result<Self, ProjectError> {
+        if !origin.workspace_root.is_dir() {
+            return Err(ProjectError::MissingWorkspaceRoot(origin.workspace_root));
+        }
+        let origin = if origin.launch_directory.is_dir() {
+            origin
+        } else {
+            let current = current_dir.canonicalize()?;
+            let launch_directory = if current.starts_with(&origin.workspace_root) {
+                current
+            } else {
+                origin.workspace_root.clone()
+            };
+            SessionOrigin {
+                launch_directory,
+                ..origin
+            }
+        };
+        let project = Project::from_origin(&origin)?;
+        let git_root = project.repo_root();
+        let instructions =
+            load_instruction_set(&user.config_path, &origin.launch_directory, git_root);
+        let skills = Arc::new(SkillCatalog::discover(
+            user.home.as_deref(),
+            &origin.launch_directory,
+            git_root,
+            limits,
+        ));
+        let agents = Arc::new(AgentCatalog::load(
+            &user.config_path,
+            &origin.workspace_root,
+        ));
+        let shell = env.shell();
+        Ok(Self {
+            origin,
+            project,
+            env,
+            shell,
+            instructions,
+            skills,
+            agents,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    struct Fixture {
+        _tmp: tempfile::TempDir,
+        repo: PathBuf,
+        nested: PathBuf,
+        user: UserPaths,
+    }
+
+    fn fixture() -> Fixture {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let nested = repo.join("a/b");
+        fs::create_dir_all(&nested).unwrap();
+        let config = tmp.path().join("config");
+        fs::create_dir_all(&config).unwrap();
+        crate::project::test_git::git(&repo, &["init", "-q"]);
+        let user = UserPaths {
+            config_path: config.join("miso.toml"),
+            home: Some(tmp.path().join("home")),
+        };
+        Fixture {
+            _tmp: tmp,
+            repo,
+            nested,
+            user,
+        }
+    }
+
+    fn resolve(
+        f: &Fixture,
+        origin: SessionOrigin,
+        cwd: &Path,
+    ) -> Result<ProjectContext, ProjectError> {
+        ProjectContext::resolve(
+            origin,
+            ClientEnv::from_vars([("SHELL", "/bin/zsh")]),
+            &f.user,
+            &ToolLimits::default(),
+            cwd,
+        )
+    }
+
+    #[test]
+    fn instruction_files_and_skills_are_discovered_from_a_nested_launch_directory() {
+        let f = fixture();
+        fs::write(f.repo.join("AGENTS.md"), "root rules").unwrap();
+        fs::write(f.nested.join("AGENTS.md"), "nested rules").unwrap();
+        let skill = f.nested.join(".agents/skills/demo");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: demo\ndescription: a demo\n---\nbody\n",
+        )
+        .unwrap();
+        let origin = SessionOrigin::from_launch(&f.nested).unwrap();
+
+        let ctx = resolve(&f, origin, &f.repo).unwrap();
+
+        let rendered = ctx.instructions.rendered();
+        assert!(rendered.contains("root rules") && rendered.contains("nested rules"));
+        assert!(ctx.skills.skills().any(|s| s.metadata().name == "demo"));
+    }
+
+    #[test]
+    fn agent_catalog_reads_the_workspace_roots_agents() {
+        let f = fixture();
+        let agents = f.repo.join(".miso/agents");
+        fs::create_dir_all(&agents).unwrap();
+        fs::write(
+            agents.join("helper.md"),
+            "---\nname: helper\ndescription: helps\n---\nprompt\n",
+        )
+        .unwrap();
+        let origin = SessionOrigin::from_launch(&f.nested).unwrap();
+
+        let ctx = resolve(&f, origin, &f.repo).unwrap();
+
+        assert!(ctx.agents.get("helper").is_some());
+    }
+
+    #[test]
+    fn a_missing_workspace_root_is_a_typed_error_naming_the_path() {
+        let f = fixture();
+        let gone = f.repo.join("gone");
+        let origin = SessionOrigin {
+            workspace_root: gone.clone(),
+            launch_directory: gone.clone(),
+        };
+
+        let err = resolve(&f, origin, &f.repo).unwrap_err();
+
+        assert!(matches!(&err, ProjectError::MissingWorkspaceRoot(p) if *p == gone));
+        assert!(err.to_string().contains(gone.to_str().unwrap()));
+    }
+
+    #[test]
+    fn a_missing_launch_directory_falls_back_to_a_current_directory_inside_the_root() {
+        let f = fixture();
+        let mut origin = SessionOrigin::from_launch(&f.repo).unwrap();
+        origin.launch_directory = f.repo.join("removed");
+
+        let ctx = resolve(&f, origin.clone(), &f.nested).unwrap();
+
+        assert_eq!(ctx.origin.workspace_root, origin.workspace_root);
+        assert_eq!(
+            ctx.origin.launch_directory,
+            f.nested.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_missing_launch_directory_falls_back_to_the_root_when_the_current_directory_is_outside() {
+        let f = fixture();
+        let other = tempfile::tempdir().unwrap();
+        let mut origin = SessionOrigin::from_launch(&f.repo).unwrap();
+        origin.launch_directory = f.repo.join("removed");
+
+        let ctx = resolve(&f, origin.clone(), other.path()).unwrap();
+
+        assert_eq!(ctx.origin.launch_directory, origin.workspace_root);
+    }
+
+    #[test]
+    fn shell_and_env_come_from_the_given_client_env() {
+        let f = fixture();
+        let origin = SessionOrigin::from_launch(&f.repo).unwrap();
+
+        let ctx = resolve(&f, origin, &f.repo).unwrap();
+
+        assert_eq!(ctx.shell, PathBuf::from("/bin/zsh"));
+        assert_eq!(ctx.env.get("SHELL").unwrap(), "/bin/zsh");
+    }
+}

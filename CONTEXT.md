@@ -40,6 +40,10 @@ _Avoid_: Transcript, chat log when the resumable scope matters.
 The single writable instance of a Session during a run, held by the Agent loop that owns it. Every change to it is published to the UI and saved to the Session Store in the background.
 _Avoid_: Session runtime, session service.
 
+**Client Environment**:
+The environment variables captured from a Client for a Live Session, never stored.
+_Avoid_: Process env, ambient environment.
+
 **Session View**:
 Read-only access to the latest published Session, held by the UI. It is retired by ADR-0015, which replaces it with the Client's replica.
 _Avoid_: Session Projection, which is the rendered form.
@@ -55,6 +59,18 @@ _Avoid_: Project, branch name.
 **Workspace Root**:
 The canonical root a Session is scoped to for file tools, the file picker and Shell Call execution: the Git worktree top-level of the directory the Session was created from, or that directory outside Git. It is fixed when the Session is created, and attaching or resuming from elsewhere keeps it.
 _Avoid_: Project when referring to command execution.
+
+**Launch Directory**:
+The canonical directory a Session was started from. It is recorded with the Session and may be inside or equal to the Workspace Root. Instruction Files and Skills are discovered from it.
+_Avoid_: cwd, Workspace Root when the exact starting directory matters.
+
+**Session Origin**:
+The pair of Workspace Root and Launch Directory recorded when a Session is created. Attaching or resuming from elsewhere keeps it, except that a Launch Directory that no longer exists is replaced by the current directory if that is inside the Workspace Root, otherwise by the Workspace Root.
+_Avoid_: Project, working directory.
+
+**Project Context**:
+The per-Session state resolved from a Session Origin and a Client Environment: the Project, shell, Instruction Files, Skill Catalog and Agent Catalog that apply to that Session.
+_Avoid_: Project when the Session's own discovered instructions, skills and agents are meant, global config.
 
 **Tool Registry**:
 The ordered collection coupling each Tool Definition, input-schema validator, and Tool implementation. It supplies eligible Provider definitions and execution lookup.
