@@ -40,7 +40,7 @@ One pass of the UI: it reads the Agent's latest published Session, applies it th
 _Avoid_: Redraw, wake.
 
 **Frame Step**:
-One named part of a Frame that applies one slice of the published Session to the UI, such as the checklist, the prompt queue or the settling of a submission. A Step runs only when its slice has changed.
+One named part of a Frame that applies one slice of the published Session to the UI, such as the checklist, the prompt queue or the settling of a submission. A Step runs only when its slice differs between the previous published Session and the new one.
 _Avoid_: Effect, reconcile, sync.
 
 **Screen**:

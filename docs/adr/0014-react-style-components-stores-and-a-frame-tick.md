@@ -14,7 +14,7 @@ ADR-0008 says `update` is the one place UI state changes, but a draw also record
 
 **Shared state lives in two stores.** The Agent Store (`src/ui/store/agent.rs`) is the UI's one seam to the Agent: it pins one root Session per frame, sends `Command`s, and records when the Agent is gone. The UI Store (`src/ui/store/ui.rs`) is a concrete reducer for UI facts. Both are held through `Shared<S>` handles. A selector is a function from the stores' state to the value a component needs; a scan goes through a `Memo` it is handed. Selectors belong to no component. The Screen (what is shown and who has the keys) is derived from them, never stored.
 
-**The UI renders on a 16 ms frame tick.** Only the frame `Tick` draws. Each frame reads the terminal size, drains background results, observes the Agent (Agent-closed flag first, then the Session, then focus), and draws. Observing the Session runs named steps, each with its own cursor, so a publish repeats only the steps whose slice moved. Effects are not a primitive.
+**The UI renders on a 16 ms frame tick.** Only the frame `Tick` draws. Each frame reads the terminal size, drains background results, observes the Agent (Agent-closed flag first, then the Session, then focus), and draws. Observing the Session runs named steps, each gated on whether its slice moved between the previous and the new root, so a publish repeats only the steps whose slice moved. Effects are not a primitive.
 
 ## Considered Options
 

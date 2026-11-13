@@ -17,7 +17,7 @@ Session flow (`src/agent/live_session.rs`, `src/ui/store/agent.rs`, `src/ui/real
 
 1. The Agent's `LiveSession` publishes a new `Session` on a `tokio::sync::watch` channel. The UI holds only the read side, `SessionView`, inside the `AgentStore`. Nothing wakes the UI for a publish.
 2. Every 16 ms the listener sends a frame `Tick`. A `Tick` that draws (see step 5) runs `Model::begin_frame`, which reads the terminal size, drains the background results (git probe, file search), then `observe_agent`: it reads whether the Agent is closed first, then `observe_session` (which calls `AgentStore::pin_root`), then `on_agent_closed` if it was closed, then `probe_when_work_ends` and `sync_focus`. Reading the closed flag first keeps an outcome published just before the Agent closed.
-3. `observe_session` ignores a root that is `Same` as the last one. Otherwise it runs named steps, each with its own cursor in `StepCursors` (`src/ui/store/cursors.rs`): new-session reset, checklist, agents, prompt queue and arrival, picker refresh, then settle the submission, restorations, prompt failures, error and `pending_model`, and hold release. A publish that moves one slice repeats none of the others.
+3. `observe_session` ignores a root that is `Same` as the last one. Otherwise it runs named steps, each running only when its slice moved between the last observed root and the new one (a predicate in `src/ui/realm/steps.rs`): new-session reset, checklist, agents, prompt queue and arrival, picker refresh, then settle the submission, restorations, prompt failures, error and `pending_model`, and hold release. A publish that moves one slice repeats none of the others.
 4. `Model::prepare_frame` follows the prompt on screen and its rows (the prompt is wrapped once per frame, here, and the layout reads the recorded rows) and runs `commit_transcript`, which plans the Stream Section and commits newly stable lines to scrollback. While an inspector is open the root transcript is left alone.
 5. `Model::view` draws: it asks the layout for the areas and calls each visible component's `view`. Only the frame `Tick` draws (`frame_or_wake`); a `Tick` within a quarter interval (4 ms) of the end of the last drawn frame is merged into it, so Ticks stacked behind a slow frame do not draw. The loop takes one event per `app.tick(BlockCollectUpTo(1))`, handles it fully, and re-derives focus, so a later key never routes to stale focus. A keypress or a publish shows up to one frame later.
 
@@ -60,7 +60,7 @@ The Screen (`src/ui/store/screen.rs`) is `Screen { base, prompt, keys }`, derive
 | `useReducer`, Redux | The UI Store's `reduce(state, action)`, a concrete pure reducer (`UiAction`). No generic `Store<S, A>`. |
 | `useContext`, `useSelector` | A `Shared<AgentStore>` or `Shared<UiStore>` handle held by the component, read through Selectors in `view`. |
 | `useMemo`, `React.memo` | `Memo<D: Same, T>` (`src/ui/component/memo.rs`): recomputes only when deps are not `Same`. |
-| `useEffect` | None. Work that reacts to the Session is a named step in `observe_session` with its own cursor in `StepCursors`. |
+| `useEffect` | None. Work that reacts to the Session is a named step in `observe_session` with a predicate over the previous and the new root in `steps.rs`. |
 | `useRef`, measure-then-render | Local state clamped in the draw (the Checklist's scroll); a Model field the layout reads (the prompt band's rows). |
 | Controlled input | The Model owns the text and the component renders it. |
 | Uncontrolled input | The Composer, which keeps its own input state. |
@@ -74,7 +74,7 @@ Differences: no virtual DOM; no hook-order rules; no mount lifecycle (a componen
 
 - **One owner per piece of UI state.** Anti-pattern: mirroring a Session slice into a Model field and also selecting it in the component. Example: the delivered-result fact is `AgentViews`' set, which the blocks read through its `Shared` handle instead of a copy.
 - **A draw writes nothing but its own clamped state.** Anti-pattern: a draw that dispatches to a store or arms another component.
-- **Session-reacting work is a named step with a cursor.** Anti-pattern: an unguarded step that reruns every frame. A new step gets a cursor in `StepCursors` and a harness test.
+- **Session-reacting work is a named step with a moved predicate.** Anti-pattern: an unguarded step that reruns every frame. A new step gets a predicate in `steps.rs` and a harness test.
 - **Reset keys compare with `PartialEq`, never `Same`.** The session id and the todo list reset scroll, selection or the dwell, so a false "changed" is visible.
 - **Selectors stay O(1).** Clone `imbl` vectors and `Arc`s; a scan goes inside a `Memo` keyed on the slice, as `SessionTurnMemo` does for the turn.
 - **Derive, do not store, what a Session says.** The turn summary is `shown_turn` (`src/ui/store/turn.rs`); the Screen is `screen`. Store only history the Session no longer states (the prompt queue order, the hold, the override).

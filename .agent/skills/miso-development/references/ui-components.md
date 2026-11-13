@@ -12,7 +12,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | `Shared<S>` handle | `src/ui/store/mod.rs` |
 | `Screen { base, prompt, keys }` | `src/ui/store/screen.rs` |
 | Derived turn summary (`shown_turn`, `TurnState`) | `src/ui/store/turn.rs` |
-| Frame-step cursors (`StepCursors`) | `src/ui/store/cursors.rs` |
+| Frame-step predicates (`steps`) | `src/ui/realm/steps.rs` |
 | Props and row-building over the Session, and the pure helpers they use (`projection/`, `text.rs`, `footer.rs`, `agent_header.rs`, `thinking_indicator.rs`); `views` imports nothing from `realm` | `src/ui/views/` (`checklist.rs` has the `Memo` example) |
 | Components and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_blocks_props`) | `src/ui/realm/components/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_blocks.rs`, `inspector.rs`, `permissions.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`) |
 | Model: frame loop, steps, layout | `src/ui/realm/model.rs` (`begin_frame`, `observe_agent`, `observe_session`, `prepare_frame`, `sync_focus`, `view`) |
@@ -33,7 +33,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 
 ## Checklist: add a Session-reacting step
 
-1. Add a method to `StepCursors` (`src/ui/store/cursors.rs`) that reads the slice with its session id and says whether it moved. Use `Seen::moved` with `Same`; use `PartialEq` for a reset key.
+1. Add a function to `src/ui/realm/steps.rs` that takes the previous root (`Option<&Session>`) and the new one and says whether the slice moved. Use `moved` with `Same`; use `PartialEq` for a reset key.
 2. Call it from `Model::observe_session` in the right order, and make the step idempotent.
 3. Add a `UiHarness` test: publish, assert the step ran; publish an unrelated change and assert it did not run again.
 

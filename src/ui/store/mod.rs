@@ -1,7 +1,6 @@
 //! Stores: shared, typed state the UI's Components read through Selectors.
 
 pub mod agent;
-pub mod cursors;
 pub mod screen;
 #[cfg(test)]
 pub(crate) mod test_support;
