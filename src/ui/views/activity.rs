@@ -4,9 +4,9 @@
 //! the Activity Component selects the props and caches the text.
 
 use crate::identity::same_by_eq;
-use crate::ui::realm::text::SafeText;
-use crate::ui::realm::thinking_indicator::live_activity_status;
-use crate::ui::realm::types::TurnSummary;
+use crate::ui::store::turn::TurnSummary;
+use crate::ui::views::text::SafeText;
+use crate::ui::views::thinking_indicator::live_activity_status;
 
 /// What the UI is busy with, derived from the turn and any pending submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

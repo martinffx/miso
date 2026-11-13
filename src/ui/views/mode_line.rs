@@ -4,8 +4,8 @@
 //! line; the Mode Line Component selects the props and caches the line.
 
 use crate::identity::same_by_eq;
-use crate::ui::realm::types::mode_line_armed;
 use crate::ui::theme::UiTheme;
+use crate::ui::views::footer::mode_line_armed;
 use ratatui::text::Line;
 
 #[derive(Debug, Clone, PartialEq)]

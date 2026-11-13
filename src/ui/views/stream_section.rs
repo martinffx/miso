@@ -7,11 +7,11 @@
 use super::tool_progress::tool_progress_output;
 use crate::agent::types::{DelegationMetadata, ItemId, Session, Turn};
 use crate::identity::{Same, same_map, same_vec_by};
-use crate::ui::realm::projection::{
+use crate::ui::theme::UiTheme;
+use crate::ui::views::projection::{
     CommitBoundary, RenderedSession, TurnRenderCache, committed_prefix_line_count,
     plan_line_commit, render_session_cached,
 };
-use crate::ui::theme::UiTheme;
 use ratatui::text::Line;
 use std::io;
 use std::sync::Arc;

@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::ui::realm::footer::{GitSnapshot, parse_shortstat};
 use crate::ui::realm::git_command::run_git_with_timeout;
 use crate::ui::realm::types::UiMsg;
+use crate::ui::views::footer::{GitSnapshot, parse_shortstat};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Reads a Git Snapshot for a directory under a timeout. Injected so tests never run git.

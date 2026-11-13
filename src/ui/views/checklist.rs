@@ -4,12 +4,15 @@
 //! wrapped rows in a `Memo`, so they are rebuilt only when the todos, the expansion, the theme or
 //! the width change. The Checklist Component owns the scroll and the draw.
 
-use crate::agent::todo::TodoItem;
+use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::identity::{Same, same_vec};
 use crate::ui::component::Memo;
-use crate::ui::realm::types::TodoView;
 use crate::ui::theme::UiTheme;
-use ratatui::text::Line;
+use crate::ui::views::projection::split_and_wrap_lines;
+use crate::ui::views::text::SafeText;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ChecklistProps {
@@ -38,6 +41,141 @@ impl Same for RowsKey {
     }
 }
 
+/// Every row below the header, wrapped to `width`: all todos when `expanded`, else the five most
+/// pressing on one row each.
+pub(crate) fn content_lines(
+    todos: &[TodoItem],
+    expanded: bool,
+    width: u16,
+    theme: &UiTheme,
+) -> Vec<Line<'static>> {
+    let items: Vec<_> = if expanded {
+        todos.iter().collect()
+    } else {
+        [TodoStatus::InProgress, TodoStatus::Todo, TodoStatus::Done]
+            .into_iter()
+            .flat_map(|status| todos.iter().filter(move |item| item.status == status))
+            .take(5)
+            .collect()
+    };
+    let prefix_width = if width >= 3 { 2 } else { 0 };
+    let content_width = usize::from(width).saturating_sub(prefix_width);
+    let mut lines = Vec::new();
+    for item in items {
+        let (marker, style) = match item.status {
+            TodoStatus::InProgress => ("› ", theme.accent_bold),
+            TodoStatus::Todo => ("○ ", theme.item_card_body),
+            TodoStatus::Done => ("✓ ", theme.muted),
+        };
+        let text = SafeText::from_raw(&item.content);
+        let wrapped = if expanded {
+            split_and_wrap_lines(text.as_str(), content_width)
+        } else {
+            vec![ellipsize(&text.as_str().replace('\n', " "), content_width)]
+        };
+        for (index, line) in wrapped.into_iter().enumerate() {
+            let prefix = if prefix_width == 0 {
+                ""
+            } else if index == 0 {
+                marker
+            } else {
+                "  "
+            };
+            lines.push(Line::styled(format!("{prefix}{line}"), style));
+        }
+    }
+    lines
+}
+
+/// The header and the visible slice of already wrapped `content`, for `(done, total)` todos.
+/// `scroll` applies only when `expanded` and is clamped to the content.
+pub(crate) fn lines_over(
+    expanded: bool,
+    scroll: usize,
+    (done, total): (usize, usize),
+    content: &[Line<'static>],
+    width: u16,
+    height: u16,
+    theme: &UiTheme,
+) -> Vec<Line<'static>> {
+    if total == 0 || width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let visible = usize::from(height.saturating_sub(1)).min(content.len());
+    let scroll = if expanded {
+        scroll.min(content.len().saturating_sub(visible))
+    } else {
+        0
+    };
+    let mut header = format!("Todos {done}/{total}");
+    if done == total {
+        header.push_str(" · Done");
+    }
+    if expanded {
+        header.push_str(" · Full · PgUp/PgDn");
+    } else if total > visible {
+        header.push_str(&format!(" · {} hidden", total - visible));
+    }
+    header.push_str(" · Ctrl+T");
+    let mut lines = vec![Line::styled(
+        ellipsize(&header, width.into()),
+        theme.accent_bold,
+    )];
+    lines.extend(content.iter().skip(scroll).take(visible).cloned());
+    lines
+}
+
+/// Header plus visible rows for `todos` in one call.
+#[cfg(test)]
+fn header_and_rows(
+    todos: &[TodoItem],
+    expanded: bool,
+    scroll: usize,
+    width: u16,
+    height: u16,
+    theme: &UiTheme,
+) -> Vec<Line<'static>> {
+    if todos.is_empty() || width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let content = content_lines(todos, expanded, width, theme);
+    let done = todos
+        .iter()
+        .filter(|item| item.status == TodoStatus::Done)
+        .count();
+    lines_over(
+        expanded,
+        scroll,
+        (done, todos.len()),
+        &content,
+        width,
+        height,
+        theme,
+    )
+}
+
+fn ellipsize(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.into();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut result = String::new();
+    let mut used = 0;
+    let span = Span::raw(text);
+    for grapheme in span.styled_graphemes(Style::default()) {
+        let next = grapheme.symbol.width();
+        if used + next > width - 1 {
+            break;
+        }
+        result.push_str(grapheme.symbol);
+        used += next;
+    }
+    result.push('…');
+    result
+}
+
 #[derive(Default)]
 pub(crate) struct ChecklistView {
     rows: Memo<RowsKey, Vec<Line<'static>>>,
@@ -55,7 +193,7 @@ impl ChecklistView {
         };
         self.rows.get(key, |key| {
             let todos: Vec<_> = key.props.todos.iter().cloned().collect();
-            TodoView::new(key.props.expanded).content_lines(&todos, key.width, &key.props.theme)
+            content_lines(&todos, key.props.expanded, key.width, &key.props.theme)
         })
     }
 
@@ -143,5 +281,81 @@ mod tests {
         let mut other = base.clone();
         other.theme = crate::ui::theme::resolve("dracula");
         assert!(!base.same(&other));
+    }
+
+    #[test]
+    fn ellipsis_preserves_whole_graphemes_within_terminal_width() {
+        for (text, width, expected) in [
+            ("👍🏽abc", 3, "👍🏽…"),
+            ("👍🏽abc", 4, "👍🏽a…"),
+            ("🇳🇱x", 2, "…"),
+            ("🇳🇱abc", 3, "🇳🇱…"),
+            ("👩\u{200d}💻abc", 3, "👩\u{200d}💻…"),
+            ("e\u{301}abc", 2, "e\u{301}…"),
+            ("界abc", 3, "界…"),
+            ("👍🏽abc", 0, ""),
+            ("👍🏽abc", 1, "…"),
+            ("👍🏽", 2, "👍🏽"),
+            ("👍🏽abc", 5, "👍🏽abc"),
+            ("", 0, ""),
+        ] {
+            let rendered = ellipsize(text, width);
+            assert_eq!(rendered, expected, "text={text:?}, width={width}");
+            assert!(rendered.width() <= width);
+        }
+    }
+
+    #[test]
+    fn focus_prioritizes_active_then_pending_then_done_and_reports_hidden_items() {
+        use TodoStatus::*;
+        let todos = vec![
+            todo("done1", Done),
+            todo("pending1", Todo),
+            todo("done2", Done),
+            todo("pending2", Todo),
+            todo("active", InProgress),
+            todo("pending3", Todo),
+            todo("done3", Done),
+        ];
+        let before = todos.clone();
+        let lines = header_and_rows(&todos, false, 0, 80, 20, &UiTheme::default());
+        assert_eq!(lines.len(), 6);
+        assert!(lines[0].to_string().contains("Todos 3/7"));
+        assert!(lines[0].to_string().contains("2 hidden"));
+        for (line, expected) in lines[1..]
+            .iter()
+            .zip(["active", "pending1", "pending2", "pending3", "done1"])
+        {
+            assert!(line.to_string().ends_with(expected));
+        }
+        assert_eq!(todos, before);
+        let small = header_and_rows(&todos, false, 0, 80, 3, &UiTheme::default());
+        assert_eq!(small.len(), 3);
+        assert!(small[0].to_string().contains("5 hidden"));
+    }
+
+    #[test]
+    fn empty_checklists_take_no_space_and_all_done_remains_visible() {
+        assert!(header_and_rows(&[], false, 0, 80, 10, &UiTheme::default()).is_empty());
+        let todos = vec![todo("finished", TodoStatus::Done)];
+        let lines = header_and_rows(&todos, false, 0, 80, 10, &UiTheme::default());
+        assert!(lines[0].to_string().contains("Todos 1/1"));
+        assert!(lines[0].to_string().contains("Done"));
+        assert!(lines[1].to_string().contains("finished"));
+    }
+
+    #[test]
+    fn focus_sanitizes_flattens_and_ellipsizes_by_terminal_width() {
+        let todos = vec![todo("\x1b[31m界界\nmore\x1b[0m", TodoStatus::Todo)];
+        for width in 0..16 {
+            let lines = header_and_rows(&todos, false, 0, width, 6, &UiTheme::default());
+            for line in &lines {
+                assert!(line.width() <= usize::from(width));
+                assert!(!line.to_string().contains(['\x1b', '\n']));
+            }
+        }
+        let lines = header_and_rows(&todos, false, 0, 8, 6, &UiTheme::default());
+        assert!(lines[1].to_string().ends_with('…'));
+        assert_eq!(todos[0].content, "\x1b[31m界界\nmore\x1b[0m");
     }
 }

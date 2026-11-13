@@ -8,8 +8,8 @@
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::identity::{Same, same_by_eq};
 use crate::ui::component::Memo;
-use crate::ui::realm::text::{sanitize_terminal_text, wrapped_rows};
 use crate::ui::theme::UiTheme;
+use crate::ui::views::text::{sanitize_terminal_text, wrapped_rows};
 use ratatui::{
     Frame,
     layout::Rect,

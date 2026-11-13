@@ -2,16 +2,12 @@ mod agents;
 mod components;
 mod composer_history;
 mod file_reference;
-mod footer;
 mod git_command;
 mod git_probe;
 mod model;
-pub(crate) mod projection;
 mod prompts;
 mod slash;
 mod terminal;
-pub(crate) mod text;
-pub(crate) mod thinking_indicator;
 pub(crate) mod types;
 
 pub use model::{Model, PermissionsOverview, StartupSelectionMetadata};

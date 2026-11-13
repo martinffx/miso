@@ -16,7 +16,7 @@ use crate::agent::types::{PromptFailure, RestoredUserTurn, Session, TurnStatus};
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
-use crate::ui::realm::agents::{InspectAction, SessionTurns, TickReprojectionMemo};
+use crate::ui::realm::agents::InspectAction;
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
 use crate::ui::realm::components::composer::COMPOSER_CMD_RESET_CURSOR;
@@ -43,9 +43,7 @@ use crate::ui::realm::file_reference::{
     FileReference, FileReferenceSearchOptions, discover_file_references_with_git_timeout_until,
     rank_file_references,
 };
-use crate::ui::realm::footer::{ExitConfirmation, GitSnapshot};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
-use crate::ui::realm::projection::render_session_lines_with_style_and_tick;
 use crate::ui::realm::prompts::{
     AppliedPrompt, ApprovalCall, ItemState, Owner, WaitingQuestion, waiting_sessions,
 };
@@ -54,11 +52,11 @@ use crate::ui::realm::slash::{
     render_modal, render_picker_inline, theme_catalog,
 };
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
-use crate::ui::realm::text::SafeText;
-use crate::ui::realm::types::{Id, InterruptSource, RealmApp, TurnSummary, UiMsg};
-use crate::ui::store::agent::AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
+use crate::ui::realm::types::{Id, InterruptSource, RealmApp, UiMsg};
+use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error};
 use crate::ui::store::cursors::{ChecklistMove, StepCursors};
 use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
+use crate::ui::store::turn::TurnSummary;
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnInputs, TurnOverride, shown_turn,
 };
@@ -67,6 +65,10 @@ use crate::ui::store::ui::{
 };
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
+use crate::ui::views::agent_header::{SessionTurns, TickReprojectionMemo};
+use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
+use crate::ui::views::projection::render_session_lines_with_style_and_tick;
+use crate::ui::views::text::SafeText;
 use crate::ui::views::{
     Activity, ActivityProps, AgentBlocksView, ChecklistView, InspectorView, PermissionsSources,
     StreamSection, SyncInputs,
@@ -444,7 +446,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// Shared UI facts; the terminal size is read into it once per frame.
     ui: Shared<UiStore>,
     #[cfg(test)]
-    publisher: Option<TestPublisher>,
+    publisher: Option<crate::ui::store::test_support::LiveFixture>,
     latest_session: Option<Session>,
     agents: super::agents::AgentViews,
     /// The permission prompt, shared with its mounted component, which draws it and takes its
@@ -611,7 +613,6 @@ impl<T: MisoTerminal> Model<T> {
             app: Self::app_with_composer(
                 Composer::with_theme(opts.theme.clone()).with_clock(opts.clock.clone()),
                 listener_cfg,
-                ui.clone(),
             )
             .map_err(|err| io::Error::other(err.to_string()))?,
             terminal: opts.terminal,
@@ -684,7 +685,7 @@ impl<T: MisoTerminal> Model<T> {
 
     #[cfg(test)]
     fn new_test(opts: ModelOpts<T>) -> ApplicationResult<Self> {
-        let test_publisher = TestPublisher::new();
+        let test_publisher = crate::ui::store::test_support::LiveFixture::new();
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
@@ -694,7 +695,6 @@ impl<T: MisoTerminal> Model<T> {
             app: Self::app_with_composer(
                 Composer::new().with_clock(opts.clock.clone()),
                 EventListenerCfg::default(),
-                ui.clone(),
             )?,
             terminal: opts.terminal,
             // The view is attached by the first `publish`, so a Model that never publishes
@@ -857,23 +857,18 @@ impl<T: MisoTerminal> Model<T> {
 
     #[cfg(test)]
     fn validation_app() -> ApplicationResult<RealmApp> {
-        Self::app_with_composer(
-            Composer::new(),
-            EventListenerCfg::default(),
-            Shared::default(),
-        )
+        Self::app_with_composer(Composer::new(), EventListenerCfg::default())
     }
 
     fn app_with_composer(
         composer: Composer,
         listener_cfg: EventListenerCfg<NoUserEvent>,
-        ui: Shared<UiStore>,
     ) -> ApplicationResult<RealmApp> {
         let mut app: RealmApp = Application::init(listener_cfg);
         app.mount(Id::Composer, Box::new(composer), vec![])?;
         app.mount(
             Id::GlobalEvents,
-            Box::new(GlobalEvents::new(ui)),
+            Box::new(GlobalEvents),
             Self::global_event_subscriptions(),
         )?;
         app.active(&Id::Composer)?;
@@ -881,10 +876,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn global_event_subscriptions() -> Vec<Sub<Id, NoUserEvent>> {
-        vec![
-            Sub::new(EventClause::Tick, SubClause::Always),
-            Sub::new(EventClause::WindowResize, SubClause::Always),
-        ]
+        vec![Sub::new(EventClause::Tick, SubClause::Always)]
     }
 
     /// Terminal input and the frame Tick. Nothing else wakes the UI: the Agent's Session, its
@@ -1093,7 +1085,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub fn send_agent_command(&self, command: Command) -> bool {
-        self.agent.borrow().send(command)
+        self.agent.borrow_mut().dispatch(command)
     }
 
     /// The steps of a frame before its draw, in order: the terminal size, the background results,
@@ -1480,15 +1472,15 @@ impl<T: MisoTerminal> Model<T> {
     /// The post-observe phase: prepares everything `view()` reads. Each frame runs it after
     /// `begin_frame` and before the draw. While an Agent Inspector is open the
     /// root transcript is left alone.
-    pub(crate) fn sync(&mut self) {
+    pub(crate) fn prepare_frame(&mut self) {
         self.publish_screen_facts();
         self.publish_prompt_rows();
         if matches!(self.screen().base, Base::Inspector(_)) {
             self.sync_inspector();
             return;
         }
-        self.sync_transcript();
-        self.sync_views();
+        self.commit_transcript();
+        self.publish_footer_facts();
     }
 
     /// Hands the Agent Inspector its props for the terminal's size.
@@ -1502,16 +1494,11 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// Hands every root view its props, so the draw only reads them.
-    fn sync_views(&mut self) {
-        self.publish_footer_facts();
-    }
-
     /// Prepares the views and draws once. A component's draw clamps its own state, so what it
     /// shows needs no second draw.
     fn draw_frame(&mut self) -> io::Result<()> {
         self.begin_frame();
-        self.sync();
+        self.prepare_frame();
         self.view()
     }
 
@@ -1519,7 +1506,7 @@ impl<T: MisoTerminal> Model<T> {
     /// once, after `begin_frame` and before `view()`. It is memoised on what shapes the plan, so
     /// repeating it replans nothing, and it runs outside `observe_session` because the width, the
     /// inspector and the animation phase change without a publish.
-    fn sync_transcript(&mut self) {
+    fn commit_transcript(&mut self) {
         let Some(session) = self.latest_session.as_ref() else {
             return;
         };
@@ -1678,14 +1665,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Hands the UI Store the Model-owned facts the Screen is derived from.
     fn publish_screen_facts(&mut self) {
-        let inspecting = if self.agents.is_inspecting() {
-            self.agents
-                .inspector_props(0, 0, &self.theme)
-                .and_then(|props| props.child)
-                .map(|child| child.id())
-        } else {
-            None
-        };
+        let inspecting = self.agents.inspected();
         let kind = if self.question_active() {
             Some(PromptKind::Question)
         } else if self.approval_active() {
@@ -1701,7 +1681,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// Hands the UI Store the rows the prompt on screen wants at the terminal's width. Wrapping
-    /// a prompt's body is the costly part of the Screen, so it runs once a frame, here in `sync`
+    /// a prompt's body is the costly part of the Screen, so it runs once a frame, here in `prepare_frame`
     /// before the draw; deriving the keys between frames needs only the prompt's kind.
     fn publish_prompt_rows(&mut self) {
         if !self.prompt_active() {
@@ -1966,16 +1946,11 @@ impl<T: MisoTerminal> Model<T> {
         let submission_id = uuid::Uuid::new_v4();
         // The Agent owns what the text means and whether it is acceptable
         // (blank, oversized, blocked Skill); the UI sends it unchanged.
-        if self
-            .agent
-            .borrow_mut()
-            .dispatch(Command::SubmitComposer {
-                submission_id,
-                text: text.clone(),
-            })
-            .error
-            .is_some()
-        {
+        self.agent.borrow_mut().dispatch(Command::SubmitComposer {
+            submission_id,
+            text: text.clone(),
+        });
+        if agent_error(self.agent.borrow().state()).is_some() {
             if crate::command::registry::is_quit(&text) {
                 self.quit = true;
             }
@@ -2123,7 +2098,7 @@ impl<T: MisoTerminal> Model<T> {
                 decision,
             },
         );
-        if self.agent.borrow_mut().dispatch(command).sent {
+        if self.agent.borrow_mut().dispatch(command) {
             self.dispatch_prompts(PromptAction::Sent(id));
             self.refresh_prompts();
         }
@@ -2251,7 +2226,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn view_inspector(&mut self) -> io::Result<()> {
         use ratatui::widgets::Paragraph;
-        // The band `sync` published for this frame, so the draw does not wrap the prompt again.
+        // The band `prepare_frame` published for this frame, so the draw does not wrap the prompt again.
         let band = self.screen().prompt;
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
@@ -2369,7 +2344,7 @@ impl<T: MisoTerminal> Model<T> {
         if self.awaiting.is_some() {
             return;
         }
-        // Keys batched behind the one that gave the prompt the keyboard still reach the composer;
+        // Keys queued in the same frame behind the one that gave the prompt the keyboard still reach the composer;
         // a picker opened by them would sit under a prompt that answers its keys.
         if self.screen().prompt_has_keys() {
             return;
@@ -2787,12 +2762,7 @@ impl<T: MisoTerminal> Model<T> {
             }
             (Some(PickerKind::Modes), Some(item)) => {
                 let mode = item.value;
-                if self
-                    .agent
-                    .borrow_mut()
-                    .dispatch(Command::SetMode(mode))
-                    .sent
-                {
+                if self.agent.borrow_mut().dispatch(Command::SetMode(mode)) {
                     self.close_picker();
                 }
             }
@@ -2908,7 +2878,6 @@ impl<T: MisoTerminal> Model<T> {
             .agent
             .borrow_mut()
             .dispatch(Command::SetModel(model_id.clone()))
-            .sent
         {
             // Selecting the model in force publishes nothing, so no change would clear it, unless
             // an earlier pick is still in flight: that one will publish first, so keep showing
@@ -3148,13 +3117,8 @@ impl<T: MisoTerminal> Model<T> {
                 TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
             );
         if has_active_work && !self.agent_disconnected {
-            if self
-                .agent
-                .borrow_mut()
-                .dispatch(Command::Cancel)
-                .error
-                .is_some()
-            {
+            self.agent.borrow_mut().dispatch(Command::Cancel);
+            if agent_error(self.agent.borrow().state()).is_some() {
                 return;
             }
             self.dispatch_turn(TurnAction::Hold(Some(self.hold_ordinal())));
@@ -3356,7 +3320,7 @@ impl<T: MisoTerminal> Model<T> {
             });
     }
 
-    /// Draws one frame from the props `sync` handed over; it changes nothing on the Model, only a component's own state (a clamped scroll).
+    /// Draws one frame from the props `prepare_frame` handed over; it changes nothing on the Model, only a component's own state (a clamped scroll).
     pub fn view(&mut self) -> io::Result<()> {
         let screen = self.screen();
         let inspecting = matches!(screen.base, Base::Inspector(_));
@@ -3516,7 +3480,7 @@ impl<T: MisoTerminal> Model<T> {
         // The prompt takes what it needs above the composer, up to a cap, and always leaves the
         // stream its minimum. It is placed before the subagent blocks, which share what is left:
         // a prompt squeezed to a few rows cannot show the call it asks about.
-        // The rows `sync` published for this frame, so the draw does not wrap the prompt again.
+        // The rows `prepare_frame` published for this frame, so the draw does not wrap the prompt again.
         let prompt_height = self.screen().prompt.map_or(0, |band| {
             band.rows
                 .min(PROMPT_MAX_HEIGHT)
@@ -3704,35 +3668,6 @@ impl<T: MisoTerminal> Model<T> {
     }
 }
 
-/// Stands in for the Agent in tests: a real `LiveSession` over a throwaway store, so a
-/// published Session is the value the UI gates on.
-#[cfg(test)]
-struct TestPublisher {
-    live: crate::agent::live_session::LiveSession,
-    view: crate::agent::live_session::SessionView,
-    _dir: tempfile::TempDir,
-}
-
-#[cfg(test)]
-impl TestPublisher {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let project =
-            crate::project::Project::from_cwd(std::path::Path::new("/tmp/projects/miso")).unwrap();
-        let store = crate::session_store::SessionStore::new(dir.path().into(), project);
-        let (live, view) = crate::agent::live_session::LiveSession::start(
-            store,
-            crate::agent::live_session::StartupSessionMode::New,
-        )
-        .unwrap();
-        Self {
-            live,
-            view,
-            _dir: dir,
-        }
-    }
-}
-
 #[cfg(test)]
 impl<T: MisoTerminal> Model<T> {
     /// Publishes `session` as the Agent would, without letting the UI observe it yet.
@@ -3762,7 +3697,7 @@ impl<T: MisoTerminal> Model<T> {
         self.update_published(|root| root.live_mut().put_child(child));
     }
 
-    /// Runs the whole frame (`begin_frame`, `sync`, `view`): the test stand-in for one frame Tick.
+    /// Runs the whole frame (`begin_frame`, `prepare_frame`, `view`): the test stand-in for one frame Tick.
     pub(crate) fn draw(&mut self) {
         self.draw_frame().unwrap();
     }
@@ -3773,7 +3708,7 @@ impl<T: MisoTerminal> Model<T> {
         self.update_published_unsynced(f);
         self.read_terminal_size();
         self.observe_agent();
-        self.sync();
+        self.prepare_frame();
     }
 
     /// Like `update_published`, without letting the UI observe the change yet.
@@ -3807,7 +3742,7 @@ impl<T: MisoTerminal> Model<T> {
         self.publish_unsynced(session);
         self.read_terminal_size();
         self.observe_agent();
-        self.sync();
+        self.prepare_frame();
     }
 }
 

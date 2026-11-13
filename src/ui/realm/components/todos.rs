@@ -1,13 +1,9 @@
-use crate::agent::todo::{TodoItem, TodoStatus};
-use crate::ui::realm::projection::split_and_wrap_lines;
-use crate::ui::realm::text::SafeText;
+use crate::agent::todo::TodoStatus;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::checklist_expanded;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
-use crate::ui::views::{ChecklistProps, ChecklistView};
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
+use crate::ui::views::{ChecklistProps, ChecklistView, lines_over};
 use ratatui::widgets::Paragraph;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -17,132 +13,6 @@ use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
-use unicode_width::UnicodeWidthStr;
-
-/// What the checklist draw shows: compact, or expanded at a scroll. The scroll here is a copy
-/// of [`ChecklistState`]'s, clamped when drawn.
-#[derive(Debug, Default)]
-pub(crate) enum TodoView {
-    #[default]
-    Compact,
-    Full {
-        scroll: usize,
-    },
-}
-
-impl TodoView {
-    /// The view for the store's expansion, at the top.
-    pub fn new(expanded: bool) -> Self {
-        if expanded {
-            Self::Full { scroll: 0 }
-        } else {
-            Self::Compact
-        }
-    }
-
-    pub fn is_full(&self) -> bool {
-        matches!(self, Self::Full { .. })
-    }
-
-    #[cfg(test)]
-    pub fn lines(
-        &self,
-        todos: &[TodoItem],
-        width: u16,
-        height: u16,
-        theme: &UiTheme,
-    ) -> Vec<Line<'static>> {
-        if todos.is_empty() || width == 0 || height == 0 {
-            return Vec::new();
-        }
-        let content = self.content_lines(todos, width, theme);
-        let done = todos
-            .iter()
-            .filter(|item| item.status == TodoStatus::Done)
-            .count();
-        self.lines_over((done, todos.len()), &content, width, height, theme)
-    }
-
-    /// The header and the visible slice of already wrapped `content`, for `(done, total)` todos.
-    pub fn lines_over(
-        &self,
-        (done, total): (usize, usize),
-        content: &[Line<'static>],
-        width: u16,
-        height: u16,
-        theme: &UiTheme,
-    ) -> Vec<Line<'static>> {
-        if total == 0 || width == 0 || height == 0 {
-            return Vec::new();
-        }
-        let visible = usize::from(height.saturating_sub(1)).min(content.len());
-        let scroll = match self {
-            Self::Full { scroll } => (*scroll).min(content.len().saturating_sub(visible)),
-            Self::Compact => 0,
-        };
-        let mut header = format!("Todos {done}/{total}");
-        if done == total {
-            header.push_str(" · Done");
-        }
-        if self.is_full() {
-            header.push_str(" · Full · PgUp/PgDn");
-        } else if total > visible {
-            header.push_str(&format!(" · {} hidden", total - visible));
-        }
-        header.push_str(" · Ctrl+T");
-        let mut lines = vec![Line::styled(
-            ellipsize(&header, width.into()),
-            theme.accent_bold,
-        )];
-        lines.extend(content.iter().skip(scroll).take(visible).cloned());
-        lines
-    }
-
-    /// Every row below the header, wrapped to `width`.
-    pub fn content_lines(
-        &self,
-        todos: &[TodoItem],
-        width: u16,
-        theme: &UiTheme,
-    ) -> Vec<Line<'static>> {
-        let items: Vec<_> = if self.is_full() {
-            todos.iter().collect()
-        } else {
-            [TodoStatus::InProgress, TodoStatus::Todo, TodoStatus::Done]
-                .into_iter()
-                .flat_map(|status| todos.iter().filter(move |item| item.status == status))
-                .take(5)
-                .collect()
-        };
-        let prefix_width = if width >= 3 { 2 } else { 0 };
-        let content_width = usize::from(width).saturating_sub(prefix_width);
-        let mut lines = Vec::new();
-        for item in items {
-            let (marker, style) = match item.status {
-                TodoStatus::InProgress => ("› ", theme.accent_bold),
-                TodoStatus::Todo => ("○ ", theme.item_card_body),
-                TodoStatus::Done => ("✓ ", theme.muted),
-            };
-            let text = SafeText::from_raw(&item.content);
-            let wrapped = if self.is_full() {
-                split_and_wrap_lines(text.as_str(), content_width)
-            } else {
-                vec![ellipsize(&text.as_str().replace('\n', " "), content_width)]
-            };
-            for (index, line) in wrapped.into_iter().enumerate() {
-                let prefix = if prefix_width == 0 {
-                    ""
-                } else if index == 0 {
-                    marker
-                } else {
-                    "  "
-                };
-                lines.push(Line::styled(format!("{prefix}{line}"), style));
-            }
-        }
-        lines
-    }
-}
 
 /// Selector: the Checklist's props from the Agent Store's Session and the UI Store's expansion.
 pub(crate) fn checklist_props(
@@ -272,13 +142,9 @@ impl Component for Checklist {
             .iter()
             .filter(|item| item.status == TodoStatus::Done)
             .count();
-        let view = match props.expanded {
-            true => TodoView::Full {
-                scroll: self.state.scroll(),
-            },
-            false => TodoView::Compact,
-        };
-        let lines = view.lines_over(
+        let lines = lines_over(
+            props.expanded,
+            self.state.scroll(),
             (done, props.todos.len()),
             content,
             area.width,
@@ -322,33 +188,12 @@ impl AppComponent<UiMsg, NoUserEvent> for Checklist {
     }
 }
 
-fn ellipsize(text: &str, width: usize) -> String {
-    if text.width() <= width {
-        return text.into();
-    }
-    if width == 0 {
-        return String::new();
-    }
-    let mut result = String::new();
-    let mut used = 0;
-    let span = Span::raw(text);
-    for grapheme in span.styled_graphemes(Style::default()) {
-        let next = grapheme.symbol.width();
-        if used + next > width - 1 {
-            break;
-        }
-        result.push_str(grapheme.symbol);
-        used += next;
-    }
-    result.push('…');
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::todo::{TodoItem, TodoStatus};
     use crate::ui::theme::UiTheme;
+    use crate::ui::views::content_lines;
 
     fn item(content: &str, status: TodoStatus) -> TodoItem {
         TodoItem {
@@ -357,85 +202,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ellipsis_preserves_whole_graphemes_within_terminal_width() {
-        for (text, width, expected) in [
-            ("👍🏽abc", 3, "👍🏽…"),
-            ("👍🏽abc", 4, "👍🏽a…"),
-            ("🇳🇱x", 2, "…"),
-            ("🇳🇱abc", 3, "🇳🇱…"),
-            ("👩\u{200d}💻abc", 3, "👩\u{200d}💻…"),
-            ("e\u{301}abc", 2, "e\u{301}…"),
-            ("界abc", 3, "界…"),
-            ("👍🏽abc", 0, ""),
-            ("👍🏽abc", 1, "…"),
-            ("👍🏽", 2, "👍🏽"),
-            ("👍🏽abc", 5, "👍🏽abc"),
-            ("", 0, ""),
-        ] {
-            let rendered = ellipsize(text, width);
-            assert_eq!(rendered, expected, "text={text:?}, width={width}");
-            assert!(rendered.width() <= width);
-        }
-    }
-
-    #[test]
-    fn focus_prioritizes_active_then_pending_then_done_and_reports_hidden_items() {
-        use TodoStatus::*;
-        let todos = vec![
-            item("done1", Done),
-            item("pending1", Todo),
-            item("done2", Done),
-            item("pending2", Todo),
-            item("active", InProgress),
-            item("pending3", Todo),
-            item("done3", Done),
-        ];
-        let before = todos.clone();
-        let view = TodoView::default();
-        let lines = view.lines(&todos, 80, 20, &UiTheme::default());
-        assert_eq!(lines.len(), 6);
-        assert!(lines[0].to_string().contains("Todos 3/7"));
-        assert!(lines[0].to_string().contains("2 hidden"));
-        for (line, expected) in lines[1..]
-            .iter()
-            .zip(["active", "pending1", "pending2", "pending3", "done1"])
-        {
-            assert!(line.to_string().ends_with(expected));
-        }
-        assert_eq!(todos, before);
-        let small = view.lines(&todos, 80, 3, &UiTheme::default());
-        assert_eq!(small.len(), 3);
-        assert!(small[0].to_string().contains("5 hidden"));
-    }
-
-    #[test]
-    fn empty_checklists_take_no_space_and_all_done_remains_visible() {
-        let view = TodoView::default();
-        assert!(view.lines(&[], 80, 10, &UiTheme::default()).is_empty());
-        let todos = vec![item("finished", TodoStatus::Done)];
-        let lines = view.lines(&todos, 80, 10, &UiTheme::default());
-        assert!(lines[0].to_string().contains("Todos 1/1"));
-        assert!(lines[0].to_string().contains("Done"));
-        assert!(lines[1].to_string().contains("finished"));
-    }
-
-    #[test]
-    fn focus_sanitizes_flattens_and_ellipsizes_by_terminal_width() {
-        let todos = vec![item("\x1b[31m界界\nmore\x1b[0m", TodoStatus::Todo)];
-        let view = TodoView::default();
-        for width in 0..16 {
-            let lines = view.lines(&todos, width, 6, &UiTheme::default());
-            for line in &lines {
-                assert!(line.width() <= usize::from(width));
-                assert!(!line.to_string().contains(['\x1b', '\n']));
-            }
-        }
-        let lines = view.lines(&todos, 8, 6, &UiTheme::default());
-        assert!(lines[1].to_string().ends_with('…'));
-        assert_eq!(todos[0].content, "\x1b[31m界界\nmore\x1b[0m");
-    }
-
+    use crate::ui::store::test_support::LiveFixture;
     use crate::ui::store::ui::UiAction;
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -443,24 +210,14 @@ mod tests {
     struct Fixture {
         checklist: Checklist,
         ui: Shared<UiStore>,
-        live: crate::agent::live_session::LiveSession,
-        _dir: tempfile::TempDir,
+        live: LiveFixture,
     }
 
     impl Fixture {
         fn new(todos: Vec<TodoItem>) -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let project =
-                crate::project::Project::from_cwd(std::path::Path::new("/tmp/projects/miso"))
-                    .unwrap();
-            let session_store = crate::session_store::SessionStore::new(dir.path().into(), project);
-            let (live, view) = crate::agent::live_session::LiveSession::start(
-                session_store,
-                crate::agent::live_session::StartupSessionMode::New,
-            )
-            .unwrap();
+            let live = LiveFixture::new();
             let (sink, _rx) = tokio::sync::mpsc::unbounded_channel();
-            let agent = Shared::new(AgentStore::new(view, sink));
+            let agent = Shared::new(AgentStore::new(live.view.clone(), sink));
             let ui = Shared::<UiStore>::default();
             let checklist = Checklist::new(
                 agent,
@@ -472,7 +229,6 @@ mod tests {
                 checklist,
                 ui,
                 live,
-                _dir: dir,
             };
             fixture.set_todos(todos);
             fixture
@@ -480,6 +236,7 @@ mod tests {
 
         fn set_todos(&mut self, todos: Vec<TodoItem>) {
             self.live
+                .live
                 .update(|session| *session.todos_mut_for_test() = todos.into_iter().collect());
         }
 
@@ -530,7 +287,8 @@ mod tests {
     #[test]
     fn full_view_wraps_saved_order_and_pages_every_rendered_row() {
         let todos = wrapped_todos();
-        let all = TodoView::Full { scroll: 0 }.lines(&todos, 6, 20, &UiTheme::default());
+        let content = content_lines(&todos, true, 6, &UiTheme::default());
+        let all = lines_over(true, 0, (1, 2), &content, 6, 20, &UiTheme::default());
         assert!(all[1].to_string().contains("abcd"));
         assert!(all[4].to_string().contains("klmn"));
         assert_eq!(all.len(), 6);

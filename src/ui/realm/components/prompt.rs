@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use tuirealm::event::NoUserEvent;
 
 use super::composer::{COMPOSER_TEXT_ATTR, Composer};
-use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::theme::UiTheme;
+use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::buffer::CellWidth;
 use ratatui::style::Style;
 use ratatui::{

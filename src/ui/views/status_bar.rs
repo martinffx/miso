@@ -4,14 +4,13 @@
 //! Component selects the props and caches the line.
 
 use crate::identity::same_by_eq;
-use crate::ui::realm::types::{GitSnapshot, status_bar_line};
 use crate::ui::theme::UiTheme;
+use crate::ui::views::footer::{GitSnapshot, status_bar_line};
 use ratatui::text::Line;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StatusBarProps {
-    /// The Model ID shown: a pending selection wins over the Session's model (see
-    /// `Model::status_model`).
+    /// The Model ID shown: a pending selection wins over the Session's model.
     pub model: String,
     pub git: Option<GitSnapshot>,
     pub theme: UiTheme,
@@ -29,7 +28,7 @@ impl StatusBarProps {
 mod tests {
     use super::*;
     use crate::identity::Same;
-    use crate::ui::realm::types::DiffStat;
+    use crate::ui::views::footer::DiffStat;
 
     fn props(model: &str, git: Option<GitSnapshot>) -> StatusBarProps {
         StatusBarProps {

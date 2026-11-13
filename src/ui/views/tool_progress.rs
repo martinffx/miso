@@ -48,9 +48,9 @@ mod tests {
         TurnStatus,
     };
     use crate::tool::context::ToolProgress;
-    use crate::ui::realm::projection::RenderedSession;
     use crate::ui::store::ui::AgentBlocksFacts;
     use crate::ui::theme::UiTheme;
+    use crate::ui::views::projection::RenderedSession;
     use crate::ui::views::{
         AgentBlocksProps, AgentBlocksView, InspectorProps, InspectorView, StreamSection,
         stream_section::SyncInputs,

@@ -8,12 +8,14 @@
 use super::tool_progress::tool_progress_output;
 use crate::agent::types::{RunOutcome, Session};
 use crate::identity::{Same, same_vec_by};
-use crate::ui::realm::projection::{
-    RenderedSession, TurnRenderCache, render_session_cached, split_and_wrap_lines,
-};
-use crate::ui::realm::types::{header, last_non_blank_lines, session_needs_tick_reprojection};
 use crate::ui::store::ui::AgentBlocksFacts;
 use crate::ui::theme::UiTheme;
+use crate::ui::views::agent_header::{
+    header, last_non_blank_lines, session_needs_tick_reprojection,
+};
+use crate::ui::views::projection::{
+    RenderedSession, TurnRenderCache, render_session_cached, split_and_wrap_lines,
+};
 use ratatui::{
     Frame,
     layout::Rect,

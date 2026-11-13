@@ -4,9 +4,10 @@
 //! Row to select, and the facts the Screen is derived from; later tasks add more facts.
 
 use crate::agent::types::ItemId;
-use crate::ui::realm::types::{AppliedPrompt, GitSnapshot, PromptQueue, WaitingSession};
+use crate::ui::realm::types::{AppliedPrompt, PromptQueue, WaitingSession};
 use crate::ui::store::screen::{PromptBand, PromptKind};
 use crate::ui::store::turn::{TurnAction, TurnState};
+use crate::ui::views::footer::GitSnapshot;
 
 /// The size used until the terminal has been read, and when it cannot be.
 pub(crate) const FALLBACK_TERMINAL_SIZE: (u16, u16) = (0, 24);

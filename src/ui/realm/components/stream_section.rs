@@ -1,15 +1,15 @@
 //! The Stream Component: the live tail of the stream section, the lines not yet in scrollback.
 //!
-//! The Model plans the section and commits stable lines to scrollback in `sync_transcript`
+//! The Model plans the section and commits stable lines to scrollback in `commit_transcript`
 //! (ADR-0009); that state is shared with this Component, which only draws the tail that fits its
 //! area and keeps the tail in a `Memo`.
 
 use crate::identity::Same;
 use crate::ui::component::Memo;
-use crate::ui::realm::projection::visible_tail;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::Shared;
 use crate::ui::theme::UiTheme;
+use crate::ui::views::projection::visible_tail;
 use crate::ui::views::{StreamProps, StreamSection};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
@@ -108,7 +108,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::realm::projection::RenderedSession;
+    use crate::ui::views::projection::RenderedSession;
     use ratatui::{Terminal, backend::TestBackend};
 
     fn rendered(count: usize, stable: usize) -> Arc<RenderedSession> {

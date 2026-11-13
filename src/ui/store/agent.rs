@@ -19,8 +19,6 @@ pub(crate) struct AgentState {
     root: Option<Session>,
     /// Set once a Command found the Agent gone; it never clears, as a closed channel stays closed.
     pub error: Option<&'static str>,
-    /// The latest dispatched Command reached the Agent.
-    pub sent: bool,
 }
 
 /// Selector: the error to show when the Agent is gone.
@@ -92,21 +90,17 @@ impl AgentStore {
         self.view.as_ref().is_some_and(SessionView::is_closed)
     }
 
-    /// Sends `command` and says whether it reached the Agent, recording nothing.
-    pub(crate) fn send(&self, command: Command) -> bool {
-        self.sink
+    /// Sends `command` and says whether it reached the Agent. If the Agent is gone, the state
+    /// carries the error. A store with no sink delivers nothing and reports no error.
+    pub(crate) fn dispatch(&mut self, command: Command) -> bool {
+        let sent = self
+            .sink
             .as_ref()
-            .is_some_and(|sink| sink.send(command).is_ok())
-    }
-
-    /// Sends `command`. If the Agent is gone, the returned state carries the error. A store
-    /// with no sink delivers nothing and reports no error.
-    pub(crate) fn dispatch(&mut self, command: Command) -> &AgentState {
-        self.state.sent = self.send(command);
-        if !self.state.sent && self.sink.is_some() {
+            .is_some_and(|sink| sink.send(command).is_ok());
+        if !sent && self.sink.is_some() {
             self.state.error = Some(AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
         }
-        &self.state
+        sent
     }
 }
 
@@ -114,16 +108,15 @@ impl AgentStore {
 mod tests {
     use super::*;
     use crate::identity::Same;
+    use crate::ui::store::test_support::LiveFixture;
 
     #[test]
     fn dispatch_reaches_the_sink() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut store = AgentStore::detached().with_sink(tx);
 
-        let state = store.dispatch(Command::Cancel);
-
-        assert!(state.sent);
-        assert_eq!(agent_error(state), None);
+        assert!(store.dispatch(Command::Cancel));
+        assert_eq!(agent_error(store.state()), None);
         assert!(matches!(rx.try_recv().unwrap(), Command::Cancel));
     }
 
@@ -133,10 +126,11 @@ mod tests {
         drop(rx);
         let mut store = AgentStore::detached().with_sink(tx);
 
-        let state = store.dispatch(Command::Cancel);
-
-        assert!(!state.sent);
-        assert_eq!(agent_error(state), Some(AGENT_COMMAND_CHANNEL_CLOSED_ERROR));
+        assert!(!store.dispatch(Command::Cancel));
+        assert_eq!(
+            agent_error(store.state()),
+            Some(AGENT_COMMAND_CHANNEL_CLOSED_ERROR)
+        );
         assert_eq!(
             agent_error(store.state()),
             Some("agent command channel closed")
@@ -147,27 +141,8 @@ mod tests {
     fn dispatch_without_a_sink_reports_no_error() {
         let mut store = AgentStore::detached();
 
-        let state = store.dispatch(Command::Cancel);
-
-        assert!(!state.sent);
-        assert_eq!(agent_error(state), None);
-    }
-
-    fn started() -> (
-        crate::agent::live_session::LiveSession,
-        SessionView,
-        tempfile::TempDir,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let project =
-            crate::project::Project::from_cwd(std::path::Path::new("/tmp/projects/miso")).unwrap();
-        let session_store = crate::session_store::SessionStore::new(dir.path().into(), project);
-        let (live, view) = crate::agent::live_session::LiveSession::start(
-            session_store,
-            crate::agent::live_session::StartupSessionMode::New,
-        )
-        .unwrap();
-        (live, view, dir)
+        assert!(!store.dispatch(Command::Cancel));
+        assert_eq!(agent_error(store.state()), None);
     }
 
     /// `session` with a checklist, a change `LiveSession::publish` keeps.
@@ -183,14 +158,15 @@ mod tests {
 
     #[test]
     fn select_reads_the_pinned_root_until_the_next_pin() {
-        let (mut live, view, _dir) = started();
+        let mut fixture = LiveFixture::new();
+        let view = fixture.view.clone();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut store = AgentStore::new(view, tx);
         store.pin_root();
-        let pinned = live.session().clone();
+        let pinned = fixture.live.session().clone();
 
         let next = with_todo(&pinned, "later");
-        live.publish(&next);
+        fixture.live.publish(&next);
         assert!(!next.same(&pinned));
 
         assert!(store.select(|session| session.same(&pinned)).unwrap());
@@ -200,21 +176,22 @@ mod tests {
 
     #[test]
     fn select_returns_the_latest_root() {
-        let (mut live, view, _dir) = started();
+        let mut fixture = LiveFixture::new();
+        let view = fixture.view.clone();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let store = AgentStore::new(view, tx);
         assert_eq!(
             store.select(|session| session.id()),
-            Some(live.session().id())
+            Some(fixture.live.session().id())
         );
 
-        let next = with_todo(live.session(), "later");
-        assert!(!next.same(live.session()));
-        live.publish(&next);
+        let next = with_todo(fixture.live.session(), "later");
+        assert!(!next.same(fixture.live.session()));
+        fixture.live.publish(&next);
 
         assert!(store.select(|session| session.same(&next)).unwrap());
         assert!(!store.is_closed());
-        drop(live);
+        drop(fixture.live);
         assert!(store.is_closed());
         assert_eq!(AgentStore::detached().select(|session| session.id()), None);
     }
