@@ -20,7 +20,6 @@ pub struct ProjectContext {
     pub origin: SessionOrigin,
     pub project: Project,
     pub env: ClientEnv,
-    pub shell: PathBuf,
     pub instructions: InstructionSet,
     pub skills: Arc<SkillCatalog>,
     pub agents: Arc<AgentCatalog>,
@@ -67,12 +66,10 @@ impl ProjectContext {
             &user.config_path,
             &origin.workspace_root,
         ));
-        let shell = env.shell();
         Ok(Self {
             origin,
             project,
             env,
-            shell,
             instructions,
             skills,
             agents,
@@ -213,7 +210,7 @@ mod tests {
 
         let ctx = resolve(&f, origin, &f.repo).unwrap();
 
-        assert_eq!(ctx.shell, PathBuf::from("/bin/zsh"));
+        assert_eq!(ctx.env.shell(), PathBuf::from("/bin/zsh"));
         assert_eq!(ctx.env.get("SHELL").unwrap(), "/bin/zsh");
     }
 }

@@ -247,7 +247,7 @@ impl MisoAgent {
         let handle = tokio::spawn(async move {
             let registry = crate::agent::loop_task::runtime_tools(
                 self.project.origin.workspace_root.clone(),
-                self.project.shell.clone(),
+                self.project.env.shell(),
                 self.project.env.clone(),
                 &self.tool_limits,
                 self.project.skills.clone(),
@@ -838,7 +838,7 @@ mod tests {
             app.ui.selection_metadata.current_working_directory,
             startup.launch.display().to_string()
         );
-        assert_eq!(app.agent.project.shell, PathBuf::from("/bin/sh"));
+        assert_eq!(app.agent.project.env.shell(), PathBuf::from("/bin/sh"));
         assert_eq!(app.agent.tool_limits.concurrent_tools.get(), 2);
         assert_eq!(
             app.ui
@@ -977,7 +977,7 @@ mod tests {
     async fn read_through(agent: &MisoAgent, path: &str) -> String {
         let registry = crate::agent::loop_task::runtime_tools(
             agent.project.origin.workspace_root.clone(),
-            agent.project.shell.clone(),
+            agent.project.env.shell(),
             agent.project.env.clone(),
             &agent.tool_limits,
             agent.project.skills.clone(),

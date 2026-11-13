@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 /// The on-disk format marker. V4 records are read (they take the store handle's origin) and
 /// every write is V5. Any other marker is `SessionStoreError::UnsupportedFormat`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 enum SessionFormat {
     #[serde(rename = "miso-session-v4")]
     V4,
@@ -18,7 +18,8 @@ enum SessionFormat {
     V5,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "format", rename = "miso-session-v5")]
 pub struct SessionRecord {
     pub origin: SessionOrigin,
     pub branch: Option<String>,
@@ -48,30 +49,6 @@ impl SessionRecord {
     /// separate key that could drift out of sync with it.
     pub fn id(&self) -> Uuid {
         self.session.id()
-    }
-}
-
-impl serde::Serialize for SessionRecord {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        /// The v5 wire shape; the format marker is written here, not held by the record.
-        #[derive(serde::Serialize)]
-        struct Wire<'a> {
-            format: SessionFormat,
-            origin: &'a SessionOrigin,
-            branch: &'a Option<String>,
-            created_at: DateTime<Utc>,
-            updated_at: DateTime<Utc>,
-            session: &'a Session,
-        }
-        Wire {
-            format: SessionFormat::V5,
-            origin: &self.origin,
-            branch: &self.branch,
-            created_at: self.created_at,
-            updated_at: self.updated_at,
-            session: &self.session,
-        }
-        .serialize(serializer)
     }
 }
 
@@ -201,10 +178,6 @@ impl SessionStore {
 
     pub fn from_config_root(config_root: PathBuf, project: Project, origin: SessionOrigin) -> Self {
         Self::new(config_root, project, origin)
-    }
-
-    pub fn project_key(&self) -> &str {
-        self.project.key().as_str()
     }
 
     pub fn origin(&self) -> &SessionOrigin {

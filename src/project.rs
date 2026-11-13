@@ -48,7 +48,7 @@ impl Project {
     }
 
     /// Resolve the Project for an explicit directory.
-    pub fn resolve_at(dir: &Path) -> Result<Self, ProjectError> {
+    fn resolve_at(dir: &Path) -> Result<Self, ProjectError> {
         let dir = dir.canonicalize()?;
         match resolve_git_repo_root(&dir)? {
             Some(repo_root) => {

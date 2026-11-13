@@ -9,7 +9,7 @@ The product the user launches to work with a coding agent in the terminal.
 _Avoid_: App, client, shell when referring to the product.
 
 **MisoApp**:
-The application runtime that coordinates the UI and the Agent for one active run of Miso. It is retired by ADR-0015: Clients reach the Daemon through the Protocol.
+The application runtime that coordinates the UI and the Agent for one active run of Miso. ADR-0015 will retire it: Clients reach the Daemon through the Protocol.
 _Avoid_: Product, shell when the distinction from Miso matters.
 
 **UI**:
@@ -45,7 +45,7 @@ The environment variables captured from a Client for a Live Session, never store
 _Avoid_: Process env, ambient environment.
 
 **Session View**:
-Read-only access to the latest published Session, held by the UI. It is retired by ADR-0015, which replaces it with the Client's replica.
+Read-only access to the latest published Session, held by the UI. ADR-0015 will retire it and replace it with the Client's replica.
 _Avoid_: Session Projection, which is the rendered form.
 
 **Project**:
