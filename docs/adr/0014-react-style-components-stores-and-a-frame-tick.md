@@ -26,7 +26,7 @@ ADR-0008 says `update` is the one place UI state changes, but a draw also record
 ## Consequences
 
 - Idle CPU runs at the frame rate: the loop wakes 60 times a second even when nothing changed.
-- An unchanged draw is not free: ratatui writes no cells, but each draw still writes about 25 bytes (SGR reset, cursor hide) and flushes the tty, so an idle Miso writes to the terminal about 60 times a second (before this ADR, about 4). Accepted; skipping identical frames is the follow-up (miso-n7i6.47).
+- An unchanged draw is not free: ratatui writes no cells, but each draw still writes about 25 bytes (SGR reset, cursor hide) and flushes the tty, so an idle Miso writes to the terminal about 60 times a second (before this ADR, about 4). Accepted.
 - Component handlers are no longer pure: state changes in `on`, in the frame steps and in a component's own draw.
 - Layout depends on state lifted into the UI Store (checklist expansion, the prompt band with its rows and focus).
 - A keypress or a publish shows up to one frame (16 ms) later; each event is still handled fully, one per `app.tick`, before the next.

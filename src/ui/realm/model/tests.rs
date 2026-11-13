@@ -12,6 +12,7 @@ use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::projection::render_session_lines_with_style;
 use crate::ui::realm::types::{Id, InterruptSource, UiMsg};
+use crate::ui::store::ui::activity_facts;
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::text::Line;
@@ -1013,7 +1014,10 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     harness.key(Key::Esc);
     harness.frame();
     assert_eq!(harness.focus(), Some(Id::Composer));
-    assert_eq!(harness.model.latest_session.as_ref().unwrap().id(), root_id);
+    assert_eq!(
+        harness.model.agent.borrow().select(Session::id),
+        Some(root_id)
+    );
     // Only the `/agents` submission itself reached the Agent.
     assert!(harness.commands().is_empty());
     assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
@@ -2026,9 +2030,9 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
     assert!(!text.contains("Assignment banner"));
     let before = model.phase();
     clock.advance(Duration::from_millis(250));
-    model.tick();
+    model.draw();
     clock.advance(Duration::from_millis(250));
-    model.tick();
+    model.draw();
     assert_eq!(model.phase(), before + 2);
     assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
     let automatic = agent_viewport_lines(&mut model, 80, 10)[0].spans[1]
@@ -2092,7 +2096,10 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     harness.key(Key::Enter);
     let inspecting = harness.frame();
     assert!(inspecting.contains("Child only"));
-    assert_eq!(harness.model.latest_session.as_ref().unwrap().id(), root_id);
+    assert_eq!(
+        harness.model.agent.borrow().select(Session::id),
+        Some(root_id)
+    );
     assert!(harness.commands().is_empty());
 
     root.turns_mut_for_test()
@@ -2146,7 +2153,10 @@ fn attributed_child_snapshot_never_replaces_root() {
     let child = viewport_child(&root, "general");
     harness.child(root_id, child);
 
-    assert_eq!(harness.model.latest_session.as_ref().unwrap().id(), root_id);
+    assert_eq!(
+        harness.model.agent.borrow().select(Session::id),
+        Some(root_id)
+    );
     // The child's own session must be retained and rendered, not merged into
     // (or dropped in favor of) the root.
     let frame = harness.frame();
@@ -3370,8 +3380,10 @@ fn activity_text_spins_while_streaming() {
     let first = activity_text(&model);
 
     clock.advance(Duration::from_millis(249));
+    model.begin_frame();
     let inside = activity_text(&model);
     clock.advance(Duration::from_millis(1));
+    model.begin_frame();
     let second = activity_text(&model);
 
     assert_eq!(first, "⠋ working...");
@@ -3556,7 +3568,11 @@ fn a_publish_is_applied_by_the_frame_that_draws_so_layout_and_rows_show_the_new_
             }])
             .unwrap();
     });
-    assert_eq!(model.latest_session.as_ref().unwrap().todos().len(), 3);
+    assert_eq!(
+        model.agent.borrow().select(|session| session.todos().len()),
+        Some(3),
+        "the pinned root is the one the last frame observed"
+    );
 
     let after = rendered_todos(&mut model);
     assert_ne!(after, before);
@@ -4444,6 +4460,7 @@ fn streaming_text_tick_updates_activity_without_replanning_projection() {
     let rendered_before = Arc::clone(model.stream.borrow().rendered());
 
     clock.advance(Duration::from_millis(250));
+    model.begin_frame();
     model.sync();
 
     assert!(
@@ -4487,6 +4504,7 @@ fn running_thinking_replans_the_projection_on_every_phase() {
 
     for _ in 0..3 {
         clock.advance(Duration::from_millis(250));
+        model.begin_frame();
         model.sync();
         assert!(
             !Arc::ptr_eq(&previous, model.stream.borrow().rendered()),
@@ -4524,6 +4542,7 @@ fn the_phase_replans_only_while_the_published_turns_have_running_reasoning() {
     let phase_replans = |model: &mut Model<FakeTerminal>| {
         let before = plan(model);
         clock.advance(Duration::from_millis(250));
+        model.begin_frame();
         model.sync();
         !Arc::ptr_eq(&before, &plan(model))
     };
@@ -4587,6 +4606,7 @@ fn a_reasoning_turn_replans_the_stream_at_most_four_times_a_second() {
     let mut plans = vec![Arc::as_ptr(model.stream.borrow().rendered())];
     for _ in 0..62 {
         clock.advance(Duration::from_millis(16));
+        model.begin_frame();
         model.sync();
         let plan = Arc::as_ptr(model.stream.borrow().rendered());
         if plans.last() != Some(&plan) {
@@ -8145,7 +8165,11 @@ fn asked_item(tool_item_id: uuid::Uuid) -> Item {
 /// Shows a question the way the agent does: a root snapshot whose completed response holds a
 /// `question` call waiting for the user.
 fn present_question<T: MisoTerminal>(model: &mut Model<T>) -> crate::agent::protocol::QuestionId {
-    let base = model.latest_session.clone().unwrap_or_default();
+    let base = model
+        .agent
+        .borrow()
+        .select(Session::clone)
+        .unwrap_or_default();
     let tool_item_id = uuid::Uuid::new_v4();
     let session = session_awaiting(base, vec![asked_item(tool_item_id)]);
     let id = crate::agent::protocol::QuestionId {
@@ -8187,7 +8211,7 @@ fn settle_question<T: MisoTerminal>(
     id: crate::agent::protocol::QuestionId,
     result: crate::tool::ToolResult,
 ) {
-    let mut session = model.latest_session.clone().unwrap();
+    let mut session = model.agent.borrow().select(Session::clone).unwrap();
     session
         .settle_provider_tool(id.tool_item_id, result)
         .unwrap();
@@ -8291,7 +8315,11 @@ fn a_question_over_a_draft_leaves_the_keyboard_in_the_composer() {
     assert_ne!(scrolled, top, "PageTodos must move the rows");
 
     send_key(&mut model, tuirealm::event::Key::Char('x'));
-    let base = model.latest_session.clone().unwrap_or_default();
+    let base = model
+        .agent
+        .borrow()
+        .select(Session::clone)
+        .unwrap_or_default();
     let id = present_question(&mut model);
     // The question is not drawn over the full todo view, and the draft keeps the keyboard.
     assert_eq!(model.app.focus(), Some(&Id::Composer));
@@ -8407,7 +8435,7 @@ fn question_submission_is_correlated_locked_and_retained_on_failure() {
     model.update(UiMsg::QuestionReply(response.clone()));
     assert!(rx.try_recv().is_err());
     // A snapshot that still shows the question keeps its prompt.
-    let current = model.latest_session.clone().unwrap();
+    let current = model.agent.borrow().select(Session::clone).unwrap();
     model.publish(current);
     assert_eq!(model.app.focus(), Some(&Id::Question));
     // A reply the agent refused offers the question again with the same answers.
@@ -8470,7 +8498,6 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
         .unwrap();
     model.publish(session.clone());
     for _ in 0..3 {
-        model.tick();
         model.draw();
     }
     // A rebuild replaces the cached `Arc`, so pointer identity is the
@@ -8482,7 +8509,6 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
     for _ in 0..3 {
         // An idle Session animates nothing, so the phase moving does not re-render it.
         clock.advance(Duration::from_millis(250));
-        model.tick();
         model.draw();
     }
     model.composer_changed(3);
@@ -8587,7 +8613,7 @@ fn question_panel_stays_shown_during_resizing_and_updates() {
         model.terminal.as_mut().unwrap().width = width;
         model.terminal.as_mut().unwrap().screen_height = Some(height);
         // Snapshots keep arriving while the question waits; each still holds it.
-        let current = model.latest_session.clone().unwrap();
+        let current = model.agent.borrow().select(Session::clone).unwrap();
         model.publish(current);
         model.update(UiMsg::Tick);
         model.draw();
@@ -8616,7 +8642,7 @@ fn question_replacement_session_rejects_obsolete_events() {
     model.publish(Session::default());
     assert!(!frame_text(&mut model).contains("┌ Question"));
     let new_id = present_question(&mut model);
-    let current = model.latest_session.clone().unwrap();
+    let current = model.agent.borrow().select(Session::clone).unwrap();
     model.publish(current);
     fail_question_published(
         &mut model,
@@ -8811,7 +8837,6 @@ fn stable_lines_are_inserted_once_over_many_publishes() {
     for _ in 0..5 {
         harness.root(session.clone());
         publish_unrelated_change(&mut harness.model);
-        harness.model.tick();
         harness.frame();
     }
     session
@@ -9783,10 +9808,6 @@ fn a_publish_between_frames_is_shown_by_the_next_frame_tick_without_any_event() 
 
     harness.model.publish_unsynced(session);
     assert!(!harness.last_frame().contains("between frames"));
-    assert!(
-        harness.model.latest_session.is_none(),
-        "nothing observes it before the frame"
-    );
     harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
     assert!(harness.last_frame().contains("between frames"));
@@ -9852,17 +9873,22 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
     let (mut model, mut rx, clock) = sink_model_with_clock();
     model.publish(Session::default());
     submit_pasted(&mut model, &mut rx, "keep me");
-    assert!(model.awaiting.is_some());
+    assert!(
+        frame_text(&mut model).contains("working..."),
+        "the Activity Row shows the pending submission"
+    );
+    assert!(model.ui.borrow().select(activity_facts).awaiting);
     // The Agent drops its Live Session; no event announces it.
     let publisher = model.publisher.take().unwrap();
     drop(publisher.live);
-    assert!(!model.agent_disconnected);
+    assert!(!matches!(model.turn_summary(), TurnSummary::Error(_)));
 
     spaced_tick(&mut model, &clock);
 
-    assert!(model.agent_disconnected);
+    let facts = model.ui.borrow().select(activity_facts);
+    assert!(facts.disconnected);
     assert!(
-        model.awaiting.is_none(),
+        !facts.awaiting,
         "the submission is failed and the Composer unlocked"
     );
     assert!(!model.quit, "a draft is left to send, so Miso stays");
@@ -9896,7 +9922,7 @@ fn an_outcome_published_just_before_the_agent_closes_still_settles_the_submissio
         "the accepted built-in took effect"
     );
     assert_eq!(model.composer_text(), "");
-    assert!(model.agent_disconnected);
+    assert!(model.ui.borrow().select(activity_facts).disconnected);
 }
 
 #[test]
@@ -9930,6 +9956,58 @@ fn a_probe_result_is_applied_by_the_frame_tick_without_a_wake_event() {
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
     assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ feature  (+2,-0)");
+}
+
+#[test]
+fn file_search_results_from_the_background_are_applied_by_the_frame_tick_without_a_wake_event() {
+    let temp = TempDir::new().unwrap();
+    let mut model = model_with_cwd(temp.path());
+    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    model
+        .background_tx
+        .send(UiMsg::FileReferenceSearchFinished {
+            generation: model.file_reference_search_generation,
+            files: vec![FileReference::from_path("src/main.rs")],
+        })
+        .unwrap();
+    model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| row.contains("src/main.rs")),
+        "the Tick applied the search result:\n{rows:?}"
+    );
+}
+
+#[test]
+fn toggling_the_checklist_between_a_publish_and_the_tick_draws_both_from_one_root() {
+    let mut model = todo_model();
+    model.publish(todo_session(20));
+    model.update_published_unsynced(|session| {
+        session
+            .replace_todos(
+                (0..20)
+                    .map(|index| crate::agent::todo::TodoItem {
+                        content: format!("Fresh {index:02}"),
+                        status: crate::agent::todo::TodoStatus::Todo,
+                    })
+                    .collect(),
+            )
+            .unwrap();
+    });
+
+    model.update(UiMsg::ToggleTodos);
+    model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+
+    let rows = rendered_todos(&mut model);
+    assert!(
+        rows.iter().any(|row| row.contains("Fresh 00")),
+        "the frame shows the todos published before the toggle: {rows:?}"
+    );
+    assert!(
+        !frame_text(&mut model).contains("hidden"),
+        "the toggle expanded the checklist in the same frame"
+    );
 }
 
 #[test]
@@ -11375,10 +11453,7 @@ fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer(
     model.observe_session();
 
     assert_eq!(model.composer_text(), "");
-    assert_eq!(
-        model.latest_session.as_ref().map(Session::id),
-        Some(fresh.id())
-    );
+    assert_eq!(model.agent.borrow().select(Session::id), Some(fresh.id()));
 }
 
 #[test]

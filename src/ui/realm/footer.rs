@@ -80,25 +80,12 @@ impl ExitConfirmation {
         };
     }
 
-    /// Close the window. Returns true if it was open.
-    pub fn disarm(&mut self) -> bool {
-        std::mem::replace(self, Self::Disarmed) != Self::Disarmed
+    pub fn disarm(&mut self) {
+        *self = Self::Disarmed;
     }
 
     pub fn is_armed(&self, now: Instant) -> bool {
         matches!(self, Self::Armed { until } if now < *until)
-    }
-
-    /// Disarm if the window has passed. Returns true only on the
-    /// armed-to-disarmed transition.
-    pub fn expire(&mut self, now: Instant) -> bool {
-        match self {
-            Self::Armed { until } if now >= *until => {
-                *self = Self::Disarmed;
-                true
-            }
-            _ => false,
-        }
     }
 }
 
@@ -211,26 +198,11 @@ mod tests {
     }
 
     #[test]
-    fn expire_is_true_only_on_the_armed_to_disarmed_transition() {
-        let now = Instant::now();
-        let mut exit = ExitConfirmation::default();
-        assert!(!exit.expire(now));
-
-        exit.arm(now);
-        assert!(!exit.expire(now + Duration::from_millis(100)));
-        assert!(exit.is_armed(now + Duration::from_millis(100)));
-
-        assert!(exit.expire(now + EXIT_CONFIRMATION_WINDOW));
-        assert_eq!(exit, ExitConfirmation::Disarmed);
-        assert!(!exit.expire(now + EXIT_CONFIRMATION_WINDOW));
-    }
-
-    #[test]
     fn disarm_clears_the_window() {
         let now = Instant::now();
         let mut exit = ExitConfirmation::default();
         exit.arm(now);
-        let _ = exit.disarm();
+        exit.disarm();
         assert!(!exit.is_armed(now));
     }
 
