@@ -1519,16 +1519,6 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::QuestionReply(response) => self.reply_to_question(response),
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::Decide(id, decision) => self.decide(id, decision),
-            UiMsg::PermissionsAdd(rule) => {
-                self.agent
-                    .borrow_mut()
-                    .dispatch(Command::AddSessionShellRules(vec![rule]));
-            }
-            UiMsg::PermissionsRemove(rule) => {
-                self.agent
-                    .borrow_mut()
-                    .dispatch(Command::RemoveSessionShellRule(rule));
-            }
             UiMsg::PermissionsClose => self.close_permissions(),
             UiMsg::Tick => {}
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),

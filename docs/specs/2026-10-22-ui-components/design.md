@@ -19,7 +19,7 @@ tuirealm is React-style: retained components with local state, data in through a
 - A frame tick (about 16 ms) as the draw clock and a frame of ordered, named steps; a derived `Screen` that decides which components are viewed and who has focus.
 - Delete the sync/props/report machinery listed under Deleted.
 
-As built, three things differ from the first draft of this design and are recorded below: `AgentViews`, the stream and the prompts are Model-held `Shared` values, not UiStore state; `UiMsg` and `Model::update` are not fully shrunk to loop wiring (open decisions); and the Agent-closed read moved after the frame's first steps.
+As built, three things differ from the first draft of this design and are recorded below: `AgentViews`, the stream and the prompts are Model-held `Shared` values, not UiStore state; `UiMsg` stays the components' output channel, and only the wake messages left it; and the Agent-closed read moved after the frame's first steps.
 
 **Out of scope**
 - Extracting the crate, `PromptFrame`, `PickerList`, `tui-realm-stdlib` (miso-xrq5).
@@ -71,7 +71,7 @@ The input listener's `max_poll` (8 per 16 ms) is unchanged.
 
 A component is a tuirealm component. It owns its local state (`useState`), selects from the stores in `view`, keeps expensive derived values in a `Memo`, and in `on(event)` interprets the event, changes its own state or dispatches to a store, and returns `None`. State that the root layout needs (checklist expanded, the prompt band with its rows) is lifted into the UiStore; internal state (scroll) stays local. A draw may clamp what it shows and update its own state; it writes nothing else.
 
-The components: Checklist, AgentInspector, StatusBar, ModeLine, ActivityRow, Stream, AgentBlocks, PermissionsPanel (its wrapped lines memoised on its props and width in `PermissionsView`) and the Approval and Question mounts are tuirealm components that own local state and select from the stores in `view`. The per-component key forwarders and the second `GlobalEvents` mount are gone. Components use tuirealm's `NoUserEvent`; there is no custom user event. `GlobalEvents` stays a thin component with no state: it dispatches `Resized` to the UiStore and maps keys and `Tick` to `UiMsg`. There is no Quit or ExitConfirm event source; quit and the exit window stay in the Model.
+The components: Checklist, AgentInspector, StatusBar, ModeLine, ActivityRow, Stream, AgentBlocks, PermissionsPanel (its wrapped lines memoised on its props and width in `PermissionsView`) and the Approval and Question mounts are tuirealm components that own local state and select from the stores in `view`. The per-component key forwarders and the second `GlobalEvents` mount are gone. Components use tuirealm's `NoUserEvent`; there is no custom user event. `GlobalEvents` stays a thin component with no state: it maps keys and `Tick` to `UiMsg`; the frame reads the terminal size. There is no Quit or ExitConfirm event source; quit and the exit window stay in the Model.
 
 As built, the Model still holds the stream and the prompts through `Shared` handles, because layout needs their `desired_height`, ; the footer and activity facts are UiStore facts written by the event that changes them, not copies. `AgentViews` is Model-held behind a `Shared` handle and the agent blocks select hidden and delivered from it, with no copy.
 
@@ -105,7 +105,7 @@ The turn summary is derived (`shown_turn`, `src/ui/store/turn.rs`): the override
 
 The `View` trait and its component wrapper, with their props setter, are gone; neither are the draw report, its message and handler, and the second draw; the watch port, the custom user event and its wake variants (components take `NoUserEvent`), the background wake and its sender wrapper (background work holds the channel's `UnboundedSender<UiMsg>`), and the session-changed message; the session-changed reconcile, its delta type, `reset_for_new_session` and `derive_turn`; the 8-event batch and its re-forwarding hacks; `send_agent_command_or_error` (now `AgentStore::dispatch`); the scattered `terminal.size()` reads; the prompt and permissions key forwarders; the earlier ADR-0014 draft's rules.
 
-Not done (open): `UiMsg` and `Model::update` are not shrunk to loop wiring and quit. Only the wake messages went; `UiMsg` still has about 30 component-output variants that `Model::handle` dispatches.
+Kept: `UiMsg` and `Model::update` are not shrunk to loop wiring. Only the wake messages went. `UiMsg` stays the components' output channel for effects on Model-owned state (the picker, history, the composer, the prompt queue); a component that already holds the store it acts on dispatches to it directly, as the permissions panel does with its rule Commands (miso-n7i6.43).
 
 ### Kept
 
@@ -117,7 +117,7 @@ The hold ordinal, the blocking `app.tick`, `Arc`-shared turn lines, `ChecklistSt
 
 ## Open decisions
 
-- **`UiMsg` and `Model::update` shrink** (bead miso-n7i6.43): either amend this design to say only the wake messages go, or schedule a task to move component outputs off `UiMsg`. Not decided here.
+- **`UiMsg` and `Model::update`** (bead miso-n7i6.43): decided. Only the wake messages go; `UiMsg` stays the output channel for effects on Model-owned state.
 - **`cursors.rs` and the prompt head** (bead miso-n7i6.45): `cursors.rs` is not a store and the prompt head is not a `Memo`.
 
 ## Gotchas
