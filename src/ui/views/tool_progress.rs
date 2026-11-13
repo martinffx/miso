@@ -48,7 +48,6 @@ mod tests {
         TurnStatus,
     };
     use crate::tool::context::ToolProgress;
-    use crate::ui::store::ui::AgentBlocksFacts;
     use crate::ui::theme::UiTheme;
     use crate::ui::views::projection::RenderedSession;
     use crate::ui::views::{
@@ -138,11 +137,9 @@ mod tests {
         let mut view = AgentBlocksView::default();
         let props = AgentBlocksProps::new(
             std::iter::once((child.id(), child.clone())).collect(),
-            &AgentBlocksFacts {
-                hidden: Default::default(),
-                delivered: Default::default(),
-                tick: 0,
-            },
+            Default::default(),
+            Default::default(),
+            0,
             60,
             &theme,
         );

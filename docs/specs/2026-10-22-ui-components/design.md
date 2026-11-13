@@ -19,7 +19,7 @@ tuirealm is React-style: retained components with local state, data in through a
 - A frame tick (about 16 ms) as the draw clock and a frame of ordered, named steps; a derived `Screen` that decides which components are viewed and who has focus.
 - Delete the sync/props/report machinery listed under Deleted.
 
-As built, three things differ from the first draft of this design and are recorded below: `AgentViews`, the stream and the prompts stay Model-owned `Shared` values; `UiMsg` and `Model::update` are not fully shrunk to loop wiring (open decisions); and the Agent-closed read moved after the frame's first steps.
+As built, three things differ from the first draft of this design and are recorded below: `AgentViews`, the stream and the prompts are Model-held `Shared` values, not UiStore state; `UiMsg` and `Model::update` are not fully shrunk to loop wiring (open decisions); and the Agent-closed read moved after the frame's first steps.
 
 **Out of scope**
 - Extracting the crate, `PromptFrame`, `PickerList`, `tui-realm-stdlib` (miso-xrq5).
@@ -73,14 +73,14 @@ A component is a tuirealm component. It owns its local state (`useState`), selec
 
 The components: Checklist, AgentInspector, StatusBar, ModeLine, ActivityRow, Stream, AgentBlocks, PermissionsPanel (its wrapped lines memoised on its props and width in `PermissionsView`) and the Approval and Question mounts are tuirealm components that own local state and select from the stores in `view`. The per-component key forwarders and the second `GlobalEvents` mount are gone. Components use tuirealm's `NoUserEvent`; there is no custom user event. `GlobalEvents` stays a thin component with no state: it dispatches `Resized` to the UiStore and maps keys and `Tick` to `UiMsg`. There is no Quit or ExitConfirm event source; quit and the exit window stay in the Model.
 
-As built, the Model still holds the stream and the prompts through `Shared` handles, because layout needs their `desired_height`, and mirrors footer, activity and agent-block facts into the UiStore for the components to select. `AgentViews` stays Model-owned.
+As built, the Model still holds the stream and the prompts through `Shared` handles, because layout needs their `desired_height`, and mirrors footer and activity facts into the UiStore for the components to select. `AgentViews` is Model-held behind a `Shared` handle and the agent blocks select hidden and delivered from it, with no copy.
 
 ### Stores
 
 | store | state | `dispatch` |
 |---|---|---|
 | **AgentStore** (agent seam) | `{ root, error, sent }`; one root pointer per frame (`pin_root`, applied at the start of each applied publish) | `dispatch(Command)` tries to send. If the Agent is gone the returned state carries the error and a selector shows it, replacing `send_agent_command_or_error` and its `TurnSummary::Error` write. Callers that must keep a draft (`decide`, `interrupt`) read that error. |
-| **UiStore** | `permissions_open`, `inspecting`, the prompt band (`PromptBand { kind, rows }`), layout facts, terminal size, footer, activity and agent-block facts, the prompt queue and `applied_prompt`, and `TurnState` (override, notice, hold ordinal, acknowledgement cursors) | pure reducer `fn(state, action) -> state` |
+| **UiStore** | `permissions_open`, `inspecting`, the prompt band (`PromptBand { kind, rows }`), layout facts, terminal size, footer and activity facts, the prompt queue and `applied_prompt`, and `TurnState` (override, notice, hold ordinal, acknowledgement cursors) | pure reducer `fn(state, action) -> state` |
 
 `AgentStore` is its own type (the Session is swapped by the Agent, not reduced); `UiStore` is a concrete reducer. The name is not "Session Store": that term already means durable storage (root `CONTEXT.md`, `src/session_store.rs`). A selector is a function from the stores' state to the value a component needs; a scan goes through a `Memo` it is handed (`shown_turn(&AgentStore, &TurnState, &mut SessionTurnMemo)`). Selectors belong to no component. A `Shared<S>` handle is cheap to clone and is held by each component; the harness builds the stores and injects an `AgentStore::detached()` with no Agent. There is no generic `Store<S, A>`, no `ConfigStore` and no effect primitive.
 
@@ -97,7 +97,7 @@ There is no effect primitive. A frame's session steps are plain functions on the
 
 ### Derived state and named steps
 
-History-dependent state is not derivable: `PromptQueue::observe` orders sessions by when each first waited; `AgentViews::sync` assigns launch order, never removes a child and keeps delivery across compaction; the hold releases for good. The prompt queue and hold live in the UiStore, advanced once per new root by their named steps. `AgentViews` stays Model-owned, with its hidden and delivered sets copied into the UiStore's `AgentBlocksFacts` (open decision, below).
+History-dependent state is not derivable: `PromptQueue::observe` orders sessions by when each first waited; `AgentViews::sync` assigns launch order, never removes a child and keeps delivery across compaction; the hold releases for good. The prompt queue and hold live in the UiStore, advanced once per new root by their named steps. `AgentViews` is not UiStore state: it stays its own type, Model-held behind a `Shared` handle (bead miso-n7i6.45), and the agent blocks select hidden and delivered from that handle, so each fact has one owner and nothing is copied.
 
 The turn summary is derived (`shown_turn`, `src/ui/store/turn.rs`): the override the UI wrote (`TurnOverride { summary, inputs }`, Interrupted on Ctrl-C, Idle on submit, a closed-channel error) applies while the turn inputs are unchanged, then the live error, the failure notice, the Interrupted hold, then the Session's own summary. This keeps "last writer wins until the inputs change". The git probe (`probe_when_work_ends`) fires when the shown summary, or the Session's own summary while no interruption is held, goes from active to settled (cursors `last_shown`, `last_own`), which covers work that ends under an error shown over it. Reset keys (session id, todos, `AppliedPrompt`) compare with `PartialEq`, never `Same`, because a false "changed" there visibly loses scroll, selection or the dwell. Per-session UI state is keyed by session id (the scrollback cursor, Question drafts), replacing `reset_for_new_session`; a new Session prunes the Question drafts of earlier Sessions (`forget_other_sessions`).
 
@@ -118,7 +118,7 @@ The hold ordinal, the blocking `app.tick`, `Arc`-shared turn lines, `ChecklistSt
 ## Open decisions
 
 - **`UiMsg` and `Model::update` shrink** (bead miso-n7i6.43): either amend this design to say only the wake messages go, or schedule a task to move component outputs off `UiMsg`. Not decided here.
-- **`AgentViews` location** (bead miso-n7i6.45): move it into the UiStore as reducer state with agent blocks and picker rows as Memos over it, or keep it Model-owned and amend this design. Today hidden and delivered are copied into `AgentBlocksFacts`, so there are two owners; behaviour is correct. The same bead notes `cursors.rs` is not a store and the prompt head is not a `Memo`.
+- **`cursors.rs` and the prompt head** (bead miso-n7i6.45): `cursors.rs` is not a store and the prompt head is not a `Memo`.
 
 ## Gotchas
 

@@ -60,9 +60,7 @@ use crate::ui::store::turn::TurnSummary;
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnInputs, TurnOverride, shown_turn,
 };
-use crate::ui::store::ui::{
-    ActivityFacts, AgentBlocksFacts, FooterFacts, PromptAction, UiAction, terminal_size,
-};
+use crate::ui::store::ui::{ActivityFacts, FooterFacts, PromptAction, UiAction, terminal_size};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::agent_header::{SessionTurns, TickReprojectionMemo};
@@ -448,7 +446,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     #[cfg(test)]
     publisher: Option<crate::ui::store::test_support::LiveFixture>,
     latest_session: Option<Session>,
-    agents: super::agents::AgentViews,
+    agents: Shared<super::agents::AgentViews>,
     /// The permission prompt, shared with its mounted component, which draws it and takes its
     /// keys; the Model pushes the shown calls in and reads the height and whether it was drawn.
     permission_prompt: Shared<PermissionPrompt>,
@@ -806,6 +804,7 @@ impl<T: MisoTerminal> Model<T> {
             Box::new(AgentBlocks::new(
                 self.agent.clone(),
                 self.ui.clone(),
+                self.agents.clone(),
                 self.agent_blocks.clone(),
                 self.theme.clone(),
             )),
@@ -1009,18 +1008,12 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// What the agent blocks need from the Model, which still owns launch order and delivery.
-    fn agent_blocks_facts(&self) -> AgentBlocksFacts {
-        self.agents.blocks_facts(self.phase())
-    }
-
-    /// Hands the Status Bar, Mode Line, Activity Row and agent blocks the Model-owned facts they
+    /// Hands the Status Bar, Mode Line, and Activity Row the Model-owned facts they
     /// select from.
     fn publish_footer_facts(&self) {
         let mut ui = self.ui.borrow_mut();
         ui.dispatch(UiAction::FooterChanged(self.footer_facts()));
         ui.dispatch(UiAction::ActivityChanged(self.activity_facts()));
-        ui.dispatch(UiAction::AgentBlocksChanged(self.agent_blocks_facts()));
     }
 
     /// The Activity Row's props as the Row selects them.
@@ -1189,8 +1182,8 @@ impl<T: MisoTerminal> Model<T> {
         self.question_prompt
             .borrow_mut()
             .forget_other_sessions(session.id());
-        let had_children = self.agents.has_children();
-        self.agents.clear();
+        let had_children = self.agents.borrow().has_children();
+        self.agents.borrow_mut().clear();
         self.dispatch_turn(TurnAction::Hold(None));
         self.dispatch_prompts(PromptAction::Cleared);
         self.show_prompt(None);
@@ -1215,10 +1208,10 @@ impl<T: MisoTerminal> Model<T> {
         let moved = self.cursors.agents(session);
         let mut picker_stale = false;
         if moved.children {
-            picker_stale |= self.agents.sync(session.live().children());
+            picker_stale |= self.agents.borrow_mut().sync(session.live().children());
         }
         if moved.delivery {
-            picker_stale |= self.agents.record_delivered_results(session);
+            picker_stale |= self.agents.borrow_mut().record_delivered_results(session);
         }
         picker_stale
     }
@@ -1485,10 +1478,11 @@ impl<T: MisoTerminal> Model<T> {
     /// Hands the Agent Inspector its props for the terminal's size.
     fn sync_inspector(&mut self) {
         let width = self.terminal_width();
-        if let Some(props) = self
+        let props = self
             .agents
-            .inspector_props(width, self.phase(), &self.theme)
-        {
+            .borrow()
+            .inspector_props(width, self.phase(), &self.theme);
+        if let Some(props) = props {
             self.inspector.borrow_mut().apply_props(props);
         }
     }
@@ -1656,7 +1650,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Hands the UI Store the Model-owned facts the Screen is derived from.
     fn publish_screen_facts(&mut self) {
-        let inspecting = self.agents.inspected();
+        let inspecting = self.agents.borrow().inspected();
         let kind = if self.question_active() {
             Some(PromptKind::Question)
         } else if self.approval_active() {
@@ -2018,8 +2012,10 @@ impl<T: MisoTerminal> Model<T> {
                     self.collapse_checklist();
                 }
                 let (Owner::Root(id) | Owner::Child(id)) = owner;
-                let name = self.agents.session_label(id).unwrap_or("Session");
-                let label = format!("{name} ({id})");
+                let label = format!(
+                    "{} ({id})",
+                    self.agents.borrow().session_label(id).unwrap_or("Session")
+                );
                 let waiting = self.ui.borrow().select(|ui| ui.prompts.sessions_waiting());
                 self.permission_prompt
                     .borrow_mut()
@@ -2133,7 +2129,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn inspect_key(&mut self, key: tuirealm::event::KeyEvent) {
-        match self.agents.inspect_key(key) {
+        match self.agents.borrow_mut().inspect_key(key) {
             InspectAction::None => {}
             InspectAction::Close => {}
             InspectAction::Cancel(session_id) => {
@@ -2189,7 +2185,7 @@ impl<T: MisoTerminal> Model<T> {
         {
             return;
         }
-        let items = self.agents.picker_items();
+        let items = self.agents.borrow().picker_items();
         if let Some(picker) = self.picker_mut().filter(|p| p.kind() == PickerKind::Agents) {
             picker.replace_items(items);
         }
@@ -2279,7 +2275,7 @@ impl<T: MisoTerminal> Model<T> {
         }
         // An empty Agents picker is never useful, whether reached via the composer's
         // Down arrow or the /agents slash command.
-        if kind == PickerKind::Agents && !self.agents.has_children() {
+        if kind == PickerKind::Agents && !self.agents.borrow().has_children() {
             return;
         }
         // The Provider Picker needs the Agent's entries; `open_provider_picker` opens it.
@@ -2302,7 +2298,7 @@ impl<T: MisoTerminal> Model<T> {
                 catalog.items
             }
             PickerKind::Help | PickerKind::Providers => Vec::new(),
-            PickerKind::Agents => self.agents.picker_items(),
+            PickerKind::Agents => self.agents.borrow().picker_items(),
             PickerKind::Files => {
                 self.start_file_reference_search();
                 let mut items = self.file_picker_items("");
@@ -2568,7 +2564,7 @@ impl<T: MisoTerminal> Model<T> {
                 .and_then(|p| p.selected_item())
                 .and_then(|item| item.value.parse::<uuid::Uuid>().ok());
             if let Some(id) = id
-                && self.agents.toggle_hidden(id)
+                && self.agents.borrow_mut().toggle_hidden(id)
             {
                 self.refresh_agent_picker();
             }
@@ -2678,7 +2674,7 @@ impl<T: MisoTerminal> Model<T> {
             (Some(PickerKind::Agents), item) => {
                 self.close_picker();
                 if let Some(id) = item.and_then(|i| i.value.parse().ok()) {
-                    self.agents.open_inspector(id);
+                    self.agents.borrow_mut().open_inspector(id);
                     self.inspector_command(INSPECTOR_CMD_RESET_SCROLL);
                 }
             }
@@ -3205,7 +3201,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn restore_terminal(&mut self) -> io::Result<()> {
-        self.agents.close_inspector();
+        self.agents.borrow_mut().close_inspector();
         if let Some(terminal) = self.terminal.as_mut() {
             terminal.set_inspection(false)?;
         }
@@ -3405,7 +3401,7 @@ impl<T: MisoTerminal> Model<T> {
                 .min(available.saturating_sub(MIN_STREAM_HEIGHT))
         });
         let blocks =
-            agent_blocks_props(&self.agent, &self.agent_blocks_facts(), width, &self.theme);
+            agent_blocks_props(&self.agent, &self.agents, self.phase(), width, &self.theme);
         let agents_height = self
             .agent_blocks
             .borrow_mut()

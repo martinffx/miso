@@ -30,5 +30,5 @@ ADR-0008 says `update` is the one place UI state changes, but a draw also record
 - Component handlers are no longer pure: state changes in `on`, in the frame steps and in a component's own draw.
 - Layout depends on state lifted into the UI Store (checklist expansion, the prompt band with its rows).
 - A keypress or a publish shows up to one frame (16 ms) later; each event is still handled fully, one per `app.tick`, before the next.
-- `Model::update` and `UiMsg` still carry component outputs, and `AgentViews` stays Model-owned; both are open decisions (miso-n7i6.43, miso-n7i6.45).
+- `Model::update` and `UiMsg` still carry component outputs; that is an open decision (miso-n7i6.43). `AgentViews` is decided: it stays Model-held behind a `Shared` handle, components select from it, and nothing is copied into the UI Store (miso-n7i6.45).
 - Resolves miso-tksp by ownership, not by rule: the prompt's arming (`Arming` in `src/ui/realm/components/prompt.rs`) is the prompt component's own state.

@@ -23,7 +23,7 @@ Session flow (`src/agent/live_session.rs`, `src/ui/store/agent.rs`, `src/ui/real
 
 Time: one animation phase (`Model::phase`, 250 ms periods against the `Clock`) drives the spinner, the inspector title and the thinking title. The Composer's cursor blinks every 500 ms against the `Clock`. A draw reads the clock only through these.
 
-Key flow: crossterm key event, then tuirealm routes it to the component the Screen says has the keys (`sync_focus` derives it), then that component's `on` either changes its own state or returns a `UiMsg` for an effect the Model still owns, and `Model::update` handles that and, when the Agent must act, dispatches a `Command` through `AgentStore::dispatch`, which returns whether it reached the Agent and records the error if the Agent is gone. `GlobalEvents` (`src/ui/realm/components/global_events.rs`) is a thin component for keys and Tick and holds no state; the terminal's size is read once per frame (`read_terminal_size`), not from resize events. The Model still holds the stream and the prompts through `Shared` handles, because layout needs their `desired_height`, and mirrors footer, activity and agent-block facts into the UI Store.
+Key flow: crossterm key event, then tuirealm routes it to the component the Screen says has the keys (`sync_focus` derives it), then that component's `on` either changes its own state or returns a `UiMsg` for an effect the Model still owns, and `Model::update` handles that and, when the Agent must act, dispatches a `Command` through `AgentStore::dispatch`, which returns whether it reached the Agent and records the error if the Agent is gone. `GlobalEvents` (`src/ui/realm/components/global_events.rs`) is a thin component for keys and Tick and holds no state; the terminal's size is read once per frame (`read_terminal_size`), not from resize events. The Model still holds the stream and the prompts through `Shared` handles, because layout needs their `desired_height`, and mirrors footer and activity facts into the UI Store. It holds `AgentViews` behind a `Shared` handle too, and the agent blocks select hidden and delivered from it.
 
 Boundaries: `src/ui/component` imports only `crate::identity` (it is miso-free: `Memo`, `ScrollList`). `src/ui/store` holds the stores and their selectors, `src/ui/views` holds typed props and row-building over the Session, and `src/ui/realm` holds the Model and the tuirealm components. The UI never imports providers.
 
@@ -46,7 +46,7 @@ impl Same for ChecklistProps { fn same(&self, o: &Self) -> bool { /* same_vec(..
 // Component: tuirealm `Component::view(&mut self, frame, area)` selects, memoises, draws.
 ```
 
-Where state lives: in the component when only it uses it; in the UI Store (`src/ui/store/ui.rs`) when the root layout or several components need it (terminal size, `checklist_expanded`, the prompt band with its rows, the footer, activity and agent-block facts, the turn state); in the Agent Store only the pinned root and the Agent-gone error. A piece of state that exists only sometimes is an `Option` or an enum, not a flag plus a default. One owner per piece of state.
+Where state lives: in the component when only it uses it; in the UI Store (`src/ui/store/ui.rs`) when the root layout or several components need it (terminal size, `checklist_expanded`, the prompt band with its rows, the footer and activity facts, the turn state); in the Agent Store only the pinned root and the Agent-gone error. A piece of state that exists only sometimes is an `Option` or an enum, not a flag plus a default. One owner per piece of state.
 
 The Screen (`src/ui/store/screen.rs`) is `Screen { base, prompt, keys }`, derived from the root and the UI Store and never stored. `base` is the root layout, the inspector or the permissions panel (the inspector outranks the panel); `prompt` is at most one band, so a question over the open permissions panel is one Screen; `keys` names who receives keys. The band (`PromptBand { kind, rows }`) is the one stored fact. A prompt on screen has the keys over any base and replaces the Composer: it is not drawn, but stays mounted and keeps its draft, and a prompt that arrives closes any open picker. There is no focus handoff and no Ctrl-O.
 
@@ -72,7 +72,7 @@ Differences: no virtual DOM; no hook-order rules; no mount lifecycle (a componen
 
 ## 4. Rules and anti-patterns
 
-- **One owner per piece of UI state.** Anti-pattern: mirroring a Session slice into a Model field and also selecting it in the component. Example: the delivered-result fact is `AgentViews`' set, copied once into `AgentBlocksFacts` for the blocks.
+- **One owner per piece of UI state.** Anti-pattern: mirroring a Session slice into a Model field and also selecting it in the component. Example: the delivered-result fact is `AgentViews`' set, which the blocks read through its `Shared` handle instead of a copy.
 - **A draw writes nothing but its own clamped state.** Anti-pattern: a draw that dispatches to a store or arms another component.
 - **Session-reacting work is a named step with a cursor.** Anti-pattern: an unguarded step that reruns every frame. A new step gets a cursor in `StepCursors` and a harness test.
 - **Reset keys compare with `PartialEq`, never `Same`.** The session id and the todo list reset scroll, selection or the dwell, so a false "changed" is visible.
