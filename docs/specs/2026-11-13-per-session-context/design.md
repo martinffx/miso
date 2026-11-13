@@ -172,6 +172,7 @@ Spec 1 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
   - `latest` returns only records whose Workspace Root equals the handle's.
   - one handle per Project already writes to its own `sessions/<key>/`; a daemon creates one handle per Live Session.
 - `LiveSession::validate_startup` returns a `StartupTarget`, and `start` takes it.
+- `startup::resolve_startup(config_root, &UserPaths, ClientEnv, &ToolLimits, launch_dir, mode)` is the one composition used by `main` and the app tests. It runs validate → `ProjectContext::resolve` and returns `Startup { store, target, context }`, whose three origins are equal by construction. `StartupError` is `Project(ProjectError) | Session(LiveSessionError)`. `main` maps a missing Workspace Root to a not-found startup error naming the path.
 
 ## Data Model
 
