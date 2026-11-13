@@ -52,19 +52,21 @@ use crate::ui::realm::slash::{
     render_modal, render_picker_inline, theme_catalog,
 };
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
-use crate::ui::realm::types::{Id, InterruptSource, RealmApp, UiMsg};
+use crate::ui::realm::types::{
+    AwaitingSubmission, Id, InterruptSource, RealmApp, SubmissionSource, UiMsg,
+};
 use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone};
 use crate::ui::store::cursors::{ChecklistMove, StepCursors};
-use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
+use crate::ui::store::screen::{Base, Keys, PromptBand, PromptKind, Screen, screen};
 use crate::ui::store::turn::TurnSummary;
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnInputs, TurnOverride, shown_turn,
 };
-use crate::ui::store::ui::{ActivityFacts, FooterFacts, PromptAction, UiAction, terminal_size};
+use crate::ui::store::ui::{PromptAction, UiAction, phase, terminal_size};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::agent_header::{SessionTurns, TickReprojectionMemo};
-use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
+use crate::ui::views::footer::GitSnapshot;
 use crate::ui::views::projection::render_session_lines_with_style_and_tick;
 use crate::ui::views::text::SafeText;
 use crate::ui::views::{
@@ -272,24 +274,6 @@ fn theme_name_for(theme: &UiTheme, configured_name: &str) -> String {
     "default".to_string()
 }
 
-/// A Composer submission sent to the Agent and not yet answered. One value
-/// carries what the UI needs to keep the Composer locked and to react to the
-/// matching result.
-struct AwaitingSubmission {
-    id: uuid::Uuid,
-    source: SubmissionSource,
-}
-
-/// Where a submission's text came from, which decides what acceptance clears.
-enum SubmissionSource {
-    /// Composer Enter. The exact text sent is cleared on acceptance, but only
-    /// while the Composer still holds it.
-    Composer { draft: String },
-    /// A built-in chosen in the Command Picker. The Composer holds the draft
-    /// the user had before opening the picker, which acceptance leaves alone.
-    Picker,
-}
-
 /// What the Composer shows while the slash picker is browsing: the literal
 /// query being typed, or the row last moved to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,6 +431,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     publisher: Option<crate::ui::store::test_support::LiveFixture>,
     latest_session: Option<Session>,
     agents: Shared<super::agents::AgentViews>,
+    /// The prompt on screen and the rows it wants, so the layout need not wrap its body again.
+    /// Written by `sync_prompt_band`; a change of kind forgets the rows.
+    prompt_band: Option<PromptBand>,
     /// The permission prompt, shared with its mounted component, which draws it and takes its
     /// keys; the Model pushes the shown calls in and reads the height and whether it was drawn.
     permission_prompt: Shared<PermissionPrompt>,
@@ -460,7 +447,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     agent_blocks: Shared<AgentBlocksView>,
     /// The Agent Inspector's view, shared with its Component, which owns the scroll.
     inspector: Shared<InspectorView>,
-    awaiting: Option<AwaitingSubmission>,
     /// Accepted Composer submissions for this Miso run, across Sessions.
     history: ComposerHistory,
     buffered_restorations: Vec<(uuid::Uuid, Vec<RestoredUserTurn>)>,
@@ -481,24 +467,19 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     session_turn: Shared<SessionTurnMemo>,
     /// When the animation phase counts from; see `Model::phase`.
     animation_start: Instant,
-    /// The animation phase of the current frame; 0 before the first frame.
-    phase: usize,
     composer_line_count: usize,
-    git: Option<GitSnapshot>,
     git_probe: Option<GitProbeFn>,
     git_schedule: ProbeSchedule,
     clock: Clock,
     /// When the last frame Tick finished drawing, so Ticks that stacked up behind a slow frame
     /// are merged into it instead of each drawing again.
     last_tick_frame: Option<Instant>,
-    exit: ExitConfirmation,
     quit: bool,
     /// Set by the process when a signal ends the run; the UI then quits whatever is unsent.
     external_quit: Option<Arc<std::sync::atomic::AtomicBool>>,
     theme: UiTheme,
     theme_name: String,
     selection_metadata: StartupSelectionMetadata,
-    pending_model: Option<ModelId>,
     active_picker: Option<ActivePicker>,
     file_references: Vec<FileReference>,
     agent_catalog: Option<Arc<crate::agent::definitions::AgentCatalog>>,
@@ -624,11 +605,11 @@ impl<T: MisoTerminal> Model<T> {
                 opts.clock.clone(),
             )),
             prompt_calls: None,
+            prompt_band: None,
             cursors: StepCursors::default(),
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             inspector: Shared::default(),
-            awaiting: None,
             history: ComposerHistory::new(),
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
@@ -638,20 +619,16 @@ impl<T: MisoTerminal> Model<T> {
             root_needs_tick: TickReprojectionMemo::default(),
             session_turn: Shared::default(),
             animation_start: (opts.clock)(),
-            phase: 0,
             composer_line_count: 1,
-            git: None,
             git_probe: Some(Arc::new(git_probe::probe) as GitProbeFn),
             git_schedule: ProbeSchedule::Idle,
             clock: opts.clock.clone(),
             last_tick_frame: None,
-            exit: ExitConfirmation::Disarmed,
             quit: false,
             external_quit: None,
             theme: opts.theme.clone(),
             theme_name,
             selection_metadata: opts.selection_metadata,
-            pending_model: None,
             active_picker: None,
             file_references: Vec::new(),
             agent_catalog: None,
@@ -704,11 +681,11 @@ impl<T: MisoTerminal> Model<T> {
                 PermissionPrompt::new(opts.theme.clone(), opts.clock.clone()).without_dwell(),
             ),
             prompt_calls: None,
+            prompt_band: None,
             cursors: StepCursors::default(),
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             inspector: Shared::default(),
-            awaiting: None,
             history: ComposerHistory::new(),
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
@@ -718,20 +695,16 @@ impl<T: MisoTerminal> Model<T> {
             root_needs_tick: TickReprojectionMemo::default(),
             session_turn: Shared::default(),
             animation_start: (opts.clock)(),
-            phase: 0,
             composer_line_count: 1,
-            git: None,
             git_probe: None,
             git_schedule: ProbeSchedule::Idle,
             clock: opts.clock.clone(),
             last_tick_frame: None,
-            exit: ExitConfirmation::Disarmed,
             quit: false,
             external_quit: None,
             theme: opts.theme.clone(),
             theme_name,
             selection_metadata: opts.selection_metadata,
-            pending_model: None,
             active_picker: None,
             file_references: Vec::new(),
             agent_catalog: None,
@@ -823,6 +796,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.agent.clone(),
                 self.ui.clone(),
                 self.selection_metadata.current_mode.clone(),
+                self.clock.clone(),
                 self.theme.clone(),
             )),
             Vec::new(),
@@ -974,7 +948,7 @@ impl<T: MisoTerminal> Model<T> {
     fn git_probe_finished(&mut self, snapshot: Option<GitSnapshot>) {
         // A failed or timed-out probe keeps the last snapshot on screen.
         if let Some(snapshot) = snapshot {
-            self.git = Some(snapshot);
+            self.ui.borrow_mut().dispatch(UiAction::Git(snapshot));
         }
         if self.git_schedule.finished()
             && let Some(probe) = self.git_probe.clone()
@@ -984,32 +958,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn disarm_exit(&mut self) {
-        self.exit.disarm();
-    }
-
-    /// What the Activity Row needs from the Model, which still owns it.
-    fn activity_facts(&self) -> ActivityFacts {
-        ActivityFacts {
-            awaiting: self.awaiting.is_some(),
-            tick: self.phase(),
-        }
-    }
-
-    /// What the Status Bar and Mode Line need from the Model, which still owns it.
-    fn footer_facts(&self) -> FooterFacts {
-        FooterFacts {
-            pending_model: self.pending_model.as_ref().map(ToString::to_string),
-            git: self.git.clone(),
-            exit_armed: self.exit.is_armed(self.now()),
-        }
-    }
-
-    /// Hands the Status Bar, Mode Line, and Activity Row the Model-owned facts they
-    /// select from.
-    fn publish_footer_facts(&self) {
-        let mut ui = self.ui.borrow_mut();
-        ui.dispatch(UiAction::FooterChanged(self.footer_facts()));
-        ui.dispatch(UiAction::ActivityChanged(self.activity_facts()));
+        self.ui.borrow_mut().dispatch(UiAction::Exit(None));
     }
 
     /// The Activity Row's props as the Row selects them.
@@ -1082,7 +1031,8 @@ impl<T: MisoTerminal> Model<T> {
     /// Nothing wakes the UI for these; the frame Tick reads them. Events handled between frames
     /// see the previous frame's Session.
     fn begin_frame(&mut self) {
-        self.phase = self.read_phase();
+        let phase = self.read_phase();
+        self.ui.borrow_mut().dispatch(UiAction::Phase(phase));
         self.read_terminal_size();
         self.drain_background_messages();
         self.observe_agent();
@@ -1252,8 +1202,8 @@ impl<T: MisoTerminal> Model<T> {
         let inputs_moved = self.cursors.error_inputs(session);
         // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
         // model already in force, which changes no Session slice.
-        if self.pending_model.as_ref() == Some(&session.settings().model) {
-            self.pending_model = None;
+        if self.pending_model().as_ref() == Some(&session.settings().model) {
+            self.set_pending_model(None);
         }
         let reported = preparation_moved && self.report_preparation_failures_of(session);
         let Some(error) = session.live().error() else {
@@ -1275,7 +1225,7 @@ impl<T: MisoTerminal> Model<T> {
             .is_some_and(|handled| Arc::ptr_eq(handled, error))
         {
             self.dispatch_turn(TurnAction::ErrorHandled(Arc::clone(error)));
-            self.pending_model = None;
+            self.set_pending_model(None);
         }
     }
 
@@ -1460,14 +1410,13 @@ impl<T: MisoTerminal> Model<T> {
     /// `begin_frame` and before the draw. While an Agent Inspector is open the
     /// root transcript is left alone.
     pub(crate) fn prepare_frame(&mut self) {
-        self.publish_screen_facts();
+        self.sync_prompt_band();
         self.publish_prompt_rows();
         if matches!(self.screen().base, Base::Inspector(_)) {
             self.sync_inspector();
             return;
         }
         self.commit_transcript();
-        self.publish_footer_facts();
     }
 
     /// Hands the Agent Inspector its props for the terminal's size.
@@ -1636,16 +1585,18 @@ impl<T: MisoTerminal> Model<T> {
         self.show_failure(message.to_owned());
     }
 
-    /// The Screen for the published Session and the UI Store.
+    /// The Screen for the published Session and the state the Model owns.
     fn screen(&self) -> Screen {
-        self.ui
-            .borrow()
-            .select(|ui| screen(self.latest_session.as_ref(), ui))
+        screen(
+            self.latest_session.as_ref(),
+            self.agents.borrow().inspected(),
+            self.permissions_open(),
+            self.prompt_band,
+        )
     }
 
-    /// Hands the UI Store the Model-owned facts the Screen is derived from.
-    fn publish_screen_facts(&mut self) {
-        let inspecting = self.agents.borrow().inspected();
+    /// Follows the prompt on screen: a change of kind forgets the rows, and none drops the band.
+    fn sync_prompt_band(&mut self) {
         let kind = if self.question_active() {
             Some(PromptKind::Question)
         } else if self.approval_active() {
@@ -1653,14 +1604,14 @@ impl<T: MisoTerminal> Model<T> {
         } else {
             None
         };
-        let permissions_open = self.permissions_open();
-        let mut ui = self.ui.borrow_mut();
-        ui.dispatch(UiAction::PermissionsOpen(permissions_open));
-        ui.dispatch(UiAction::Inspecting(inspecting));
-        ui.dispatch(UiAction::PromptShown(kind));
+        self.prompt_band = match (kind, self.prompt_band) {
+            (Some(kind), Some(band)) if band.kind == kind => Some(band),
+            (Some(kind), _) => Some(PromptBand { kind, rows: 0 }),
+            (None, _) => None,
+        };
     }
 
-    /// Hands the UI Store the rows the prompt on screen wants at the terminal's width. Wrapping
+    /// Records the rows the prompt on screen wants at the terminal's width. Wrapping
     /// a prompt's body is the costly part of the Screen, so it runs once a frame, here in `prepare_frame`
     /// before the draw; deriving the keys between frames needs only the prompt's kind.
     fn publish_prompt_rows(&mut self) {
@@ -1668,14 +1619,14 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         let rows = self.prompt_desired_height(self.terminal_width());
-        self.ui.borrow_mut().dispatch(UiAction::PromptRows(rows));
+        self.prompt_band = self.prompt_band.map(|band| PromptBand { rows, ..band });
     }
 
     /// Derives who has the keys and gives them the keyboard if they do not have it already. The
     /// one place the keyboard moves. `reassert` gives it again even then: rewriting the
     /// Composer's text rebuilds its input and drops its focus, and the caller just did that.
     fn sync_focus(&mut self, reassert: bool) {
-        self.publish_screen_facts();
+        self.sync_prompt_band();
         let target = match self.screen().keys {
             Keys::Prompt(PromptKind::Question) => Id::Question,
             Keys::Prompt(PromptKind::Approval) => Id::Approval,
@@ -1758,15 +1709,23 @@ impl<T: MisoTerminal> Model<T> {
         );
     }
 
+    /// Whether any submission is awaiting the Agent's answer.
+    fn is_awaiting_any(&self) -> bool {
+        self.ui.borrow().select(|ui| ui.awaiting.is_some())
+    }
+
     fn is_awaiting(&self, submission_id: uuid::Uuid) -> bool {
-        self.awaiting
-            .as_ref()
-            .is_some_and(|awaiting| awaiting.id == submission_id)
+        self.ui.borrow().select(|ui| {
+            ui.awaiting
+                .as_ref()
+                .is_some_and(|awaiting| awaiting.id == submission_id)
+        })
     }
 
     /// Ends the wait and unlocks the Composer.
     fn take_awaiting(&mut self) -> Option<AwaitingSubmission> {
-        let awaiting = self.awaiting.take()?;
+        let awaiting = self.ui.borrow().select(|ui| ui.awaiting.clone())?;
+        self.ui.borrow_mut().dispatch(UiAction::Awaiting(None));
         self.set_composer_locked(false);
         Some(awaiting)
     }
@@ -1816,7 +1775,7 @@ impl<T: MisoTerminal> Model<T> {
 
     // review-decision: restorations that arrive while Composer History is browsing are joined to the shown entry and the stashed draft is dropped — this only happens on Esc during a stream with queued steering turns. Reconsider if restorations can arrive outside that path.
     fn flush_restorations(&mut self) {
-        if self.awaiting.is_some() {
+        if self.is_awaiting_any() {
             return;
         }
         let batches = std::mem::take(&mut self.buffered_restorations);
@@ -1859,7 +1818,7 @@ impl<T: MisoTerminal> Model<T> {
     /// History keys only apply to a free Composer: not while a submission is
     /// awaited, an approval or question owns the keys, or a picker is open.
     fn history_keys_enabled(&self) -> bool {
-        self.awaiting.is_none() && !self.prompt_active() && self.active_picker.is_none()
+        !self.is_awaiting_any() && !self.prompt_active() && self.active_picker.is_none()
     }
 
     fn history_older(&mut self) {
@@ -1899,7 +1858,7 @@ impl<T: MisoTerminal> Model<T> {
     /// Sends `text` to the Agent unchanged and locks the Composer until the
     /// matching result arrives.
     fn submit(&mut self, text: String, source: SubmissionSource) {
-        if self.awaiting.is_some() {
+        if self.is_awaiting_any() {
             return;
         }
 
@@ -1931,10 +1890,12 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         self.close_picker();
-        self.awaiting = Some(AwaitingSubmission {
-            id: submission_id,
-            source,
-        });
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::Awaiting(Some(AwaitingSubmission {
+                id: submission_id,
+                source,
+            })));
         self.dispatch_turn(TurnAction::Notice(None));
         self.set_composer_locked(true);
     }
@@ -2100,7 +2061,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn open_permissions(&mut self) {
-        if self.permissions_open() || self.awaiting.is_some() {
+        if self.permissions_open() || self.is_awaiting_any() {
             return;
         }
         self.close_picker();
@@ -2260,7 +2221,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn open_picker(&mut self, kind: PickerKind) {
-        if self.awaiting.is_some() {
+        if self.is_awaiting_any() {
             return;
         }
         // Keys queued in the same frame behind the one that showed the prompt can still reach
@@ -2652,7 +2613,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn picker_select(&mut self) {
-        if self.awaiting.is_some() {
+        if self.is_awaiting_any() {
             return;
         }
         if matches!(self.active_picker, Some(ActivePicker::ProviderPicker(_))) {
@@ -2801,10 +2762,10 @@ impl<T: MisoTerminal> Model<T> {
             // Selecting the model in force publishes nothing, so no change would clear it, unless
             // an earlier pick is still in flight: that one will publish first, so keep showing
             // this pick until its own snapshot arrives.
-            let in_flight = self.pending_model.is_some();
-            self.pending_model = (same_provider
-                && (in_flight || !self.is_current_model(&model_id)))
-            .then_some(model_id);
+            let in_flight = self.pending_model().is_some();
+            let pending = (same_provider && (in_flight || !self.is_current_model(&model_id)))
+                .then_some(model_id);
+            self.set_pending_model(pending);
             self.close_picker();
         }
     }
@@ -2914,6 +2875,15 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
+    /// The Model ID picked and sent, shown until the Session carries it.
+    fn pending_model(&self) -> Option<ModelId> {
+        self.ui.borrow().select(|ui| ui.pending_model.clone())
+    }
+
+    fn set_pending_model(&mut self, model: Option<ModelId>) {
+        self.ui.borrow_mut().dispatch(UiAction::PendingModel(model));
+    }
+
     fn is_current_model(&self, model: &ModelId) -> bool {
         self.latest_session
             .as_ref()
@@ -2930,8 +2900,8 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn current_model_name(&self) -> String {
-        if let Some(model) = &self.pending_model {
-            return StartupSelectionMetadata::picker_model_name(model);
+        if let Some(model) = self.pending_model() {
+            return StartupSelectionMetadata::picker_model_name(&model);
         }
 
         self.latest_session
@@ -2948,7 +2918,7 @@ impl<T: MisoTerminal> Model<T> {
     /// of clock time since the model started. The spinner frame, the inspector title pulse and the thinking title all read it, so a frame
     /// that falls in the same period as the last one changes none of them.
     fn phase(&self) -> usize {
-        self.phase
+        self.ui.borrow().select(phase)
     }
 
     fn read_phase(&self) -> usize {
@@ -3014,7 +2984,7 @@ impl<T: MisoTerminal> Model<T> {
                 }
             }
         }
-        let has_active_work = self.awaiting.is_some()
+        let has_active_work = self.is_awaiting_any()
             || self.latest_session.as_ref().is_some_and(|session| {
                 matches!(
                     SessionTurn::of(session).summary,
@@ -3040,10 +3010,10 @@ impl<T: MisoTerminal> Model<T> {
             // While a prompt is on screen Ctrl-C belongs to the prompt or the composer
             // (see the early returns above), so the exit confirmation is not armed here.
             let now = self.now();
-            if self.exit.is_armed(now) {
+            if self.ui.borrow().select(|ui| ui.exit.is_armed(now)) {
                 self.quit = true;
             } else {
-                self.exit.arm(now);
+                self.ui.borrow_mut().dispatch(UiAction::Exit(Some(now)));
             }
         }
     }

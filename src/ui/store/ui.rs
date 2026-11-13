@@ -1,35 +1,18 @@
 //! The UI Store: a concrete reducer for the UI facts the root layout and several Components
-//! share. It holds the terminal size, whether the Checklist is expanded, and the footer and
-//! activity facts the Model still owns and publishes for the Status Bar, Mode Line and Activity
-//! Row to select, and the facts the Screen is derived from; later tasks add more facts.
+//! share. It holds the terminal size, whether the Checklist is expanded, and the facts the footer,
+//! the Activity Row and the Model act on (the frame's phase, the submission awaiting an answer, the
+//! Git Snapshot, the Model ID picked, the Exit Confirmation), each written by the event that
+//! changes it.
 
 use crate::agent::types::ItemId;
-use crate::ui::realm::types::{AppliedPrompt, PromptQueue, WaitingSession};
-use crate::ui::store::screen::{PromptBand, PromptKind};
+use crate::config::ModelId;
+use crate::ui::realm::types::{AppliedPrompt, AwaitingSubmission, PromptQueue, WaitingSession};
 use crate::ui::store::turn::{TurnAction, TurnState};
-use crate::ui::views::footer::GitSnapshot;
+use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
+use std::time::Instant;
 
 /// The size used until the terminal has been read, and when it cannot be.
 pub(crate) const FALLBACK_TERMINAL_SIZE: (u16, u16) = (0, 24);
-
-/// What the Status Bar and Mode Line need from the Model: a Model ID chosen but not yet in force,
-/// the Git Snapshot, and whether the Exit Confirmation window is open.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct FooterFacts {
-    /// The Model ID picked and sent, shown until the Session carries it.
-    pub pending_model: Option<String>,
-    pub git: Option<GitSnapshot>,
-    pub exit_armed: bool,
-}
-
-/// What the Activity Row needs from the Model besides the turn, which it derives itself (see
-/// `store::turn`). The Model still owns each of these.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct ActivityFacts {
-    /// A submission was sent and the Agent has not answered.
-    pub awaiting: bool,
-    pub tick: usize,
-}
 
 /// What the UI Store knows.
 #[derive(Debug, Clone)]
@@ -39,17 +22,19 @@ pub(crate) struct UiState {
     /// The Checklist shows every todo, scrolled, instead of the compact few. The root layout
     /// needs it to size the Checklist, so it lives here; the scroll is the Checklist's own.
     pub checklist_expanded: bool,
-    pub footer: FooterFacts,
-    pub activity: ActivityFacts,
+    /// The animation phase of the current frame, written once at the start of each frame; 0
+    /// before the first.
+    pub phase: usize,
+    /// A submission was sent and the Agent has not answered.
+    pub awaiting: Option<AwaitingSubmission>,
+    /// The latest Git Snapshot, once a probe has returned one.
+    pub git: Option<GitSnapshot>,
+    /// The Model ID picked and sent, shown until the Session carries it.
+    pub pending_model: Option<ModelId>,
+    /// Whether the Exit Confirmation window is open.
+    pub exit: ExitConfirmation,
     /// The history-dependent state of the turn summary.
     pub turn: TurnState,
-    /// The permissions panel is open.
-    pub permissions_open: bool,
-    /// The child the inspector views, when it is open.
-    pub inspecting: Option<uuid::Uuid>,
-    /// The prompt on screen, the rows it wants and whether it has the keys. Dropping the band
-    /// drops its focus.
-    pub prompt: Option<PromptBand>,
     /// The sessions with something waiting in first-waited order, and the decisions and replies
     /// already sent. Advanced once per new root: the order cannot be re-derived from a Session
     /// that no longer says when each began to wait.
@@ -63,12 +48,12 @@ impl Default for UiState {
         Self {
             size: FALLBACK_TERMINAL_SIZE,
             checklist_expanded: false,
-            footer: FooterFacts::default(),
-            activity: ActivityFacts::default(),
+            phase: 0,
+            awaiting: None,
+            git: None,
+            pending_model: None,
+            exit: ExitConfirmation::Disarmed,
             turn: TurnState::default(),
-            permissions_open: false,
-            inspecting: None,
-            prompt: None,
             prompts: PromptQueue::default(),
             applied_prompt: AppliedPrompt::default(),
         }
@@ -99,20 +84,18 @@ pub(crate) enum UiAction {
     ToggleChecklist,
     /// The Checklist goes back to compact (a new Session, no todos, or a permission prompt).
     CollapseChecklist,
-    /// The footer facts changed.
-    FooterChanged(FooterFacts),
-    /// The activity facts changed.
-    ActivityChanged(ActivityFacts),
+    /// A frame began in this animation phase.
+    Phase(usize),
+    /// A submission is awaiting the Agent's answer, or none is.
+    Awaiting(Option<AwaitingSubmission>),
+    /// A probe returned this Git Snapshot.
+    Git(GitSnapshot),
+    /// This Model ID was picked and sent, or none is pending.
+    PendingModel(Option<ModelId>),
+    /// The Exit Confirmation window opened at this time, or closed.
+    Exit(Option<Instant>),
     /// The turn summary's history changed.
     Turn(TurnAction),
-    /// The permissions panel opened or closed.
-    PermissionsOpen(bool),
-    /// The inspector views this child, or is closed.
-    Inspecting(Option<uuid::Uuid>),
-    /// This prompt is on screen, or none is. A change of kind forgets the rows.
-    PromptShown(Option<PromptKind>),
-    /// The prompt on screen wants this many rows at the current width.
-    PromptRows(u16),
     /// The prompt queue changed.
     Prompts(PromptAction),
 }
@@ -132,30 +115,26 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             checklist_expanded: false,
             ..state
         },
-        UiAction::FooterChanged(footer) => UiState { footer, ..state },
-        UiAction::ActivityChanged(activity) => UiState { activity, ..state },
+        UiAction::Phase(phase) => UiState { phase, ..state },
+        UiAction::Awaiting(awaiting) => UiState { awaiting, ..state },
+        UiAction::Git(snapshot) => UiState {
+            git: Some(snapshot),
+            ..state
+        },
+        UiAction::PendingModel(pending_model) => UiState {
+            pending_model,
+            ..state
+        },
+        UiAction::Exit(now) => UiState {
+            exit: now.map_or(ExitConfirmation::Disarmed, |now| {
+                let mut exit = ExitConfirmation::Disarmed;
+                exit.arm(now);
+                exit
+            }),
+            ..state
+        },
         UiAction::Turn(action) => UiState {
             turn: state.turn.reduce(action),
-            ..state
-        },
-        UiAction::PermissionsOpen(permissions_open) => UiState {
-            permissions_open,
-            ..state
-        },
-        UiAction::Inspecting(inspecting) => UiState {
-            inspecting,
-            ..state
-        },
-        UiAction::PromptShown(kind) => UiState {
-            prompt: match (kind, state.prompt) {
-                (Some(kind), Some(band)) if band.kind == kind => Some(band),
-                (Some(kind), _) => Some(PromptBand { kind, rows: 0 }),
-                (None, _) => None,
-            },
-            ..state
-        },
-        UiAction::PromptRows(rows) => UiState {
-            prompt: state.prompt.map(|band| PromptBand { rows, ..band }),
             ..state
         },
         UiAction::Prompts(action) => {
@@ -180,14 +159,9 @@ pub(crate) fn terminal_size(state: &UiState) -> (u16, u16) {
     state.size
 }
 
-/// Selector: the footer facts.
-pub(crate) fn footer_facts(state: &UiState) -> FooterFacts {
-    state.footer.clone()
-}
-
-/// Selector: the activity facts.
-pub(crate) fn activity_facts(state: &UiState) -> ActivityFacts {
-    state.activity.clone()
+/// Selector: the animation phase of the current frame.
+pub(crate) fn phase(state: &UiState) -> usize {
+    state.phase
 }
 
 /// Selector: whether the Checklist is expanded.
@@ -246,45 +220,22 @@ mod tests {
     }
 
     #[test]
-    fn footer_and_activity_facts_replace_what_was_there() {
+    fn phase_git_and_exit_replace_what_was_there() {
         let mut store = UiStore::default();
-        assert_eq!(store.select(footer_facts), FooterFacts::default());
-        assert_eq!(store.select(activity_facts), ActivityFacts::default());
-        let footer = FooterFacts {
-            pending_model: Some("m".into()),
-            git: Some(GitSnapshot::NoBranch),
-            exit_armed: true,
-        };
-        store.dispatch(UiAction::FooterChanged(footer.clone()));
-        let activity = ActivityFacts {
-            awaiting: true,
-            tick: 3,
-        };
-        store.dispatch(UiAction::ActivityChanged(activity.clone()));
+        assert_eq!(store.select(phase), 0);
+        store.dispatch(UiAction::Phase(3));
         store.dispatch(UiAction::Resized(10, 10));
-        assert_eq!(store.select(footer_facts), footer);
-        assert_eq!(store.select(activity_facts), activity);
-        store.dispatch(UiAction::FooterChanged(FooterFacts::default()));
-        assert_eq!(store.select(footer_facts), FooterFacts::default());
-        assert_eq!(store.select(activity_facts), activity);
-    }
-
-    fn prompt_rows(state: &UiState) -> Option<u16> {
-        state.prompt.map(|band| band.rows)
-    }
-
-    #[test]
-    fn a_change_of_prompt_kind_forgets_the_rows_and_hiding_drops_the_band() {
-        let mut store = UiStore::default();
-        store.dispatch(UiAction::PromptRows(5));
-        assert_eq!(store.select(prompt_rows), None, "no band, no rows");
-        store.dispatch(UiAction::PromptShown(Some(PromptKind::Approval)));
-        store.dispatch(UiAction::PromptRows(5));
-        store.dispatch(UiAction::PromptShown(Some(PromptKind::Approval)));
-        assert_eq!(store.select(prompt_rows), Some(5));
-        store.dispatch(UiAction::PromptShown(Some(PromptKind::Question)));
-        assert_eq!(store.select(prompt_rows), Some(0));
-        store.dispatch(UiAction::PromptShown(None));
-        assert_eq!(store.select(prompt_rows), None);
+        assert_eq!(store.select(phase), 3);
+        store.dispatch(UiAction::Git(GitSnapshot::NoBranch));
+        store.dispatch(UiAction::PendingModel(None));
+        assert_eq!(
+            store.select(|ui| ui.git.clone()),
+            Some(GitSnapshot::NoBranch)
+        );
+        let now = Instant::now();
+        store.dispatch(UiAction::Exit(Some(now)));
+        assert!(store.select(|ui| ui.exit.is_armed(now)));
+        store.dispatch(UiAction::Exit(None));
+        assert!(!store.select(|ui| ui.exit.is_armed(now)));
     }
 }

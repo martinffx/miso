@@ -3,7 +3,7 @@
 
 use crate::ui::realm::agents::AgentViews;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{activity_facts, terminal_size};
+use crate::ui::store::ui::{phase, terminal_size};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{AgentBlocksProps, AgentBlocksView};
@@ -77,7 +77,7 @@ impl Component for AgentBlocks {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
         let (tick, (width, _)) = {
             let ui = self.ui.borrow();
-            (ui.select(activity_facts).tick, ui.select(terminal_size))
+            (ui.select(phase), ui.select(terminal_size))
         };
         let props = agent_blocks_props(&self.agent, &self.views, tick, width, &self.theme);
         self.view.borrow_mut().draw(&props, area, frame);

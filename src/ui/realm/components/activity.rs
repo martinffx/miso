@@ -5,7 +5,6 @@ use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{agent_error, agent_gone};
 use crate::ui::store::turn::TurnSummary;
 use crate::ui::store::turn::{SessionTurnMemo, shown_turn};
-use crate::ui::store::ui::activity_facts;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::ActivityProps;
 use crate::ui::views::text::SafeText;
@@ -21,7 +20,7 @@ use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
 /// Selector: the Activity Row's props from the Agent Store (its root and its error), the turn
-/// summary derived from them and the UI Store's turn state, and the activity facts.
+/// summary derived from them and the UI Store's turn state, and its awaiting submission and phase.
 pub(crate) fn activity_props(
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
@@ -33,7 +32,9 @@ pub(crate) fn activity_props(
             state.turn.hold.is_some(),
         )
     });
-    let facts = ui.borrow().select(activity_facts);
+    let (awaiting, tick) = ui
+        .borrow()
+        .select(|state| (state.awaiting.is_some(), state.phase));
     // The Agent being gone is shown over the turn as a failure, unless the turn already failed.
     let gone = agent_gone(agent.borrow().state());
     let turn = match (agent_error(agent.borrow().state()), shown.summary) {
@@ -44,14 +45,7 @@ pub(crate) fn activity_props(
     };
     // A failure is shown over an interruption.
     let interrupted = hold && !matches!(turn, TurnSummary::Error(_));
-    ActivityProps::new(
-        turn,
-        interrupted,
-        gone,
-        shown.materializing,
-        facts.awaiting,
-        facts.tick,
-    )
+    ActivityProps::new(turn, interrupted, gone, shown.materializing, awaiting, tick)
 }
 
 /// The Activity Row: selects its props from the stores in its draw and keeps its text in a
@@ -117,7 +111,8 @@ impl AppComponent<UiMsg, NoUserEvent> for ActivityRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::store::ui::{ActivityFacts, UiAction};
+    use crate::ui::realm::types::{AwaitingSubmission, SubmissionSource};
+    use crate::ui::store::ui::UiAction;
 
     /// The row the Activity Row draws.
     fn drawn(row: &mut ActivityRow) -> String {
@@ -143,12 +138,14 @@ mod tests {
             Shared::new(SessionTurnMemo::default()),
         );
         let awaiting = |tick| {
-            UiAction::ActivityChanged(ActivityFacts {
-                awaiting: true,
-                tick,
-            })
+            let mut ui = ui.borrow_mut();
+            ui.dispatch(UiAction::Awaiting(Some(AwaitingSubmission {
+                id: uuid::Uuid::nil(),
+                source: SubmissionSource::Picker,
+            })));
+            ui.dispatch(UiAction::Phase(tick));
         };
-        ui.borrow_mut().dispatch(awaiting(0));
+        awaiting(0);
         assert_eq!(drawn(&mut row), "⠋ working...");
         let first = row.current_text();
         assert_eq!(drawn(&mut row), "⠋ working...");
@@ -157,7 +154,7 @@ mod tests {
             "an unchanged frame reuses the text"
         );
 
-        ui.borrow_mut().dispatch(awaiting(1));
+        awaiting(1);
         assert_eq!(drawn(&mut row), "⠙ working...");
         assert!(
             !Arc::ptr_eq(&row.current_text(), &first),

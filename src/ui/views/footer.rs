@@ -80,10 +80,6 @@ impl ExitConfirmation {
         };
     }
 
-    pub fn disarm(&mut self) {
-        *self = Self::Disarmed;
-    }
-
     pub fn is_armed(&self, now: Instant) -> bool {
         matches!(self, Self::Armed { until } if now < *until)
     }
@@ -195,15 +191,6 @@ mod tests {
     #[test]
     fn disarmed_is_never_armed() {
         assert!(!ExitConfirmation::Disarmed.is_armed(Instant::now()));
-    }
-
-    #[test]
-    fn disarm_clears_the_window() {
-        let now = Instant::now();
-        let mut exit = ExitConfirmation::default();
-        exit.arm(now);
-        exit.disarm();
-        assert!(!exit.is_armed(now));
     }
 
     #[test]

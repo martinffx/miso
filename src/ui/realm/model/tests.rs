@@ -11,7 +11,6 @@ use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::types::{Id, InterruptSource, UiMsg};
-use crate::ui::store::ui::activity_facts;
 use crate::ui::views::projection::render_session_lines_with_style;
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
@@ -130,9 +129,8 @@ fn row_of(component: &mut impl tuirealm::component::Component) -> String {
         .to_string()
 }
 
-/// A Status Bar over the Model's stores, after the Model published what it owns.
+/// A Status Bar over the Model's stores.
 fn status_bar_of<T: MisoTerminal>(model: &Model<T>) -> StatusBar {
-    model.publish_footer_facts();
     StatusBar::new(
         model.agent.clone(),
         model.ui.clone(),
@@ -141,13 +139,13 @@ fn status_bar_of<T: MisoTerminal>(model: &Model<T>) -> StatusBar {
     )
 }
 
-/// A Mode Line over the Model's stores, after the Model published what it owns.
+/// A Mode Line over the Model's stores.
 fn mode_line_of<T: MisoTerminal>(model: &Model<T>) -> ModeLine {
-    model.publish_footer_facts();
     ModeLine::new(
         model.agent.clone(),
         model.ui.clone(),
         model.selection_metadata.current_mode.clone(),
+        model.clock.clone(),
         model.theme.clone(),
     )
 }
@@ -167,7 +165,6 @@ fn assert_no_exception_in_status_bar<T: MisoTerminal>(model: &Model<T>) {
 
 /// The Activity Row as drawn: the Model's facts through the Component.
 fn activity_text<T: MisoTerminal>(model: &Model<T>) -> String {
-    model.publish_footer_facts();
     row_of(&mut ActivityRow::new(
         model.agent.clone(),
         model.ui.clone(),
@@ -7684,7 +7681,6 @@ fn theme_selection_updates_live_component_styles() {
     let drawn_fg = |id: Id, model: &mut Model<RealmTerminal>| {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 1)).unwrap();
-        model.publish_footer_facts();
         terminal
             .draw(|frame| model.app.view(&id, frame, frame.area()))
             .unwrap();
@@ -9773,7 +9769,7 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
         frame_text(&mut model).contains("working..."),
         "the Activity Row shows the pending submission"
     );
-    assert!(model.ui.borrow().select(activity_facts).awaiting);
+    assert!(model.is_awaiting_any());
     // The Agent drops its Live Session; no event announces it.
     let publisher = model.publisher.take().unwrap();
     drop(publisher.live);
@@ -9781,12 +9777,11 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
 
     spaced_tick(&mut model, &clock);
 
-    let facts = model.ui.borrow().select(activity_facts);
     assert!(crate::ui::store::agent::agent_gone(
         model.agent.borrow().state()
     ));
     assert!(
-        !facts.awaiting,
+        !model.is_awaiting_any(),
         "the submission is failed and the Composer unlocked"
     );
     assert!(!model.quit, "a draft is left to send, so Miso stays");
@@ -12418,7 +12413,7 @@ fn selecting_the_current_model_leaves_no_pending_model() {
         rx.try_recv().unwrap(),
         Command::SetModel("openai/gpt-6.1-sol".parse().unwrap())
     );
-    assert_eq!(model.pending_model, None);
+    assert_eq!(model.pending_model(), None);
     assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
 }
 
@@ -12629,7 +12624,7 @@ fn picking_the_current_model_after_an_in_flight_pick_shows_the_current_model() {
     assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
 
     model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
-    assert_eq!(model.pending_model, None);
+    assert_eq!(model.pending_model(), None);
     assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
 }
 
@@ -13136,11 +13131,7 @@ fn the_layout_sizes_the_prompt_from_the_rows_published_for_the_frame() {
     );
 
     // The draw reads the band `prepare_frame` published; it does not wrap the prompt again.
-    harness
-        .model
-        .ui
-        .borrow_mut()
-        .dispatch(UiAction::PromptRows(wanted + 2));
+    harness.model.prompt_band.as_mut().unwrap().rows = wanted + 2;
     assert_eq!(
         harness.model.todo_layout_metrics(80, 40, 0).prompt_height,
         wanted + 2

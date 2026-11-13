@@ -2,7 +2,6 @@
 
 use crate::ui::component::Memo;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::footer_facts;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::StatusBarProps;
@@ -26,16 +25,20 @@ pub(crate) fn status_bar_props(
     startup_model: &str,
     theme: &UiTheme,
 ) -> StatusBarProps {
-    let footer = ui.borrow().select(footer_facts);
-    let model = footer.pending_model.unwrap_or_else(|| {
-        agent
-            .borrow()
-            .select(|session| session.settings().model.to_string())
-            .unwrap_or_else(|| startup_model.to_owned())
-    });
+    let (pending_model, git) = ui
+        .borrow()
+        .select(|ui| (ui.pending_model.clone(), ui.git.clone()));
+    let model = pending_model
+        .map(|model| model.to_string())
+        .unwrap_or_else(|| {
+            agent
+                .borrow()
+                .select(|session| session.settings().model.to_string())
+                .unwrap_or_else(|| startup_model.to_owned())
+        });
     StatusBarProps {
         model,
-        git: footer.git,
+        git,
         theme: theme.clone(),
     }
 }
@@ -109,7 +112,8 @@ impl AppComponent<UiMsg, NoUserEvent> for StatusBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::store::ui::{FooterFacts, UiAction};
+    use crate::config::ModelId;
+    use crate::ui::store::ui::UiAction;
     use crate::ui::views::footer::{DiffStat, GitSnapshot};
 
     fn branch(diff: Option<(u32, u32)>) -> GitSnapshot {
@@ -122,14 +126,19 @@ mod tests {
         }
     }
 
+    fn set_footer(ui: &Shared<UiStore>, model: &str, git: Option<GitSnapshot>) {
+        let mut ui = ui.borrow_mut();
+        ui.dispatch(UiAction::PendingModel(Some(
+            format!("openai/{model}").parse::<ModelId>().unwrap(),
+        )));
+        if let Some(git) = git {
+            ui.dispatch(UiAction::Git(git));
+        }
+    }
+
     fn row(model: &str, git: Option<GitSnapshot>) -> String {
         let ui = Shared::new(UiStore::default());
-        ui.borrow_mut()
-            .dispatch(UiAction::FooterChanged(FooterFacts {
-                pending_model: Some(model.into()),
-                git,
-                exit_armed: false,
-            }));
+        set_footer(&ui, model, git);
         let mut bar = StatusBar::new(
             Shared::new(AgentStore::detached()),
             ui,
@@ -163,33 +172,25 @@ mod tests {
             "startup".into(),
             UiTheme::default(),
         );
-        let footer = |pending_model: &str, git| {
-            UiAction::FooterChanged(FooterFacts {
-                pending_model: Some(pending_model.into()),
-                git,
-                exit_armed: false,
-            })
-        };
-        ui.borrow_mut().dispatch(footer("gpt-5", None));
-        assert_eq!(drawn(&mut bar), "gpt-5");
+        set_footer(&ui, "gpt-5", None);
+        assert_eq!(drawn(&mut bar), "openai/gpt-5");
         let first = bar.current_line();
-        assert_eq!(drawn(&mut bar), "gpt-5");
+        assert_eq!(drawn(&mut bar), "openai/gpt-5");
         assert!(
             Arc::ptr_eq(&bar.current_line(), &first),
             "an unchanged frame reuses the line"
         );
 
-        ui.borrow_mut().dispatch(footer("gpt-6", None));
-        assert_eq!(drawn(&mut bar), "gpt-6");
+        set_footer(&ui, "gpt-6", None);
+        assert_eq!(drawn(&mut bar), "openai/gpt-6");
         let after_model = bar.current_line();
         assert!(
             !Arc::ptr_eq(&after_model, &first),
             "a new model rebuilds the line"
         );
 
-        ui.borrow_mut()
-            .dispatch(footer("gpt-6", Some(branch(Some((3, 1))))));
-        assert_eq!(drawn(&mut bar), "gpt-6  ⎇ main  (+3,-1)");
+        set_footer(&ui, "gpt-6", Some(branch(Some((3, 1)))));
+        assert_eq!(drawn(&mut bar), "openai/gpt-6  ⎇ main  (+3,-1)");
         let after_git = bar.current_line();
         assert!(
             !Arc::ptr_eq(&after_git, &after_model),
@@ -197,7 +198,7 @@ mod tests {
         );
 
         bar.set_theme(crate::ui::theme::resolve("dracula"));
-        assert_eq!(drawn(&mut bar), "gpt-6  ⎇ main  (+3,-1)");
+        assert_eq!(drawn(&mut bar), "openai/gpt-6  ⎇ main  (+3,-1)");
         assert!(
             !Arc::ptr_eq(&bar.current_line(), &after_git),
             "a new theme rebuilds the line"
@@ -207,14 +208,14 @@ mod tests {
     #[test]
     fn the_row_shows_the_model_and_git() {
         let cases = [
-            (row("gpt-5", None), "gpt-5"),
-            (row("gpt-5", Some(GitSnapshot::NoBranch)), "gpt-5"),
-            (row("gpt-5", Some(branch(None))), "gpt-5  ⎇ main"),
+            (row("gpt-5", None), "openai/gpt-5"),
+            (row("gpt-5", Some(GitSnapshot::NoBranch)), "openai/gpt-5"),
+            (row("gpt-5", Some(branch(None))), "openai/gpt-5  ⎇ main"),
             (
                 row("gpt-5", Some(branch(Some((3, 1))))),
-                "gpt-5  ⎇ main  (+3,-1)",
+                "openai/gpt-5  ⎇ main  (+3,-1)",
             ),
-            (row("bad\u{1b}[31mred", None), "badred"),
+            (row("bad\u{1b}[31mred", None), "openai/badred"),
         ];
         for (drawn, text) in cases {
             assert_eq!(drawn, text);
