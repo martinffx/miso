@@ -2,7 +2,7 @@
 
 ## Boundaries (ADR-0008)
 
-- UI sends the Agent `Command`s (`src/agent/protocol.rs`) and reads the published Session through `SessionView` (`src/agent/live_session.rs`, `subscribe`). It never writes the Session.
+- UI sends the Agent `Command`s (`src/agent/protocol.rs`) and reads the published Session through `SessionView` (`src/agent/live_session.rs`). It never writes the Session.
 - The Agent reaches models only through `trait Provider` (`src/provider/trait_def.rs`) and the UI only through publishing.
 - The UI never imports providers; nothing below the UI imports it. `Same` lives in `src/identity.rs` so Agent and UI share it without the Agent importing the UI.
 - `src/ui/component` imports only `crate::identity`.

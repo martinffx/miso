@@ -482,6 +482,8 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     session_turn: Shared<SessionTurnMemo>,
     /// When the animation phase counts from; see `Model::phase`.
     animation_start: Instant,
+    /// The animation phase of the current frame; 0 before the first frame.
+    phase: usize,
     composer_line_count: usize,
     git: Option<GitSnapshot>,
     git_probe: Option<GitProbeFn>,
@@ -639,6 +641,7 @@ impl<T: MisoTerminal> Model<T> {
             root_needs_tick: TickReprojectionMemo::default(),
             session_turn: Shared::default(),
             animation_start: (opts.clock)(),
+            phase: 0,
             composer_line_count: 1,
             git: None,
             git_probe: Some(Arc::new(git_probe::probe) as GitProbeFn),
@@ -720,6 +723,7 @@ impl<T: MisoTerminal> Model<T> {
             root_needs_tick: TickReprojectionMemo::default(),
             session_turn: Shared::default(),
             animation_start: (opts.clock)(),
+            phase: 0,
             composer_line_count: 1,
             git: None,
             git_probe: None,
@@ -1097,6 +1101,7 @@ impl<T: MisoTerminal> Model<T> {
     /// Nothing wakes the UI for these; the frame Tick reads them. Events handled between frames
     /// see the previous frame's Session.
     fn begin_frame(&mut self) {
+        self.phase = self.read_phase();
         self.read_terminal_size();
         self.drain_background_messages();
         self.observe_agent();
@@ -1599,7 +1604,7 @@ impl<T: MisoTerminal> Model<T> {
                     .dispatch(Command::RemoveSessionShellRule(rule));
             }
             UiMsg::PermissionsClose => self.close_permissions(),
-            UiMsg::Tick => self.tick(),
+            UiMsg::Tick => {}
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
             UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
@@ -3051,15 +3056,14 @@ impl<T: MisoTerminal> Model<T> {
         &self.theme_name
     }
 
-    /// The frame Tick only expires the exit window; the animation reads the clock itself.
-    fn tick(&mut self) {
-        self.exit.expire(self.now());
-    }
-
-    /// The one animation phase: whole `PHASE_PERIOD`s of clock time since the model started. The
-    /// spinner frame, the inspector title pulse and the thinking title all read it, so a frame
+    /// The animation phase of the current frame, read once in `begin_frame`: whole `PHASE_PERIOD`s
+    /// of clock time since the model started. The spinner frame, the inspector title pulse and the thinking title all read it, so a frame
     /// that falls in the same period as the last one changes none of them.
     fn phase(&self) -> usize {
+        self.phase
+    }
+
+    fn read_phase(&self) -> usize {
         let elapsed = self.now().saturating_duration_since(self.animation_start);
         (elapsed.as_millis() / PHASE_PERIOD.as_millis()) as usize
     }

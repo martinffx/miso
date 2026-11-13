@@ -35,7 +35,7 @@ As built, three things differ from the first draft of this design and are record
 - **US-4 (must)** As a Miso user, I want the UI to look and behave as before. Existing frame and scrollback assertions pass; tests that pin the report mechanism are rewritten as behaviour tests.
 - **US-5 (must)** As a developer, I want a generic layer with no miso imports: `Same` and `Memo` and `ScrollList` import only `crate::identity`.
 - **US-6 (should)** As a developer, I want `model.rs` to shrink: no sync phase, no reconcile function, no per-view state.
-- **US-7 (must)** As a Miso user, I want a change on screen within one frame. This replaces the first iteration's "an idle Miso does not wake 60 times a second": the idle cost of the frame tick is accepted: about 60 wakes a second, each draw writing about 25 bytes (SGR reset, cursor hide) and flushing the tty even when no cell changed (main: about 4 writes a second). Skipping identical frames is miso-n7i6.47.
+- **US-7 (must)** As a Miso user, I want a change on screen within one frame. This replaces the first iteration's "an idle Miso does not wake 60 times a second": the idle cost of the frame tick is accepted: about 60 wakes a second, each draw writing about 25 bytes (SGR reset, cursor hide) and flushing the tty even when no cell changed (main: about 4 writes a second).
 
 ## Constraints
 
@@ -155,4 +155,4 @@ The hold ordinal, the blocking `app.tick`, `Arc`-shared turn lines, `ChecklistSt
 - **Rejected: a zustand-style store with per-selector subscriptions.** ADR-0013's reason stands; this store is pull-based with one root pointer per frame and no subscriptions.
 - **Rejected: tuirealm attributes or `PropPayload::Any`.** Untyped, boxed on every push.
 - **Rejected: caching rendered buffers.** Copying a buffer costs about as much as drawing it.
-- **Known costs.** Idle CPU at the frame rate and an idle tty write and flush per frame (miso-n7i6.47); up to 16 ms input latency while frames fit in the interval. Ticks within a quarter interval of the last drawn frame are merged into it, so a slow frame costs one frame of latency, not one per Tick queued behind it. Component handlers are no longer pure; state changes in `on`, in the frame steps, and in a component's own draw. Layout depends on state lifted into the UiStore.
+- **Known costs.** Idle CPU at the frame rate and an idle tty write and flush per frame; up to 16 ms input latency while frames fit in the interval. Ticks within a quarter interval of the last drawn frame are merged into it, so a slow frame costs one frame of latency, not one per Tick queued behind it. Component handlers are no longer pure; state changes in `on`, in the frame steps, and in a component's own draw. Layout depends on state lifted into the UiStore.

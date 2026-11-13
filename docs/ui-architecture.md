@@ -83,7 +83,7 @@ Differences: no virtual DOM; no hook-order rules; no mount lifecycle (a componen
 - **No clock reads except through the `Clock`.** Time-based state (the dwell, the blink, the phase) is a function of the injected clock.
 - **Do not hold a `Shared` borrow across a call that borrows the same handle.**
 
-Known costs, from ADR-0014: idle CPU at the frame rate; an idle tty write and flush per frame, since ratatui still writes about 25 bytes for an unchanged draw (follow-up miso-n7i6.47); handlers are not pure; layout depends on state lifted into the UI Store; up to 16 ms input latency while frames fit in the interval; when they do not, the Ticks that queued behind a frame (within a quarter interval of its end) are merged into it, so keys wait behind at most one frame rather than one per queued Tick.
+Known costs, from ADR-0014: idle CPU at the frame rate; an idle tty write and flush per frame, since ratatui still writes about 25 bytes for an unchanged draw; handlers are not pure; layout depends on state lifted into the UI Store; up to 16 ms input latency while frames fit in the interval; when they do not, the Ticks that queued behind a frame (within a quarter interval of its end) are merged into it, so keys wait behind at most one frame rather than one per queued Tick.
 
 ## 5. Testing
 
