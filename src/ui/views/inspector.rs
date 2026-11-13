@@ -6,10 +6,10 @@
 use super::tool_progress::tool_progress_output;
 use crate::agent::types::Session;
 use crate::identity::Same;
-use crate::ui::realm::projection::{RenderedSession, TurnRenderCache, render_session_cached};
-use crate::ui::realm::text::sanitize_terminal_text;
-use crate::ui::realm::types::{OutcomeKind, header_for, session_needs_tick_reprojection};
 use crate::ui::theme::UiTheme;
+use crate::ui::views::agent_header::{OutcomeKind, header_for, session_needs_tick_reprojection};
+use crate::ui::views::projection::{RenderedSession, TurnRenderCache, render_session_cached};
+use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
 use std::sync::Arc;
 

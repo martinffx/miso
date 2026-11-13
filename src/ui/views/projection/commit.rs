@@ -8,8 +8,8 @@ use super::render::{
 };
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{Item, ReasoningItemStatus, Session, Turn, TurnStatus};
-use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::theme::UiTheme;
+use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::style::Style;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -417,7 +417,8 @@ fn draft_turn(
             }
         }
         Turn::DelegatedResult(result) => {
-            let lines = crate::ui::realm::agents::final_lines(result.attribution(), theme, width);
+            let lines =
+                crate::ui::views::agent_header::final_lines(result.attribution(), theme, width);
             let lines =
                 prepend_blank_lines(lines, usize::from(!prior_empty), Style::default(), width);
             // Only an Accepted result is committed. Pending results are

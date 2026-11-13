@@ -12,10 +12,10 @@ use super::prompt::{
 use crate::agent::protocol::Decision;
 use crate::agent::types::{ApprovalNote, ItemId};
 use crate::ui::realm::prompts::{ApprovalCall, ItemState};
-use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::{InterruptSource, UiMsg};
 use crate::ui::store::Shared;
 use crate::ui::theme::UiTheme;
+use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};

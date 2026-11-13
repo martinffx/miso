@@ -11,9 +11,31 @@ use crate::agent::types::{
     PromptFailure, PromptKey, Session, SubmissionOutcome, Turn, UserTurnStatus,
 };
 use crate::identity::{Same, same_map, same_vec_by};
-use crate::ui::realm::types::TurnSummary;
 use crate::ui::store::AgentStore;
 use std::sync::Arc;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum TurnSummary {
+    #[default]
+    Idle,
+    Streaming,
+    AwaitingToolResponse,
+    Interrupted,
+    Error(String),
+}
+
+impl TurnSummary {
+    /// The agent is working: a user turn is in flight or a tool response is awaited.
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Streaming | Self::AwaitingToolResponse)
+    }
+
+    /// Replacing `self` with `next` ends active work, which is when files may have changed.
+    /// A local error on an idle turn, or an error replacing an error, never started any work.
+    pub fn ends_work_when_replaced_by(&self, next: &TurnSummary) -> bool {
+        self.is_active() && !next.is_active()
+    }
+}
 
 /// The slices of a Session the turn summary is derived from. A child's progress is none of them,
 /// so it does not lapse an override. The Model's hold release reads the same slices through
@@ -233,6 +255,38 @@ fn shown_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_streaming_and_awaiting_are_active() {
+        assert!(TurnSummary::Streaming.is_active());
+        assert!(TurnSummary::AwaitingToolResponse.is_active());
+        assert!(!TurnSummary::Idle.is_active());
+        assert!(!TurnSummary::Interrupted.is_active());
+        assert!(!TurnSummary::Error("boom".into()).is_active());
+    }
+
+    #[test]
+    fn replacing_active_work_with_anything_else_ends_it() {
+        for active in [TurnSummary::Streaming, TurnSummary::AwaitingToolResponse] {
+            assert!(active.ends_work_when_replaced_by(&TurnSummary::Idle));
+            assert!(active.ends_work_when_replaced_by(&TurnSummary::Interrupted));
+            assert!(active.ends_work_when_replaced_by(&TurnSummary::Error("boom".into())));
+        }
+    }
+
+    #[test]
+    fn nothing_ends_unless_work_was_active_and_stops() {
+        let streaming = TurnSummary::Streaming;
+        assert!(!streaming.ends_work_when_replaced_by(&TurnSummary::AwaitingToolResponse));
+        assert!(!streaming.ends_work_when_replaced_by(&TurnSummary::Streaming));
+        // A local validation error on an idle turn never started any work.
+        let idle = TurnSummary::Idle;
+        assert!(!idle.ends_work_when_replaced_by(&TurnSummary::Error("too long".into())));
+        let error = TurnSummary::Error("a".into());
+        assert!(!error.ends_work_when_replaced_by(&TurnSummary::Error("b".into())));
+        assert!(!error.ends_work_when_replaced_by(&TurnSummary::Idle));
+        assert!(!TurnSummary::Interrupted.ends_work_when_replaced_by(&TurnSummary::Idle));
+    }
     use crate::agent::protocol::AgentError;
 
     fn with_error(session: &Session, text: &str) -> Session {

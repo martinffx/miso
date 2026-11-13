@@ -1,9 +1,9 @@
 use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
 use crate::ui::realm::components::prompt::{Clock, is_focus_prompt_key, system_clock};
 use crate::ui::realm::slash::PickerKind;
-use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::{InterruptSource, UiMsg};
 use crate::ui::theme::{UiTheme, default_theme, resolve};
+use crate::ui::views::text::sanitize_terminal_text;
 use std::time::{Duration, Instant};
 use tui_realm_textarea::{
     TEXTAREA_CMD_DEL_LINE_BY_END, TEXTAREA_CMD_DEL_LINE_BY_HEAD, TEXTAREA_CMD_DEL_NEXT_WORD,

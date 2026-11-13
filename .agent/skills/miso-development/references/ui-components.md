@@ -13,9 +13,9 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | `Screen { base, prompt, keys }` | `src/ui/store/screen.rs` |
 | Derived turn summary (`shown_turn`, `TurnState`) | `src/ui/store/turn.rs` |
 | Frame-step cursors (`StepCursors`) | `src/ui/store/cursors.rs` |
-| Props and row-building over the Session | `src/ui/views/` (`checklist.rs` has the `Memo` example) |
+| Props and row-building over the Session, and the pure helpers they use (`projection/`, `text.rs`, `footer.rs`, `agent_header.rs`, `thinking_indicator.rs`); `views` imports nothing from `realm` | `src/ui/views/` (`checklist.rs` has the `Memo` example) |
 | Components and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_blocks_props`) | `src/ui/realm/components/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_blocks.rs`, `inspector.rs`, `permissions.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`) |
-| Model: frame loop, steps, layout | `src/ui/realm/model.rs` (`begin_frame`, `observe_agent`, `observe_session`, `sync`, `sync_focus`, `view`) |
+| Model: frame loop, steps, layout | `src/ui/realm/model.rs` (`begin_frame`, `observe_agent`, `observe_session`, `prepare_frame`, `sync_focus`, `view`) |
 | `UiMsg`, `Id`, `RealmApp` (`NoUserEvent`: no custom user event) | `src/ui/realm/types.rs` |
 | Prompt queue and ownership | `src/ui/realm/prompts.rs` |
 | Child sessions and the inspector's state | `src/ui/realm/agents.rs` (`AgentViews`, Model-owned; open decision miso-n7i6.45) |

@@ -2,17 +2,24 @@
 
 mod activity;
 mod agent_blocks;
+pub(crate) mod agent_header;
 mod checklist;
+pub(crate) mod footer;
 mod inspector;
 mod mode_line;
 mod permissions;
+pub(crate) mod projection;
 mod status_bar;
 mod stream_section;
+pub(crate) mod text;
+pub(crate) mod thinking_indicator;
 mod tool_progress;
 
 pub(crate) use activity::{Activity, ActivityProps};
 pub(crate) use agent_blocks::{AgentBlocksProps, AgentBlocksView};
-pub(crate) use checklist::{ChecklistProps, ChecklistView};
+#[cfg(test)]
+pub(crate) use checklist::content_lines;
+pub(crate) use checklist::{ChecklistProps, ChecklistView, lines_over};
 pub(crate) use inspector::{InspectorProps, InspectorView};
 pub(crate) use mode_line::ModeLineProps;
 #[cfg(test)]

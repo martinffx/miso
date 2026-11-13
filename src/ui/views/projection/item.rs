@@ -10,7 +10,7 @@ use crate::agent::shell::{ShellOutputChunk, ShellResult, parse_shell_input};
 use crate::agent::types::{Item, ReasoningItemStatus, ToolItemStatus, ToolKind, UserTurn};
 #[cfg(test)]
 use crate::agent::types::{Session, Turn};
-use crate::ui::realm::text::sanitize_terminal_text;
+use crate::ui::views::text::sanitize_terminal_text;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -193,18 +193,18 @@ fn project_assistant_item_block(
             }
             let title = match thinking.status() {
                 ReasoningItemStatus::Running if thinking.is_empty() => {
-                    crate::ui::realm::thinking_indicator::running_thinking_placeholder_title(
+                    crate::ui::views::thinking_indicator::running_thinking_placeholder_title(
                         thinking_tick,
                     )
                 }
                 ReasoningItemStatus::Running => {
-                    crate::ui::realm::thinking_indicator::running_thinking_title(
+                    crate::ui::views::thinking_indicator::running_thinking_title(
                         &thinking.text(),
                         thinking_tick,
                     )
                 }
                 ReasoningItemStatus::Completed => {
-                    crate::ui::realm::thinking_indicator::completed_thinking_title(
+                    crate::ui::views::thinking_indicator::completed_thinking_title(
                         &thinking.text(),
                         thinking.started_at(),
                         thinking.ended_at(),

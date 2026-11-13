@@ -78,7 +78,7 @@ impl AppComponent<UiMsg, NoUserEvent> for AgentInspector {
     /// Scroll keys change the scroll here. Every other key is the Model's (Esc, Ctrl-C, the
     /// sibling keys, the prompt focus key), because it moves focus, cancels a child or switches
     /// the viewed child. A sibling key also starts the scroll afresh here, so keys after it in
-    /// the same batch scroll the new child rather than the old one.
+    /// the same frame scroll the new child rather than the old one.
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         let Event::Keyboard(key) = ev else {
             return None;

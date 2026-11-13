@@ -10,9 +10,9 @@ use crate::ui::realm::components::activity::ActivityRow;
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
-use crate::ui::realm::projection::render_session_lines_with_style;
 use crate::ui::realm::types::{Id, InterruptSource, UiMsg};
 use crate::ui::store::ui::activity_facts;
+use crate::ui::views::projection::render_session_lines_with_style;
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::text::Line;
@@ -614,6 +614,12 @@ impl UiHarness {
         id
     }
 
+    /// Opens the Agents picker and picks its first agent, the way a user opens the inspector.
+    fn inspect_first_agent(&mut self) {
+        self.send(UiMsg::OpenPicker(PickerKind::Agents));
+        self.key(tuirealm::event::Key::Enter);
+    }
+
     /// A child session as the root lists it in its published live state.
     fn child(&mut self, _root: uuid::Uuid, session: Session) -> uuid::Uuid {
         let id = session.id();
@@ -1155,7 +1161,7 @@ fn inspector_end_before_the_first_draw_lands_at_the_bottom() {
             .any(|row| row.contains("transcript line 30"))
     };
 
-    // End in the same wake as the Enter that opened the inspector.
+    // End in the same frame as the Enter that opened the inspector.
     let mut harness = inspector_on_a_long_transcript(12);
     harness.key(Key::End);
     assert!(
@@ -1163,7 +1169,7 @@ fn inspector_end_before_the_first_draw_lands_at_the_bottom() {
         "End before any draw reaches the bottom"
     );
 
-    // End in the same wake as a sibling switch, which starts a fresh view.
+    // End in the same frame as a sibling switch, which starts a fresh view.
     let mut harness = inspector_on_a_long_transcript(12);
     harness.frame();
     harness.key(Key::Right);
@@ -1212,7 +1218,7 @@ fn reopening_the_inspector_starts_at_the_top() {
 }
 
 /// The key events in `keys` handled by the focused component before any of their messages is
-/// processed, as one batch of a wake.
+/// processed, as the events queued within one frame.
 fn key_batch(harness: &mut UiHarness, keys: &[tuirealm::event::Key]) {
     let id = *harness.model.app.focus().unwrap();
     let msgs: Vec<_> =
@@ -1565,21 +1571,16 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
 
 #[test]
 fn opening_and_closing_the_inspector_keeps_the_agent_blocks_projection() {
-    let mut model = Model::new_test(ModelOpts::test(UiTheme::default()).with_terminal(
-        FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        },
-    ))
-    .unwrap();
+    let mut harness = UiHarness::new();
     let root = Session::default();
-    model.publish(root.clone());
+    harness.root(root.clone());
     let mut child = viewport_child(&root, "general");
     child
         .turns_mut_for_test()
         .push(assistant_turn("first turn", TurnStatus::Finalized));
-    model.publish_child(child.clone());
-    sync_agent_blocks(&mut model, 80);
+    harness.model.publish_child(child.clone());
+    let model = &mut harness.model;
+    sync_agent_blocks(model, 80);
     let before = model
         .agent_blocks
         .borrow()
@@ -1587,17 +1588,18 @@ fn opening_and_closing_the_inspector_keeps_the_agent_blocks_projection() {
         .unwrap();
 
     // The inspector projects the child at full width, with the banner.
-    model.agents.open_inspector(child.id());
-    model.draw();
-    model.agents.close_inspector();
-    model.draw();
+    harness.inspect_first_agent();
+    harness.frame();
+    harness.key(tuirealm::event::Key::Esc);
+    harness.frame();
+    let model = &mut harness.model;
 
     let mut updated = child.clone();
     updated
         .turns_mut_for_test()
         .push(assistant_turn("second turn", TurnStatus::Streaming));
     model.publish_child(updated);
-    sync_agent_blocks(&mut model, 80);
+    sync_agent_blocks(model, 80);
     let after = model
         .agent_blocks
         .borrow()
@@ -2659,22 +2661,35 @@ fn a_burst_of_events_across_a_focus_change_is_handled_in_order_with_focus_derive
     use tuirealm::event::Key;
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
-    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
-    assert_eq!(harness.focus(), Some(Id::Approval));
+    harness.child(root, viewport_child(&Session::new(), "Reviewer"));
+    harness.inspect_first_agent();
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
 
-    // The first key is not bound by the prompt, so it types through and the keyboard moves to
-    // the composer. The publish between the keys is the next frame's root. The last key, which
-    // would answer the prompt, must reach the composer, not the prompt.
-    harness.key(Key::Char('x'));
-    assert_eq!(harness.focus(), Some(Id::Composer));
-    harness.waiting(
-        root,
-        vec![simple_call(uuid::Uuid::new_v4(), "another call")],
+    // The Agent publishes a call that waits for the root, which the UI reads at its next frame.
+    let waiting = session_awaiting(
+        harness.sessions[&root].clone(),
+        vec![simple_call(uuid::Uuid::new_v4(), "root call")],
     );
-    assert_eq!(harness.focus(), Some(Id::Composer));
-    harness.key(Key::Char('a'));
+    harness.model.publish_unsynced(waiting);
 
-    assert_eq!(harness.model.composer_text(), "xa");
+    // Two events queued before that frame. The first closes the inspector; the second is a key
+    // the root's prompt does not bind, which types into the composer only if the first has
+    // already put the root back on screen.
+    harness.model.process_realm_messages(vec![
+        UiMsg::InspectKey(tuirealm::event::KeyEvent {
+            code: Key::Esc,
+            modifiers: tuirealm::event::KeyModifiers::NONE,
+        }),
+        UiMsg::PromptTypeThrough(tuirealm::event::KeyEvent {
+            code: Key::Char('x'),
+            modifiers: tuirealm::event::KeyModifiers::NONE,
+        }),
+    ]);
+    assert_eq!(harness.model.composer_text(), "x");
+
+    let shown = harness.frame();
+    assert!(shown.contains("root call"), "{shown}");
+    assert_eq!(harness.model.composer_text(), "x");
     assert_eq!(harness.commands(), vec![]);
 }
 
@@ -2683,8 +2698,7 @@ fn an_inspector_whose_child_is_gone_derives_to_the_root() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::new());
     let child = harness.child(root, viewport_child(&Session::new(), "Reviewer"));
-    harness.model.agents.open_inspector(child);
-    harness.model.sync_focus(false);
+    harness.inspect_first_agent();
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     assert_eq!(
         harness.model.screen().base,
@@ -2842,6 +2856,31 @@ fn the_selected_permission_row_stays_visible_after_a_resize() {
     }
     let frame = harness.frame();
     assert!(frame.contains("> rule00"), "{frame}");
+}
+
+#[test]
+fn a_redraw_does_not_reset_the_permissions_scroll() {
+    let first_visible = |frame: &str| {
+        frame
+            .lines()
+            .find_map(|row| row.find("rule").map(|at| row[at..at + 6].to_string()))
+            .unwrap()
+    };
+    let mut harness = permissions_at_the_last_of_thirty_rules();
+    let at_the_end = harness.frame();
+    let top = first_visible(&at_the_end);
+    assert_ne!(top, "rule00", "{at_the_end}");
+
+    // Moving the selection up inside the window leaves the window where it is, however many
+    // frames are drawn.
+    for _ in 0..3 {
+        harness.key(tuirealm::event::Key::Up);
+    }
+    for _ in 0..3 {
+        let frame = harness.frame();
+        assert!(frame.contains("> rule26"), "{frame}");
+        assert_eq!(first_visible(&frame), top, "{frame}");
+    }
 }
 
 #[test]
@@ -3691,7 +3730,7 @@ fn a_draw_clamps_the_checklist_scroll_itself_so_a_resize_back_does_not_drift() {
     // One draw in the taller terminal shows every todo from the top, and drawing again changes
     // nothing.
     model.read_terminal_size();
-    model.sync();
+    model.prepare_frame();
     model.view().unwrap();
     let first = row_strings_of_todos(&model);
     model.view().unwrap();
@@ -3705,7 +3744,7 @@ fn a_draw_clamps_the_checklist_scroll_itself_so_a_resize_back_does_not_drift() {
     // The shorter terminal comes back: the taller draw clamped the scroll, so it stays at the top.
     model.terminal.as_mut().unwrap().screen_height = Some(16);
     model.read_terminal_size();
-    model.sync();
+    model.prepare_frame();
     model.view().unwrap();
     assert_eq!(row_strings_of_todos(&model), top);
     assert_ne!(row_strings_of_todos(&model), bottom);
@@ -4456,12 +4495,12 @@ fn streaming_text_tick_updates_activity_without_replanning_projection() {
     model.publish(session);
     let live_text_before = live_text(&model);
     let committed_before = model.stream.borrow().committed_line_cursor();
-    model.sync();
+    model.prepare_frame();
     let rendered_before = Arc::clone(model.stream.borrow().rendered());
 
     clock.advance(Duration::from_millis(250));
     model.begin_frame();
-    model.sync();
+    model.prepare_frame();
 
     assert!(
         Arc::ptr_eq(&rendered_before, model.stream.borrow().rendered()),
@@ -4499,13 +4538,13 @@ fn running_thinking_replans_the_projection_on_every_phase() {
     .unwrap();
 
     model.publish(session);
-    model.sync();
+    model.prepare_frame();
     let mut previous = Arc::clone(model.stream.borrow().rendered());
 
     for _ in 0..3 {
         clock.advance(Duration::from_millis(250));
         model.begin_frame();
-        model.sync();
+        model.prepare_frame();
         assert!(
             !Arc::ptr_eq(&previous, model.stream.borrow().rendered()),
             "a phase while reasoning runs replans"
@@ -4543,7 +4582,7 @@ fn the_phase_replans_only_while_the_published_turns_have_running_reasoning() {
         let before = plan(model);
         clock.advance(Duration::from_millis(250));
         model.begin_frame();
-        model.sync();
+        model.prepare_frame();
         !Arc::ptr_eq(&before, &plan(model))
     };
 
@@ -4552,7 +4591,7 @@ fn the_phase_replans_only_while_the_published_turns_have_running_reasoning() {
         .turns_mut_for_test()
         .push(reasoning(ReasoningItemStatus::Completed));
     model.publish(session.clone());
-    model.sync();
+    model.prepare_frame();
     assert!(!phase_replans(&mut model), "finished reasoning is still");
     assert!(!phase_replans(&mut model), "finished reasoning is still");
 
@@ -4562,7 +4601,7 @@ fn the_phase_replans_only_while_the_published_turns_have_running_reasoning() {
         .turns_mut_for_test()
         .push(reasoning(ReasoningItemStatus::Running));
     model.publish(session.clone());
-    model.sync();
+    model.prepare_frame();
     assert!(phase_replans(&mut model), "running reasoning animates");
     assert!(phase_replans(&mut model), "running reasoning animates");
 
@@ -4572,7 +4611,7 @@ fn the_phase_replans_only_while_the_published_turns_have_running_reasoning() {
         .turns_mut_for_test()
         .push(reasoning(ReasoningItemStatus::Completed));
     model.publish(session);
-    model.sync();
+    model.prepare_frame();
     assert!(!phase_replans(&mut model), "finished reasoning is still");
     assert!(!phase_replans(&mut model), "finished reasoning is still");
 }
@@ -4600,14 +4639,14 @@ fn a_reasoning_turn_replans_the_stream_at_most_four_times_a_second() {
     )
     .unwrap();
     model.publish(session);
-    model.sync();
+    model.prepare_frame();
 
     // A second of frames at the 16 ms frame clock (62 x 16 ms = 992 ms).
     let mut plans = vec![Arc::as_ptr(model.stream.borrow().rendered())];
     for _ in 0..62 {
         clock.advance(Duration::from_millis(16));
         model.begin_frame();
-        model.sync();
+        model.prepare_frame();
         let plan = Arc::as_ptr(model.stream.borrow().rendered());
         if plans.last() != Some(&plan) {
             plans.push(plan);
@@ -4721,7 +4760,7 @@ fn composer_changed_replans_latest_session_without_new_snapshot() {
     model.terminal.as_mut().unwrap().fail_insert = false;
 
     model.update(UiMsg::ComposerChanged(4));
-    model.sync();
+    model.prepare_frame();
 
     assert_eq!(model.stream.borrow().committed_line_cursor(), 5);
     let terminal = model.terminal.as_ref().unwrap();
@@ -8049,7 +8088,7 @@ fn live_text<T: MisoTerminal>(model: &Model<T>) -> String {
             .todo_layout_metrics(width, height, remaining)
             .stream_height
     });
-    let tail = crate::ui::realm::projection::visible_tail(
+    let tail = crate::ui::views::projection::visible_tail(
         model.stream.borrow().rendered(),
         model.stream.borrow().committed_line_cursor(),
         height,
@@ -8792,6 +8831,9 @@ fn scrollback_receives_each_stable_line_once_across_resize_theme_change_and_the_
     let mut check = |harness: &UiHarness| {
         let now = inserted_text(&harness.model);
         assert!(now.starts_with(&inserted), "{inserted:?} then {now:?}");
+        for marker in ["STABLEONE", "STABLETWO", "STABLETHREE"] {
+            assert!(now.matches(marker).count() <= 1, "{marker}: {now}");
+        }
         inserted = now;
     };
     harness.model.terminal.as_mut().unwrap().width = 25;
@@ -8813,8 +8855,10 @@ fn scrollback_receives_each_stable_line_once_across_resize_theme_change_and_the_
     check(&harness);
     harness.model.terminal.as_mut().unwrap().width = 70;
     harness.frame();
+    check(&harness);
     publish_unrelated_change(&mut harness.model);
     harness.frame();
+    check(&harness);
 
     let history = inserted_text(&harness.model);
     for marker in ["STABLEONE", "STABLETWO", "STABLETHREE"] {
@@ -8899,7 +8943,7 @@ fn view_does_not_replan_the_stream_section() {
     model.view().unwrap();
     assert!(Arc::ptr_eq(&rendered, model.stream.borrow().rendered()));
 
-    model.sync();
+    model.prepare_frame();
     assert!(!Arc::ptr_eq(&rendered, model.stream.borrow().rendered()));
 }
 
@@ -9611,8 +9655,8 @@ fn mode_line_text<T: MisoTerminal>(model: &Model<T>) -> String {
 fn git_snapshot(
     branch: Option<&str>,
     diff: Option<(u32, u32)>,
-) -> crate::ui::realm::footer::GitSnapshot {
-    use crate::ui::realm::footer::GitSnapshot;
+) -> crate::ui::views::footer::GitSnapshot {
+    use crate::ui::views::footer::GitSnapshot;
     match branch {
         Some(name) => GitSnapshot::branch(name, diff),
         None => {
@@ -9639,7 +9683,7 @@ fn deliver_background_message<T: MisoTerminal>(model: &mut Model<T>) {
 
 fn counting_probe(
     calls: Arc<std::sync::atomic::AtomicUsize>,
-    snapshot: Option<crate::ui::realm::footer::GitSnapshot>,
+    snapshot: Option<crate::ui::views::footer::GitSnapshot>,
 ) -> GitProbeFn {
     Arc::new(move |_root, _timeout| {
         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -10911,11 +10955,10 @@ fn ctrl_o_moves_focus_to_the_prompt_and_back() {
 fn ctrl_o_reaches_the_prompt_from_the_inspector() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
-    let child = harness.child(root, viewport_child(&Session::new(), "Reviewer"));
+    harness.child(root, viewport_child(&Session::new(), "Reviewer"));
     harness.key(tuirealm::event::Key::Char('x'));
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
-    harness.model.agents.open_inspector(child);
-    harness.model.sync_focus(false);
+    harness.inspect_first_agent();
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
 
     harness.key_with_modifiers(
@@ -12801,6 +12844,7 @@ fn question_drafts_do_not_survive_a_new_session() {
     let frame = harness.frame();
     assert!(frame.contains("Choose language"), "{frame}");
     assert!(!frame.contains('✓'), "{frame}");
+    assert!(frame.contains("> 1. Rust"), "{frame}");
 }
 
 /// Submits `draft` from the Composer and returns the submission id the Agent was sent.
@@ -13151,7 +13195,7 @@ fn todos_rebuilt_with_the_same_content_keep_the_checklist_scroll_and_replaced_on
     assert_eq!(rendered_todos(&mut model), paged);
 }
 
-/// The rows the prompt band was given by the last `sync`.
+/// The rows the prompt band was given by the last `prepare_frame`.
 fn published_prompt_rows<T: MisoTerminal>(model: &Model<T>) -> Option<u16> {
     model.screen().prompt.map(|band| band.rows)
 }
@@ -13217,7 +13261,7 @@ fn the_layout_sizes_the_prompt_from_the_rows_published_for_the_frame() {
         wanted
     );
 
-    // The draw reads the band `sync` published; it does not wrap the prompt again.
+    // The draw reads the band `prepare_frame` published; it does not wrap the prompt again.
     harness
         .model
         .ui

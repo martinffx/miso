@@ -1,15 +1,8 @@
 use crate::ui::realm::file_reference::FileReference;
 use crate::ui::realm::slash::PickerKind;
+use crate::ui::views::footer::GitSnapshot;
 use tuirealm::application::Application;
 
-// The pieces the views read, gathered here so they import from one place.
-pub(crate) use crate::ui::realm::agents::{
-    OutcomeKind, header, header_for, last_non_blank_lines, session_needs_tick_reprojection,
-};
-pub(crate) use crate::ui::realm::components::todos::TodoView;
-#[cfg(test)]
-pub(crate) use crate::ui::realm::footer::DiffStat;
-pub(crate) use crate::ui::realm::footer::{GitSnapshot, mode_line_armed, status_bar_line};
 pub(crate) use crate::ui::realm::prompts::{AppliedPrompt, PromptQueue, WaitingSession};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -99,29 +92,6 @@ pub enum UiMsg {
     Quit,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum TurnSummary {
-    #[default]
-    Idle,
-    Streaming,
-    AwaitingToolResponse,
-    Interrupted,
-    Error(String),
-}
-
-impl TurnSummary {
-    /// The agent is working: a user turn is in flight or a tool response is awaited.
-    pub fn is_active(&self) -> bool {
-        matches!(self, Self::Streaming | Self::AwaitingToolResponse)
-    }
-
-    /// Replacing `self` with `next` ends active work, which is when files may have changed.
-    /// A local error on an idle turn, or an error replacing an error, never started any work.
-    pub fn ends_work_when_replaced_by(&self, next: &TurnSummary) -> bool {
-        self.is_active() && !next.is_active()
-    }
-}
-
 pub use crate::ui::store::agent::AgentCommandSink;
 pub type RealmApp = Application<Id, UiMsg, tuirealm::event::NoUserEvent>;
 
@@ -129,38 +99,6 @@ pub type RealmApp = Application<Id, UiMsg, tuirealm::event::NoUserEvent>;
 mod tests {
     use super::*;
     use crate::agent::protocol::Command;
-
-    #[test]
-    fn only_streaming_and_awaiting_are_active() {
-        assert!(TurnSummary::Streaming.is_active());
-        assert!(TurnSummary::AwaitingToolResponse.is_active());
-        assert!(!TurnSummary::Idle.is_active());
-        assert!(!TurnSummary::Interrupted.is_active());
-        assert!(!TurnSummary::Error("boom".into()).is_active());
-    }
-
-    #[test]
-    fn replacing_active_work_with_anything_else_ends_it() {
-        for active in [TurnSummary::Streaming, TurnSummary::AwaitingToolResponse] {
-            assert!(active.ends_work_when_replaced_by(&TurnSummary::Idle));
-            assert!(active.ends_work_when_replaced_by(&TurnSummary::Interrupted));
-            assert!(active.ends_work_when_replaced_by(&TurnSummary::Error("boom".into())));
-        }
-    }
-
-    #[test]
-    fn nothing_ends_unless_work_was_active_and_stops() {
-        let streaming = TurnSummary::Streaming;
-        assert!(!streaming.ends_work_when_replaced_by(&TurnSummary::AwaitingToolResponse));
-        assert!(!streaming.ends_work_when_replaced_by(&TurnSummary::Streaming));
-        // A local validation error on an idle turn never started any work.
-        let idle = TurnSummary::Idle;
-        assert!(!idle.ends_work_when_replaced_by(&TurnSummary::Error("too long".into())));
-        let error = TurnSummary::Error("a".into());
-        assert!(!error.ends_work_when_replaced_by(&TurnSummary::Error("b".into())));
-        assert!(!error.ends_work_when_replaced_by(&TurnSummary::Idle));
-        assert!(!TurnSummary::Interrupted.ends_work_when_replaced_by(&TurnSummary::Idle));
-    }
 
     #[test]
     fn component_ids_cover_initial_realm_components() {

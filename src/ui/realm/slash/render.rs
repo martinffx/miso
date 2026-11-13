@@ -6,8 +6,8 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::slash::{PickerItem, PickerState};
-use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::theme::UiTheme;
+use crate::ui::views::text::sanitize_terminal_text;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerRow {
@@ -103,9 +103,12 @@ pub fn render_picker_inline(
             ];
             if let Some((name, color)) = &item.agent_badge {
                 if picker.kind() == PickerKind::Files {
-                    spans[0] = super::super::agents::badge(name, *color, theme);
+                    spans[0] = crate::ui::views::agent_header::badge(name, *color, theme);
                 } else {
-                    spans.insert(0, super::super::agents::badge(name, *color, theme));
+                    spans.insert(
+                        0,
+                        crate::ui::views::agent_header::badge(name, *color, theme),
+                    );
                     spans.insert(1, Span::raw(" "));
                 }
             }

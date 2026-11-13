@@ -1,13 +1,14 @@
 //! The Activity Row Component: one line saying what the UI is busy with, or why it stopped.
 
 use crate::ui::component::Memo;
-use crate::ui::realm::text::SafeText;
-use crate::ui::realm::types::{TurnSummary, UiMsg};
+use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::agent_error;
+use crate::ui::store::turn::TurnSummary;
 use crate::ui::store::turn::{SessionTurnMemo, shown_turn};
 use crate::ui::store::ui::activity_facts;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::ActivityProps;
+use crate::ui::views::text::SafeText;
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};

@@ -2,8 +2,8 @@ use super::block::{
     AnswerBlock, BadgeTone, ItemCard, ItemKind, PreBlock, RenderBlock, RenderedBlocks,
     RenderedContentBlock, RenderedLine, RenderedPreLineKind, UserBlock,
 };
-use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::theme::UiTheme;
+use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
@@ -406,7 +406,7 @@ pub(crate) fn split_and_wrap_lines(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-pub(in crate::ui::realm) fn wrap_logical_line(logical_line: &str, width: usize) -> Vec<String> {
+pub(in crate::ui::views) fn wrap_logical_line(logical_line: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     if logical_line.is_empty() {
         return vec![String::new()];

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use ratatui::text::{Line, Span};
 
-use crate::ui::realm::text::SafeText;
 use crate::ui::theme::UiTheme;
+use crate::ui::views::text::SafeText;
 
 pub const EXIT_CONFIRMATION_WINDOW: Duration = Duration::from_millis(1500);
 
@@ -51,7 +51,7 @@ pub enum GitSnapshot {
 #[cfg(test)]
 impl GitSnapshot {
     /// A `Branch` snapshot from plain numbers, for tests.
-    pub(super) fn branch(name: &str, diff: Option<(u32, u32)>) -> Self {
+    pub(crate) fn branch(name: &str, diff: Option<(u32, u32)>) -> Self {
         Self::Branch {
             name: name.to_string(),
             diff: diff.map(|(insertions, deletions)| DiffStat {

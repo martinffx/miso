@@ -109,8 +109,8 @@ impl AppComponent<UiMsg, NoUserEvent> for StatusBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::realm::types::{DiffStat, GitSnapshot};
     use crate::ui::store::ui::{FooterFacts, UiAction};
+    use crate::ui::views::footer::{DiffStat, GitSnapshot};
 
     fn branch(diff: Option<(u32, u32)>) -> GitSnapshot {
         GitSnapshot::Branch {
