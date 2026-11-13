@@ -8,7 +8,6 @@
 use super::tool_progress::tool_progress_output;
 use crate::agent::types::{RunOutcome, Session};
 use crate::identity::{Same, same_vec_by};
-use crate::ui::store::ui::AgentBlocksFacts;
 use crate::ui::theme::UiTheme;
 use crate::ui::views::agent_header::{
     header, last_non_blank_lines, session_needs_tick_reprojection,
@@ -49,7 +48,9 @@ impl AgentBlocksProps {
     /// only while some child still runs.
     pub(crate) fn new(
         children: imbl::Vector<(Uuid, Session)>,
-        facts: &AgentBlocksFacts,
+        hidden: imbl::HashSet<Uuid>,
+        delivered: imbl::HashSet<Uuid>,
+        tick: usize,
         width: u16,
         theme: &UiTheme,
     ) -> Self {
@@ -58,10 +59,10 @@ impl AgentBlocksProps {
             .any(|(_, session)| session.delegation().is_some_and(|d| d.outcome().is_none()));
         Self {
             children,
-            hidden: facts.hidden.clone(),
-            delivered: facts.delivered.clone(),
+            hidden,
+            delivered,
             width,
-            tick: if running { facts.tick } else { 0 },
+            tick: if running { tick } else { 0 },
             theme: theme.clone(),
         }
     }

@@ -20,10 +20,11 @@
 
 use std::collections::HashMap;
 
+use uuid::Uuid;
+
 use super::slash::PickerItem;
 use crate::agent::types::{RunOutcome, Session, SessionKind, Turn};
 use crate::identity::Same;
-use crate::ui::store::ui::AgentBlocksFacts;
 use crate::ui::theme::UiTheme;
 use crate::ui::views::InspectorProps;
 use crate::ui::views::agent_header::{OutcomeKind, status};
@@ -408,14 +409,15 @@ impl AgentViews {
             .collect()
     }
 
-    /// The UI state that selects which children the agent blocks show; the children themselves
-    /// come from the Session.
-    pub(super) fn blocks_facts(&self, tick: usize) -> AgentBlocksFacts {
-        AgentBlocksFacts {
-            hidden: self.hidden.clone(),
-            delivered: self.delivered.clone(),
-            tick,
-        }
+    /// Running children the user hid.
+    pub(crate) fn hidden(&self) -> imbl::HashSet<Uuid> {
+        self.hidden.clone()
+    }
+
+    /// Children whose result already landed in the root's turns, or that were first seen already
+    /// settled.
+    pub(crate) fn delivered(&self) -> imbl::HashSet<Uuid> {
+        self.delivered.clone()
     }
 }
 
@@ -514,7 +516,9 @@ mod tests {
         let mut view = AgentBlocksView::default();
         let props = AgentBlocksProps::new(
             root.live().children().clone(),
-            &views.blocks_facts(0),
+            views.hidden(),
+            views.delivered(),
+            0,
             width,
             theme,
         );
@@ -1023,7 +1027,9 @@ mod tests {
         let mut draw = |views: &AgentViews, root: &Session, tick: usize| {
             let props = AgentBlocksProps::new(
                 root.live().children().clone(),
-                &views.blocks_facts(tick),
+                views.hidden(),
+                views.delivered(),
+                tick,
                 80,
                 &theme,
             );

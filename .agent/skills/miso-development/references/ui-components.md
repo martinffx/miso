@@ -18,7 +18,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | Model: frame loop, steps, layout | `src/ui/realm/model.rs` (`begin_frame`, `observe_agent`, `observe_session`, `prepare_frame`, `sync_focus`, `view`) |
 | `UiMsg`, `Id`, `RealmApp` (`NoUserEvent`: no custom user event) | `src/ui/realm/types.rs` |
 | Prompt queue and ownership | `src/ui/realm/prompts.rs` |
-| Child sessions and the inspector's state | `src/ui/realm/agents.rs` (`AgentViews`, Model-owned; open decision miso-n7i6.45) |
+| Child sessions and the inspector's state | `src/ui/realm/agents.rs` (`AgentViews`, Model-held behind a `Shared` handle that the agent blocks select from) |
 | Theme | `src/ui/theme.rs` |
 
 ## Checklist: add a component

@@ -1514,7 +1514,8 @@ fn viewport_child_labeled(
 fn sync_agent_blocks<T: MisoTerminal>(model: &mut Model<T>, width: u16) {
     let props = crate::ui::realm::components::agent_blocks::agent_blocks_props(
         &model.agent,
-        &model.agent_blocks_facts(),
+        &model.agents,
+        model.phase(),
         width,
         &model.theme,
     );

@@ -32,17 +32,6 @@ pub(crate) struct ActivityFacts {
     pub tick: usize,
 }
 
-/// What the agent blocks need from the Model, which still owns launch order and delivery.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct AgentBlocksFacts {
-    /// Running children the user hid.
-    pub hidden: imbl::HashSet<uuid::Uuid>,
-    /// Children whose result already landed in the root's turns, or that were first seen already
-    /// settled.
-    pub delivered: imbl::HashSet<uuid::Uuid>,
-    pub tick: usize,
-}
-
 /// What the UI Store knows.
 #[derive(Debug, Clone)]
 pub(crate) struct UiState {
@@ -53,7 +42,6 @@ pub(crate) struct UiState {
     pub checklist_expanded: bool,
     pub footer: FooterFacts,
     pub activity: ActivityFacts,
-    pub agent_blocks: AgentBlocksFacts,
     /// The history-dependent state of the turn summary.
     pub turn: TurnState,
     /// The permissions panel is open.
@@ -78,7 +66,6 @@ impl Default for UiState {
             checklist_expanded: false,
             footer: FooterFacts::default(),
             activity: ActivityFacts::default(),
-            agent_blocks: AgentBlocksFacts::default(),
             turn: TurnState::default(),
             permissions_open: false,
             inspecting: None,
@@ -117,8 +104,6 @@ pub(crate) enum UiAction {
     FooterChanged(FooterFacts),
     /// The activity facts changed.
     ActivityChanged(ActivityFacts),
-    /// The agent blocks' facts changed.
-    AgentBlocksChanged(AgentBlocksFacts),
     /// The turn summary's history changed.
     Turn(TurnAction),
     /// The permissions panel opened or closed.
@@ -150,10 +135,6 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
         },
         UiAction::FooterChanged(footer) => UiState { footer, ..state },
         UiAction::ActivityChanged(activity) => UiState { activity, ..state },
-        UiAction::AgentBlocksChanged(agent_blocks) => UiState {
-            agent_blocks,
-            ..state
-        },
         UiAction::Turn(action) => UiState {
             turn: state.turn.reduce(action),
             ..state
@@ -208,11 +189,6 @@ pub(crate) fn footer_facts(state: &UiState) -> FooterFacts {
 /// Selector: the activity facts.
 pub(crate) fn activity_facts(state: &UiState) -> ActivityFacts {
     state.activity.clone()
-}
-
-/// Selector: the agent blocks' facts.
-pub(crate) fn agent_blocks_facts(state: &UiState) -> AgentBlocksFacts {
-    state.agent_blocks.clone()
 }
 
 /// Selector: whether the Checklist is expanded.

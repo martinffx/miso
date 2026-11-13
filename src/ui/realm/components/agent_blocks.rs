@@ -1,8 +1,9 @@
 //! The Agent Blocks Component: a header and the last few lines of each child still running or
 //! awaiting delivery, below the stream.
 
+use crate::ui::realm::agents::AgentViews;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{AgentBlocksFacts, agent_blocks_facts, terminal_size};
+use crate::ui::store::ui::{activity_facts, terminal_size};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{AgentBlocksProps, AgentBlocksView};
@@ -15,11 +16,12 @@ use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
-/// Selector: the blocks' props from the root's children, the facts the Model publishes and the
-/// terminal width.
+/// Selector: the blocks' props from the root's children, the Model's hidden and delivered sets,
+/// the animation `tick` and the terminal width.
 pub(crate) fn agent_blocks_props(
     agent: &Shared<AgentStore>,
-    facts: &AgentBlocksFacts,
+    views: &Shared<AgentViews>,
+    tick: usize,
     width: u16,
     theme: &UiTheme,
 ) -> AgentBlocksProps {
@@ -27,7 +29,15 @@ pub(crate) fn agent_blocks_props(
         .borrow()
         .select(|session| session.live().children().clone())
         .unwrap_or_default();
-    AgentBlocksProps::new(children, facts, width, theme)
+    let views = views.borrow();
+    AgentBlocksProps::new(
+        children,
+        views.hidden(),
+        views.delivered(),
+        tick,
+        width,
+        theme,
+    )
 }
 
 /// The Agent Blocks: selects its props from the stores in its draw. The view is shared with the
@@ -36,6 +46,7 @@ pub(crate) fn agent_blocks_props(
 pub(crate) struct AgentBlocks {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
+    views: Shared<AgentViews>,
     view: Shared<AgentBlocksView>,
     theme: UiTheme,
 }
@@ -44,12 +55,14 @@ impl AgentBlocks {
     pub fn new(
         agent: Shared<AgentStore>,
         ui: Shared<UiStore>,
+        views: Shared<AgentViews>,
         view: Shared<AgentBlocksView>,
         theme: UiTheme,
     ) -> Self {
         Self {
             agent,
             ui,
+            views,
             view,
             theme,
         }
@@ -62,11 +75,11 @@ impl AgentBlocks {
 
 impl Component for AgentBlocks {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let (facts, (width, _)) = {
+        let (tick, (width, _)) = {
             let ui = self.ui.borrow();
-            (ui.select(agent_blocks_facts), ui.select(terminal_size))
+            (ui.select(activity_facts).tick, ui.select(terminal_size))
         };
-        let props = agent_blocks_props(&self.agent, &facts, width, &self.theme);
+        let props = agent_blocks_props(&self.agent, &self.views, tick, width, &self.theme);
         self.view.borrow_mut().draw(&props, area, frame);
     }
 
