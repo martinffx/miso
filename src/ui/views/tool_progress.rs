@@ -1,0 +1,244 @@
+//! The live output of running tools, read from the Tool Progress the Agent published.
+
+use crate::agent::shell::ShellOutputChunk;
+use crate::agent::types::{Item, ItemId, Session, ToolItemStatus, Turn};
+use std::collections::HashMap;
+
+/// The Tool Progress of every running tool of `session`, as output chunks. A tool that is no longer
+/// running has none. Shell progress keeps its stdout/stderr chunks; every other tool shows its
+/// progress text.
+pub(crate) fn tool_progress_output(session: &Session) -> HashMap<ItemId, Vec<ShellOutputChunk>> {
+    let progress = session.live().tool_progress();
+    if progress.is_empty() {
+        return HashMap::new();
+    }
+    session
+        .turns()
+        .iter()
+        .filter_map(|turn| match &**turn {
+            Turn::Assistant(assistant) => Some(assistant.items()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|item| match &**item {
+            Item::Tool(tool) if tool.status() == ToolItemStatus::Running => {
+                let progress = progress.get(&tool.id())?;
+                let chunks = (tool.name() == "shell")
+                    .then(|| {
+                        progress
+                            .data
+                            .as_ref()
+                            .and_then(|data| data.get("chunks"))
+                            .and_then(|value| serde_json::from_value(value.clone()).ok())
+                    })
+                    .flatten()
+                    .unwrap_or_else(|| vec![ShellOutputChunk::Stdout(progress.text.clone())]);
+                Some((tool.id(), chunks))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::types::{
+        AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, ToolItem,
+        TurnStatus,
+    };
+    use crate::tool::context::ToolProgress;
+    use crate::ui::realm::projection::RenderedSession;
+    use crate::ui::store::ui::AgentBlocksFacts;
+    use crate::ui::theme::UiTheme;
+    use crate::ui::views::{
+        AgentBlocksProps, AgentBlocksView, InspectorProps, InspectorView, StreamSection,
+        stream_section::SyncInputs,
+    };
+    use uuid::Uuid;
+
+    fn timestamp() -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap()
+    }
+
+    /// `session` with one tool called `name` in `status`, showing `progress` when given.
+    fn with_tool(
+        mut session: Session,
+        name: &str,
+        status: ToolItemStatus,
+        progress: Option<ToolProgress>,
+    ) -> Session {
+        let id = Uuid::new_v4();
+        session
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::Streaming,
+                timestamp(),
+                vec![Item::Tool(
+                    ToolItem::fixture(name, "{}", status, None).with_id(id),
+                )],
+            )));
+        if let Some(progress) = progress {
+            session.live_mut().set_tool_progress(id, progress);
+        }
+        session
+    }
+
+    fn child() -> Session {
+        Session::delegated(
+            Default::default(),
+            DelegationMetadata::new(
+                Uuid::new_v4(),
+                "spawn".into(),
+                "reviewer".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "assignment".into(),
+                },
+                "reviewer label".into(),
+            ),
+        )
+    }
+
+    fn chunked(text: &str) -> ToolProgress {
+        ToolProgress {
+            text: text.into(),
+            data: Some(Box::new(serde_json::json!({
+                "chunks": [{ "stdout": "out line" }, { "stderr": "err line" }]
+            }))),
+        }
+    }
+
+    fn rendered_text(rendered: &RenderedSession) -> Vec<String> {
+        rendered
+            .range(0..rendered.len())
+            .iter()
+            .map(|line| line.to_string())
+            .collect()
+    }
+
+    fn root_text(session: &Session) -> Vec<String> {
+        let mut section = StreamSection::default();
+        let theme = UiTheme::default();
+        section.sync(
+            &SyncInputs {
+                session,
+                theme: &theme,
+                width: 60,
+                thinking_tick: 0,
+            },
+            |_| Ok(()),
+        );
+        rendered_text(section.rendered())
+    }
+
+    fn block_text(child: &Session) -> Vec<String> {
+        let theme = UiTheme::default();
+        let mut view = AgentBlocksView::default();
+        let props = AgentBlocksProps::new(
+            std::iter::once((child.id(), child.clone())).collect(),
+            &AgentBlocksFacts {
+                hidden: Default::default(),
+                delivered: Default::default(),
+                tick: 0,
+            },
+            60,
+            &theme,
+        );
+        view.desired_height(&props, 20);
+        rendered_text(&view.rendered_for_test(child.id()).unwrap())
+    }
+
+    fn inspector_text(child: &Session) -> Vec<String> {
+        let mut view = InspectorView::default();
+        view.apply_props(InspectorProps {
+            child: Some(child.clone()),
+            outcome: None,
+            width: 60,
+            tick: 0,
+            theme: UiTheme::default(),
+        });
+        rendered_text(&view.rendered_for_test().unwrap())
+    }
+
+    fn contains(rows: &[String], needle: &str) -> bool {
+        rows.iter().any(|row| row.contains(needle))
+    }
+
+    #[test]
+    fn a_non_shell_tool_shows_its_progress_text_in_the_root_a_child_block_and_the_inspector() {
+        let root = with_tool(
+            Session::new(),
+            "grep",
+            ToolItemStatus::Running,
+            Some(chunked("progress text")),
+        );
+        let child = with_tool(
+            child(),
+            "grep",
+            ToolItemStatus::Running,
+            Some(chunked("progress text")),
+        );
+
+        for rows in [root_text(&root), block_text(&child), inspector_text(&child)] {
+            assert!(contains(&rows, "progress text"), "{rows:?}");
+            assert!(!contains(&rows, "out line"), "{rows:?}");
+            assert!(!contains(&rows, "stdout:"), "{rows:?}");
+            assert!(!contains(&rows, "stderr:"), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_shell_tool_shows_stdout_and_stderr_in_the_root_a_child_block_and_the_inspector() {
+        let root = with_tool(
+            Session::new(),
+            "shell",
+            ToolItemStatus::Running,
+            Some(chunked("ignored")),
+        );
+        let child = with_tool(
+            child(),
+            "shell",
+            ToolItemStatus::Running,
+            Some(chunked("ignored")),
+        );
+
+        for rows in [root_text(&root), block_text(&child), inspector_text(&child)] {
+            assert!(contains(&rows, "stdout: out line"), "{rows:?}");
+            assert!(contains(&rows, "stderr: err line"), "{rows:?}");
+            assert!(!contains(&rows, "ignored"), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_running_tool_without_chunks_shows_its_progress_text() {
+        let session = with_tool(
+            Session::new(),
+            "shell",
+            ToolItemStatus::Running,
+            Some(ToolProgress {
+                text: "plain".into(),
+                data: None,
+            }),
+        );
+        let output = tool_progress_output(&session);
+        assert_eq!(
+            output.into_values().collect::<Vec<_>>(),
+            [vec![ShellOutputChunk::Stdout("plain".into())]]
+        );
+    }
+
+    #[test]
+    fn a_tool_that_is_not_running_or_has_no_progress_has_no_output() {
+        let settled = with_tool(
+            Session::new(),
+            "shell",
+            ToolItemStatus::Pending,
+            Some(chunked("x")),
+        );
+        assert!(tool_progress_output(&settled).is_empty());
+        let silent = with_tool(Session::new(), "shell", ToolItemStatus::Running, None);
+        assert!(tool_progress_output(&silent).is_empty());
+    }
+}

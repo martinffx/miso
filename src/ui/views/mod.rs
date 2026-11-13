@@ -8,6 +8,7 @@ mod mode_line;
 mod permissions;
 mod status_bar;
 mod stream_section;
+mod tool_progress;
 
 pub(crate) use activity::{Activity, ActivityProps};
 pub(crate) use agent_blocks::{AgentBlocksProps, AgentBlocksView};
@@ -21,3 +22,5 @@ pub(crate) use permissions::{
 };
 pub(crate) use status_bar::StatusBarProps;
 pub(crate) use stream_section::{StreamProps, StreamSection, SyncInputs};
+#[cfg(test)]
+pub(crate) use tool_progress::tool_progress_output;

@@ -24,7 +24,7 @@ use std::sync::Arc;
 use super::slash::PickerItem;
 use super::text::sanitize_terminal_text;
 use crate::agent::types::{
-    AgentColor, Item, ReasoningItemStatus, RunOutcome, Session, SessionKind, ToolItemStatus, Turn,
+    AgentColor, Item, ReasoningItemStatus, RunOutcome, Session, SessionKind, Turn,
 };
 use crate::identity::{Same, same_vec_by};
 use crate::ui::component::Memo;
@@ -440,20 +440,6 @@ impl AgentViews {
     }
 }
 
-/// The live output of the running tools of `session`, read from its live state. A tool that is no
-/// longer running has none to show.
-pub(crate) fn running_tool_output(
-    session: &Session,
-) -> HashMap<uuid::Uuid, Vec<crate::agent::shell::ShellOutputChunk>> {
-    session
-        .live()
-        .tool_progress()
-        .iter()
-        .filter(|(id, _)| tool_is_running(session, **id))
-        .map(|(id, progress)| (*id, progress_chunks(progress)))
-        .collect()
-}
-
 /// Whether a reasoning item is still running, so the child's lines read the thinking tick.
 /// False otherwise, so a cache keyed on this (rather than the raw tick counter) stays valid
 /// across idle ticks.
@@ -498,16 +484,6 @@ impl Same for SessionTurns {
 /// once per frame.
 pub(crate) type TickReprojectionMemo = Memo<SessionTurns, bool>;
 
-fn tool_is_running(session: &Session, item_id: uuid::Uuid) -> bool {
-    session.turns().iter().any(|turn| {
-        matches!(&**turn,
-            Turn::Assistant(assistant) if assistant.items().iter().any(|item| matches!(&**item,
-                Item::Tool(tool) if tool.id() == item_id && tool.status() == ToolItemStatus::Running
-            ))
-        )
-    })
-}
-
 pub(crate) fn status(outcome: Option<&RunOutcome>) -> &'static str {
     match outcome {
         None => "running",
@@ -516,21 +492,6 @@ pub(crate) fn status(outcome: Option<&RunOutcome>) -> &'static str {
         Some(RunOutcome::Cancelled { .. }) => "canceled · incomplete",
         Some(RunOutcome::Interrupted { .. }) => "interrupted · incomplete",
     }
-}
-
-pub(crate) fn progress_chunks(
-    progress: &crate::tool::context::ToolProgress,
-) -> Vec<crate::agent::shell::ShellOutputChunk> {
-    progress
-        .data
-        .as_ref()
-        .and_then(|data| data.get("chunks"))
-        .and_then(|value| serde_json::from_value(value.clone()).ok())
-        .unwrap_or_else(|| {
-            vec![crate::agent::shell::ShellOutputChunk::Stdout(
-                progress.text.clone(),
-            )]
-        })
 }
 
 /// The fixed hash selects a theme slot, independent of process seed or launch order.
@@ -732,9 +693,11 @@ mod tests {
     use crate::agent::protocol::AgentError;
     use crate::agent::types::{
         AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, ToolItem,
-        TurnStatus,
+        ToolItemStatus, TurnStatus,
     };
-    use crate::ui::views::{AgentBlocksProps, AgentBlocksView, InspectorView};
+    use crate::ui::views::{
+        AgentBlocksProps, AgentBlocksView, InspectorView, tool_progress_output,
+    };
     use std::sync::Arc;
     use tuirealm::event::{Key, KeyModifiers};
 
@@ -945,7 +908,7 @@ mod tests {
         let change = publish(&mut views, &mut root, child);
 
         assert!(change);
-        let shown = running_tool_output(&views.children[&id].session);
+        let shown = tool_progress_output(&views.children[&id].session);
         assert_eq!(shown.len(), 1);
         assert!(shown.contains_key(&item_id));
     }
@@ -963,7 +926,7 @@ mod tests {
 
         publish(&mut views, &mut root, child);
 
-        assert!(running_tool_output(&views.children[&id].session).is_empty());
+        assert!(tool_progress_output(&views.children[&id].session).is_empty());
     }
 
     #[test]
