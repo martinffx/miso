@@ -26,7 +26,6 @@ pub(crate) struct FooterFacts {
 /// `store::turn`). The Model still owns each of these.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ActivityFacts {
-    pub disconnected: bool,
     /// A submission was sent and the Agent has not answered.
     pub awaiting: bool,
     pub tick: usize,
@@ -260,7 +259,6 @@ mod tests {
         let activity = ActivityFacts {
             awaiting: true,
             tick: 3,
-            ..ActivityFacts::default()
         };
         store.dispatch(UiAction::ActivityChanged(activity.clone()));
         store.dispatch(UiAction::Resized(10, 10));

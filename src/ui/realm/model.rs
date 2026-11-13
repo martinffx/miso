@@ -53,7 +53,7 @@ use crate::ui::realm::slash::{
 };
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, InterruptSource, RealmApp, UiMsg};
-use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error};
+use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone};
 use crate::ui::store::cursors::{ChecklistMove, StepCursors};
 use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
 use crate::ui::store::turn::TurnSummary;
@@ -463,7 +463,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     awaiting: Option<AwaitingSubmission>,
     /// Accepted Composer submissions for this Miso run, across Sessions.
     history: ComposerHistory,
-    agent_disconnected: bool,
     buffered_restorations: Vec<(uuid::Uuid, Vec<RestoredUserTurn>)>,
     inserted_restorations: HashSet<(uuid::Uuid, uuid::Uuid)>,
     /// The last preparation failures shown, so a published list is acted on once.
@@ -631,7 +630,6 @@ impl<T: MisoTerminal> Model<T> {
             inspector: Shared::default(),
             awaiting: None,
             history: ComposerHistory::new(),
-            agent_disconnected: false,
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
             handled_preparation: std::collections::HashMap::new(),
@@ -712,7 +710,6 @@ impl<T: MisoTerminal> Model<T> {
             inspector: Shared::default(),
             awaiting: None,
             history: ComposerHistory::new(),
-            agent_disconnected: false,
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
             handled_preparation: std::collections::HashMap::new(),
@@ -993,7 +990,6 @@ impl<T: MisoTerminal> Model<T> {
     /// What the Activity Row needs from the Model, which still owns it.
     fn activity_facts(&self) -> ActivityFacts {
         ActivityFacts {
-            disconnected: self.agent_disconnected,
             awaiting: self.awaiting.is_some(),
             tick: self.phase(),
         }
@@ -1110,10 +1106,9 @@ impl<T: MisoTerminal> Model<T> {
     /// The Agent is gone: quit if nothing is left to send, else show the channel-closed error.
     /// Idempotent, so a later frame that sees the Agent still gone does nothing.
     fn on_agent_closed(&mut self) {
-        if self.agent_disconnected || !self.agent.borrow().is_closed() {
+        if !self.agent.borrow().is_closed() || !self.agent.borrow_mut().mark_closed() {
             return;
         }
-        self.agent_disconnected = true;
         self.finish_failed_submission();
         // Unlocks the shown question: a reply sent but never answered would stay locked.
         if let Some((id, _)) = self.question_shown {
@@ -1737,7 +1732,7 @@ impl<T: MisoTerminal> Model<T> {
             response.reply,
             crate::agent::question::QuestionReply::Declined {}
         );
-        if self.agent_disconnected && declined {
+        if agent_gone(self.agent.borrow().state()) && declined {
             self.dismiss_question();
             return;
         }
@@ -1918,7 +1913,7 @@ impl<T: MisoTerminal> Model<T> {
             self.write_turn(TurnSummary::Idle);
         }
         // Without an Agent to answer, `/quit` is the one built-in the UI can honour.
-        if self.agent_disconnected && crate::command::registry::is_quit(&text) {
+        if agent_gone(self.agent.borrow().state()) && crate::command::registry::is_quit(&text) {
             self.quit = true;
             return;
         }
@@ -3030,7 +3025,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.turn_summary(),
                 TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
             );
-        if has_active_work && !self.agent_disconnected {
+        if has_active_work && !agent_gone(self.agent.borrow().state()) {
             self.agent.borrow_mut().dispatch(Command::Cancel);
             if agent_error(self.agent.borrow().state()).is_some() {
                 return;
