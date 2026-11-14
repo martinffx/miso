@@ -2030,7 +2030,7 @@ fn pre_blocks_still_wrap_per_character() {
 }
 
 #[test]
-fn an_unanswered_question_card_leaves_the_question_to_the_prompt_panel() {
+fn an_unanswered_question_has_no_card() {
     let input = serde_json::json!({"questions": [
         {"id":"a", "question":"Which plan should I grill?", "options":[{"label":"Yes"}]}
     ]})
@@ -2048,6 +2048,6 @@ fn an_unanswered_question_card_leaves_the_question_to_the_prompt_panel() {
 
     let rendered = render_session_lines_with_style(&session, &default_theme(), 60);
     let lines = line_texts(&rendered.to_vec());
-    assert!(lines.iter().any(|l| l.contains("question")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("question")), "{lines:?}");
     assert!(!lines.iter().any(|l| l.contains("Which plan")), "{lines:?}");
 }
