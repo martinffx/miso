@@ -9,7 +9,7 @@
 ## Scope
 
 - **In scope:**
-  - A Storybook in `design/storybook/` (React, Vite, pnpm, Tailwind) that mocks the root layout: Stream Section, Activity Row, Composer, Status Bar, Mode Line, Permission Prompt and the composed root.
+  - A Storybook in `design/storybook/` (React, Vite, bun, Tailwind) that mocks the root layout: Stream Section, Activity Row, Composer, Status Bar, Mode Line, Permission Prompt and the composed root.
   - One story per named state of each component.
   - One interactive root story driven by the keyboard.
   - A README that maps each TS construct to its Rust counterpart.
@@ -18,7 +18,7 @@
 ## User Stories
 
 - **US-1 (must)** As a developer or designer, I want to see each root-layout component in its named states, so that we can point at one shared picture when discussing UI behaviour.
-  - Given `pnpm storybook`, when I open Status Bar, Mode Line, Activity Row, Stream Section, Composer or Permission Prompt, then each named state (for example `Branch with diff`, `Exit Confirmation`, `Error`, `Three tabs`) renders in the default theme on a fixed-width cell grid.
+  - Given `make storybook`, when I open Status Bar, Mode Line, Activity Row, Stream Section, Composer or Permission Prompt, then each named state (for example `Branch with diff`, `Exit Confirmation`, `Error`, `Three tabs`) renders in the default theme on a fixed-width cell grid.
 - **US-2 (must)** As a developer, I want to drive the root layout with the keyboard, so that I can show a behaviour rather than describe it.
   - Given the interactive root story, when I type and press Enter, then `UiMsg::SubmitComposer` and `Command::SubmitComposer` appear in the Actions panel and a User Block appears in the Stream Section, followed by `working...` and then an AnswerBlock.
   - Given a call awaiting approval, then the Permission Prompt replaces the Composer. Pressing `1`–`3` or `↑`/`↓` and then Enter emits one `Decide`, and the Composer returns with its draft.
@@ -31,7 +31,7 @@
 ## Constraints
 
 - No changes under `src/`. The Rust UI is the source of truth; the mock follows it.
-- Everything lives in `design/storybook/` with its own `package.json`. pnpm only. `node_modules/` and `storybook-static/` are gitignored.
+- Everything lives in `design/storybook/` with its own `package.json`. bun only; `make storybook` installs and runs it. `node_modules/` and `storybook-static/` are gitignored.
 - Use glossary terms from `src/ui/CONTEXT.md` and the Rust identifiers verbatim.
 - Default theme only.
 
