@@ -12,9 +12,9 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(5);
 
-const FINISH_FIRST: &str = "finish or stop the current turn first";
+pub(super) const FINISH_FIRST: &str = "finish or stop the current turn first";
 
-type CallLog = Arc<Mutex<Vec<(&'static str, ModelId)>>>;
+pub(super) type CallLog = Arc<Mutex<Vec<(&'static str, ModelId)>>>;
 
 /// A provider that records `(name, model)` per call and answers, hangs or delegates.
 struct Tagged {
@@ -25,7 +25,7 @@ struct Tagged {
 }
 
 #[derive(Clone, Copy)]
-enum Behaviour {
+pub(super) enum Behaviour {
     Answer,
     Hang,
     /// Spawn a subagent on the first call, then answer.
@@ -93,7 +93,7 @@ impl Provider for Tagged {
     }
 }
 
-fn model(id: &str) -> ModelId {
+pub(super) fn model(id: &str) -> ModelId {
     id.parse().unwrap()
 }
 
@@ -106,20 +106,20 @@ fn statuses() -> Vec<(ProviderKind, CredentialStatus)> {
 
 /// What the fake resolver does when asked for a provider.
 #[derive(Clone, Copy)]
-enum Resolution {
+pub(super) enum Resolution {
     Succeeds(Behaviour),
     Fails,
     /// Never completes.
     Stalls,
 }
 
-struct Switching {
-    harness: LoopHarness,
-    log: CallLog,
-    resolutions: Arc<AtomicUsize>,
+pub(super) struct Switching {
+    pub(super) harness: LoopHarness,
+    pub(super) log: CallLog,
+    pub(super) resolutions: Arc<AtomicUsize>,
 }
 
-fn switching(
+pub(super) fn switching(
     initial: Behaviour,
     resolution: Resolution,
     child: Arc<impl Provider + Send + Sync + 'static>,
@@ -132,6 +132,25 @@ fn switching_with_tools(
     resolution: Resolution,
     child: Arc<impl Provider + Send + Sync + 'static>,
     tools: Vec<Arc<dyn Tool>>,
+) -> Switching {
+    build_switching(initial, resolution, child, tools, false)
+}
+
+/// As `switching`, and the root also holds a loaded config.
+pub(super) fn switching_with_config(
+    initial: Behaviour,
+    resolution: Resolution,
+    child: Arc<impl Provider + Send + Sync + 'static>,
+) -> Switching {
+    build_switching(initial, resolution, child, Vec::new(), true)
+}
+
+pub(super) fn build_switching(
+    initial: Behaviour,
+    resolution: Resolution,
+    child: Arc<impl Provider + Send + Sync + 'static>,
+    tools: Vec<Arc<dyn Tool>>,
+    with_config: bool,
 ) -> Switching {
     let log = CallLog::default();
     let resolutions = Arc::new(AtomicUsize::new(0));
@@ -154,8 +173,12 @@ fn switching_with_tools(
         },
         statuses,
     );
-    let harness =
-        LoopHarness::root_with_switch(switch, Tagged::new("initial", &log, initial), child, tools);
+    let provider = Tagged::new("initial", &log, initial);
+    let harness = if with_config {
+        LoopHarness::root_with_switch_and_config(switch, provider, child, tools)
+    } else {
+        LoopHarness::root_with_switch(switch, provider, child, tools)
+    };
     Switching {
         harness,
         log,
@@ -163,7 +186,7 @@ fn switching_with_tools(
     }
 }
 
-async fn resolution_started(s: &Switching) {
+pub(super) async fn resolution_started(s: &Switching) {
     tokio::time::timeout(WAIT, async {
         while s.resolutions.load(Ordering::SeqCst) == 0 {
             tokio::task::yield_now().await;
@@ -173,11 +196,11 @@ async fn resolution_started(s: &Switching) {
     .expect("the provider switch began resolving");
 }
 
-fn inert_child() -> Arc<ChildProvider> {
+pub(super) fn inert_child() -> Arc<ChildProvider> {
     Arc::new(ChildProvider(mpsc::unbounded_channel().0))
 }
 
-fn submit(harness: &LoopHarness, text: &str) -> SubmissionId {
+pub(super) fn submit(harness: &LoopHarness, text: &str) -> SubmissionId {
     let submission_id = uuid::Uuid::new_v4();
     harness.send(Command::SubmitComposer {
         submission_id,
@@ -186,14 +209,14 @@ fn submit(harness: &LoopHarness, text: &str) -> SubmissionId {
     submission_id
 }
 
-async fn snapshot_with_model(harness: &mut LoopHarness, wanted: &ModelId) -> Session {
+pub(super) async fn snapshot_with_model(harness: &mut LoopHarness, wanted: &ModelId) -> Session {
     harness
         .session_until(|session| session.settings().model == *wanted)
         .await
 }
 
 /// The text of the Agent's error, once it publishes one.
-async fn error_text(harness: &mut LoopHarness) -> String {
+pub(super) async fn error_text(harness: &mut LoopHarness) -> String {
     harness
         .session_until(|session| session.live().error().is_some())
         .await
@@ -220,7 +243,7 @@ async fn outcome_of(
 }
 
 /// Submits `text` and waits until its answer is finalized.
-async fn run_turn(harness: &mut LoopHarness, text: &str) {
+pub(super) async fn run_turn(harness: &mut LoopHarness, text: &str) {
     let before = harness.view().observe().turns().len();
     submit(harness, text);
     harness
@@ -237,7 +260,7 @@ async fn stored_model(harness: &LoopHarness) -> Option<ModelId> {
     crate::agent::live_session::stored_model(&session).cloned()
 }
 
-fn calls(log: &CallLog) -> Vec<(&'static str, ModelId)> {
+pub(super) fn calls(log: &CallLog) -> Vec<(&'static str, ModelId)> {
     log.lock().unwrap().clone()
 }
 

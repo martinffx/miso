@@ -1,9 +1,17 @@
 //! `SetSetting` against the real root loop: it saves to `miso.toml` and publishes the result.
-use super::harness::{ChannelProvider, LoopHarness};
+use super::harness::{ChannelProvider, HoldTool, LoopHarness};
+use super::provider_switch_tests::{
+    Behaviour, FINISH_FIRST, Resolution, Switching, build_switching, calls, error_text,
+    inert_child, model, resolution_started, run_turn, submit, switching_with_config,
+};
+use super::submission_tests::pending_approval;
 use super::*;
 use crate::config::{EnvLock, Setting, SettingKey};
+use crate::tool::Tool;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 fn inert() -> ChannelProvider {
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -91,22 +99,222 @@ async fn a_failed_save_sets_save_error_and_the_next_success_clears_it() {
     assert_eq!(saved(&session).theme, "dracula");
 }
 
+/// Saves the theme and waits for it, so every earlier command has been fully handled.
+async fn settle(harness: &mut LoopHarness) -> Session {
+    harness.send(Command::SetSetting(Setting::Theme("dracula".into())));
+    harness.session_until(|s| saved(s).theme == "dracula").await
+}
+
+fn file_text(harness: &LoopHarness) -> String {
+    std::fs::read_to_string(harness.config_path()).unwrap_or_default()
+}
+
 #[tokio::test]
-async fn settings_the_agent_cannot_apply_yet_are_refused() {
+async fn an_unknown_mode_is_refused_and_nothing_is_saved() {
+    let mut harness = root(BTreeMap::new());
+
+    harness.send(Command::SetSetting(Setting::Mode("nonsense".into())));
+    let session = harness.session_until(|s| s.live().error().is_some()).await;
+    assert!(session.live().error().is_some());
+    let session = settle(&mut harness).await;
+
+    assert_eq!(saved(&session).mode, "code");
+    assert!(file_text(&harness).contains("mode = \"code\""));
+}
+
+#[tokio::test]
+async fn a_known_mode_applies_and_is_saved() {
     let mut harness = root(BTreeMap::new());
 
     harness.send(Command::SetSetting(Setting::Mode("plan".into())));
-    let session = harness.session_until(|s| s.live().error().is_some()).await;
+    let session = harness.session_until(|s| saved(s).mode == "plan").await;
 
-    assert!(
-        session
-            .live()
-            .error()
-            .unwrap()
-            .to_string()
-            .contains("not yet supported")
+    assert_eq!(session.live().mode(), "plan");
+    assert!(file_text(&harness).contains("mode = \"plan\""));
+}
+
+/// Records the reasoning effort of each provider call and answers.
+struct EffortProvider(Arc<std::sync::Mutex<Vec<Option<crate::agent::types::Effort>>>>);
+
+impl Provider for EffortProvider {
+    async fn stream(
+        &self,
+        _: uuid::Uuid,
+        _: &crate::agent::projection::PromptProjection,
+        settings: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = crate::provider::types::ProviderEvent> + Send>> {
+        use crate::provider::types::{ProviderEvent, StopReason};
+        self.0.lock().unwrap().push(settings.reasoning_effort);
+        Box::pin(futures::stream::iter([
+            ProviderEvent::TextDelta("ok".into()),
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ]))
+    }
+}
+
+#[tokio::test]
+async fn reasoning_effort_applies_and_the_next_provider_call_carries_it() {
+    use crate::agent::types::Effort;
+    let efforts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut harness = LoopHarness::root_with_config(
+        EffortProvider(efforts.clone()),
+        Arc::new(inert()),
+        BTreeMap::new(),
     );
-    assert!(!harness.config_path().exists());
+
+    harness.send(Command::SetSetting(Setting::ReasoningEffort(Some(
+        Effort::High,
+    ))));
+    let session = harness
+        .session_until(|s| saved(s).reasoning_effort == Some(Effort::High))
+        .await;
+    assert_eq!(session.settings().reasoning_effort, Some(Effort::High));
+    run_turn(&mut harness, "hello").await;
+
+    assert_eq!(*efforts.lock().unwrap(), vec![Some(Effort::High)]);
+    assert!(file_text(&harness).contains("reasoning_effort"));
+}
+
+fn switching() -> Switching {
+    switching_with_config(
+        Behaviour::Answer,
+        Resolution::Succeeds(Behaviour::Answer),
+        inert_child(),
+    )
+}
+
+#[tokio::test]
+async fn an_idle_model_switch_applies_and_is_saved() {
+    let picked = model("openrouter/moonshotai/kimi-k3");
+    let mut s = switching();
+
+    s.harness
+        .send(Command::SetSetting(Setting::Model(picked.clone())));
+    let session = s.harness.session_until(|x| saved(x).model == picked).await;
+
+    assert_eq!(session.settings().model, picked);
+    assert!(file_text(&s.harness).contains("kimi-k3"));
+    run_turn(&mut s.harness, "hello").await;
+    assert_eq!(calls(&s.log), vec![("switched", picked)]);
+}
+
+// The provider hangs on the turn's first call, so the loop is in the startup stream wait, not idle.
+#[tokio::test]
+async fn a_cross_provider_model_mid_turn_is_refused_and_nothing_is_saved() {
+    let mut s = switching_with_config(
+        Behaviour::Hang,
+        Resolution::Succeeds(Behaviour::Answer),
+        inert_child(),
+    );
+    let before = saved(&s.harness.view().observe()).model.clone();
+    submit(&s.harness, "hello");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while calls(&s.log).is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the provider was called");
+
+    s.harness.send(Command::SetSetting(Setting::Model(model(
+        "openrouter/moonshotai/kimi-k3",
+    ))));
+    assert_eq!(error_text(&mut s.harness).await, FINISH_FIRST);
+    let session = settle(&mut s.harness).await;
+
+    assert_eq!(s.resolutions.load(Ordering::SeqCst), 0);
+    assert_eq!(saved(&session).model, before);
+    assert!(file_text(&s.harness).contains(&format!("model = \"{before}\"")));
+}
+
+#[tokio::test]
+async fn a_cross_provider_model_with_an_approval_pending_is_refused_and_nothing_is_saved() {
+    let shell = Arc::new(HoldTool::new("shell").approval(pending_approval()));
+    let mut s = build_switching(
+        Behaviour::CallShell,
+        Resolution::Succeeds(Behaviour::Answer),
+        inert_child(),
+        vec![shell as Arc<dyn Tool>],
+        true,
+    );
+    let before = saved(&s.harness.view().observe()).model.clone();
+    submit(&s.harness, "run it");
+    s.harness
+        .session_until(|session| !session.awaiting_approvals().is_empty())
+        .await;
+
+    s.harness.send(Command::SetSetting(Setting::Model(model(
+        "openrouter/moonshotai/kimi-k3",
+    ))));
+    assert_eq!(error_text(&mut s.harness).await, FINISH_FIRST);
+    let session = settle(&mut s.harness).await;
+
+    assert_eq!(s.resolutions.load(Ordering::SeqCst), 0);
+    assert_eq!(saved(&session).model, before);
+    assert!(file_text(&s.harness).contains(&format!("model = \"{before}\"")));
+}
+
+#[tokio::test]
+async fn reasoning_effort_while_streaming_applies_and_is_saved() {
+    use crate::agent::types::Effort;
+    let mut s = switching_with_config(
+        Behaviour::TextThenHang,
+        Resolution::Succeeds(Behaviour::Answer),
+        inert_child(),
+    );
+    submit(&s.harness, "hello");
+    s.harness
+        .session_until(|session| {
+            matches!(session.turns().last().map(|turn| &**turn),
+                Some(Turn::Assistant(t)) if t.response_text() == "partial")
+        })
+        .await;
+
+    s.harness
+        .send(Command::SetSetting(Setting::ReasoningEffort(Some(
+            Effort::Low,
+        ))));
+    let session = s
+        .harness
+        .session_until(|x| saved(x).reasoning_effort == Some(Effort::Low))
+        .await;
+
+    assert_eq!(session.settings().reasoning_effort, Some(Effort::Low));
+    assert!(file_text(&s.harness).contains("reasoning_effort"));
+}
+
+#[tokio::test]
+async fn a_cancel_during_a_provider_switch_saves_nothing() {
+    let mut s = switching_with_config(Behaviour::Answer, Resolution::Stalls, inert_child());
+    let before = saved(&s.harness.view().observe()).model.clone();
+
+    s.harness.send(Command::SetSetting(Setting::Model(model(
+        "openrouter/moonshotai/kimi-k3",
+    ))));
+    resolution_started(&s).await;
+    s.harness.send(Command::Cancel);
+    let session = settle(&mut s.harness).await;
+
+    assert_eq!(saved(&session).model, before);
+    assert_eq!(session.settings().model.provider(), before.provider());
+    assert!(file_text(&s.harness).contains(&format!("model = \"{before}\"")));
+}
+
+#[tokio::test]
+async fn a_failed_provider_resolution_saves_nothing() {
+    let mut s = switching_with_config(Behaviour::Answer, Resolution::Fails, inert_child());
+    let before = saved(&s.harness.view().observe()).model.clone();
+
+    s.harness.send(Command::SetSetting(Setting::Model(model(
+        "openrouter/moonshotai/kimi-k3",
+    ))));
+    error_text(&mut s.harness).await;
+    let session = settle(&mut s.harness).await;
+
+    assert_eq!(saved(&session).model, before);
+    assert!(file_text(&s.harness).contains(&format!("model = \"{before}\"")));
 }
 
 #[tokio::test]

@@ -134,7 +134,6 @@ pub enum UiPicker {
     Providers(Vec<ProviderEntry>),
     Themes,
     Modes,
-    Agents,
 }
 
 /// One provider as the Provider Picker lists it; the UI never sees `crate::provider`.

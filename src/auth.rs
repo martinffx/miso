@@ -294,6 +294,19 @@ pub enum ResolvedAuth {
     OpenRouterApiKey { key: SecretValue },
 }
 
+impl ResolvedAuth {
+    /// A short label for where the credential came from. An OpenAI API key is only ever read
+    /// from the environment, including when it replaces an unusable or unrefreshable login.
+    pub fn source_label(&self) -> &'static str {
+        match self {
+            Self::OpenAiApiKey { .. } => "OPENAI_API_KEY (env)",
+            Self::OpenAiOAuth(_) => "OpenAI OAuth (stored)",
+            // The key may come from OPENROUTER_API_KEY or from the auth store.
+            Self::OpenRouterApiKey { .. } => "OpenRouter API key",
+        }
+    }
+}
+
 pub(crate) fn auth_store_path_from(base_dir: Option<PathBuf>) -> Result<PathBuf, AuthError> {
     base_dir
         .map(|dir| dir.join("miso").join("auth.json"))
@@ -587,6 +600,35 @@ impl std::fmt::Display for AuthError {
 }
 
 impl std::error::Error for AuthError {}
+
+#[cfg(test)]
+mod source_label_tests {
+    use super::*;
+
+    #[test]
+    fn each_resolved_auth_has_a_label() {
+        let key = SecretValue::from("k".to_string());
+        let oauth = OAuthCredentials::try_new(
+            SecretValue::from("a".to_string()),
+            SecretValue::from("r".to_string()),
+            1,
+            Some("acct".to_string()),
+        )
+        .unwrap();
+        assert_eq!(
+            ResolvedAuth::OpenAiOAuth(oauth).source_label(),
+            "OpenAI OAuth (stored)"
+        );
+        assert_eq!(
+            ResolvedAuth::OpenAiApiKey { key: key.clone() }.source_label(),
+            "OPENAI_API_KEY (env)"
+        );
+        assert_eq!(
+            ResolvedAuth::OpenRouterApiKey { key }.source_label(),
+            "OpenRouter API key"
+        );
+    }
+}
 
 #[cfg(test)]
 mod tests;

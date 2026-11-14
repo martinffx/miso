@@ -4,6 +4,7 @@ mod activity;
 mod agent_blocks;
 pub(crate) mod agent_header;
 mod checklist;
+pub(crate) mod config_status;
 pub(crate) mod footer;
 mod inspector;
 mod mode_line;
@@ -20,6 +21,7 @@ pub(crate) use agent_blocks::{AgentBlocksProps, AgentBlocksView};
 #[cfg(test)]
 pub(crate) use checklist::content_lines;
 pub(crate) use checklist::{ChecklistProps, ChecklistView, lines_over};
+pub(crate) use config_status::{ConfigStatusProps, StatusStartup};
 pub(crate) use inspector::{InspectorProps, InspectorView};
 pub(crate) use mode_line::ModeLineProps;
 #[cfg(test)]

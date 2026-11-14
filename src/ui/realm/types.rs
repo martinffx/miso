@@ -60,12 +60,16 @@ pub enum UiMsg {
         crate::agent::protocol::Decision,
     ),
     ConfigClose,
+    /// Enter on an Agents tab row: open the Inspector on that child.
+    InspectAgent(uuid::Uuid),
+    /// Space on an Agents tab row: hide or show that child in the viewport.
+    ToggleAgentHidden(uuid::Uuid),
     ComposerChanged(usize),
     OpenPicker(PickerKind),
     /// Up at the first line of the draft.
     HistoryOlder,
     /// Down at the last line of the draft. `agents_shortcut` is set only for
-    /// plain Down, which opens the Agents picker from an empty Composer.
+    /// plain Down, which opens the Agents tab from an empty Composer.
     HistoryNewer {
         agents_shortcut: bool,
     },

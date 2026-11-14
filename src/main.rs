@@ -124,6 +124,7 @@ async fn resolve_startup_state(
 ) -> std::io::Result<(
     miso::provider::factory::ActiveProvider,
     miso::agent::types::CallSettings,
+    String,
 )> {
     let resolved_auth = miso::auth::resolve_credentials_for_startup(config, auth_store, auth_path)
         .await
@@ -138,7 +139,11 @@ async fn resolve_startup_state(
         model: config.model.clone(),
         reasoning_effort: config.reasoning_effort,
     };
-    Ok((provider, initial_settings))
+    Ok((
+        provider,
+        initial_settings,
+        resolved_auth.source_label().to_string(),
+    ))
 }
 
 fn init_tracing(config: &miso::config::Config) {
@@ -296,7 +301,7 @@ fn run() -> std::io::Result<()> {
         tracing::error!(error = %e, "failed to create tokio runtime");
         startup_error(std::io::ErrorKind::Other, e)
     })?;
-    let (provider, initial_settings) = runtime
+    let (provider, initial_settings, auth_source) = runtime
         .block_on(resolve_startup_state(
             &config,
             &auth_path,
@@ -317,6 +322,7 @@ fn run() -> std::io::Result<()> {
             auth_path,
             config_path,
             config_state,
+            auth_source,
         }))
         .map_err(|e| {
             tracing::error!(error = %e, "application exited with error");
@@ -333,6 +339,7 @@ struct AppOpts {
     auth_path: std::path::PathBuf,
     config_path: std::path::PathBuf,
     config_state: miso::config::ConfigState,
+    auth_source: String,
 }
 
 async fn run_app(opts: AppOpts) -> std::io::Result<()> {
@@ -345,6 +352,7 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         auth_path,
         config_path,
         config_state,
+        auth_source,
     } = opts;
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
@@ -360,6 +368,7 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         auth_path,
         config_path,
         config_state,
+        auth_source,
     })?;
     tracing::info!("app created, running");
     app.run().await?;
@@ -450,9 +459,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
-        let (_provider, settings) = resolve_startup_state(&config, &path, &auth_store, None)
-            .await
-            .unwrap();
+        let (_provider, settings, _auth_source) =
+            resolve_startup_state(&config, &path, &auth_store, None)
+                .await
+                .unwrap();
 
         assert_eq!(
             settings.model,

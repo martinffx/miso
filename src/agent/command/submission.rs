@@ -68,8 +68,9 @@ fn builtin_for(id: SlashCommandId) -> Builtin {
         SlashCommandId::Provider => Builtin::ChooseProvider,
         SlashCommandId::Theme => Builtin::OpenPicker(UiPicker::Themes),
         SlashCommandId::Mode => Builtin::OpenPicker(UiPicker::Modes),
-        SlashCommandId::Agents => Builtin::OpenPicker(UiPicker::Agents),
+        SlashCommandId::Agents => Builtin::OpenConfig(ConfigTab::Agents),
         SlashCommandId::Permissions => Builtin::OpenConfig(ConfigTab::Permissions),
+        SlashCommandId::Config => Builtin::OpenConfig(ConfigTab::Settings),
         SlashCommandId::Clear => Builtin::NewSession,
         SlashCommandId::Quit => Builtin::Exit,
     }
@@ -129,8 +130,9 @@ mod tests {
             ("/provider", ChooseProvider),
             ("/theme", OpenPicker(Themes)),
             ("/mode", OpenPicker(Modes)),
-            ("/agents", OpenPicker(Agents)),
+            ("/agents", OpenConfig(ConfigTab::Agents)),
             ("/permissions", OpenConfig(ConfigTab::Permissions)),
+            ("/config", OpenConfig(ConfigTab::Settings)),
             ("/clear", NewSession),
             ("/quit", Exit),
             ("/exit", Exit),
@@ -146,6 +148,7 @@ mod tests {
             "/clear the cache",
             "/exit code 1",
             "/permissions list",
+            "/config now",
         ] {
             assert!(
                 matches!(

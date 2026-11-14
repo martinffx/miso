@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use super::steps::{self, ChecklistMove};
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
+use crate::agent::protocol::ConfigTab;
 use crate::agent::protocol::{Command, Decision, DecisionRejection, FileReferenceFailureReason};
 use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
@@ -22,10 +23,10 @@ use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
 use crate::ui::realm::components::composer::COMPOSER_CMD_RESET_CURSOR;
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
+use crate::ui::realm::components::config::ConfigPanel;
 use crate::ui::realm::components::inspector::{AgentInspector, INSPECTOR_CMD_RESET_SCROLL};
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::permission_prompt::{ApprovalMount, PermissionPrompt};
-use crate::ui::realm::components::permissions::PermissionsPanel;
 use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::components::question_prompt::{QuestionMount, QuestionPrompt};
 use crate::ui::realm::components::status_bar::StatusBar;
@@ -71,7 +72,7 @@ use crate::ui::views::projection::render_session_lines_with_style_and_tick;
 use crate::ui::views::text::SafeText;
 use crate::ui::views::{
     Activity, ActivityProps, AgentBlocksView, ChecklistView, InspectorView, PermissionsSources,
-    StreamSection, SyncInputs,
+    StatusStartup, StreamSection, SyncInputs,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
@@ -213,6 +214,8 @@ pub struct StartupSelectionMetadata {
     pub current_model: String,
     pub current_theme: String,
     pub current_working_directory: String,
+    /// Where the startup credential came from, as a short label for the Status tab.
+    pub auth_source: String,
     pub modes: Vec<ModeCatalogEntry>,
     pub current_mode: String,
     pub file_reference_git_timeout_ms: u64,
@@ -238,6 +241,7 @@ impl Default for StartupSelectionMetadata {
             current_model: "openai/gpt-5.5".to_string(),
             current_theme: "default".to_string(),
             current_working_directory: ".".to_string(),
+            auth_source: String::new(),
             modes: vec![
                 ModeCatalogEntry::new("code", "Code"),
                 ModeCatalogEntry::new("plan", "Plan"),
@@ -1102,14 +1106,10 @@ impl<T: MisoTerminal> Model<T> {
         let previous = self.observed.replace(session.clone());
         let previous = previous.as_ref();
 
-        let mut picker_stale = false;
-        picker_stale |= self.observe_new_session(previous, &session);
+        self.observe_new_session(previous, &session);
         self.observe_todos(previous, &session);
-        picker_stale |= self.observe_agents(previous, &session);
+        self.observe_agents(previous, &session);
         self.observe_prompts(previous, &session);
-        if picker_stale {
-            self.refresh_agent_picker();
-        }
 
         self.settle_submission(previous, &session);
         self.insert_restorations(previous, &session);
@@ -1121,23 +1121,20 @@ impl<T: MisoTerminal> Model<T> {
     /// A new Session starts with no prompt, no children and no failure on show. Keyed by the
     /// Session id (`PartialEq`): it runs once when the id is replaced, never for a first Session.
     /// The stream section is keyed by the id itself and needs no reset; the Question drafts of
-    /// the Sessions before it are forgotten. Returns whether the agent picker listed children
-    /// that are gone.
-    fn observe_new_session(&mut self, previous: Option<&Session>, session: &Session) -> bool {
+    /// the Sessions before it are forgotten.
+    fn observe_new_session(&mut self, previous: Option<&Session>, session: &Session) {
         if !steps::new_session(previous, session) {
-            return false;
+            return;
         }
         self.dispatch_turn(TurnAction::Notice(None));
         self.question_prompt
             .borrow_mut()
             .forget_other_sessions(session.id());
-        let had_children = self.agents.borrow().has_children();
         self.agents.borrow_mut().clear();
         self.dispatch_turn(TurnAction::Hold(None));
         self.dispatch_prompts(PromptAction::Cleared);
         self.show_prompt(None);
         self.sync_focus(true);
-        had_children
     }
 
     /// Collapses the checklist for a new Session or when the todos are cleared, and scrolls it
@@ -1151,18 +1148,15 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// Reads the children (launch order) and the results the root delivered. Returns whether the
-    /// agent picker is stale.
-    fn observe_agents(&mut self, previous: Option<&Session>, session: &Session) -> bool {
+    /// Reads the children (launch order) and the results the root delivered.
+    fn observe_agents(&mut self, previous: Option<&Session>, session: &Session) {
         let moved = steps::agents(previous, session);
-        let mut picker_stale = false;
         if moved.children {
-            picker_stale |= self.agents.borrow_mut().sync(session.live().children());
+            self.agents.borrow_mut().sync(session.live().children());
         }
         if moved.delivery {
-            picker_stale |= self.agents.borrow_mut().record_delivered_results(session);
+            self.agents.borrow_mut().record_delivered_results(session);
         }
-        picker_stale
     }
 
     /// Takes the waiting sessions into the prompt queue when the turns or the children changed,
@@ -1520,6 +1514,13 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::Decide(id, decision) => self.decide(id, decision),
             UiMsg::ConfigClose => self.close_config(),
+            UiMsg::InspectAgent(id) => {
+                self.agents.borrow_mut().open_inspector(id);
+                self.inspector_command(INSPECTOR_CMD_RESET_SCROLL);
+            }
+            UiMsg::ToggleAgentHidden(id) => {
+                self.agents.borrow_mut().toggle_hidden(id);
+            }
             UiMsg::Tick => {}
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
             UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
@@ -1753,10 +1754,9 @@ impl<T: MisoTerminal> Model<T> {
                     self.open_picker(picker.into());
                 }
             }
-            AcceptedSubmission::Builtin(Builtin::OpenConfig(_tab)) => {
-                // Only the Permissions tab is reachable until /config and /agents map.
+            AcceptedSubmission::Builtin(Builtin::OpenConfig(tab)) => {
                 if !self.prompt_active() {
-                    self.open_config();
+                    self.open_config(tab);
                 }
             }
             // The fresh Session's snapshot already reset the status.
@@ -1831,8 +1831,11 @@ impl<T: MisoTerminal> Model<T> {
         }
         match self.history.newer(&self.composer_text()) {
             Some(text) => self.show_history_text(&text),
-            None if agents_shortcut && self.composer_text().is_empty() => {
-                self.open_picker(PickerKind::Agents);
+            None if agents_shortcut
+                && self.composer_text().is_empty()
+                && self.agents.borrow().has_children() =>
+            {
+                self.open_config(ConfigTab::Agents);
             }
             None => {}
         }
@@ -2059,14 +2062,26 @@ impl<T: MisoTerminal> Model<T> {
         })
     }
 
-    fn open_config(&mut self) {
-        if self.config_open() || self.is_awaiting_any() {
+    /// Open the Config Panel on `tab`, or switch to it if the panel is already open.
+    fn open_config(&mut self, tab: ConfigTab) {
+        if self.is_awaiting_any() {
+            return;
+        }
+        if let Some(panel) = self.component_mut::<ConfigPanel>(Id::Config) {
+            panel.select_tab(tab);
             return;
         }
         self.close_picker();
-        let panel = PermissionsPanel::new(
+        let panel = ConfigPanel::new(
+            tab,
             self.agent.clone(),
+            self.agents.clone(),
             self.permissions_sources(),
+            StatusStartup {
+                mode: self.selection_metadata.current_mode.clone(),
+                auth_source: self.selection_metadata.auth_source.clone(),
+                workspace_root: self.selection_metadata.current_working_directory.clone(),
+            },
             self.theme.clone(),
         );
         if let Err(error) = self.app.mount(Id::Config, Box::new(panel), Vec::new()) {
@@ -2131,19 +2146,6 @@ impl<T: MisoTerminal> Model<T> {
                 app.view(&prompt_id, frame, at);
             }
         })
-    }
-
-    fn refresh_agent_picker(&mut self) {
-        if !self
-            .picker()
-            .is_some_and(|p| p.kind() == PickerKind::Agents)
-        {
-            return;
-        }
-        let items = self.agents.borrow().picker_items();
-        if let Some(picker) = self.picker_mut().filter(|p| p.kind() == PickerKind::Agents) {
-            picker.replace_items(items);
-        }
     }
 
     fn picker(&self) -> Option<&PickerState> {
@@ -2228,11 +2230,6 @@ impl<T: MisoTerminal> Model<T> {
         if self.prompt_active() {
             return;
         }
-        // An empty Agents picker is never useful, whether reached via the composer's
-        // Down arrow or the /agents slash command.
-        if kind == PickerKind::Agents && !self.agents.borrow().has_children() {
-            return;
-        }
         // The Provider Picker needs the Agent's entries; `open_provider_picker` opens it.
         if kind == PickerKind::Providers {
             return;
@@ -2253,7 +2250,6 @@ impl<T: MisoTerminal> Model<T> {
                 catalog.items
             }
             PickerKind::Help | PickerKind::Providers => Vec::new(),
-            PickerKind::Agents => self.agents.borrow().picker_items(),
             PickerKind::Files => {
                 self.start_file_reference_search();
                 let mut items = self.file_picker_items("");
@@ -2280,7 +2276,6 @@ impl<T: MisoTerminal> Model<T> {
             PickerKind::Files => ActivePicker::References(state),
             PickerKind::Help
             | PickerKind::Providers
-            | PickerKind::Agents
             | PickerKind::Models
             | PickerKind::Modes
             | PickerKind::Themes => ActivePicker::Modal(state),
@@ -2509,22 +2504,6 @@ impl<T: MisoTerminal> Model<T> {
             }
             return;
         }
-        if ch == ' '
-            && self
-                .picker()
-                .is_some_and(|p| p.kind() == PickerKind::Agents)
-        {
-            let id = self
-                .picker()
-                .and_then(|p| p.selected_item())
-                .and_then(|item| item.value.parse::<uuid::Uuid>().ok());
-            if let Some(id) = id
-                && self.agents.borrow_mut().toggle_hidden(id)
-            {
-                self.refresh_agent_picker();
-            }
-            return;
-        }
         if self
             .picker()
             .is_some_and(|picker| picker.kind() == PickerKind::Files)
@@ -2626,13 +2605,6 @@ impl<T: MisoTerminal> Model<T> {
             .cloned();
 
         match (kind, selected) {
-            (Some(PickerKind::Agents), item) => {
-                self.close_picker();
-                if let Some(id) = item.and_then(|i| i.value.parse().ok()) {
-                    self.agents.borrow_mut().open_inspector(id);
-                    self.inspector_command(INSPECTOR_CMD_RESET_SCROLL);
-                }
-            }
             (Some(PickerKind::Commands), _) => self.commit_command_picker(),
             (Some(PickerKind::Models), Some(item)) => {
                 if let Ok(model) = item.value.parse() {
@@ -2838,7 +2810,7 @@ impl<T: MisoTerminal> Model<T> {
         if let Some(checklist) = self.component_mut::<Checklist>(Id::Checklist) {
             checklist.set_theme(theme.clone());
         }
-        if let Some(panel) = self.component_mut::<PermissionsPanel>(Id::Config) {
+        if let Some(panel) = self.component_mut::<ConfigPanel>(Id::Config) {
             panel.set_theme(theme.clone());
         }
         if let Some(stream) = self.component_mut::<Stream>(Id::Stream) {

@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod agent_blocks;
 pub mod composer;
+pub mod config;
 pub mod global_events;
 pub mod inspector;
 pub mod mode_line;

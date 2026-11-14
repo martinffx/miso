@@ -216,12 +216,31 @@ async fn picker_builtins_open_pickers_without_turns_or_store_writes() {
         ("/model", UiPicker::Models),
         ("/theme", UiPicker::Themes),
         ("/mode", UiPicker::Modes),
-        ("/agents", UiPicker::Agents),
     ] {
         let id = submit(&harness, text);
         assert_eq!(
             answer(&mut harness, id).await,
             Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(picker))),
+            "{text}"
+        );
+        harness.flush().await;
+        assert!(harness.store.read(harness.id).is_err(), "{text} wrote");
+    }
+}
+
+#[tokio::test]
+async fn config_builtins_open_the_config_panel_without_turns_or_store_writes() {
+    use crate::agent::protocol::ConfigTab;
+    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    for (text, tab) in [
+        ("/config", ConfigTab::Settings),
+        ("/permissions", ConfigTab::Permissions),
+        ("/agents", ConfigTab::Agents),
+    ] {
+        let id = submit(&harness, text);
+        assert_eq!(
+            answer(&mut harness, id).await,
+            Ok(AcceptedSubmission::Builtin(Builtin::OpenConfig(tab))),
             "{text}"
         );
         harness.flush().await;

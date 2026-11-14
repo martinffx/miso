@@ -1,6 +1,6 @@
 use super::parser::{ParsedSlash, SlashInvocation, parse};
 
-const BUILTIN_COMMANDS: [SlashCommand; 9] = [
+const BUILTIN_COMMANDS: [SlashCommand; 10] = [
     SlashCommand {
         id: SlashCommandId::Help,
         name: "help",
@@ -55,6 +55,12 @@ const BUILTIN_COMMANDS: [SlashCommand; 9] = [
         aliases: &[],
         description: "View and edit shell permission rules",
     },
+    SlashCommand {
+        id: SlashCommandId::Config,
+        name: "config",
+        aliases: &[],
+        description: "Open the config panel",
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -68,6 +74,7 @@ pub enum SlashCommandId {
     Theme,
     Mode,
     Permissions,
+    Config,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,10 +216,11 @@ mod tests {
                 "theme",
                 "mode",
                 "agents",
-                "permissions"
+                "permissions",
+                "config"
             ]
         );
-        assert_eq!(commands().len(), 9);
+        assert_eq!(commands().len(), 10);
     }
 
     #[test]
