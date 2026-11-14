@@ -96,7 +96,7 @@
 | Tab row | none | new | US-1 |
 | Permissions tab | `PermissionsPanel` | reuse as tab body | US-6 |
 | Agents tab | Agents picker → Inspector | modify (list in tab; picker removed) | US-7 |
-| Theme apply | `apply_theme` | reuse (driven by a frame step) | US-3 |
+| Theme apply | `apply_theme` | reuse (the Settings tab applies it, then saves) | US-3 |
 | Model apply | `set_model_*` rules | reuse | US-3 |
 | Mode apply | `apply_set_mode` | reuse | US-3 |
 | Effort apply | none | new (`Session::set_reasoning_effort`) | US-3 |
@@ -137,8 +137,8 @@ Approach B: the Agent owns config. It publishes `ConfigState` in the Session's l
      - **Status tab**: a pure view over the Session, `live.config().path` and `StartupSelectionMetadata.auth_source`.
      - **Permissions tab**: the existing `PermissionsPanel` body. Its Esc closes the Config Panel.
      - **Agents tab**: a list from `live.children`. Enter opens the Inspector, and leaving the Inspector returns to `Base::Config(Agents)`.
-   - A frame step applies the theme when `live.config().saved.theme` changes, comparing by pointer. The `/theme` picker stays session-only.
-4. **Wiring**: `main.rs` and `app.rs` build `ConfigState` and `ConfigFile` from the load and pass them to `MisoAgent::new`, which publishes the initial `ConfigState` on the root. They also pass the auth source label into `StartupSelectionMetadata`.
+   - A theme choice is applied by the Settings tab through `apply_theme` (`UiMsg::ApplyTheme`), and `SetSetting(Theme)` only saves it. There is no theme frame step: one would override `MISO_THEME` at startup and undo a `/theme` pick after `/clear`. The `/theme` picker stays session-only.
+4. **Wiring**: `main.rs` and `app.rs` build `ConfigState` from the load and pass it to `MisoAgent::new`, which publishes it on the root. The Agent builds `ConfigFile` from the published `ConfigState.path` when it saves. They also pass the auth source label into `StartupSelectionMetadata`.
 
 **External seams (where untrusted input is parsed):** `miso.toml` at load (existing) and again at save, where a parse failure becomes `save_error`. Number entry is parsed to `NonZeroUsize` in the Settings tab.
 
@@ -147,7 +147,7 @@ Approach B: the Agent owns config. It publishes `ConfigState` in the Session's l
 - `ConfigFile::save`: against a temp dir.
 - Agent: send `SetSetting` through the command channel against a temp file, and assert on the published `live.config()`, `live.error` and the file contents. Covers locked keys, a mid-turn cross-provider refusal, and save failure.
 - `ConfigPanel`: keys in, sent Commands and drawn lines out, using the permissions-panel test pattern.
-- `UiHarness`: `/config`, `/permissions` and `/agents` open the right Tab. Covers a prompt over the Panel and the theme frame step.
+- `UiHarness`: `/config`, `/permissions` and `/agents` open the right Tab. Covers a prompt over the Panel and a theme choice applying live.
 
 ## API Design
 ```rust
@@ -160,13 +160,14 @@ pub enum ConfigTab { Settings, Status, Permissions, Agents }
 pub enum SettingKey { Theme, Model, Mode, ReasoningEffort, LogLevel, MaxConcurrentAgents }
 impl SettingKey { pub fn applies_on_restart(self) -> bool } // LogLevel, MaxConcurrentAgents
 pub enum Setting {
-    Theme(ThemeName), Model(ModelId), Mode(String),
-    ReasoningEffort(Option<Effort>), LogLevel(LogLevel), MaxConcurrentAgents(NonZeroUsize),
+    Theme(String), Model(ModelId), Mode(String),          // Theme and LogLevel stay String: log_level
+    ReasoningEffort(Option<Effort>), LogLevel(String),    // accepts any tracing filter today
+    MaxConcurrentAgents(NonZeroUsize),
 }
 pub struct Settings { theme, model, mode, reasoning_effort, log_level, max_concurrent_agents }
 pub struct ConfigState {
     pub saved: Arc<Settings>,
-    pub env_locks: Arc<BTreeMap<SettingKey, &'static str>>,
+    pub env_locks: Arc<BTreeMap<SettingKey, EnvLock>>,  // EnvLock { var: &'static str, value: String }
     pub path: Arc<Path>,
     pub save_error: Option<Arc<(SettingKey, String)>>, // cleared on next successful save
 }
@@ -208,7 +209,8 @@ StartupSelectionMetadata.auth_source: String; Id::Config; Base::Config(ConfigTab
 - **The Settings tab shows Saved Defaults, not session values.** After a session-only `/model` pick, the Settings tab and the Status tab differ. That's honest, though it may surprise; mirroring session values would conflate two different things.
 - **Every save re-reads the file**, so external edits survive, except for the key being written. If two Miso instances save the same key, the last write wins, with no locking.
 - **Log level and max concurrent agents** take effect only after a restart.
-- **The Agents picker Modal is removed.** `/agents` now opens the Agents tab.
+- **The Agents picker Modal is removed.** `/agents` now opens the Agents tab. Its other two behaviours move there: ↓ in an empty Composer opens the tab when child agents exist, and Space hides or shows a child.
+- **Saving the model removes the legacy top-level `provider` key**, so the saved model is not reinterpreted under another provider.
 
 ## Open Questions
 - None blocking. The wording of the Status tab's auth source label, such as "OAuth (stored)", "OPENAI_API_KEY (env)" or "OAuth → API key fallback", can be settled during implementation.
