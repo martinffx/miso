@@ -19,6 +19,7 @@ tokio = { version = "1.44", features = ["io-util", "macros", "process", "rt-mult
 # Shared
 serde = { version = "1.0", features = ["derive", "rc"] }
 toml = "0.8"
+toml_edit = "0.22"
 base64 = "0.22"
 sha2 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }

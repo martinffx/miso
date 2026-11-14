@@ -4,6 +4,7 @@ use crate::agent::protocol::{
     AcceptedSubmission, AgentError, DecisionRejection, PreparationFailure, SubmissionId,
 };
 use crate::agent::types::{ItemId, Session};
+use crate::config::ConfigState;
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::tool::context::ToolProgress;
 use std::sync::Arc;
@@ -51,6 +52,8 @@ pub struct LiveState {
     /// Decisions and question replies the Agent did not apply, replaced whole per prompt. The UI
     /// acts when an entry's pointer changes; the Agent prunes it when the item stops waiting.
     prompt_failures: imbl::HashMap<PromptKey, Arc<PromptFailure>>,
+    /// The saved config and its overrides, root only; the loop sets it and a new Session keeps it.
+    config: Option<Arc<ConfigState>>,
     /// The latest Session of each child, root only, in launch order (a map keyed by the random
     /// session id would sort them arbitrarily).
     children: imbl::Vector<(Uuid, Session)>,
@@ -68,6 +71,7 @@ impl Same for LiveState {
             preparation_epoch,
             tool_progress,
             prompt_failures,
+            config,
             children,
         } = self;
         let LiveState {
@@ -78,6 +82,7 @@ impl Same for LiveState {
             preparation_epoch: other_preparation_epoch,
             tool_progress: other_tool_progress,
             prompt_failures: other_prompt_failures,
+            config: other_config,
             children: other_children,
         } = other;
         preparation_epoch == other_preparation_epoch
@@ -87,6 +92,7 @@ impl Same for LiveState {
             && same_vec(preparation_failures, other_preparation_failures)
             && same_map(tool_progress, other_tool_progress)
             && same_map(prompt_failures, other_prompt_failures)
+            && config.same(other_config)
             && same_vec_by(children, other_children, |(id, a), (other_id, b)| {
                 id == other_id && a.same(b)
             })
@@ -122,6 +128,10 @@ impl LiveState {
         &self.prompt_failures
     }
 
+    pub fn config(&self) -> Option<&Arc<ConfigState>> {
+        self.config.as_ref()
+    }
+
     pub fn children(&self) -> &imbl::Vector<(Uuid, Session)> {
         &self.children
     }
@@ -129,6 +139,16 @@ impl LiveState {
     pub(crate) fn set_mode(&mut self, mode: &str) {
         if *self.mode != *mode {
             self.mode = Arc::from(mode);
+        }
+    }
+
+    pub(crate) fn set_config(&mut self, config: Arc<ConfigState>) {
+        if !self
+            .config
+            .as_ref()
+            .is_some_and(|known| known.same(&config))
+        {
+            self.config = Some(config);
         }
     }
 
@@ -241,20 +261,56 @@ impl LiveState {
         }
     }
 
-    /// A fresh Session keeps the mode; everything else starts empty.
+    /// A fresh Session keeps the mode and the config; everything else starts empty.
     pub(crate) fn reset_for_new_session(&mut self) {
         let mode = self.mode.clone();
+        let config = self.config.take();
         *self = Self {
             mode,
+            config,
             ..Self::default()
         };
     }
 }
 
 #[cfg(test)]
+pub(crate) fn test_config_state() -> Arc<crate::config::ConfigState> {
+    Arc::new(crate::config::ConfigState::for_test(
+        Default::default(),
+        std::path::Path::new("/unused/miso.toml"),
+    ))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::types::Session;
+
+    #[test]
+    fn a_new_session_keeps_the_config() {
+        let mut live = LiveState::default();
+        let state = test_config_state();
+        live.set_config(state.clone());
+
+        live.reset_for_new_session();
+
+        assert!(Arc::ptr_eq(live.config().unwrap(), &state));
+    }
+
+    #[test]
+    fn setting_a_same_config_changes_nothing() {
+        let mut live = LiveState::default();
+        let state = test_config_state();
+        live.set_config(state.clone());
+        let before = live.clone();
+
+        live.set_config(state);
+
+        assert!(live.same(&before));
+        let mut other = before.clone();
+        other.set_config(test_config_state());
+        assert!(!other.same(&before));
+    }
 
     #[test]
     fn serializing_a_session_never_writes_live_state() {
@@ -362,6 +418,14 @@ mod tests {
         );
         live.reset_for_new_session();
         assert!(live.prompt_failures().is_empty());
+    }
+
+    #[test]
+    fn a_child_session_has_no_config() {
+        let mut parent = Session::default();
+        parent.live_mut().set_config(test_config_state());
+        assert!(parent.live().config().is_some());
+        assert!(child_session(&parent).live().config().is_none());
     }
 
     fn child_session(parent: &Session) -> Session {

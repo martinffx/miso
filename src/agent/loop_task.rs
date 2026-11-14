@@ -21,7 +21,7 @@ use crate::agent::types::{
 };
 use crate::agent::workspace_scope::ReadRoot;
 use crate::auth::{CredentialStatus, credential_status};
-use crate::config::{ModelId, ProviderKind, ToolLimits};
+use crate::config::{ConfigFile, ModelId, ProviderKind, Setting, ToolLimits};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
@@ -2180,6 +2180,7 @@ async fn wait_for_stream_start<P: Provider>(
                     Some(Command::SetMode(mode_id)) => {
                         apply_set_mode(mode_id, mode, prompt_modes, live);
                     }
+                    Some(Command::SetSetting(setting)) => apply_setting(setting, live).await,
                     None => return Ok(StartupAction::Shutdown),
                 }
             }
@@ -2377,6 +2378,10 @@ async fn process_idle_command<P>(
             apply_set_mode(mode_id, mode, prompt_modes, live);
             Ok(IdleAction::Continue)
         }
+        Command::SetSetting(setting) => {
+            apply_setting(setting, live).await;
+            Ok(IdleAction::Continue)
+        }
     }
 }
 
@@ -2491,6 +2496,10 @@ async fn process_stream_command(
         }
         Some(Command::SetMode(mode_id)) => {
             apply_set_mode(mode_id, mode, prompt_modes, live);
+            Ok(StreamCommandAction::Continue)
+        }
+        Some(Command::SetSetting(setting)) => {
+            apply_setting(setting, live).await;
             Ok(StreamCommandAction::Continue)
         }
     }
@@ -3060,6 +3069,48 @@ fn publish_mode(live: &mut LiveSession, mode_id: String) {
     live.update(|session| session.live_mut().set_mode(&mode_id));
 }
 
+/// Saves one setting to `miso.toml` and publishes the new Saved Defaults, or the failure as
+/// `save_error`. A key an environment variable locks is refused and the file is left alone.
+/// Only the root holds a config; children never reach here (`child_command_allowed`).
+async fn apply_setting(setting: Setting, live: &mut LiveSession) {
+    let key = setting.key();
+    let Some(state) = live.session().live().config().cloned() else {
+        return send_error(live, AgentError::Config("no config is loaded".into()));
+    };
+    if let Some(lock) = state.env_locks.get(&key) {
+        return send_error(
+            live,
+            AgentError::Config(format!("{key} is set by {} and cannot be saved", lock.var)),
+        );
+    }
+    let mut saved = (*state.saved).clone();
+    match &setting {
+        Setting::Theme(theme) => saved.theme = theme.clone(),
+        Setting::LogLevel(level) => saved.log_level = level.clone(),
+        Setting::MaxConcurrentAgents(n) => saved.max_concurrent_agents = *n,
+        Setting::Model(_) | Setting::Mode(_) | Setting::ReasoningEffort(_) => {
+            return send_error(
+                live,
+                AgentError::Config(format!("saving {key} is not yet supported")),
+            );
+        }
+    }
+    let file = ConfigFile::new(state.path.to_path_buf());
+    let outcome = tokio::task::spawn_blocking(move || file.save(&setting))
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result.map_err(|error| error.to_string()));
+    let mut next = (*state).clone();
+    match outcome {
+        Ok(()) => {
+            next.saved = Arc::new(saved);
+            next.save_error = None;
+        }
+        Err(message) => next.save_error = Some(Arc::new((key, message))),
+    }
+    live.update(|session| session.live_mut().set_config(Arc::new(next)));
+}
+
 /// Records an error in the Session's live state, where the UI (root) or the root (child) reads it.
 fn send_error(live: &mut LiveSession, err: AgentError) {
     live.update(|session| session.live_mut().set_error(err));
@@ -3073,6 +3124,9 @@ mod tests;
 
 #[cfg(test)]
 mod child_tests;
+
+#[cfg(test)]
+mod config_tests;
 
 #[cfg(test)]
 mod provider_switch_tests;

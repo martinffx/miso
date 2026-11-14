@@ -9,7 +9,14 @@ struct StartupConfig {
     config: miso::config::Config,
     prompt_modes: miso::prompt::PromptModeRegistry,
     deferred_error: Option<String>,
+    /// The Saved Defaults and Env Locks of a successful load; none when the load was deferred.
+    state: Option<LoadedState>,
 }
+
+type LoadedState = (
+    miso::config::Settings,
+    std::collections::BTreeMap<miso::config::SettingKey, miso::config::EnvLock>,
+);
 
 fn startup_error(kind: std::io::ErrorKind, err: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::new(kind, err.to_string())
@@ -75,11 +82,13 @@ fn resolve_startup_config(
             config,
             prompt_modes: miso::prompt::PromptModeRegistry::built_in(),
             deferred_error: None,
+            state: None,
         }),
         Err(err) if command_defers_config_errors(command) => Ok(StartupConfig {
             config: miso::config::Config::default(),
             prompt_modes: miso::prompt::PromptModeRegistry::built_in(),
             deferred_error: Some(err.to_string()),
+            state: None,
         }),
         Err(err) => Err(err),
     }
@@ -89,8 +98,12 @@ fn load_startup_config(
     command: &miso::cli::Command,
     config_path: &std::path::Path,
 ) -> Result<StartupConfig, miso::config::ConfigError> {
-    let mut startup =
-        resolve_startup_config(command, miso::config::Config::load_from(config_path))?;
+    let (config_result, state) = match miso::config::Config::load_with_state_from(config_path) {
+        Ok(loaded) => (Ok(loaded.config), Some((loaded.saved, loaded.env_locks))),
+        Err(err) => (Err(err), None),
+    };
+    let mut startup = resolve_startup_config(command, config_result)?;
+    startup.state = state;
     if startup.deferred_error.is_none() {
         match startup.config.load_prompt_mode_registry(config_path) {
             Ok(prompt_modes) => startup.prompt_modes = prompt_modes,
@@ -240,6 +253,10 @@ fn run() -> std::io::Result<()> {
 
     let prompt_modes = startup_config.prompt_modes;
     let config = startup_config.config;
+    let (saved, env_locks) = startup_config
+        .state
+        .expect("only auth commands defer config errors, and they returned above");
+    let config_state = miso::config::ConfigState::new(saved, env_locks, &config_path);
     let auth_path = miso::auth::auth_store_path().map_err(|e| {
         tracing::error!(error = %e, "failed to resolve auth store path");
         startup_error(std::io::ErrorKind::InvalidData, e)
@@ -299,6 +316,7 @@ fn run() -> std::io::Result<()> {
             prompt_modes,
             auth_path,
             config_path,
+            config_state,
         }))
         .map_err(|e| {
             tracing::error!(error = %e, "application exited with error");
@@ -314,6 +332,7 @@ struct AppOpts {
     prompt_modes: miso::prompt::PromptModeRegistry,
     auth_path: std::path::PathBuf,
     config_path: std::path::PathBuf,
+    config_state: miso::config::ConfigState,
 }
 
 async fn run_app(opts: AppOpts) -> std::io::Result<()> {
@@ -325,6 +344,7 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         prompt_modes,
         auth_path,
         config_path,
+        config_state,
     } = opts;
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
@@ -339,6 +359,7 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         prompt_modes,
         auth_path,
         config_path,
+        config_state,
     })?;
     tracing::info!("app created, running");
     app.run().await?;

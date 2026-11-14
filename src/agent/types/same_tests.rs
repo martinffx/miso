@@ -142,6 +142,10 @@ fn changing_any_single_field_makes_the_pair_not_same() {
         ),
         ("live.mode", Box::new(|s| s.live_mut().set_mode("plan"))),
         (
+            "live.config",
+            Box::new(|s| s.live_mut().set_config(live::test_config_state())),
+        ),
+        (
             "live.submission",
             Box::new(|s| {
                 s.live_mut()
@@ -325,6 +329,9 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
     let settled = settled_child();
     parent_with_child.live_mut().put_child(settled.clone());
     let unrelated = TurnId::new_v4();
+    let config = live::test_config_state();
+    let mut with_config = stamped_root();
+    with_config.live_mut().set_config(config.clone());
     let model = stamped_root().settings().model.clone();
     let settings = stamped_root().settings().clone();
     let cancelled =
@@ -506,6 +513,16 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
             "set the same model",
             stamped_root(),
             Box::new(move |s| s.set_model(model)),
+        ),
+        (
+            "set the same config",
+            with_config,
+            Box::new(move |s| s.live_mut().set_config(config)),
+        ),
+        (
+            "set the same reasoning effort",
+            stamped_root(),
+            Box::new(|s| s.set_reasoning_effort(None)),
         ),
         (
             "replace the settings with the same settings",

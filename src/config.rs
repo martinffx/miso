@@ -5,6 +5,11 @@ use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+mod edit;
+mod settings;
+pub use edit::ConfigFile;
+pub use settings::{ConfigState, EnvLock, Setting, SettingKey, Settings};
+
 pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
 pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";
 pub const OPENROUTER_PROVIDER: &str = "openrouter";
@@ -484,6 +489,15 @@ fn removed_config_key_error(key: &str) -> ConfigError {
     }
 }
 
+/// A load's results: the effective `Config`, the file's values apart from env overrides, and
+/// the overrides that were in force.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadedConfig {
+    pub config: Config,
+    pub saved: Settings,
+    pub env_locks: std::collections::BTreeMap<SettingKey, EnvLock>,
+}
+
 impl Config {
     pub fn load_from<P: AsRef<Path>>(path: P) -> Result<Self, ConfigError> {
         Self::load_from_env(path, |key| std::env::var(key).ok())
@@ -491,7 +505,20 @@ impl Config {
 
     /// `load_from` with an injectable environment, so env precedence can be
     /// tested without touching the process environment.
-    fn load_from_env<P, F>(path: P, mut get_env: F) -> Result<Self, ConfigError>
+    fn load_from_env<P, F>(path: P, get_env: F) -> Result<Self, ConfigError>
+    where
+        P: AsRef<Path>,
+        F: FnMut(&str) -> Option<String>,
+    {
+        Self::load_with_state_from_env(path, get_env).map(|loaded| loaded.config)
+    }
+
+    /// Loads the effective config together with the Saved Defaults and Env Locks.
+    pub fn load_with_state_from<P: AsRef<Path>>(path: P) -> Result<LoadedConfig, ConfigError> {
+        Self::load_with_state_from_env(path, |key| std::env::var(key).ok())
+    }
+
+    fn load_with_state_from_env<P, F>(path: P, mut get_env: F) -> Result<LoadedConfig, ConfigError>
     where
         P: AsRef<Path>,
         F: FnMut(&str) -> Option<String>,
@@ -506,10 +533,16 @@ impl Config {
             .parse::<toml::Table>()
             .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e))?;
         reject_removed_keys(&table)?;
+        let saved = Settings::from_file(&table);
         let mut config = Self::parse_table(path, &contents, &mut table, &mut get_env)?;
-        config.apply_env_overrides_from(get_env)?;
+        config.apply_env_overrides_from(&mut get_env)?;
         config.validate()?;
-        Ok(config)
+        let env_locks = settings::env_locks(&config.model, get_env);
+        Ok(LoadedConfig {
+            config,
+            saved,
+            env_locks,
+        })
     }
 
     /// Parses the typed config. `MISO_PROVIDER` and `MISO_MODEL` are applied
@@ -734,7 +767,7 @@ fn write_default_config(path: &Path) -> Result<(), ConfigError> {
         .map_err(|e| ConfigError::ReadError(path.to_path_buf(), e))
 }
 
-fn default_config_toml() -> &'static str {
+pub(crate) fn default_config_toml() -> &'static str {
     concat!(
         "model = \"openai/gpt-6.1-sol\"\n",
         "mode = \"code\"\n",
@@ -807,6 +840,7 @@ fn log_path_from(xdg_state_home: Option<PathBuf>, home: Option<PathBuf>) -> Path
 #[derive(Debug)]
 pub enum ConfigError {
     ReadError(std::path::PathBuf, std::io::Error),
+    WriteError(std::path::PathBuf, std::io::Error),
     PromptReadError(std::path::PathBuf, std::io::Error),
     ParseError(std::path::PathBuf, toml::de::Error),
     Validation(String),
@@ -817,6 +851,9 @@ impl std::fmt::Display for ConfigError {
         match self {
             ConfigError::ReadError(path, e) => {
                 write!(f, "Failed to read config file {}: {}", path.display(), e)
+            }
+            ConfigError::WriteError(path, e) => {
+                write!(f, "Failed to write config file {}: {}", path.display(), e)
             }
             ConfigError::PromptReadError(path, e) => {
                 write!(f, "Failed to read prompt file {}: {}", path.display(), e)

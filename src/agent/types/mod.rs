@@ -657,6 +657,10 @@ impl Session {
         self.record_settings_model();
     }
 
+    pub fn set_reasoning_effort(&mut self, effort: Option<Effort>) {
+        self.settings.reasoning_effort = effort;
+    }
+
     pub fn turns(&self) -> &imbl::Vector<Arc<Turn>> {
         &self.turns
     }

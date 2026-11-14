@@ -11,7 +11,7 @@ use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::types::{CallSettings, Session};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
-use crate::config::{Config, ToolLimits};
+use crate::config::{Config, ConfigState, ToolLimits};
 use crate::project::ProjectContext;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
@@ -37,6 +37,7 @@ impl MisoApp {
             prompt_modes,
             auth_path,
             config_path,
+            config_state,
         } = inputs;
         let context = startup.context().clone();
         let read_roots = ReadRoot::resolve_all(&config.permissions.read_roots);
@@ -93,6 +94,7 @@ impl MisoApp {
                 config.model.provider().to_string(),
                 auth_path,
                 config.agents.max_concurrent,
+                config_state,
             )?,
         })
     }
@@ -138,6 +140,8 @@ pub struct MisoAppInputs<'a> {
     pub auth_path: PathBuf,
     /// The `miso.toml` the config was read from, shown beside the Config permission rules.
     pub config_path: PathBuf,
+    /// The Saved Defaults and Env Locks the root Session publishes.
+    pub config_state: ConfigState,
 }
 
 pub struct MisoUi {
@@ -206,10 +210,12 @@ impl MisoAgent {
         provider_identity: String,
         auth_path: PathBuf,
         max_children: usize,
+        config_state: ConfigState,
     ) -> io::Result<Self> {
         let (session_store, target, context) = startup.into_parts();
-        let (live_session, view) =
+        let (mut live_session, view) =
             LiveSession::start(session_store, target.session).map_err(map_live_session_error)?;
+        live_session.update(|session| session.live_mut().set_config(Arc::new(config_state)));
         let mut initial_session = live_session.session().clone();
         initial_session.replace_settings(initial_settings.clone());
         let (shell_permissions, rule_writer) = ShellPermissions::new(
@@ -429,6 +435,20 @@ mod tests {
         .unwrap()
     }
 
+    fn config_state() -> ConfigState {
+        ConfigState::for_test(Default::default(), Path::new("/unused/miso.toml"))
+    }
+
+    #[test]
+    fn miso_agent_publishes_the_loaded_config_on_the_first_root_session() {
+        let launched = Launched::new();
+        let state = config_state();
+        let agent = launched.agent();
+
+        assert_eq!(**agent.initial_session.live().config().unwrap(), state);
+        assert_eq!(**agent.view.observe().live().config().unwrap(), state);
+    }
+
     impl Launched {
         fn new() -> Self {
             Self::with_launch(|root| root.to_path_buf())
@@ -467,6 +487,7 @@ mod tests {
                 crate::config::OPENAI_API_KEY_PROVIDER.into(),
                 PathBuf::from("/unused/auth.json"),
                 4,
+                config_state(),
             )
             .unwrap()
         }
@@ -641,6 +662,7 @@ mod tests {
             prompt_modes: PromptModeRegistry::built_in(),
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
+            config_state: config_state(),
         })
         .unwrap();
         let root_id = app.agent.initial_session.id();
@@ -744,6 +766,7 @@ mod tests {
             prompt_modes: PromptModeRegistry::built_in(),
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
+            config_state: config_state(),
         })
         .unwrap();
 
@@ -801,6 +824,7 @@ mod tests {
             prompt_modes: PromptModeRegistry::built_in(),
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
+            config_state: config_state(),
         })
         .unwrap();
 
@@ -856,6 +880,7 @@ mod tests {
             prompt_modes: PromptModeRegistry::built_in(),
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
+            config_state: config_state(),
         })
         .unwrap();
 
@@ -898,6 +923,7 @@ mod tests {
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),
             4,
+            config_state(),
         )
         .unwrap();
 
@@ -986,6 +1012,7 @@ mod tests {
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),
             4,
+            config_state(),
         )
         .unwrap();
 

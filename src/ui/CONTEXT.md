@@ -44,7 +44,7 @@ One named part of a Frame that applies one slice of the published Session to the
 _Avoid_: Effect, reconcile, sync.
 
 **Screen**:
-What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. A prompt band has the keys and replaces the Composer while shown, over any base.
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the Config Panel) with at most one prompt band. A prompt band has the keys and replaces the Composer while shown, over any base.
 _Avoid_: Page, mode.
 
 **Viewed Agent**:

@@ -9,7 +9,8 @@
     "Saving the model also removes the legacy top-level provider key.",
     "Base::Config carries no tab. ConfigPanel owns the active Tab, and OpenConfig(ConfigTab) only sets the initial tab.",
     "The Agents picker's ↓ shortcut (only when children exist) and its Space hide/show toggle move to the Agents tab.",
-    "/clear keeps live.config. ConfigFile::save resolves symlinks."
+    "/clear keeps live.config. ConfigFile::save resolves symlinks.",
+    "T4a: apply_setting builds ConfigFile from the published ConfigState.path instead of threading a ConfigFile through MisoAgent::new and the loop."
   ],
   "preserved_behavior": [
     "/theme, /model, /provider and /mode stay session-only and never write miso.toml",

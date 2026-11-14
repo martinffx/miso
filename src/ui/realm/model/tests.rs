@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::protocol::{Command, Decision, ProviderEntry};
+use crate::agent::protocol::{Command, ConfigTab, Decision, ProviderEntry};
 use crate::agent::types::{
     AssistantTurn, AssistantTurnStatus, CallSettings, Item, ReasoningItem, ReasoningItemStatus,
     ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
@@ -699,7 +699,7 @@ impl UiHarness {
 
     /// Types `/permissions` and delivers the Agent's acceptance, the round trip that opens the
     /// panel. The submission itself is the only command sent.
-    fn open_permissions(&mut self) {
+    fn open_config(&mut self) {
         self.send(UiMsg::SubmitComposer("/permissions".into()));
         let sent = self.commands();
         let [
@@ -716,7 +716,9 @@ impl UiHarness {
         self.model.accept_published(
             submission_id,
             crate::agent::protocol::AcceptedSubmission::Builtin(
-                crate::agent::protocol::Builtin::OpenPermissions,
+                crate::agent::protocol::Builtin::OpenConfig(
+                    crate::agent::protocol::ConfigTab::Permissions,
+                ),
             ),
         );
     }
@@ -2665,16 +2667,16 @@ fn an_inspector_whose_child_is_gone_derives_to_the_root() {
 }
 
 #[test]
-fn a_question_over_an_open_permissions_panel_is_one_screen() {
+fn a_question_over_an_open_config_panel_is_one_screen() {
     use crate::ui::store::screen::{Base, Keys, PromptKind};
     let mut harness = UiHarness::new();
     harness.root(session_with_rules(&["make *"]));
-    harness.open_permissions();
+    harness.open_config();
 
     present_question(&mut harness.model);
 
     let screen = harness.model.screen();
-    assert_eq!(screen.base, Base::Permissions);
+    assert_eq!(screen.base, Base::Config);
     assert_eq!(
         screen.prompt.map(|band| band.kind),
         Some(PromptKind::Question)
@@ -2690,15 +2692,15 @@ fn keys_batched_behind_a_closing_permissions_key_follow_it_into_the_composer() {
     use tuirealm::event::{Key, KeyModifiers};
     let mut harness = UiHarness::new();
     harness.root(session_with_rules(&["make *"]));
-    harness.open_permissions();
-    assert_eq!(harness.focus(), Some(Id::Permissions));
+    harness.open_config();
+    assert_eq!(harness.focus(), Some(Id::Config));
 
     // One event per tick: the Esc closes the panel and the keys behind it follow the keyboard.
     for code in [Key::Esc, Key::Char('d'), Key::Char('x')] {
         harness.key_with_modifiers(code, KeyModifiers::NONE);
     }
 
-    assert!(!harness.model.permissions_open());
+    assert!(!harness.model.config_open());
     assert_eq!(harness.model.composer_text(), "dx");
     assert_eq!(
         harness.commands(),
@@ -2712,7 +2714,7 @@ fn a_permissions_key_that_sends_no_message_still_shows_on_screen() {
     use tuirealm::event::Key;
     let mut harness = UiHarness::new();
     harness.root(session_with_rules(&["make *", "cargo *"]));
-    harness.open_permissions();
+    harness.open_config();
     harness.model.draw();
     let before = harness.last_frame();
 
@@ -2730,13 +2732,13 @@ fn a_permissions_key_that_sends_no_message_still_shows_on_screen() {
 fn a_permissions_message_after_the_panel_closed_is_dropped() {
     let mut harness = UiHarness::new();
     harness.root(session_with_rules(&["make *"]));
-    harness.open_permissions();
+    harness.open_config();
     harness.key(tuirealm::event::Key::Esc);
-    assert!(!harness.model.permissions_open());
+    assert!(!harness.model.config_open());
 
     harness
         .model
-        .process_realm_messages(vec![UiMsg::PermissionsClose]);
+        .process_realm_messages(vec![UiMsg::ConfigClose]);
 
     assert_eq!(harness.model.composer_text(), "");
     assert_eq!(harness.focus(), Some(Id::Composer));
@@ -2749,7 +2751,7 @@ fn permissions_at_the_last_of_thirty_rules() -> UiHarness {
     let rules: Vec<_> = (0..30).map(|n| format!("rule{n:02}")).collect();
     let rules: Vec<_> = rules.iter().map(String::as_str).collect();
     harness.root(session_with_rules(&rules));
-    harness.open_permissions();
+    harness.open_config();
     for _ in 0..29 {
         harness.key(tuirealm::event::Key::Down);
     }
@@ -2980,10 +2982,10 @@ fn permissions_command_opens_the_panel_with_startup_sources() {
     let mut harness = harness_with_startup_rules();
     harness.root(session_with_rules(&["make *"]));
 
-    harness.open_permissions();
+    harness.open_config();
 
-    assert!(harness.model.permissions_open());
-    assert_eq!(harness.focus(), Some(Id::Permissions));
+    assert!(harness.model.config_open());
+    assert_eq!(harness.focus(), Some(Id::Config));
     let frame = harness.frame();
     for shown in [
         "Session rules (editable)",
@@ -3006,7 +3008,7 @@ fn permissions_command_opens_the_panel_with_startup_sources() {
 fn panel_refreshes_on_root_snapshot() {
     let mut harness = harness_with_startup_rules();
     let root = harness.root(session_with_rules(&["make *"]));
-    harness.open_permissions();
+    harness.open_config();
     assert!(harness.frame().contains("make *"));
 
     // The agent applies a change and reports the root Session again.
@@ -3027,7 +3029,7 @@ fn panel_refreshes_on_root_snapshot() {
 fn panel_add_and_remove_send_unscoped_root_commands() {
     let mut harness = harness_with_startup_rules();
     harness.root(session_with_rules(&["make *", "just build"]));
-    harness.open_permissions();
+    harness.open_config();
 
     // Remove the second Session rule with real key presses.
     harness.key(tuirealm::event::Key::Down);
@@ -3057,13 +3059,13 @@ fn panel_add_and_remove_send_unscoped_root_commands() {
 fn escape_closes_the_panel_and_returns_focus_to_the_composer() {
     let mut harness = harness_with_startup_rules();
     harness.root(Session::default());
-    harness.open_permissions();
-    assert_eq!(harness.focus(), Some(Id::Permissions));
+    harness.open_config();
+    assert_eq!(harness.focus(), Some(Id::Config));
 
     harness.key(tuirealm::event::Key::Esc);
 
-    assert!(!harness.model.permissions_open());
-    assert!(!harness.model.app.mounted(&Id::Permissions));
+    assert!(!harness.model.config_open());
+    assert!(!harness.model.app.mounted(&Id::Config));
     assert_eq!(harness.focus(), Some(Id::Composer));
     let frame = harness.frame();
     assert!(!frame.contains("Session rules (editable)"), "{frame}");
@@ -3073,7 +3075,7 @@ fn escape_closes_the_panel_and_returns_focus_to_the_composer() {
 fn an_approval_shows_over_the_permissions_panel_and_takes_its_keyboard() {
     let mut harness = harness_with_startup_rules();
     let root = harness.root(Session::default());
-    harness.open_permissions();
+    harness.open_config();
 
     harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
     assert_eq!(harness.focus(), Some(Id::Approval));
@@ -3083,7 +3085,7 @@ fn an_approval_shows_over_the_permissions_panel_and_takes_its_keyboard() {
     assert!(!frame.contains("Ctrl-O"), "{frame}");
 
     harness.clear_waiting(root);
-    assert_eq!(harness.focus(), Some(Id::Permissions));
+    assert_eq!(harness.focus(), Some(Id::Config));
     assert!(harness.frame().contains("Session rules (editable)"));
 }
 
@@ -3091,14 +3093,14 @@ fn an_approval_shows_over_the_permissions_panel_and_takes_its_keyboard() {
 fn a_prompt_arriving_mid_rule_entry_takes_the_keys_and_the_entry_survives() {
     let mut harness = harness_with_startup_rules();
     let root = harness.root(Session::default());
-    harness.open_permissions();
+    harness.open_config();
     harness.key(tuirealm::event::Key::Char('a'));
     harness.key(tuirealm::event::Key::Char('x'));
     harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
     assert_eq!(harness.focus(), Some(Id::Approval));
     harness.key(tuirealm::event::Key::Char('z'));
     harness.clear_waiting(root);
-    assert_eq!(harness.focus(), Some(Id::Permissions));
+    assert_eq!(harness.focus(), Some(Id::Config));
 
     // The entry is as it was left: "x" plus what is typed now.
     harness.key(tuirealm::event::Key::Char('y'));
@@ -3113,7 +3115,7 @@ fn a_prompt_arriving_mid_rule_entry_takes_the_keys_and_the_entry_survives() {
 fn a_key_typed_through_over_the_permissions_page_is_dropped_not_given_to_the_rules() {
     let mut harness = harness_with_startup_rules();
     let root = harness.root(session_with_rules(&["make *"]));
-    harness.open_permissions();
+    harness.open_config();
     harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
     harness.key_with_modifiers(
         tuirealm::event::Key::Char('o'),
@@ -3147,8 +3149,8 @@ fn permissions_panel_is_available_while_streaming() {
     let mut harness = harness_with_startup_rules();
     harness.root(Session::default());
     harness.model.write_turn(TurnSummary::Streaming);
-    harness.open_permissions();
-    assert!(harness.model.permissions_open());
+    harness.open_config();
+    assert!(harness.model.config_open());
 }
 
 #[test]
@@ -9818,7 +9820,9 @@ fn an_outcome_published_just_before_the_agent_closes_still_settles_the_submissio
     model.update_published_unsynced(|session| {
         session.live_mut().set_submission(
             id,
-            Ok(AcceptedSubmission::Builtin(Builtin::OpenPermissions)),
+            Ok(AcceptedSubmission::Builtin(Builtin::OpenConfig(
+                ConfigTab::Permissions,
+            ))),
         )
     });
     let publisher = model.publisher.take().unwrap();
@@ -9826,10 +9830,7 @@ fn an_outcome_published_just_before_the_agent_closes_still_settles_the_submissio
 
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
-    assert!(
-        model.permissions_open(),
-        "the accepted built-in took effect"
-    );
+    assert!(model.config_open(), "the accepted built-in took effect");
     assert_eq!(model.composer_text(), "");
     assert!(crate::ui::store::agent::agent_gone(
         model.agent.borrow().state()
@@ -11855,11 +11856,14 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
     // The permissions panel opens once.
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/permissions");
-    model.accept_published(id, AcceptedSubmission::Builtin(Builtin::OpenPermissions));
-    assert!(model.permissions_open());
-    model.close_permissions();
+    model.accept_published(
+        id,
+        AcceptedSubmission::Builtin(Builtin::OpenConfig(ConfigTab::Permissions)),
+    );
+    assert!(model.config_open());
+    model.close_config();
     republish_unrelated(&mut model, 3);
-    assert!(!model.permissions_open());
+    assert!(!model.config_open());
 
     // /exit quits once.
     let (mut model, mut rx) = sink_model();

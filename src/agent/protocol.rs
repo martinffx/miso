@@ -91,6 +91,8 @@ pub enum Command {
     AddSessionShellRules(Vec<crate::agent::shell_permissions::PermissionRule>),
     /// Remove exactly one shell Permission Rule from the root Session.
     RemoveSessionShellRule(crate::agent::shell_permissions::PermissionRule),
+    /// Save one setting to `miso.toml`. The Agent refuses a setting an environment variable locks.
+    SetSetting(crate::config::Setting),
     // Approve(ApprovalId, Decision) is stubbed for v2
 }
 
@@ -144,6 +146,15 @@ pub struct ProviderEntry {
     pub current: bool,
 }
 
+/// A tab of the Config Panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigTab {
+    Settings,
+    Status,
+    Permissions,
+    Agents,
+}
+
 /// A built-in the Agent executes or relays instead of creating a User Turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Builtin {
@@ -151,8 +162,8 @@ pub enum Builtin {
     /// `/provider`: the Agent answers with the Providers picker, or refuses mid-turn.
     /// Never acknowledged as itself.
     ChooseProvider,
-    /// Open the Permissions panel. Not a picker: it is a mounted panel with its own keys.
-    OpenPermissions,
+    /// Open the Config Panel on a tab. Not a picker: it is a mounted panel with its own keys.
+    OpenConfig(ConfigTab),
     NewSession,
     Exit,
 }
@@ -224,6 +235,7 @@ mod tests {
             "gpt-test",
         ));
         let _ = Command::SetMode("plan".to_string());
+        let _ = Command::SetSetting(crate::config::Setting::Theme("dracula".to_string()));
         let rule =
             crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();
         let _ = Command::AddSessionShellRules(vec![rule.clone()]);

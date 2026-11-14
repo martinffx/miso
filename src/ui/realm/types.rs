@@ -36,7 +36,7 @@ pub enum Id {
     AgentBlocks,
     Approval,
     Question,
-    Permissions,
+    Config,
     GlobalEvents,
     AgentInspector,
 }
@@ -59,7 +59,7 @@ pub enum UiMsg {
         crate::agent::types::ItemId,
         crate::agent::protocol::Decision,
     ),
-    PermissionsClose,
+    ConfigClose,
     ComposerChanged(usize),
     OpenPicker(PickerKind),
     /// Up at the first line of the draft.
@@ -113,12 +113,7 @@ mod tests {
 
     #[test]
     fn component_ids_cover_initial_realm_components() {
-        let ids = [
-            Id::Approval,
-            Id::Composer,
-            Id::Permissions,
-            Id::GlobalEvents,
-        ];
+        let ids = [Id::Approval, Id::Composer, Id::Config, Id::GlobalEvents];
         assert_eq!(ids.len(), 4);
     }
 

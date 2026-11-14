@@ -97,6 +97,43 @@ impl LoopHarness {
         )
     }
 
+    /// A fresh root loop that holds a loaded config in `<dir>/miso.toml`, locked by `locks`.
+    pub(super) fn root_with_config<P, C>(
+        provider: P,
+        child_provider: Arc<C>,
+        locks: std::collections::BTreeMap<crate::config::SettingKey, crate::config::EnvLock>,
+    ) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (mut runtime, session_view) =
+            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let state = crate::config::ConfigState::for_test(locks, &dir.path().join("miso.toml"));
+        runtime.update(|session| session.live_mut().set_config(Arc::new(state)));
+        Self::spawn_root(
+            dir,
+            store,
+            runtime,
+            session_view,
+            provider,
+            child_provider,
+            Vec::new(),
+            Arc::default(),
+            LoopRules::None,
+            CallSettings::default(),
+            None,
+        )
+    }
+
+    /// The `miso.toml` a harness built by `root_with_config` saves to.
+    pub(super) fn config_path(&self) -> std::path::PathBuf {
+        self._dir.path().join("miso.toml")
+    }
+
     /// A fresh root loop whose Session starts on `model`.
     pub(super) fn root_on_model<P, C>(
         model: crate::config::ModelId,
@@ -498,9 +535,13 @@ impl LoopHarness {
         pred: impl FnMut(&crate::agent::types::Session) -> bool,
     ) -> crate::agent::types::Session {
         let view = self.view.as_mut().expect("the view was dropped");
-        tokio::time::timeout(TIMEOUT, view.wait_for(pred))
+        let held = tokio::time::timeout(TIMEOUT, view.wait_for(pred))
             .await
             .expect("published Session reached the expected state");
+        assert!(
+            held,
+            "the view closed before the published Session reached the expected state"
+        );
         self.view().observe()
     }
 

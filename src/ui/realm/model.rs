@@ -1519,7 +1519,7 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::QuestionReply(response) => self.reply_to_question(response),
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::Decide(id, decision) => self.decide(id, decision),
-            UiMsg::PermissionsClose => self.close_permissions(),
+            UiMsg::ConfigClose => self.close_config(),
             UiMsg::Tick => {}
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
             UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
@@ -1584,7 +1584,7 @@ impl<T: MisoTerminal> Model<T> {
         screen(
             self.root().as_ref(),
             self.agents.borrow().inspected(),
-            self.permissions_open(),
+            self.config_open(),
             self.prompt_band,
         )
     }
@@ -1624,7 +1624,7 @@ impl<T: MisoTerminal> Model<T> {
         let target = match self.screen().keys {
             Keys::Prompt(PromptKind::Question) => Id::Question,
             Keys::Prompt(PromptKind::Approval) => Id::Approval,
-            Keys::Permissions => Id::Permissions,
+            Keys::Config => Id::Config,
             Keys::Inspector => Id::AgentInspector,
             Keys::Composer => Id::Composer,
         };
@@ -1753,9 +1753,10 @@ impl<T: MisoTerminal> Model<T> {
                     self.open_picker(picker.into());
                 }
             }
-            AcceptedSubmission::Builtin(Builtin::OpenPermissions) => {
+            AcceptedSubmission::Builtin(Builtin::OpenConfig(_tab)) => {
+                // Only the Permissions tab is reachable until /config and /agents map.
                 if !self.prompt_active() {
-                    self.open_permissions();
+                    self.open_config();
                 }
             }
             // The fresh Session's snapshot already reset the status.
@@ -2038,8 +2039,8 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// The panel is open while its component is mounted.
-    fn permissions_open(&self) -> bool {
-        self.app.mounted(&Id::Permissions)
+    fn config_open(&self) -> bool {
+        self.app.mounted(&Id::Config)
     }
 
     /// The startup Default and Config rules and paths, formatted once when the panel opens so the
@@ -2058,8 +2059,8 @@ impl<T: MisoTerminal> Model<T> {
         })
     }
 
-    fn open_permissions(&mut self) {
-        if self.permissions_open() || self.is_awaiting_any() {
+    fn open_config(&mut self) {
+        if self.config_open() || self.is_awaiting_any() {
             return;
         }
         self.close_picker();
@@ -2068,15 +2069,15 @@ impl<T: MisoTerminal> Model<T> {
             self.permissions_sources(),
             self.theme.clone(),
         );
-        if let Err(error) = self.app.mount(Id::Permissions, Box::new(panel), Vec::new()) {
+        if let Err(error) = self.app.mount(Id::Config, Box::new(panel), Vec::new()) {
             self.write_turn(TurnSummary::Error(error.to_string()));
             return;
         }
         self.sync_focus(true);
     }
 
-    fn close_permissions(&mut self) {
-        if self.app.umount(&Id::Permissions).is_err() {
+    fn close_config(&mut self) {
+        if self.app.umount(&Id::Config).is_err() {
             return;
         }
         self.sync_focus(true);
@@ -2837,7 +2838,7 @@ impl<T: MisoTerminal> Model<T> {
         if let Some(checklist) = self.component_mut::<Checklist>(Id::Checklist) {
             checklist.set_theme(theme.clone());
         }
-        if let Some(panel) = self.component_mut::<PermissionsPanel>(Id::Permissions) {
+        if let Some(panel) = self.component_mut::<PermissionsPanel>(Id::Config) {
             panel.set_theme(theme.clone());
         }
         if let Some(stream) = self.component_mut::<Stream>(Id::Stream) {
@@ -3227,11 +3228,11 @@ impl<T: MisoTerminal> Model<T> {
             terminal_height,
             self.stream.borrow().live_line_count(),
         );
-        let permissions_open = screen.base == Base::Permissions;
+        let config_open = screen.base == Base::Config;
         // A prompt squeezed below a usable height cannot show what it asks about, so it takes
         // the whole frame and can be read.
         let prompt_fills_frame = screen.prompt_fills_frame(metrics.prompt_height, PROMPT_MIN_ROWS);
-        let viewport_height = if permissions_open || prompt_fills_frame {
+        let viewport_height = if config_open || prompt_fills_frame {
             terminal_height
         } else {
             metrics.viewport_height
@@ -3248,12 +3249,12 @@ impl<T: MisoTerminal> Model<T> {
                 app.view(&prompt_id, frame, frame.area());
                 return;
             }
-            if permissions_open {
+            if config_open {
                 let area = frame.area();
                 let rows = prompt_rows.min(area.height / 2);
                 let page = Rect::new(area.x, area.y, area.width, area.height - rows);
                 let bottom = Rect::new(area.x, area.bottom() - rows, area.width, rows);
-                app.view(&Id::Permissions, frame, page);
+                app.view(&Id::Config, frame, page);
                 if rows > 0 {
                     app.view(&prompt_id, frame, bottom);
                 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::identity::Same;
 use std::io::Write;
 
 const OPERATIONAL_DEFAULTS: &[(&str, usize)] = &[
@@ -892,4 +893,343 @@ fn read_roots_keep_their_text_and_resolve_to_existing_directories_only() {
 
     assert!(toml::from_str::<Config>("[permissions]\nread_roots = [5]").is_err());
     assert!(Config::default().permissions.read_roots.is_empty());
+}
+
+fn load_state(contents: &str, env: &[(&str, &str)]) -> Result<LoadedConfig, ConfigError> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, contents).unwrap();
+    Config::load_with_state_from_env(&path, |key| {
+        env.iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.to_string())
+    })
+}
+
+#[test]
+fn each_env_override_locks_its_key_with_its_value() {
+    let cases = [
+        ("MISO_THEME", "dracula", SettingKey::Theme, "dracula"),
+        (
+            "MISO_MODEL",
+            "openrouter/qwen/qwen3.8-27b",
+            SettingKey::Model,
+            "openrouter/qwen/qwen3.8-27b",
+        ),
+        (
+            "MISO_PROVIDER",
+            "openrouter",
+            SettingKey::Model,
+            "openrouter/openai/gpt-6.1-sol",
+        ),
+        ("MISO_LOG_LEVEL", "debug", SettingKey::LogLevel, "debug"),
+        ("RUST_LOG", "miso=trace", SettingKey::LogLevel, "miso=trace"),
+        (
+            "MISO_REASONING_EFFORT",
+            "high",
+            SettingKey::ReasoningEffort,
+            "high",
+        ),
+    ];
+    for (var, raw, key, value) in cases {
+        let loaded = load_state("", &[(var, raw)]).unwrap();
+        assert_eq!(loaded.env_locks.len(), 1, "{var}");
+        let lock = &loaded.env_locks[&key];
+        assert_eq!((lock.var, lock.value.as_str()), (var, value), "{var}");
+    }
+}
+
+#[test]
+fn no_env_overrides_means_no_locks() {
+    assert!(load_state("", &[]).unwrap().env_locks.is_empty());
+}
+
+#[test]
+fn rust_log_wins_the_log_level_lock() {
+    let loaded = load_state("", &[("MISO_LOG_LEVEL", "debug"), ("RUST_LOG", "warn")]).unwrap();
+    assert_eq!(loaded.env_locks[&SettingKey::LogLevel].var, "RUST_LOG");
+}
+
+#[test]
+fn saved_defaults_ignore_env_overrides() {
+    let file = "theme = \"gruvbox\"\nmodel = \"openai/gpt-6-luna\"\nmode = \"plan\"\nlog_level = \"warn\"\nreasoning_effort = \"low\"\n[agents]\nmax_concurrent = 2\n";
+    let env = [
+        ("MISO_THEME", "dracula"),
+        ("MISO_MODEL", "openrouter/qwen/qwen3.8-27b"),
+        ("MISO_LOG_LEVEL", "debug"),
+        ("MISO_REASONING_EFFORT", "high"),
+    ];
+    let loaded = load_state(file, &env).unwrap();
+    assert_eq!(loaded.config.theme, "dracula");
+    assert_eq!(loaded.config.reasoning_effort, Some(Effort::High));
+    assert_eq!(
+        loaded.saved,
+        Settings {
+            theme: "gruvbox".into(),
+            model: "openai/gpt-6-luna".parse().unwrap(),
+            mode: "plan".into(),
+            reasoning_effort: Some(Effort::Low),
+            log_level: "warn".into(),
+            max_concurrent_agents: NonZeroUsize::new(2).unwrap(),
+        }
+    );
+}
+
+#[test]
+fn saved_defaults_without_a_file_value_are_the_defaults() {
+    let saved = load_state("", &[]).unwrap().saved;
+    assert_eq!(saved.log_level, "info");
+    assert_eq!(saved.mode, CODE_MODE_ID);
+    assert_eq!(saved.reasoning_effort, None);
+    assert_eq!(saved.max_concurrent_agents.get(), 4);
+}
+
+#[test]
+fn log_level_filter_strings_still_load() {
+    let loaded = load_state("log_level = \"miso=debug,info\"", &[]).unwrap();
+    assert_eq!(loaded.config.log_level, "miso=debug,info");
+    assert_eq!(loaded.saved.log_level, "miso=debug,info");
+}
+
+#[test]
+fn zero_max_concurrent_is_still_rejected() {
+    let err = load_state("[agents]\nmax_concurrent = 0", &[]).unwrap_err();
+    assert!(err.to_string().contains("max_concurrent"), "{err}");
+}
+
+#[test]
+fn env_provider_rescuing_an_unsupported_file_provider_still_loads() {
+    let loaded = load_state(
+        "provider = \"bogus\"\nmodel = \"gpt-5.5\"",
+        &[("MISO_PROVIDER", "openrouter")],
+    )
+    .unwrap();
+    assert_eq!(loaded.config.model.provider(), ProviderKind::OpenRouter);
+    assert_eq!(loaded.saved.model.model(), "gpt-5.5");
+    assert_eq!(loaded.env_locks[&SettingKey::Model].var, "MISO_PROVIDER");
+}
+
+#[test]
+fn only_log_level_and_max_concurrent_apply_on_restart() {
+    use SettingKey::*;
+    for key in [Theme, Model, Mode, ReasoningEffort] {
+        assert!(!key.applies_on_restart(), "{key:?}");
+    }
+    for key in [LogLevel, MaxConcurrentAgents] {
+        assert!(key.applies_on_restart(), "{key:?}");
+    }
+}
+
+#[test]
+fn config_state_is_same_only_for_shared_arcs() {
+    let loaded = load_state("", &[]).unwrap();
+    let state = ConfigState::new(loaded.saved, loaded.env_locks, Path::new("/tmp/miso.toml"));
+    assert!(state.same(&state.clone()));
+    let rebuilt = ConfigState::new(
+        (*state.saved).clone(),
+        (*state.env_locks).clone(),
+        Path::new("/tmp/miso.toml"),
+    );
+    assert_eq!(state, rebuilt);
+    assert!(!state.same(&rebuilt));
+}
+
+fn model(raw: &str) -> ModelId {
+    raw.parse().unwrap()
+}
+
+fn all_settings() -> Vec<(Setting, &'static str)> {
+    vec![
+        (Setting::Theme("dracula".into()), "theme = \"dracula\""),
+        (
+            Setting::Model(model("openrouter/some-model")),
+            "model = \"openrouter/some-model\"",
+        ),
+        (Setting::Mode("plan".into()), "mode = \"plan\""),
+        (
+            Setting::ReasoningEffort(Some(Effort::High)),
+            "reasoning_effort = \"high\"",
+        ),
+        (Setting::LogLevel("debug".into()), "log_level = \"debug\""),
+        (
+            Setting::MaxConcurrentAgents(NonZeroUsize::new(7).unwrap()),
+            "max_concurrent = 7",
+        ),
+    ]
+}
+
+#[test]
+fn edit_set_writes_each_key_with_its_data_model_value() {
+    for (setting, line) in all_settings() {
+        let out = edit::set(default_config_toml(), &setting).unwrap();
+        assert!(out.contains(line), "{setting:?}: {out}");
+    }
+}
+
+#[test]
+fn edit_set_keeps_comments_and_key_order() {
+    let doc =
+        "# top\nmode = \"code\" # inline\n\n# before theme\ntheme = \"x\"\nlog_level = \"info\"\n";
+    let out = edit::set(doc, &Setting::Theme("dracula".into())).unwrap();
+    assert_eq!(
+        out,
+        "# top\nmode = \"code\" # inline\n\n# before theme\ntheme = \"dracula\"\nlog_level = \"info\"\n"
+    );
+}
+
+#[test]
+fn edit_set_keeps_the_edited_keys_trailing_comment() {
+    let out = edit::set(
+        "theme = \"x\" # mine\n[agents]\nmax_concurrent = 2 # cap\n",
+        &Setting::Theme("dracula".into()),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "theme = \"dracula\" # mine\n[agents]\nmax_concurrent = 2 # cap\n"
+    );
+    let out = edit::set(
+        &out,
+        &Setting::MaxConcurrentAgents(std::num::NonZeroUsize::new(3).unwrap()),
+    )
+    .unwrap();
+    assert!(out.contains("max_concurrent = 3 # cap"), "{out}");
+}
+
+#[test]
+fn edit_set_rejects_a_non_table_agents_key() {
+    for doc in ["agents = 5\n", "[[agents]]\nmax_concurrent = 2\n"] {
+        let err = edit::set(
+            doc,
+            &Setting::MaxConcurrentAgents(std::num::NonZeroUsize::new(3).unwrap()),
+        )
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::Validation(_)), "{doc}: {err}");
+    }
+}
+
+#[test]
+fn edit_set_creates_agents_table_when_missing() {
+    let out = edit::set(
+        "mode = \"code\"\n",
+        &Setting::MaxConcurrentAgents(NonZeroUsize::new(2).unwrap()),
+    )
+    .unwrap();
+    let table: toml::Table = out.parse().unwrap();
+    assert_eq!(table["agents"]["max_concurrent"].as_integer(), Some(2));
+}
+
+#[test]
+fn edit_set_removes_reasoning_effort_for_none() {
+    let out = edit::set(
+        "reasoning_effort = \"low\"\nmode = \"code\"\n",
+        &Setting::ReasoningEffort(None),
+    )
+    .unwrap();
+    assert_eq!(out, "mode = \"code\"\n");
+}
+
+#[test]
+fn edit_set_model_removes_legacy_provider_key() {
+    let out = edit::set(
+        "provider = \"openrouter\"\nmodel = \"gpt-5.5\"\n",
+        &Setting::Model(model("openai/gpt-6.1-sol")),
+    )
+    .unwrap();
+    assert!(!out.contains("provider"), "{out}");
+    assert!(out.contains("model = \"openai/gpt-6.1-sol\""), "{out}");
+}
+
+#[test]
+fn config_file_save_round_trips_every_setting_through_load() {
+    for (setting, _) in all_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("miso.toml");
+        let file = ConfigFile::new(path.clone());
+        file.save(&setting).unwrap();
+        let saved = Config::load_with_state_from(&path).unwrap().saved;
+        match setting {
+            Setting::Theme(v) => assert_eq!(saved.theme, v),
+            Setting::Model(v) => assert_eq!(saved.model, v),
+            Setting::Mode(v) => assert_eq!(saved.mode, v),
+            Setting::ReasoningEffort(v) => assert_eq!(saved.reasoning_effort, v),
+            Setting::LogLevel(v) => assert_eq!(saved.log_level, v),
+            Setting::MaxConcurrentAgents(v) => assert_eq!(saved.max_concurrent_agents, v),
+        }
+    }
+}
+
+#[test]
+fn config_file_save_model_over_legacy_provider_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "provider = \"openrouter\"\nmodel = \"gpt-5.5\"\n").unwrap();
+    let target = model("openai/gpt-6.1-sol");
+    ConfigFile::new(path.clone())
+        .save(&Setting::Model(target.clone()))
+        .unwrap();
+    assert_eq!(
+        Config::load_with_state_from(&path).unwrap().saved.model,
+        target
+    );
+}
+
+#[test]
+fn config_file_save_returns_parse_error_and_leaves_file_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "mode = = broken\n").unwrap();
+    let err = ConfigFile::new(path.clone())
+        .save(&Setting::Mode("plan".into()))
+        .unwrap_err();
+    assert!(
+        matches!(err, ConfigError::ParseError(ref p, _) if *p == path),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mode = = broken\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn config_file_save_fails_in_a_read_only_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "mode = \"code\"\n").unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = ConfigFile::new(path.clone()).save(&Setting::Mode("plan".into()));
+    let writable = std::fs::write(dir.path().join("probe"), "").is_ok();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    if writable {
+        return; // running as a user that ignores directory permissions
+    }
+    assert!(matches!(result, Err(ConfigError::WriteError(..))));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mode = \"code\"\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn config_file_save_through_symlink_keeps_link_and_edits_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("real.toml");
+    let link = dir.path().join("miso.toml");
+    std::fs::write(&target, "# keep\nmode = \"code\"\n").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    ConfigFile::new(link.clone())
+        .save(&Setting::Mode("plan".into()))
+        .unwrap();
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "# keep\nmode = \"plan\"\n"
+    );
+    assert_eq!(
+        Config::load_with_state_from(&link).unwrap().saved.mode,
+        "plan"
+    );
 }

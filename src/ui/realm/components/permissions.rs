@@ -130,7 +130,7 @@ impl PermissionsPanel {
         }
 
         match key.code {
-            Key::Esc => Some(UiMsg::PermissionsClose),
+            Key::Esc => Some(UiMsg::ConfigClose),
             Key::Up => {
                 self.selected = self.selected.saturating_sub(1);
                 None
@@ -384,7 +384,7 @@ mod tests {
         type_text(&mut panel, "partial");
         assert_eq!(panel.on(&key(Key::Esc)), None, "cancels the entry only");
         assert!(!rendered(&mut panel).contains("Add rule:"));
-        assert_eq!(panel.on(&key(Key::Esc)), Some(UiMsg::PermissionsClose));
+        assert_eq!(panel.on(&key(Key::Esc)), Some(UiMsg::ConfigClose));
     }
 
     #[test]

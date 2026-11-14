@@ -3,7 +3,7 @@
 //! Text is parsed once here; callers receive a typed outcome and never
 //! re-inspect the string or command names.
 
-use crate::agent::protocol::{Builtin, SubmissionError, UiPicker};
+use crate::agent::protocol::{Builtin, ConfigTab, SubmissionError, UiPicker};
 use crate::agent::types::{SkillRequest, UserMessage};
 use crate::skills::SkillCatalog;
 
@@ -69,7 +69,7 @@ fn builtin_for(id: SlashCommandId) -> Builtin {
         SlashCommandId::Theme => Builtin::OpenPicker(UiPicker::Themes),
         SlashCommandId::Mode => Builtin::OpenPicker(UiPicker::Modes),
         SlashCommandId::Agents => Builtin::OpenPicker(UiPicker::Agents),
-        SlashCommandId::Permissions => Builtin::OpenPermissions,
+        SlashCommandId::Permissions => Builtin::OpenConfig(ConfigTab::Permissions),
         SlashCommandId::Clear => Builtin::NewSession,
         SlashCommandId::Quit => Builtin::Exit,
     }
@@ -130,7 +130,7 @@ mod tests {
             ("/theme", OpenPicker(Themes)),
             ("/mode", OpenPicker(Modes)),
             ("/agents", OpenPicker(Agents)),
-            ("/permissions", OpenPermissions),
+            ("/permissions", OpenConfig(ConfigTab::Permissions)),
             ("/clear", NewSession),
             ("/quit", Exit),
             ("/exit", Exit),
