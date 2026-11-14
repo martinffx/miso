@@ -122,7 +122,7 @@ impl BodyLine {
 /// What a key press asks of the adapter. Nothing else leaves the panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PanelOutcome<K> {
-    /// The user chose option `option` on tab `key`, with the note typed for that tab.
+    /// The user chose option `option` on tab `key`, with the note written on that option.
     Commit {
         key: K,
         option: usize,
@@ -226,7 +226,15 @@ pub(crate) enum PromptEvent {
 #[derive(Debug, Default, Clone)]
 struct Draft {
     highlight: usize,
-    note: String,
+    /// Notes by option index: a note stays on the option it was written on.
+    notes: HashMap<usize, String>,
+}
+
+impl Draft {
+    /// The note on the highlighted option, empty if it has none.
+    fn note(&self) -> &str {
+        self.notes.get(&self.highlight).map_or("", String::as_str)
+    }
 }
 
 /// Whether Enter acts. The panel is disarmed whenever the selected tab changes. It is shown once a draw has had the tab's required rows on screen,
@@ -340,13 +348,13 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             .iter()
             .find(|tab| tab.key == key)
             .map(|tab| tab.options.len().saturating_sub(1));
-        self.drafts.insert(
-            key,
-            Draft {
-                highlight: last.map_or(highlight, |last| highlight.min(last)),
-                note,
-            },
-        );
+        let highlight = last.map_or(highlight, |last| highlight.min(last));
+        let notes = if note.is_empty() {
+            HashMap::new()
+        } else {
+            HashMap::from([(highlight, note)])
+        };
+        self.drafts.insert(key, Draft { highlight, notes });
         self.load_note();
         self.option_list.invalidate();
     }
@@ -425,7 +433,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let note = self
             .selected
             .and_then(|key| self.drafts.get(&key))
-            .map(|draft| draft.note.clone())
+            .map(|draft| draft.note().to_owned())
             .unwrap_or_default();
         self.editor.attr(
             Attribute::Custom(COMPOSER_TEXT_ATTR),
@@ -437,6 +445,10 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
 
     fn set_editing(&mut self, editing: bool) {
         self.editing = editing;
+        if editing {
+            // The editor opens on the highlighted option's own note.
+            self.load_note();
+        }
         self.option_list.invalidate();
         self.editor.attr(Attribute::Focus, AttrValue::Flag(editing));
     }
@@ -547,7 +559,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         Some(PanelOutcome::Commit {
             key,
             option: draft.highlight,
-            note: draft.note,
+            note: draft.note().to_owned(),
         })
     }
 
@@ -555,9 +567,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.editor.on(&Event::<NoUserEvent>::Keyboard(*key));
         let note = Composer::text_from_state(self.editor.state()).unwrap_or_default();
         if let Some(draft) = self.draft_mut()
-            && draft.note != note
+            && draft.note() != note
         {
-            draft.note = note;
+            draft.notes.insert(draft.highlight, note);
             self.option_list.invalidate();
         }
     }
@@ -809,10 +821,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             if selected {
                 selected_end = lines.len();
             }
-            if selected
-                && !self.editing
+            if !(selected && self.editing)
                 && let Some(note) = draft
-                    .map(|draft| draft.note.as_str())
+                    .and_then(|draft| draft.notes.get(&index))
                     .filter(|n| !n.is_empty())
             {
                 lines.extend(hanging_lines(
@@ -1155,6 +1166,39 @@ mod tests {
                 key: "a",
                 option: 0,
                 note: "2".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_note_stays_on_the_option_it_was_written_on() {
+        let mut panel = armed(&["a"]);
+        tap(&mut panel, Key::Tab);
+        tap(&mut panel, Key::Char('x'));
+        tap(&mut panel, Key::Tab);
+        tap(&mut panel, Key::Down);
+        let rows = screen(&mut panel, 60, 24);
+        let one = rows.iter().position(|r| r.contains("1. one")).unwrap();
+        assert_eq!(rows[one + 1], "     note: x", "{rows:#?}");
+        assert!(rows[one + 2].contains("❯ 2. two"), "{rows:#?}");
+        // Option 2 has no note of its own, so none goes with it.
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 1));
+    }
+
+    #[test]
+    fn moving_back_to_a_noted_option_sends_its_note() {
+        let mut panel = armed(&["a"]);
+        tap(&mut panel, Key::Tab);
+        tap(&mut panel, Key::Char('x'));
+        tap(&mut panel, Key::Tab);
+        tap(&mut panel, Key::Down);
+        tap(&mut panel, Key::Up);
+        assert_eq!(
+            tap(&mut panel, Key::Enter),
+            Some(PanelOutcome::Commit {
+                key: "a",
+                option: 0,
+                note: "x".into()
             })
         );
     }

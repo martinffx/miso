@@ -396,6 +396,7 @@ mod tests {
 
     /// Answers tab "a" with its second option and a note, then tab "b" with "None of the above".
     fn answer_both(prompt: &mut QuestionPrompt) -> Option<PromptEvent> {
+        tap(prompt, Key::Down);
         tap(prompt, Key::Tab);
         type_text(prompt, "because");
         tap(prompt, Key::Tab);
