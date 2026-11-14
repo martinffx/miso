@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 /// The on-disk format marker. V4 records are read (they take the store handle's origin) and
 /// every write is V5. Any other marker is `SessionStoreError::UnsupportedFormat`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum SessionFormat {
     #[serde(rename = "miso-session-v4")]
     V4,
@@ -18,9 +18,19 @@ enum SessionFormat {
     V5,
 }
 
+impl SessionFormat {
+    /// The format a marker string names, derived from the serde renames.
+    fn from_marker(marker: &str) -> Option<Self> {
+        use serde::Deserialize as _;
+        Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(marker))
+            .ok()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "format", rename = "miso-session-v5")]
 pub struct SessionRecord {
+    /// Always `SessionFormat::V5`; kept first so `format` leads the written JSON.
+    format: SessionFormat,
     pub origin: SessionOrigin,
     pub branch: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -37,6 +47,7 @@ impl SessionRecord {
         session: Session,
     ) -> Self {
         Self {
+            format: SessionFormat::V5,
             origin,
             branch,
             created_at,
@@ -52,27 +63,24 @@ impl SessionRecord {
     }
 }
 
-/// The input for a stored record, tagged by its format marker so a v4 record cannot carry an
-/// origin and a v5 record cannot lack one. An `origin` field on a v4 record is ignored.
+/// The input for a v4 record. It stores no origin; an `origin` field is ignored.
 /// `SessionRecord` is not `Deserialize`: `into_record` validates the session.
 #[derive(serde::Deserialize)]
-#[serde(tag = "format")]
-enum RawSessionRecord {
-    #[serde(rename = "miso-session-v4")]
-    V4 {
-        branch: Option<String>,
-        created_at: DateTime<Utc>,
-        updated_at: DateTime<Utc>,
-        session: RawSession,
-    },
-    #[serde(rename = "miso-session-v5")]
-    V5 {
-        origin: SessionOrigin,
-        branch: Option<String>,
-        created_at: DateTime<Utc>,
-        updated_at: DateTime<Utc>,
-        session: RawSession,
-    },
+struct RawV4Record {
+    branch: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    session: RawSession,
+}
+
+/// The input for a v5 record.
+#[derive(serde::Deserialize)]
+struct RawV5Record {
+    origin: SessionOrigin,
+    branch: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    session: RawSession,
 }
 
 /// Test-only convenience so fixtures and round-trip tests can read a record
@@ -84,40 +92,24 @@ impl<'de> serde::Deserialize<'de> for SessionRecord {
     where
         D: serde::Deserializer<'de>,
     {
-        let raw = <RawSessionRecord as serde::Deserialize>::deserialize(deserializer)?;
-        raw.into_record(&test_origin())
-            .map_err(serde::de::Error::custom)
+        let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+        parse_record(&value.to_string(), &test_origin()).map_err(serde::de::Error::custom)
     }
 }
 
-impl RawSessionRecord {
-    /// `v4_origin` is the origin a v4 record (which stores none) takes.
-    fn into_record(self, v4_origin: &SessionOrigin) -> Result<SessionRecord, SessionStoreError> {
-        let (origin, branch, created_at, updated_at, session) = match self {
-            Self::V4 {
-                branch,
-                created_at,
-                updated_at,
-                session,
-            } => (v4_origin.clone(), branch, created_at, updated_at, session),
-            Self::V5 {
-                origin,
-                branch,
-                created_at,
-                updated_at,
-                session,
-            } => (origin, branch, created_at, updated_at, session),
-        };
-        let session = Session::try_from(session)
-            .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
-        Ok(SessionRecord {
-            origin,
-            branch,
-            created_at,
-            updated_at,
-            session,
-        })
-    }
+/// Validates the session and assembles the record; `origin` is the v5 origin or the v4 fallback.
+fn into_record(
+    origin: SessionOrigin,
+    branch: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    session: RawSession,
+) -> Result<SessionRecord, SessionStoreError> {
+    let session = Session::try_from(session)
+        .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
+    Ok(SessionRecord::new(
+        origin, branch, created_at, updated_at, session,
+    ))
 }
 
 #[derive(Default)]
@@ -572,16 +564,25 @@ fn parse_record(
     v4_origin: &SessionOrigin,
 ) -> Result<SessionRecord, SessionStoreError> {
     let probe = serde_json::from_str::<FormatProbe>(contents)?;
-    let supported = probe.format.as_deref().is_some_and(|format| {
-        serde_json::from_value::<SessionFormat>(serde_json::Value::String(format.to_owned()))
-            .is_ok()
-    });
-    if !supported {
-        return Err(SessionStoreError::UnsupportedFormat {
+    match probe.format.as_deref().and_then(SessionFormat::from_marker) {
+        Some(SessionFormat::V4) => {
+            let r = serde_json::from_str::<RawV4Record>(contents)?;
+            into_record(
+                v4_origin.clone(),
+                r.branch,
+                r.created_at,
+                r.updated_at,
+                r.session,
+            )
+        }
+        Some(SessionFormat::V5) => {
+            let r = serde_json::from_str::<RawV5Record>(contents)?;
+            into_record(r.origin, r.branch, r.created_at, r.updated_at, r.session)
+        }
+        None => Err(SessionStoreError::UnsupportedFormat {
             found: probe.format,
-        });
+        }),
     }
-    serde_json::from_str::<RawSessionRecord>(contents)?.into_record(v4_origin)
 }
 
 /// Store policy (not a `Session` rule): a streaming assistant turn with no
