@@ -1,0 +1,37 @@
+@import 'tailwindcss';
+
+/* Default palette from src/ui/theme.rs default_theme, as terminal ANSI colours.
+   One token per UiTheme style field. */
+@theme {
+  --font-mono: 'JetBrains Mono', 'DejaVu Sans Mono', 'Menlo', 'Consolas', 'Noto Sans Symbols 2', monospace;
+
+  --color-terminal-bg: #111111;
+  --color-terminal-fg: #e5e5e5;
+
+  --color-accent_bold: #22d3ee;
+  --color-secondary: #a3a3a3;
+  --color-primary_bold: #e5e5e5;
+  --color-user_block_text: #ffffff;
+  --color-answer_text: #ffffff;
+  --color-item_card_prefix: #22d3ee;
+  --color-item_card_body: #ffffff;
+  --color-thinking_accent: #3b82f6;
+  --color-shell_accent: #22c55e;
+  --color-search_accent: #67e8f9;
+  --color-read_accent: #60a5fa;
+  --color-edit_accent: #eab308;
+  --color-web_accent: #60a5fa;
+  --color-docs_accent: #d946ef;
+  --color-git_accent: #22c55e;
+  --color-permission_accent: #eab308;
+  --color-error_accent: #ef4444;
+  --color-diff_add: #22c55e;
+  --color-diff_delete: #ef4444;
+  --color-muted: #a3a3a3;
+  --color-subtle: #525252;
+}
+
+body {
+  margin: 0;
+  background: var(--color-terminal-bg);
+}

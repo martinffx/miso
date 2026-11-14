@@ -8,3 +8,6 @@
 .worktrees/
 *.log
 .beads.gate.lock
+
+node_modules/
+storybook-static/

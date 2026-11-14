@@ -1,0 +1,36 @@
+import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
+
+export type Area = { width: number; height: number };
+
+const AreaContext = createContext<Area | null>(null);
+
+/** `area: Rect` passed to `view`. Height is unbounded in the mock, so it is the line count the Column assigns. */
+export function useArea(): Area {
+  const area = useContext(AreaContext);
+  if (!area) throw new Error('useArea outside a Viewport');
+  return area;
+}
+
+/** Gives children a smaller `area` (a Block's inner Rect). */
+export function NestedArea({ width, children }: { width: number; children: ReactNode }) {
+  return <AreaContext.Provider value={{ width, height: 0 }}>{children}</AreaContext.Provider>;
+}
+
+/** The terminal Viewport: a monospace grid, 1 cell = 1ch. Sole source for useArea. */
+export function Viewport({ width = 80, children }: { width?: number; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => ref.current?.focus(), []);
+  return (
+    <AreaContext.Provider value={{ width, height: 0 }}>
+      <div
+        ref={ref}
+        tabIndex={0}
+        onClick={() => ref.current?.focus()}
+        className="bg-terminal-bg text-terminal-fg font-mono text-[14px] leading-[1.25] outline-none focus:ring-1 focus:ring-subtle"
+        style={{ width: `${width}ch` }}
+      >
+        {children}
+      </div>
+    </AreaContext.Provider>
+  );
+}
