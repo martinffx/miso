@@ -931,21 +931,22 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let body_total = body_list.fit(inner.width, |width| self.body_lines(width));
         self.body_list = body_list;
 
-        // Spare rows go, in order, to the gap between body and options, the gaps between
-        // described options (all or none), the gap before the footer and the gap after the strip.
+        // Spare rows go, in order, to the gap between body and options, the gap before the
+        // footer, the gaps between described options (all or none) and the gap after the strip.
         // They only take rows the options and the whole body do not need, so they never hide a
         // row that identifies the call.
         let spare = content_height.saturating_sub(rows(option_rows + body_total));
         let gap_after_body = u16::from(spare >= 1);
-        let gaps = usize::from(spare - gap_after_body) >= gap_count;
+        let gap_before_footer = u16::from(spare >= 2);
+        let gaps = usize::from(spare - gap_after_body - gap_before_footer) >= gap_count;
         if gaps != self.option_gaps {
             self.option_gaps = gaps;
             self.option_list.invalidate();
             option_total = fit_options(self, inner.width);
         }
-        let rest = spare - gap_after_body - if gaps { rows(gap_count) } else { 0 };
-        let gap_before_footer = u16::from(rest >= 1);
-        let gap_after_strip = u16::from(rest >= 2);
+        let rest =
+            spare - gap_after_body - gap_before_footer - if gaps { rows(gap_count) } else { 0 };
+        let gap_after_strip = u16::from(rest >= 1);
         let content_height = content_height - gap_after_body - gap_before_footer - gap_after_strip;
         let option_height = rows(option_total).min(content_height.saturating_sub(1));
         // Rows nobody needs sit under the options, not between the call and its options.
@@ -1684,16 +1685,20 @@ mod tests {
     }
 
     #[test]
-    fn a_slightly_short_panel_keeps_option_gaps_and_one_row_under_the_body() {
+    fn a_slightly_short_panel_keeps_the_footer_and_option_gaps_and_one_row_under_the_body() {
         let mut tab = open(&["a"]).remove(0);
         for option in &mut tab.options {
             option.description = Some(format!("about {}", option.label));
         }
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![tab]);
-        // borders 2, strip, body 1, 3 options + 3 descriptions, footer = 11; 3 spare rows: the
-        // body gap and both option gaps, but not the strip or footer gaps.
-        let short = screen(&mut panel, 60, 14);
+        // borders 2, strip, body 1, 3 options + 3 descriptions, footer = 11; 4 spare rows: the
+        // body gap, the footer gap and both option gaps, but not the strip gap.
+        let short = screen(&mut panel, 60, 15);
+        let footer = short.iter().position(|r| r.contains("Tab note")).unwrap();
+        assert_eq!(short[footer - 1], "", "{short:#?}");
+        assert!(short[1].contains("□"), "{short:#?}");
+        assert!(short[2].contains("body of a"), "{short:#?}");
         let body = short.iter().position(|r| r.contains("body of a")).unwrap();
         assert_eq!(short[body + 1], "", "{short:#?}");
         assert!(short[body + 2].contains("1. one"), "{short:#?}");
