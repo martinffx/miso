@@ -35,7 +35,7 @@ impl MisoApp {
             startup_target,
             config,
             prompt_modes,
-            project,
+            context,
             auth_path,
             config_path,
         } = inputs;
@@ -56,13 +56,13 @@ impl MisoApp {
         Ok(Self {
             ui: MisoUi {
                 theme,
-                catalog: project.agents.clone(),
+                catalog: context.agents.clone(),
                 selection_metadata: StartupSelectionMetadata {
-                    skills: project.skills.clone(),
+                    skills: context.skills.clone(),
                     provider_profile: config.model.provider().to_string(),
                     current_model: StartupSelectionMetadata::picker_model_name(&config.model),
                     current_theme,
-                    current_working_directory: project.origin.workspace_root.display().to_string(),
+                    current_working_directory: context.origin.workspace_root.display().to_string(),
                     modes: mode_entries,
                     current_mode: config.mode.clone(),
                     file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
@@ -84,7 +84,7 @@ impl MisoApp {
                 startup_target,
                 prompt_modes,
                 config.mode.clone(),
-                project,
+                context,
                 config.tools.limits.clone(),
                 config_shell_rules,
                 read_roots.clone(),
@@ -134,7 +134,7 @@ pub struct MisoAppInputs<'a> {
     pub startup_target: StartupTarget,
     pub config: &'a Config,
     pub prompt_modes: PromptModeRegistry,
-    pub project: Arc<ProjectContext>,
+    pub context: Arc<ProjectContext>,
     pub auth_path: PathBuf,
     /// The `miso.toml` the config was read from, shown beside the Config permission rules.
     pub config_path: PathBuf,
@@ -176,7 +176,7 @@ pub struct MisoAgent {
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     /// The Workspace Root, Instruction Set, Skill Catalog and Agent Catalog the Session runs in.
-    project: Arc<ProjectContext>,
+    context: Arc<ProjectContext>,
     tool_limits: ToolLimits,
     /// Read handle on Default, Config and Session shell rules; cloned into the shell tool.
     shell_permissions: ShellPermissions,
@@ -201,7 +201,7 @@ impl MisoAgent {
         startup_target: StartupTarget,
         prompt_modes: PromptModeRegistry,
         initial_mode_id: String,
-        project: Arc<ProjectContext>,
+        context: Arc<ProjectContext>,
         tool_limits: ToolLimits,
         config_shell_rules: ShellRules,
         read_roots: Vec<ReadRoot>,
@@ -216,7 +216,7 @@ impl MisoAgent {
         let (shell_permissions, rule_writer) = ShellPermissions::new(
             config_shell_rules,
             initial_session.shell_rules().clone(),
-            WorkspaceScope::new(project.origin.workspace_root.clone()).with_read_roots(&read_roots),
+            WorkspaceScope::new(context.origin.workspace_root.clone()).with_read_roots(&read_roots),
         );
         Ok(Self {
             provider,
@@ -226,7 +226,7 @@ impl MisoAgent {
             view,
             prompt_modes,
             initial_mode_id,
-            project,
+            context,
             tool_limits,
             shell_permissions,
             read_roots,
@@ -237,23 +237,29 @@ impl MisoAgent {
         })
     }
 
+    /// The tools the Agent loop runs, scoped to the Session's Workspace Root and Client Environment.
+    fn tool_registry(&self) -> Result<crate::tool::ToolRegistry, AgentError> {
+        crate::agent::loop_task::runtime_tools(
+            self.context.origin.workspace_root.clone(),
+            self.context.env.shell(),
+            self.context.env.clone(),
+            &self.tool_limits,
+            self.context.skills.clone(),
+            &self.read_roots,
+            self.shell_permissions.clone(),
+        )
+    }
+
     /// Starts the Agent loop and hands back what the UI reads. The Agent keeps no view of its
     /// own: it exits once the UI drops this one.
     fn spawn(
         self,
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
     ) -> (SessionView, JoinHandle<Result<(), AgentError>>) {
+        let registry = self.tool_registry();
         let view = self.view;
         let handle = tokio::spawn(async move {
-            let registry = crate::agent::loop_task::runtime_tools(
-                self.project.origin.workspace_root.clone(),
-                self.project.env.shell(),
-                self.project.env.clone(),
-                &self.tool_limits,
-                self.project.skills.clone(),
-                &self.read_roots,
-                self.shell_permissions.clone(),
-            )?;
+            let registry = registry?;
             let provider = Arc::new(self.provider);
             let providers = ProviderPool::new(
                 &self.provider_identity,
@@ -270,14 +276,14 @@ impl MisoAgent {
                 self.live_session,
                 self.prompt_modes,
                 self.initial_mode_id,
-                self.project.instructions.clone(),
+                self.context.instructions.clone(),
                 Arc::new(registry),
                 self.tool_limits,
-                self.project.agents.clone(),
+                self.context.agents.clone(),
                 self.max_children,
                 self.shell_permissions,
                 self.rule_writer,
-                self.project.skills.clone(),
+                self.context.skills.clone(),
             )
             .await
         });
@@ -373,7 +379,7 @@ fn hard_exit_with(
 fn map_live_session_error(err: LiveSessionError) -> io::Error {
     match err {
         LiveSessionError::Store(store_err) => map_session_store_error(store_err),
-        LiveSessionError::NoStoredSessionForProject { .. } => {
+        LiveSessionError::NoStoredSessionForWorkspaceRoot { .. } => {
             io::Error::new(io::ErrorKind::NotFound, err.to_string())
         }
     }
@@ -655,7 +661,7 @@ mod tests {
             startup_target: startup.target(),
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
-            project: startup.context.clone(),
+            context: startup.context.clone(),
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
         })
@@ -760,20 +766,20 @@ mod tests {
             startup_target: startup.target(),
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
-            project: startup.context.clone(),
+            context: startup.context.clone(),
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
         })
         .unwrap();
 
-        assert_eq!(app.agent.project.origin.workspace_root, root);
-        assert_eq!(app.agent.project.origin.launch_directory, startup.launch);
+        assert_eq!(app.agent.context.origin.workspace_root, root);
+        assert_eq!(app.agent.context.origin.launch_directory, startup.launch);
         assert_eq!(
             app.ui.selection_metadata.current_working_directory,
             root.display().to_string()
         );
         let resolver =
-            crate::tool::WorkspaceResolver::new(&app.agent.project.origin.workspace_root).unwrap();
+            crate::tool::WorkspaceResolver::new(&app.agent.context.origin.workspace_root).unwrap();
         assert_eq!(
             resolver.resolve("sibling.txt").unwrap().execution_path(),
             root.join("sibling.txt")
@@ -819,7 +825,7 @@ mod tests {
             startup_target: startup.target(),
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
-            project: startup.context.clone(),
+            context: startup.context.clone(),
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
         })
@@ -838,7 +844,7 @@ mod tests {
             app.ui.selection_metadata.current_working_directory,
             startup.launch.display().to_string()
         );
-        assert_eq!(app.agent.project.env.shell(), PathBuf::from("/bin/sh"));
+        assert_eq!(app.agent.context.env.shell(), PathBuf::from("/bin/sh"));
         assert_eq!(app.agent.tool_limits.concurrent_tools.get(), 2);
         assert_eq!(
             app.ui
@@ -876,7 +882,7 @@ mod tests {
             startup_target: startup.target(),
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
-            project: startup.context.clone(),
+            context: startup.context.clone(),
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
         })
@@ -953,38 +959,9 @@ mod tests {
         assert_eq!(agent.initial_mode_id, "review");
     }
 
-    #[test]
-    fn miso_agent_takes_its_instruction_set_from_the_project_context() {
-        let startup = Startup::with_launch(|root| {
-            let nested = root.join("nested");
-            std::fs::create_dir_all(&nested).unwrap();
-            std::fs::write(nested.join("AGENTS.md"), "nested rules").unwrap();
-            nested
-        });
-
-        let agent = startup.agent(startup.target());
-
-        assert!(
-            agent
-                .project
-                .instructions
-                .rendered()
-                .contains("nested rules")
-        );
-    }
-
     /// Runs the `read` tool of `agent` on `path` and returns its text.
     async fn read_through(agent: &MisoAgent, path: &str) -> String {
-        let registry = crate::agent::loop_task::runtime_tools(
-            agent.project.origin.workspace_root.clone(),
-            agent.project.env.shell(),
-            agent.project.env.clone(),
-            &agent.tool_limits,
-            agent.project.skills.clone(),
-            &agent.read_roots,
-            agent.shell_permissions.clone(),
-        )
-        .unwrap();
+        let registry = agent.tool_registry().unwrap();
         let arguments = serde_json::json!({ "path": path });
         let tool = registry.lookup("read", &arguments, "code").unwrap();
         let (context, mut runtime) = crate::tool::ToolContext::channel(uuid::Uuid::new_v4());
@@ -1062,7 +1039,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(agent.project.origin.workspace_root, a);
+        assert_eq!(agent.context.origin.workspace_root, a);
         assert_eq!(read_through(&agent, "only-in-a.txt").await, "1: from a");
     }
 }

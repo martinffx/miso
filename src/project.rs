@@ -87,8 +87,30 @@ impl Project {
 /// Where a Session was launched: the canonical Workspace Root and Launch Directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionOrigin {
+    #[serde(with = "origin_path")]
     pub workspace_root: PathBuf,
+    #[serde(with = "origin_path")]
     pub launch_directory: PathBuf,
+}
+
+/// A UTF-8 path is a plain string; any other path uses the reversible `unix-bytes:<hex>` form.
+mod origin_path {
+    use crate::agent::shell::authority_path_display;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::path::{Path, PathBuf};
+
+    pub fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&authority_path_display(path))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        #[cfg(unix)]
+        if let Some(path) = crate::agent::shell::decode_unix_bytes_path(&text) {
+            return Ok(path);
+        }
+        Ok(PathBuf::from(text))
+    }
 }
 
 impl SessionOrigin {

@@ -165,7 +165,7 @@ Spec 1 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 
 - No CLI, flag or protocol changes.
 - `LiveSessionError` gains `WorkspaceRootMissing { path }`.
-- `NoStoredSessionForProject` keeps its name. It now means that no Session has the current Workspace Root, and its message names the root.
+- `NoStoredSessionForWorkspaceRoot` (renamed from `NoStoredSessionForProject`) means that no Session has the current Workspace Root, and its message names the root.
 - `SessionStore`:
   - stays a handle of the store root, the Project and the Session Origin. The method signatures are unchanged.
   - the handle's origin is the v4 fallback on read and the origin of every record it writes.
@@ -192,6 +192,7 @@ Session Record v5:
 }
 ```
 
+- Origin paths are plain strings when UTF-8; a non-UTF-8 path is stored as the reversible `unix-bytes:<hex>` form and decoded on read.
 - Child records under `<id>/children/` carry the root Session's origin.
 - **Reading:**
   - `parse_record` accepts v4 and v5.

@@ -29,6 +29,41 @@ fn project() -> Project {
     Project::from_cwd(Path::new("/tmp/projects/miso")).unwrap()
 }
 
+#[cfg(unix)]
+#[test]
+fn non_utf8_origin_paths_round_trip_exactly() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().join("store"), project());
+    let mut record = session_record(Utc::now());
+    record.origin = SessionOrigin {
+        workspace_root: PathBuf::from(OsStr::from_bytes(b"/tmp/r\xffepo")),
+        launch_directory: PathBuf::from(OsStr::from_bytes(b"/tmp/r\xffepo/s\x80rc")),
+    };
+
+    store.write(&record).unwrap();
+    let replay = store.read(record.id()).unwrap();
+
+    assert_eq!(replay.origin, record.origin);
+    let value = serde_json::to_value(&record).unwrap();
+    assert_eq!(
+        value["origin"]["workspace_root"],
+        "unix-bytes:2f746d702f72ff65706f"
+    );
+}
+
+#[test]
+fn utf8_origin_paths_serialise_as_plain_strings() {
+    let value = serde_json::to_value(session_record(Utc::now())).unwrap();
+    let origin = crate::session_store::test_origin();
+    assert_eq!(
+        value["origin"]["workspace_root"],
+        origin.workspace_root.to_str().unwrap()
+    );
+}
+
 #[test]
 fn skill_results_round_trip_without_an_installed_package() {
     let dir = tempfile::tempdir().unwrap();

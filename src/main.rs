@@ -48,7 +48,7 @@ fn startup_session_error(
                 startup_error(std::io::ErrorKind::InvalidData, err)
             }
         },
-        miso::agent::live_session::LiveSessionError::NoStoredSessionForProject { .. } => {
+        miso::agent::live_session::LiveSessionError::NoStoredSessionForWorkspaceRoot { .. } => {
             startup_error(std::io::ErrorKind::NotFound, e)
         }
     }
@@ -270,7 +270,7 @@ fn main() -> std::io::Result<()> {
     let miso::startup::Startup {
         store: session_store,
         target: startup_target,
-        context: project,
+        context,
     } = miso::startup::resolve_startup(
         store_root,
         &miso::project::UserPaths {
@@ -283,14 +283,14 @@ fn main() -> std::io::Result<()> {
         startup_mode,
     )
     .map_err(|e| startup_resolve_error(&command, e))?;
-    for diagnostic in project.agents.diagnostics() {
+    for diagnostic in context.agents.diagnostics() {
         tracing::warn!(agent_file = %diagnostic.path.display(), warning = %diagnostic.message,
             "skipped agent definition");
     }
-    for diagnostic in project.skills.diagnostics() {
+    for diagnostic in context.skills.diagnostics() {
         tracing::warn!(path = %diagnostic.path.display(), message = %diagnostic.message, "skill discovery failed");
     }
-    let project = std::sync::Arc::new(project);
+    let context = std::sync::Arc::new(context);
     let config =
         miso::agent::live_session::overlay_session_model(config, startup_target.model.as_ref());
 
@@ -317,7 +317,7 @@ fn main() -> std::io::Result<()> {
             session_store,
             startup_target,
             prompt_modes,
-            project,
+            context,
             auth_path,
             config_path,
         }))
@@ -334,7 +334,7 @@ struct AppOpts {
     session_store: miso::session_store::SessionStore,
     startup_target: miso::agent::live_session::StartupTarget,
     prompt_modes: miso::prompt::PromptModeRegistry,
-    project: std::sync::Arc<miso::project::ProjectContext>,
+    context: std::sync::Arc<miso::project::ProjectContext>,
     auth_path: std::path::PathBuf,
     config_path: std::path::PathBuf,
 }
@@ -347,7 +347,7 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         session_store,
         startup_target,
         prompt_modes,
-        project,
+        context,
         auth_path,
         config_path,
     } = opts;
@@ -363,7 +363,7 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         startup_target,
         config: &config,
         prompt_modes,
-        project,
+        context,
         auth_path,
         config_path,
     })?;

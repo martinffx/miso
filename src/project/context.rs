@@ -27,7 +27,7 @@ pub struct ProjectContext {
 
 impl ProjectContext {
     /// The only IO. A missing Workspace Root is an error; a missing Launch Directory
-    /// is replaced by `current_dir` when that is inside the Workspace Root, else by the Workspace Root.
+    /// is replaced by `current_dir` when that has the same Workspace Root, else by the Workspace Root.
     pub fn resolve(
         origin: SessionOrigin,
         env: ClientEnv,
@@ -42,11 +42,18 @@ impl ProjectContext {
             origin
         } else {
             let current = current_dir.canonicalize()?;
-            let launch_directory = if current.starts_with(&origin.workspace_root) {
+            let same_root = SessionOrigin::from_launch(&current)
+                .is_ok_and(|here| here.workspace_root == origin.workspace_root);
+            let launch_directory = if same_root {
                 current
             } else {
                 origin.workspace_root.clone()
             };
+            tracing::warn!(
+                missing = %origin.launch_directory.display(),
+                replacement = %launch_directory.display(),
+                "stored Launch Directory is missing; using a replacement"
+            );
             SessionOrigin {
                 launch_directory,
                 ..origin
@@ -199,6 +206,25 @@ mod tests {
         origin.launch_directory = f.repo.join("removed");
 
         let ctx = resolve(&f, origin.clone(), other.path()).unwrap();
+
+        assert_eq!(ctx.origin.launch_directory, origin.workspace_root);
+    }
+
+    #[test]
+    fn a_missing_launch_directory_ignores_a_current_directory_in_a_nested_worktree() {
+        let f = fixture();
+        crate::project::test_git::git(&f.repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        let wt = f.repo.join(".worktrees/b");
+        crate::project::test_git::git(
+            &f.repo,
+            &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "wt"],
+        );
+        let inside = wt.join("src");
+        fs::create_dir_all(&inside).unwrap();
+        let mut origin = SessionOrigin::from_launch(&f.repo).unwrap();
+        origin.launch_directory = f.repo.join("removed");
+
+        let ctx = resolve(&f, origin.clone(), &inside).unwrap();
 
         assert_eq!(ctx.origin.launch_directory, origin.workspace_root);
     }

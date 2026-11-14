@@ -205,6 +205,23 @@ pub fn authority_path_display(path: &Path) -> String {
     unreachable!("non-Unix paths are valid UTF-8")
 }
 
+/// Inverse of the `unix-bytes:` form of `authority_path_display`; `None` for any other text.
+#[cfg(unix)]
+pub fn decode_unix_bytes_path(text: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let hex = text.strip_prefix("unix-bytes:")?.as_bytes();
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    let nibble = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let bytes = hex
+        .chunks(2)
+        .map(|pair| Some(nibble(pair[0])? << 4 | nibble(pair[1])?))
+        .collect::<Option<Vec<u8>>>()?;
+    Some(std::ffi::OsString::from_vec(bytes).into())
+}
+
 fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);

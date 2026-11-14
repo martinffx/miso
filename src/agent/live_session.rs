@@ -73,7 +73,7 @@ pub enum LiveSessionError {
     #[error("failed to access session store: {0}")]
     Store(#[from] SessionStoreError),
     #[error("no stored session found for workspace root {}", workspace_root.display())]
-    NoStoredSessionForProject { workspace_root: PathBuf },
+    NoStoredSessionForWorkspaceRoot { workspace_root: PathBuf },
 }
 
 /// What a startup resolved to, read from the record once: the Session to open, the origin the
@@ -108,13 +108,11 @@ impl LiveSession {
                     session: StartupSession::New,
                 });
             }
-            StartupSessionMode::Continue => {
-                store
-                    .latest()?
-                    .ok_or_else(|| LiveSessionError::NoStoredSessionForProject {
-                        workspace_root: store.origin().workspace_root.clone(),
-                    })?
-            }
+            StartupSessionMode::Continue => store.latest()?.ok_or_else(|| {
+                LiveSessionError::NoStoredSessionForWorkspaceRoot {
+                    workspace_root: store.origin().workspace_root.clone(),
+                }
+            })?,
             StartupSessionMode::Resume(session_id) => store.read(session_id)?,
         };
         ensure_root(&record.session)?;

@@ -545,7 +545,7 @@ fn continue_without_stored_session_returns_project_scoped_error() {
 
     assert!(matches!(
         err,
-        LiveSessionError::NoStoredSessionForProject { .. }
+        LiveSessionError::NoStoredSessionForWorkspaceRoot { .. }
     ));
     assert!(err.to_string().contains("/tmp/projects/miso"), "{err}");
 }
@@ -1944,7 +1944,7 @@ fn continue_with_no_session_for_this_root_names_the_root() {
 
     assert!(matches!(
         err,
-        LiveSessionError::NoStoredSessionForProject { .. }
+        LiveSessionError::NoStoredSessionForWorkspaceRoot { .. }
     ));
     assert!(
         err.to_string()
