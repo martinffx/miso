@@ -51,7 +51,7 @@ fn startup_resolve_error(
                     std::io::ErrorKind::NotFound
                 }
                 miso::project::ProjectError::Io(_)
-                | miso::project::ProjectError::Git(_)
+                | miso::project::ProjectError::Git { .. }
                 | miso::project::ProjectError::InvalidOrigin(_) => std::io::ErrorKind::InvalidData,
             };
             startup_error(kind, e)
@@ -155,7 +155,17 @@ fn init_tracing(config: &miso::config::Config) {
     tracing::info!("tracing initialized");
 }
 
-fn main() -> std::io::Result<()> {
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> std::io::Result<()> {
     let command = match miso::cli::parse_from(std::env::args_os()) {
         Ok(command) => command,
         Err(err) => {

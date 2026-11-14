@@ -36,12 +36,12 @@ impl ProjectContext {
         limits: &ToolLimits,
         current_dir: &Path,
     ) -> Result<Self, ProjectError> {
-        if !origin.workspace_root().is_dir() {
+        if !dir_exists(origin.workspace_root())? {
             return Err(ProjectError::MissingWorkspaceRoot(
                 origin.workspace_root().to_path_buf(),
             ));
         }
-        let origin = if origin.launch_directory().is_dir() {
+        let origin = if dir_exists(origin.launch_directory())? {
             origin
         } else {
             let same_root = current_dir.canonicalize().ok().filter(|current| {
@@ -59,7 +59,7 @@ impl ProjectContext {
         };
         let project = Project::from_origin(&origin)?;
         let git_root = project.repo_root();
-        let instructions =
+        let (instructions, instruction_warnings) =
             load_instruction_set(&user.config_path, origin.launch_directory(), git_root);
         let skills = Arc::new(SkillCatalog::discover(
             user.home.as_deref(),
@@ -71,6 +71,13 @@ impl ProjectContext {
             &user.config_path,
             origin.workspace_root(),
         ));
+        for warning in &instruction_warnings {
+            tracing::warn!(
+                instruction_file = %warning.path_label,
+                warning = %warning.message,
+                "skipped instruction file"
+            );
+        }
         for diagnostic in agents.diagnostics() {
             tracing::warn!(agent_file = %diagnostic.path.display(), warning = %diagnostic.message,
                 "skipped agent definition");
@@ -86,6 +93,16 @@ impl ProjectContext {
             skills,
             agents,
         })
+    }
+}
+
+/// Whether `path` is an existing directory; a missing or non-directory path is `false`, any other
+/// IO error (for example permission denied) propagates so the real cause shows.
+fn dir_exists(path: &Path) -> Result<bool, ProjectError> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
     }
 }
 
@@ -183,6 +200,38 @@ mod tests {
 
         assert!(matches!(&err, ProjectError::MissingWorkspaceRoot(p) if *p == gone));
         assert!(err.to_string().contains(gone.to_str().unwrap()));
+    }
+
+    #[test]
+    fn a_workspace_root_that_is_a_regular_file_is_missing() {
+        let f = fixture();
+        let file = f.repo.join("file");
+        fs::write(&file, "x").unwrap();
+        let origin = SessionOrigin::new(file.clone(), file.clone()).unwrap();
+
+        let err = resolve(&f, origin, &f.repo).unwrap_err();
+
+        assert!(matches!(&err, ProjectError::MissingWorkspaceRoot(p) if *p == file));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_workspace_root_parent_is_an_io_error_not_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let f = fixture();
+        let locked = f.repo.join("locked");
+        let root = locked.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let origin = SessionOrigin::new(root.clone(), root).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let result = resolve(&f, origin, &f.repo);
+
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(result, Err(ProjectError::Io(_))), "{result:?}");
     }
 
     #[test]

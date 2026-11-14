@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::agent::live_session::{
-    LiveSession, LiveSessionError, StartupSessionMode, StartupTarget,
+    LiveSession, LiveSessionError, StartupSession, StartupSessionMode, StartupTarget,
 };
 use crate::config::{ModelId, ToolLimits};
 use crate::project::{ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths};
@@ -55,11 +55,24 @@ pub fn resolve_startup(
     mode: StartupSessionMode,
 ) -> Result<Startup, StartupError> {
     let launch_origin = SessionOrigin::from_launch(launch_directory)?;
+    let launch_workspace_root = launch_origin.workspace_root().to_path_buf();
     let launch_project = Project::from_origin(&launch_origin)?;
     let launch_store =
         SessionStore::from_config_root(config_root.clone(), launch_project, launch_origin);
     let (origin, target) = LiveSession::validate_startup(&launch_store, mode)?;
     let context = ProjectContext::resolve(origin, env, user, limits, launch_directory)?;
+    let target_label = match target.session {
+        StartupSession::New => "new".to_string(),
+        StartupSession::Stored(id) => id.to_string(),
+    };
+    tracing::info!(
+        session = %target_label,
+        launch = %launch_directory.display(),
+        workspace_root = %context.origin.workspace_root().display(),
+        launch_directory = %context.origin.launch_directory().display(),
+        elsewhere = context.origin.workspace_root() != launch_workspace_root.as_path(),
+        "resolved startup Session"
+    );
     let store = SessionStore::from_config_root(
         config_root,
         context.project.clone(),

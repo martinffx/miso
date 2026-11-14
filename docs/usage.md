@@ -218,7 +218,7 @@ Miso stores each Session as JSON under
 
 - `miso` starts a new Session.
 - `miso --continue` (`-c`) reopens the most recently updated Session whose Workspace Root is the current one.
-- `miso --resume <session-id>` (`-r`) reopens one exact full UUID of this project, from any of its worktrees; the Session runs in its own stored Workspace Root.
+- `miso --resume <session-id>` (`-r`) reopens one exact full UUID of this project, from any of its worktrees; the Session runs in its own stored Workspace Root. A Session is tied to its Workspace Root; if that directory was removed, recreating it (for example with `git worktree add`) lets the Session resume.
 
 Every root Session records its Model ID, and resuming
 restores it, so the next message goes to that provider. Other settings come from

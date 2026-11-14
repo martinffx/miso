@@ -285,7 +285,9 @@ pub fn resolve_git_repo_root(cwd: &Path) -> Result<Option<PathBuf>, ProjectError
             .canonicalize()
             .map(Some)
             .map_err(ProjectError::from),
-        Err(ProjectError::Git(_)) | Err(ProjectError::Io(_)) if !has_git_ancestor(cwd) => Ok(None),
+        Err(ProjectError::Git { .. }) | Err(ProjectError::Io(_)) if !has_git_ancestor(cwd) => {
+            Ok(None)
+        }
         Err(err) => Err(err),
     }
 }
@@ -294,9 +296,12 @@ pub fn resolve_git_repo_root(cwd: &Path) -> Result<Option<PathBuf>, ProjectError
 pub enum ProjectError {
     #[error("failed to resolve project path: {0}")]
     Io(#[from] std::io::Error),
-    #[error("failed to resolve git project: {0}")]
-    Git(String),
-    #[error("workspace root does not exist: {}", .0.display())]
+    #[error("failed to resolve git project at {}: {message}", .dir.display())]
+    Git { dir: PathBuf, message: String },
+    #[error(
+        "workspace root does not exist: {path}; recreate it (for example `git worktree add {path} <branch>`) to resume this Session, or start a new one",
+        path = .0.display()
+    )]
     MissingWorkspaceRoot(PathBuf),
     #[error(transparent)]
     InvalidOrigin(#[from] InvalidSessionOrigin),
@@ -305,9 +310,10 @@ pub enum ProjectError {
 fn git_output(cwd: &Path, args: &[&str]) -> Result<String, ProjectError> {
     let output = Command::new("git").args(args).current_dir(cwd).output()?;
     if !output.status.success() {
-        return Err(ProjectError::Git(
-            String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        ));
+        return Err(ProjectError::Git {
+            dir: cwd.to_path_buf(),
+            message: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        });
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
