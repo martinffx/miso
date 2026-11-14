@@ -836,7 +836,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         } else {
             ""
         };
-        format!("Enter choose · 1-9 answer · {call}Tab note · Esc cancel")
+        format!("{call}Tab note · Esc cancel")
     }
 
     /// Rows the panel needs at `width` to show its borders (the top one carries the chip), tab
@@ -920,24 +920,26 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let body_total = body_list.fit(inner.width, |width| self.body_lines(width));
         self.body_list = body_list;
 
-        // Spacers are the first thing to go: they only take rows the options and the whole body
-        // do not need, so they never hide a row that identifies the call. The one between body
-        // and options is kept longest. The blank rows between described options go before any of
-        // them.
+        // Spare rows go, in order, to the gap between body and options, the gaps between
+        // described options (all or none), the gap before the footer and the gap after the strip.
+        // They only take rows the options and the whole body do not need, so they never hide a
+        // row that identifies the call.
         let spare = content_height.saturating_sub(rows(option_rows + body_total));
-        let spacers = spare.min(3);
-        let gaps = usize::from(spare - spacers) >= gap_count;
+        let gap_after_body = u16::from(spare >= 1);
+        let gaps = usize::from(spare - gap_after_body) >= gap_count;
         if gaps != self.option_gaps {
             self.option_gaps = gaps;
             self.option_list.invalidate();
             option_total = fit_options(self, inner.width);
         }
-        let gap_after_strip = u16::from(spacers >= 3);
-        let gap_after_body = u16::from(spacers >= 1);
-        let gap_before_footer = u16::from(spacers >= 2);
-        let content_height = content_height - spacers;
+        let rest = spare - gap_after_body - if gaps { rows(gap_count) } else { 0 };
+        let gap_before_footer = u16::from(rest >= 1);
+        let gap_after_strip = u16::from(rest >= 2);
+        let content_height = content_height - gap_after_body - gap_before_footer - gap_after_strip;
         let option_height = rows(option_total).min(content_height.saturating_sub(1));
-        let body_height = content_height - option_height;
+        // Rows nobody needs sit under the options, not between the call and its options.
+        let body_height = (content_height - option_height).min(rows(body_total));
+        let unused = content_height - option_height - body_height;
 
         let mut y = inner.y;
         let mut row = |height: u16| {
@@ -994,6 +996,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         } else {
             self.option_list.render(frame, row(option_height));
         }
+        row(unused);
         row(gap_before_footer);
 
         // The tab arms once the options and the rows that identify the call have been on screen.
@@ -1430,7 +1433,7 @@ mod tests {
             "1. one",
             "2. two",
             "3. three",
-            "Enter",
+            "Esc cancel",
             "command line 0",
         ] {
             assert!(shows(&screen, text), "{text} missing from {screen:#?}");
@@ -1458,7 +1461,7 @@ mod tests {
         let scrolled = screen(&mut panel, 40, 14);
         assert!(shows(&scrolled, "8. choice 8"), "{scrolled:#?}");
         assert!(!shows(&scrolled, "1. choice 1"));
-        assert!(shows(&scrolled, "Enter"));
+        assert!(shows(&scrolled, "Esc cancel"));
     }
 
     #[test]
@@ -1545,7 +1548,7 @@ mod tests {
             .filter(|row| row.contains("Esc cancel"))
             .collect();
         assert_eq!(footer.len(), 1, "{screen:#?}");
-        assert!(footer[0].contains("Enter choose · 1-9 answer · ←/→ call · Tab note · Esc cancel"));
+        assert!(footer[0].contains("←/→ call · Tab note · Esc cancel"));
     }
 
     #[test]
@@ -1630,10 +1633,30 @@ mod tests {
         panel.set_tabs("chip", vec![described("a")]);
         // borders 2, strip, body, 3 options + 1 description, footer: no spare row at all.
         let short = screen(&mut panel, 80, 9);
-        for text in ["1. one", "2. two", "explains", "3. three", "Enter choose"] {
+        for text in ["1. one", "2. two", "explains", "3. three", "Tab note"] {
             assert!(shows(&short, text), "{text} missing from {short:#?}");
         }
         assert!(short[1..8].iter().all(|row| !row.is_empty()), "{short:#?}");
+    }
+
+    #[test]
+    fn a_slightly_short_panel_keeps_option_gaps_and_one_row_under_the_body() {
+        let mut tab = open(&["a"]).remove(0);
+        for option in &mut tab.options {
+            option.description = Some(format!("about {}", option.label));
+        }
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", vec![tab]);
+        // borders 2, strip, body 1, 3 options + 3 descriptions, footer = 11; 3 spare rows: the
+        // body gap and both option gaps, but not the strip or footer gaps.
+        let short = screen(&mut panel, 60, 14);
+        let body = short.iter().position(|r| r.contains("body of a")).unwrap();
+        assert_eq!(short[body + 1], "", "{short:#?}");
+        assert!(short[body + 2].contains("1. one"), "{short:#?}");
+        let two = short.iter().position(|r| r.contains("2. two")).unwrap();
+        assert_eq!(short[two - 1], "", "{short:#?}");
+        let three = short.iter().position(|r| r.contains("3. three")).unwrap();
+        assert_eq!(short[three - 1], "", "{short:#?}");
     }
 
     #[test]
@@ -1727,7 +1750,7 @@ mod tests {
         // strip, body, 3 options and the footer, with no spare row.
         let short = screen(&mut panel, 80, 8);
         assert_eq!(blanks(&short), 0, "{short:#?}");
-        for text in ["1. one", "2. two", "3. three", "body of a", "Enter choose"] {
+        for text in ["1. one", "2. two", "3. three", "body of a", "Tab note"] {
             assert!(shows(&short, text), "{text} missing from {short:#?}");
         }
     }
@@ -2085,7 +2108,7 @@ mod tests {
         screen(&mut panel, 80, 24);
 
         let cramped = screen(&mut panel, 40, 5);
-        assert!(!shows(&cramped, "Enter choose"), "{cramped:#?}");
+        assert!(!shows(&cramped, "Tab note"), "{cramped:#?}");
         assert_eq!(tap(&mut panel, Key::Enter), None);
 
         screen(&mut panel, 80, 24);
@@ -2097,10 +2120,10 @@ mod tests {
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![one_long_line("a", 40)]);
         screen(&mut panel, 200, 14);
-        assert!(shows(&screen(&mut panel, 200, 14), "Enter choose"));
+        assert!(shows(&screen(&mut panel, 200, 14), "Tab note"));
 
         let narrow = screen(&mut panel, 30, 12);
-        assert!(shows(&narrow, "Enter choose"), "{narrow:#?}");
+        assert!(shows(&narrow, "Tab note"), "{narrow:#?}");
         assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
     }
 

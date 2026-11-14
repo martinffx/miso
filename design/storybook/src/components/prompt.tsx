@@ -29,7 +29,7 @@ const marker = (state: TabState) =>
 const toneStyle = (tone: Tone) => (tone === 'Strong' ? 'primary_bold' : 'secondary');
 
 const footer = (tabs: number) =>
-  ['Enter choose', '1-9 answer', ...(tabs > 1 ? ['←/→ call'] : []), 'Tab note', 'Esc cancel'].join(' · ');
+  [...(tabs > 1 ? ['←/→ call'] : []), 'Tab note', 'Esc cancel'].join(' · ');
 
 /** A full-width horizontal rule: the panel's top and bottom edge (Block borders TOP | BOTTOM). The top one carries the chip as its title. */
 function Rule({ title }: { title?: string }) {
