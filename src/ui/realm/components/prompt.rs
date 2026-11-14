@@ -931,22 +931,21 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let body_total = body_list.fit(inner.width, |width| self.body_lines(width));
         self.body_list = body_list;
 
-        // Spare rows go, in order, to the gap between body and options, the gap before the
-        // footer, the gaps between described options (all or none) and the gap after the strip.
+        // Spare rows go, in order, to the gap before the footer, the gaps between described
+        // options (all or none), the gap between body and options and the gap after the strip.
         // They only take rows the options and the whole body do not need, so they never hide a
         // row that identifies the call.
         let spare = content_height.saturating_sub(rows(option_rows + body_total));
-        let gap_after_body = u16::from(spare >= 1);
-        let gap_before_footer = u16::from(spare >= 2);
-        let gaps = usize::from(spare - gap_after_body - gap_before_footer) >= gap_count;
+        let gap_before_footer = u16::from(spare >= 1);
+        let gaps = usize::from(spare - gap_before_footer) >= gap_count;
         if gaps != self.option_gaps {
             self.option_gaps = gaps;
             self.option_list.invalidate();
             option_total = fit_options(self, inner.width);
         }
-        let rest =
-            spare - gap_after_body - gap_before_footer - if gaps { rows(gap_count) } else { 0 };
-        let gap_after_strip = u16::from(rest >= 1);
+        let rest = spare - gap_before_footer - if gaps { rows(gap_count) } else { 0 };
+        let gap_after_body = u16::from(rest >= 1);
+        let gap_after_strip = u16::from(rest >= 2);
         let content_height = content_height - gap_after_body - gap_before_footer - gap_after_strip;
         let option_height = rows(option_total).min(content_height.saturating_sub(1));
         // Rows nobody needs sit under the options, not between the call and its options.
@@ -1168,6 +1167,49 @@ mod tests {
                 option: 0,
                 note: "2".into()
             })
+        );
+    }
+
+    #[test]
+    fn opening_a_note_at_the_desired_height_keeps_every_gap() {
+        let mut tab = open(&["a"]).remove(0);
+        for option in &mut tab.options {
+            option.description = Some(format!("about {}", option.label));
+        }
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", vec![tab]);
+        panel.arm();
+        tap(&mut panel, Key::Down);
+        tap(&mut panel, Key::Tab);
+        let height = panel.desired_height(60);
+        let rows = screen(&mut panel, 60, height);
+        let two = rows.iter().position(|r| r.contains("2. two")).unwrap();
+        assert_eq!(rows[two + 2], "     note:", "{rows:#?}");
+        assert_eq!(rows[two + 3], "", "{rows:#?}");
+        assert!(rows[two + 4].contains("3. three"), "{rows:#?}");
+    }
+
+    #[test]
+    fn a_note_on_a_panel_one_row_short_keeps_the_option_gaps() {
+        let mut tab = open(&["a"]).remove(0);
+        for option in &mut tab.options {
+            option.description = Some(format!("about {}", option.label));
+        }
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", vec![tab]);
+        panel.arm();
+        tap(&mut panel, Key::Down);
+        tap(&mut panel, Key::Tab);
+        let height = panel.desired_height(60) - 2;
+        let rows = screen(&mut panel, 60, height);
+        let two = rows.iter().position(|r| r.contains("2. two")).unwrap();
+        assert_eq!(rows[two + 3], "", "{rows:#?}");
+        assert!(rows[two + 4].contains("3. three"), "{rows:#?}");
+        let footer = rows.iter().position(|r| r.contains("Tab note")).unwrap();
+        assert_eq!(rows[footer - 1], "", "{rows:#?}");
+        assert!(
+            rows[footer - 2].contains("3. three") || rows[footer - 2].contains("about three"),
+            "{rows:#?}"
         );
     }
 
