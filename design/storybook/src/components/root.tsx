@@ -96,7 +96,7 @@ export function Root() {
       {/* Always mounted: hidden keeps its draft while the prompt shows (height 0 in Rust). */}
       <Composer hidden={current.keys !== 'Composer'} onMsg={update} />
       {current.prompt && (
-        <PermissionPrompt calls={waiting} owner={`Session (${session.id})`} active={typeof current.keys === 'object' && 'Prompt' in current.keys} onMsg={update} />
+        <PermissionPrompt calls={waiting} active={typeof current.keys === 'object' && 'Prompt' in current.keys} onMsg={update} />
       )}
       <StatusBar />
       <ModeLine />

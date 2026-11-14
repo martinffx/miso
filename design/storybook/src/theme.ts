@@ -4,6 +4,8 @@ export type StyleName =
   | 'accent_bold'
   | 'secondary'
   | 'primary_bold'
+  | 'primary'
+  | 'accent_reversed'
   | 'user_block_text'
   | 'answer_text'
   | 'item_card_prefix'
@@ -27,6 +29,10 @@ const styles: Record<StyleName, string> = {
   accent_bold: 'text-accent_bold font-bold',
   secondary: 'text-secondary',
   primary_bold: 'text-primary_bold font-bold',
+  // Plain body text: the primary_bold colour without the weight.
+  primary: 'text-primary_bold',
+  // accent_bold + Modifier::REVERSED: a filled chip.
+  accent_reversed: 'bg-accent_bold text-terminal-bg font-bold',
   user_block_text: 'text-user_block_text',
   answer_text: 'text-answer_text',
   item_card_prefix: 'text-item_card_prefix font-bold',

@@ -4,14 +4,14 @@ import { sessions, type ApprovalCall } from '../fixtures/sessions';
 import { Viewport } from '../tui/viewport';
 import { PermissionPrompt } from './permission_prompt';
 
-type Args = { calls: ApprovalCall[]; active: boolean };
+type Args = { calls: ApprovalCall[]; active: boolean; owner?: string; waiting?: number };
 
 const meta: Meta<Args> = {
   title: 'components/Permission Prompt',
   args: { calls: sessions.oneWaiting.waiting, active: true },
-  render: ({ calls, active }) => (
+  render: ({ calls, active, owner, waiting }) => (
     <Viewport width={80}>
-      <PermissionPrompt calls={calls} active={active} onMsg={action('UiMsg')} />
+      <PermissionPrompt calls={calls} active={active} owner={owner} waiting={waiting} onMsg={action('UiMsg')} />
     </Viewport>
   ),
 };
@@ -41,4 +41,11 @@ export const LongCommand: Story = {
       },
     ],
   },
+};
+/** A Subagent Run's call, with a second session waiting behind it. */
+export const Subagent: Story = { name: 'Subagent Run', args: { owner: 'reviewer', waiting: 2 } };
+/** A literal tab in the command: the note says it is drawn as spaces. */
+export const TabInCommand: Story = {
+  name: 'Tab in command',
+  args: { calls: [{ ...clippy, tool_item_id: 'tab-call', command: "printf 'a\tb'" }] },
 };
