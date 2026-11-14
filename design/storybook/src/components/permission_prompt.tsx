@@ -87,8 +87,8 @@ export function PermissionPrompt({ calls, active, onMsg, owner, waiting = 1, ini
   const highlight = call ? (highlights[call.tool_item_id] ?? 0) : 0;
 
   // The note editor is open under the highlighted option. The mock shows it; typing into it is not modelled.
-  const [editing, setEditing] = useState(initialNote !== undefined);
-  const [note] = useState(initialNote?.text ?? '');
+  const [notes] = useState<Record<number, string>>(initialNote ? { [initialNote.option]: initialNote.text } : {});
+  const [editingAt, setEditingAt] = useState<number | undefined>(initialNote?.option);
 
   const commit = (n: number) => {
     if (!call || sent.has(call.tool_item_id)) return;
@@ -97,7 +97,7 @@ export function PermissionPrompt({ calls, active, onMsg, owner, waiting = 1, ini
       choice === 'RunOnce' ? { Approve: {} } : choice === 'AlwaysAllow' ? { Remember: {} } : { Deny: {} };
     onMsg({ Decide: [call.tool_item_id, decision] });
     setSent(new Set(sent).add(call.tool_item_id));
-    setEditing(false);
+    setEditingAt(undefined);
     // A commit moves to the next open tab.
     const next = calls.findIndex((c, i) => i > index && !sent.has(c.tool_item_id));
     if (next >= 0) setSelected(calls[next].tool_item_id);
@@ -132,11 +132,11 @@ export function PermissionPrompt({ calls, active, onMsg, owner, waiting = 1, ini
       return true;
     }
     if (key.code === 'Tab') {
-      setEditing((e) => !e);
+      setEditingAt((e) => (e === undefined ? highlight : undefined));
       return true;
     }
     // A number picks that option and answers with it, as Enter would.
-    if (!editing && typeof key.code === 'object' && /^[1-9]$/.test(key.code.Char)) {
+    if (editingAt === undefined && typeof key.code === 'object' && /^[1-9]$/.test(key.code.Char)) {
       const n = Number(key.code.Char) - 1;
       if (n < choices(call).length) {
         highlightTo(n);
@@ -147,5 +147,5 @@ export function PermissionPrompt({ calls, active, onMsg, owner, waiting = 1, ini
     return false;
   }, active);
 
-  return <PromptPanel chip={chip} tabs={tabs} selected={index} highlight={highlight} editingAt={editing ? highlight : undefined} note={note} />;
+  return <PromptPanel chip={chip} tabs={tabs} selected={index} highlight={highlight} editingAt={editingAt} notes={notes} />;
 }

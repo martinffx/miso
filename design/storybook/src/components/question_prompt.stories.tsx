@@ -36,7 +36,7 @@ const isolation: PromptTab<string> = {
   options: [{ label: 'Consent, not isolation' }, { label: 'Real sandbox' }],
 };
 
-type Args = { tabs: PromptTab<string>[]; selected: number; highlight: number; editingAt?: number; note?: string };
+type Args = { tabs: PromptTab<string>[]; selected: number; highlight: number; editingAt?: number; notes?: Record<number, string> };
 
 const meta: Meta<Args> = {
   title: 'components/Question Prompt',
@@ -51,9 +51,14 @@ export default meta;
 
 type Story = StoryObj<Args>;
 
-/** One question: long prose wraps at words, descriptions keep their indent, options are spaced. */
+/** One question: long prose wraps at words, descriptions keep their indent, options are tight. */
 export const OneQuestion: Story = { name: 'One question' };
 /** Two questions, the first answered: arrows and markers in the strip. */
 export const TwoQuestions: Story = { name: 'Two questions', args: { tabs: [isolation, consent], selected: 1 } };
 /** Tab opened a note: the editor sits under the option it belongs to. */
-export const NoteOpen: Story = { name: 'Note open', args: { highlight: 1, editingAt: 1, note: 'only for cargo' } };
+export const NoteOpen: Story = { name: 'Note open', args: { highlight: 1, editingAt: 1, notes: { 1: 'only for cargo' } } };
+/** Notes saved on two options stay visible under them while none is being edited. */
+export const NotesOnTwoOptions: Story = {
+  name: 'Notes on two options',
+  args: { highlight: 2, notes: { 0: 'mmm....', 1: 'something special' } },
+};

@@ -2,7 +2,7 @@
 import { Fragment, type ReactNode } from 'react';
 import { Line, Span } from '../tui/text';
 import type { StyleName } from '../theme';
-import { useArea } from '../tui/viewport';
+import { NestedArea, useArea } from '../tui/viewport';
 import { sanitizeTerminalText, wrapWords } from '../views/text';
 
 export type PromptOption = { label: string; description?: string };
@@ -79,28 +79,32 @@ function TabStrip<K>({ tabs, selected }: { tabs: PromptTab<K>[]; selected: numbe
 const OPTION_INDENT = 5;
 
 /**
- * option_lines: `❯ N. label` on the highlighted option, accent_bold; the rest plain. Options that
- * explain themselves get a blank row between them; the note editor opens under its own option.
+ * option_lines: `❯ N. label` on the highlighted option, accent_bold; the rest plain, in consecutive rows.
+ * A saved note shows under its option; the editor, when open, replaces it on its own option.
  */
-function Options({ options, highlight, editingAt, note }: { options: PromptOption[]; highlight: number; editingAt?: number; note?: string }) {
-  const spaced = options.some((option) => option.description);
+function Options({ options, highlight, editingAt, notes = {} }: { options: PromptOption[]; highlight: number; editingAt?: number; notes?: Record<number, string> }) {
   return (
     <>
       {options.map((option, i) => {
         const selected = i === highlight;
         return (
           <Fragment key={i}>
-            {spaced && i > 0 && <Line />}
             <Line>
               <Span style={selected ? 'accent_bold' : 'primary'}>{`${selected ? '❯' : ' '} ${i + 1}. ${option.label}`}</Span>
             </Line>
             {option.description && <Indented text={option.description} indent={OPTION_INDENT} style="secondary" />}
-            {editingAt === i && (
+            {editingAt === i ? (
               <Line>
                 <Span style="secondary">{' '.repeat(OPTION_INDENT) + 'note: '}</Span>
-                <Span style="primary">{note ?? ''}</Span>
+                <Span style="primary">{notes[i] ?? ''}</Span>
                 <Span style="accent_reversed">{' '}</Span>
               </Line>
+            ) : (
+              notes[i] !== undefined && (
+                <Line>
+                  <Span style="secondary">{' '.repeat(OPTION_INDENT) + 'note: ' + notes[i]}</Span>
+                </Line>
+              )
             )}
           </Fragment>
         );
@@ -116,7 +120,7 @@ export function PromptPanel<K>({
   selected,
   highlight,
   editingAt,
-  note,
+  notes,
 }: {
   chip: string;
   tabs: PromptTab<K>[];
@@ -124,7 +128,8 @@ export function PromptPanel<K>({
   highlight: number;
   /** The option whose note editor is open, if any. */
   editingAt?: number;
-  note?: string;
+  /** Saved notes by option index. */
+  notes?: Record<number, string>;
 }): ReactNode {
   const { width } = useArea();
   const tab = tabs[selected];
@@ -139,6 +144,8 @@ export function PromptPanel<K>({
   return (
     <>
       <Rule title={chip} />
+      <div style={{ padding: '0 2ch' }}>
+        <NestedArea width={width - 4}>
       <TabStrip tabs={tabs} selected={selected} />
       <Line />
       {tab && (
@@ -157,13 +164,15 @@ export function PromptPanel<K>({
             )),
           )}
           <Line />
-          <Options options={tab.options} highlight={highlight} editingAt={editingAt} note={note} />
+          <Options options={tab.options} highlight={highlight} editingAt={editingAt} notes={notes} />
           <Line />
         </>
       )}
       <Line>
         <Span style="secondary">{footer(tabs.length)}</Span>
       </Line>
+        </NestedArea>
+      </div>
       <Rule />
     </>
   );

@@ -20,7 +20,7 @@ use ratatui::{
     Frame,
     layout::Rect,
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::{Block, Borders, Padding, Paragraph},
 };
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
@@ -46,6 +46,8 @@ const BAR_WIDTH: usize = 3;
 const DETAIL_INDENT: &str = "     ";
 /// The label in front of an open note, after [`DETAIL_INDENT`].
 const NOTE_LABEL: &str = "note: ";
+/// Blank cells inside the panel on its left and right; the rules stay full width.
+const PANEL_PADDING: u16 = 2;
 /// The most rows an open note takes; a longer note scrolls inside them.
 const MAX_NOTE_ROWS: u16 = 3;
 
@@ -252,9 +254,6 @@ pub(crate) struct PromptPanel<K> {
     theme: UiTheme,
     body_list: ScrollList,
     option_list: ScrollList,
-    /// Whether a blank row separates option blocks, when any option has a description. The view
-    /// turns it off when the panel is too short to spare the rows.
-    option_gaps: bool,
     chip: String,
     tabs: Vec<PromptTab<K>>,
     selected: Option<K>,
@@ -274,7 +273,6 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             dwell: DWELL,
             body_list: ScrollList::default(),
             option_list: ScrollList::default(),
-            option_gaps: true,
             theme: theme.clone(),
             chip: String::new(),
             tabs: Vec::new(),
@@ -767,31 +765,12 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         u16::from(self.selected_tab().is_some_and(|tab| tab.banner.is_some()))
     }
 
-    /// Whether any option explains itself, which spaces the options out.
-    fn options_described(&self) -> bool {
-        self.selected_tab().is_some_and(|tab| {
-            tab.options
-                .iter()
-                .any(|option| option.description.as_deref().is_some_and(|d| !d.is_empty()))
-        })
-    }
-
-    /// Blank rows between option blocks when they are shown.
-    fn option_gap_count(&self) -> usize {
-        match self.selected_tab() {
-            Some(tab) if self.options_described() => tab.options.len().saturating_sub(1),
-            _ => 0,
-        }
-    }
-
     /// The option rows, the row of the highlighted label, and the row just past the highlighted
-    /// option's label and description (where the note editor opens). `gaps` puts a blank row
-    /// before every block but the first, when any option has a description.
-    fn option_lines(&self, width: u16, gaps: bool) -> (Vec<Line<'static>>, usize, usize) {
+    /// option's label and description (where the note editor opens).
+    fn option_lines(&self, width: u16) -> (Vec<Line<'static>>, usize, usize) {
         let Some(tab) = self.selected_tab() else {
             return (Vec::new(), 0, 0);
         };
-        let spaced = gaps && self.options_described();
         let draft = self.selected.and_then(|key| self.drafts.get(&key));
         let highlight = draft.map_or(0, |draft| draft.highlight);
         let mut lines = Vec::new();
@@ -799,9 +778,6 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let mut selected_end = 0;
         for (index, option) in tab.options.iter().enumerate() {
             let selected = index == highlight;
-            if spaced && index > 0 {
-                lines.push(Line::default());
-            }
             if selected {
                 selected_row = lines.len();
             }
@@ -865,13 +841,13 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     }
 
     pub(crate) fn desired_height(&self, width: u16) -> u16 {
-        let inner = width.max(1);
+        let inner = width.saturating_sub(2 * PANEL_PADDING).max(1);
         let rows = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
         let editor = self.note_rows();
         // Two borders, strip, three spacers and the footer.
         7u16.saturating_add(self.banner_height())
             .saturating_add(rows(self.body_lines(inner).0.len()))
-            .saturating_add(rows(self.option_lines(inner, true).0.len()))
+            .saturating_add(rows(self.option_lines(inner).0.len()))
             .saturating_add(editor)
     }
 
@@ -886,6 +862,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         // The top rule carries the chip: `── chip ────`.
         let mut block = Block::default()
             .borders(Borders::TOP | Borders::BOTTOM)
+            .padding(Padding::horizontal(PANEL_PADDING))
             .border_style(self.theme.accent_bold);
         if !self.chip.is_empty() {
             block = block.title(Line::styled(
@@ -914,38 +891,23 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let content_height = left;
         let rows = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
         // The lists are taken out of `self` while they rebuild, since building reads the rest.
-        let fit_options = |panel: &mut Self, width: u16| {
-            let gaps = panel.option_gaps;
-            let mut option_list = std::mem::take(&mut panel.option_list);
-            let total = option_list.fit(width, |width| {
-                let (lines, selected_row, _) = panel.option_lines(width, gaps);
-                (lines, selected_row, 0)
-            });
-            panel.option_list = option_list;
-            total
-        };
-        let gap_count = self.option_gap_count();
-        let mut option_total = fit_options(self, inner.width);
-        let option_rows = option_total - if self.option_gaps { gap_count } else { 0 };
+        let mut option_list = std::mem::take(&mut self.option_list);
+        let option_total = option_list.fit(inner.width, |width| {
+            let (lines, selected_row, _) = self.option_lines(width);
+            (lines, selected_row, 0)
+        });
+        self.option_list = option_list;
         let mut body_list = std::mem::take(&mut self.body_list);
         let body_total = body_list.fit(inner.width, |width| self.body_lines(width));
         self.body_list = body_list;
 
-        // Spare rows go, in order, to the gap before the footer, the gaps between described
-        // options (all or none), the gap between body and options and the gap after the strip.
-        // They only take rows the options and the whole body do not need, so they never hide a
-        // row that identifies the call.
-        let spare = content_height.saturating_sub(rows(option_rows + body_total));
-        let gap_before_footer = u16::from(spare >= 1);
-        let gaps = usize::from(spare - gap_before_footer) >= gap_count;
-        if gaps != self.option_gaps {
-            self.option_gaps = gaps;
-            self.option_list.invalidate();
-            option_total = fit_options(self, inner.width);
-        }
-        let rest = spare - gap_before_footer - if gaps { rows(gap_count) } else { 0 };
-        let gap_after_body = u16::from(rest >= 1);
-        let gap_after_strip = u16::from(rest >= 2);
+        // Spare rows go, in order, to the gap between body and options, the gap before the
+        // footer and the gap after the strip. They only take rows the options and the whole body
+        // do not need, so they never hide a row that identifies the call.
+        let spare = content_height.saturating_sub(rows(option_total + body_total));
+        let gap_after_body = u16::from(spare >= 1);
+        let gap_before_footer = u16::from(spare >= 2);
+        let gap_after_strip = u16::from(spare >= 3);
         let content_height = content_height - gap_after_body - gap_before_footer - gap_after_strip;
         let option_height = rows(option_total).min(content_height.saturating_sub(1));
         // Rows nobody needs sit under the options, not between the call and its options.
@@ -978,7 +940,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         if editor_height > 0 {
             // The note opens under its option, indented to line up with the descriptions. The
             // options are not scrolled while it is open.
-            let (lines, _, end) = self.option_lines(inner.width, self.option_gaps);
+            let (lines, _, end) = self.option_lines(inner.width);
             let head = end.min(usize::from(option_height));
             let tail = (lines.len() - end).min(usize::from(option_height) - head);
             frame.render_widget(Paragraph::new(lines[..head].to_vec()), row(rows(head)));
@@ -1171,49 +1133,6 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_note_at_the_desired_height_keeps_every_gap() {
-        let mut tab = open(&["a"]).remove(0);
-        for option in &mut tab.options {
-            option.description = Some(format!("about {}", option.label));
-        }
-        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
-        panel.set_tabs("chip", vec![tab]);
-        panel.arm();
-        tap(&mut panel, Key::Down);
-        tap(&mut panel, Key::Tab);
-        let height = panel.desired_height(60);
-        let rows = screen(&mut panel, 60, height);
-        let two = rows.iter().position(|r| r.contains("2. two")).unwrap();
-        assert_eq!(rows[two + 2], "     note:", "{rows:#?}");
-        assert_eq!(rows[two + 3], "", "{rows:#?}");
-        assert!(rows[two + 4].contains("3. three"), "{rows:#?}");
-    }
-
-    #[test]
-    fn a_note_on_a_panel_one_row_short_keeps_the_option_gaps() {
-        let mut tab = open(&["a"]).remove(0);
-        for option in &mut tab.options {
-            option.description = Some(format!("about {}", option.label));
-        }
-        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
-        panel.set_tabs("chip", vec![tab]);
-        panel.arm();
-        tap(&mut panel, Key::Down);
-        tap(&mut panel, Key::Tab);
-        let height = panel.desired_height(60) - 2;
-        let rows = screen(&mut panel, 60, height);
-        let two = rows.iter().position(|r| r.contains("2. two")).unwrap();
-        assert_eq!(rows[two + 3], "", "{rows:#?}");
-        assert!(rows[two + 4].contains("3. three"), "{rows:#?}");
-        let footer = rows.iter().position(|r| r.contains("Tab note")).unwrap();
-        assert_eq!(rows[footer - 1], "", "{rows:#?}");
-        assert!(
-            rows[footer - 2].contains("3. three") || rows[footer - 2].contains("about three"),
-            "{rows:#?}"
-        );
-    }
-
-    #[test]
     fn a_note_stays_on_the_option_it_was_written_on() {
         let mut panel = armed(&["a"]);
         tap(&mut panel, Key::Tab);
@@ -1222,7 +1141,7 @@ mod tests {
         tap(&mut panel, Key::Down);
         let rows = screen(&mut panel, 60, 24);
         let one = rows.iter().position(|r| r.contains("1. one")).unwrap();
-        assert_eq!(rows[one + 1], "     note: x", "{rows:#?}");
+        assert_eq!(rows[one + 1], "       note: x", "{rows:#?}");
         assert!(rows[one + 2].contains("❯ 2. two"), "{rows:#?}");
         // Option 2 has no note of its own, so none goes with it.
         assert_eq!(tap(&mut panel, Key::Enter), commit("a", 1));
@@ -1671,14 +1590,17 @@ mod tests {
         )];
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![tab]);
-        let screen = screen(&mut panel, 23, 24);
-        let body: Vec<_> = screen.iter().filter(|row| row.starts_with(" │ ")).collect();
+        let screen = screen(&mut panel, 27, 24);
+        let body: Vec<_> = screen
+            .iter()
+            .filter(|row| row.starts_with("   │ "))
+            .collect();
         assert_eq!(
             body,
             [
-                " │ alpha bravo charlie",
-                " │ delta echo foxtrot",
-                " │ golf hotel"
+                "   │ alpha bravo charlie",
+                "   │ delta echo foxtrot",
+                "   │ golf hotel"
             ]
         );
     }
@@ -1687,67 +1609,28 @@ mod tests {
     fn a_long_description_wraps_at_words_with_the_indent_on_every_row() {
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![described("a")]);
-        let screen = screen(&mut panel, 30, 24);
+        let screen = screen(&mut panel, 34, 24);
         let at = screen
             .iter()
             .position(|row| row.contains("2. two"))
             .expect("option drawn");
-        assert_eq!(screen[at + 1], "     explains the second", "{screen:#?}");
-        assert_eq!(screen[at + 2], "     choice at some length", "{screen:#?}");
+        assert_eq!(screen[at + 1], "       explains the second", "{screen:#?}");
+        assert_eq!(
+            screen[at + 2],
+            "       choice at some length",
+            "{screen:#?}"
+        );
     }
 
     #[test]
-    fn described_options_are_spaced_and_plain_ones_are_not() {
+    fn options_sit_on_consecutive_rows_with_their_descriptions() {
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![described("a")]);
-        let spaced = screen(&mut panel, 80, 24);
-        let one = spaced.iter().position(|r| r.contains("1. one")).unwrap();
-        assert_eq!(spaced[one + 1], "", "{spaced:#?}");
-        assert!(spaced[one + 2].contains("2. two"), "{spaced:#?}");
-        assert_eq!(spaced[one + 4], "", "{spaced:#?}");
-        assert!(spaced[one + 5].contains("3. three"), "{spaced:#?}");
-
-        panel.set_tabs("chip", open(&["a"]));
-        let plain = screen(&mut panel, 80, 24);
-        let one = plain.iter().position(|r| r.contains("1. one")).unwrap();
-        assert!(plain[one + 1].contains("2. two"), "{plain:#?}");
-        assert!(plain[one + 2].contains("3. three"), "{plain:#?}");
-    }
-
-    #[test]
-    fn option_gaps_drop_before_the_options_do_on_a_short_terminal() {
-        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
-        panel.set_tabs("chip", vec![described("a")]);
-        // borders 2, strip, body, 3 options + 1 description, footer: no spare row at all.
-        let short = screen(&mut panel, 80, 9);
-        for text in ["1. one", "2. two", "explains", "3. three", "Tab note"] {
-            assert!(shows(&short, text), "{text} missing from {short:#?}");
-        }
-        assert!(short[1..8].iter().all(|row| !row.is_empty()), "{short:#?}");
-    }
-
-    #[test]
-    fn a_slightly_short_panel_keeps_the_footer_and_option_gaps_and_one_row_under_the_body() {
-        let mut tab = open(&["a"]).remove(0);
-        for option in &mut tab.options {
-            option.description = Some(format!("about {}", option.label));
-        }
-        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
-        panel.set_tabs("chip", vec![tab]);
-        // borders 2, strip, body 1, 3 options + 3 descriptions, footer = 11; 4 spare rows: the
-        // body gap, the footer gap and both option gaps, but not the strip gap.
-        let short = screen(&mut panel, 60, 15);
-        let footer = short.iter().position(|r| r.contains("Tab note")).unwrap();
-        assert_eq!(short[footer - 1], "", "{short:#?}");
-        assert!(short[1].contains("□"), "{short:#?}");
-        assert!(short[2].contains("body of a"), "{short:#?}");
-        let body = short.iter().position(|r| r.contains("body of a")).unwrap();
-        assert_eq!(short[body + 1], "", "{short:#?}");
-        assert!(short[body + 2].contains("1. one"), "{short:#?}");
-        let two = short.iter().position(|r| r.contains("2. two")).unwrap();
-        assert_eq!(short[two - 1], "", "{short:#?}");
-        let three = short.iter().position(|r| r.contains("3. three")).unwrap();
-        assert_eq!(short[three - 1], "", "{short:#?}");
+        let rows = screen(&mut panel, 80, 24);
+        let one = rows.iter().position(|r| r.contains("1. one")).unwrap();
+        assert!(rows[one + 1].contains("2. two"), "{rows:#?}");
+        assert!(rows[one + 2].contains("explains"), "{rows:#?}");
+        assert!(rows[one + 3].contains("3. three"), "{rows:#?}");
     }
 
     #[test]
@@ -1760,12 +1643,12 @@ mod tests {
         let screen = screen(&mut panel, 60, 24);
         let one = screen.iter().position(|r| r.contains("1. one")).unwrap();
         // A one-line note takes one labelled row, and the next option follows at once.
-        assert_eq!(screen[one + 1], "     note: why", "{screen:#?}");
+        assert_eq!(screen[one + 1], "       note: why", "{screen:#?}");
         assert!(screen[one + 2].contains("2. two"), "{screen:#?}");
     }
 
     #[test]
-    fn a_note_under_a_described_option_leaves_one_gap_row() {
+    fn a_note_under_a_described_option_is_followed_by_the_next_option() {
         let mut tab = open(&["a"]).remove(0);
         for option in &mut tab.options {
             option.description = Some(format!("about {}", option.label));
@@ -1781,8 +1664,8 @@ mod tests {
         let screen = screen(&mut panel, 60, 30);
         let one = screen.iter().position(|r| r.contains("1. one")).unwrap();
         assert_eq!(
-            &screen[one + 1..=one + 4],
-            ["     about one", "     note: x", "", "  2. two"],
+            &screen[one + 1..=one + 3],
+            ["       about one", "       note: x", "    2. two"],
             "{screen:#?}"
         );
     }
@@ -1808,8 +1691,8 @@ mod tests {
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![tab_with("a", 2, 1)]);
         let screen = screen(&mut panel, 40, 24);
-        assert!(screen.iter().any(|row| row == " │ row 0"), "{screen:#?}");
-        assert!(screen.iter().any(|row| row == " │ row 1"), "{screen:#?}");
+        assert!(screen.iter().any(|row| row == "   │ row 0"), "{screen:#?}");
+        assert!(screen.iter().any(|row| row == "   │ row 1"), "{screen:#?}");
     }
 
     #[test]
