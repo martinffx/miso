@@ -337,10 +337,8 @@ pub(crate) fn project() -> Project {
 }
 
 pub(crate) fn origin() -> miso::project::SessionOrigin {
-    miso::project::SessionOrigin {
-        workspace_root: "/tmp/projects/miso".into(),
-        launch_directory: "/tmp/projects/miso".into(),
-    }
+    miso::project::SessionOrigin::new("/tmp/projects/miso".into(), "/tmp/projects/miso".into())
+        .unwrap()
 }
 
 pub(crate) fn session_store(root: &Path) -> SessionStore {

@@ -50,9 +50,9 @@ fn startup_resolve_error(
                 miso::project::ProjectError::MissingWorkspaceRoot(_) => {
                     std::io::ErrorKind::NotFound
                 }
-                miso::project::ProjectError::Io(_) | miso::project::ProjectError::Git(_) => {
-                    std::io::ErrorKind::InvalidData
-                }
+                miso::project::ProjectError::Io(_)
+                | miso::project::ProjectError::Git(_)
+                | miso::project::ProjectError::InvalidOrigin(_) => std::io::ErrorKind::InvalidData,
             };
             startup_error(kind, e)
         }

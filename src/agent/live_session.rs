@@ -110,7 +110,7 @@ impl LiveSession {
             }
             StartupSessionMode::Continue => store.latest()?.ok_or_else(|| {
                 LiveSessionError::NoStoredSessionForWorkspaceRoot {
-                    workspace_root: store.origin().workspace_root.clone(),
+                    workspace_root: store.origin().workspace_root().to_path_buf(),
                 }
             })?,
             StartupSessionMode::Resume(session_id) => store.read(session_id)?,

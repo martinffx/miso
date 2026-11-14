@@ -38,10 +38,11 @@ fn non_utf8_origin_paths_round_trip_exactly() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().join("store"), project());
     let mut record = session_record(Utc::now());
-    record.origin = SessionOrigin {
-        workspace_root: PathBuf::from(OsStr::from_bytes(b"/tmp/r\xffepo")),
-        launch_directory: PathBuf::from(OsStr::from_bytes(b"/tmp/r\xffepo/s\x80rc")),
-    };
+    record.origin = SessionOrigin::new(
+        PathBuf::from(OsStr::from_bytes(b"/tmp/r\xffepo")),
+        PathBuf::from(OsStr::from_bytes(b"/tmp/r\xffepo/s\x80rc")),
+    )
+    .unwrap();
 
     store.write(&record).unwrap();
     let replay = store.read(record.id()).unwrap();
@@ -60,7 +61,7 @@ fn utf8_origin_paths_serialise_as_plain_strings() {
     let origin = crate::session_store::test_origin();
     assert_eq!(
         value["origin"]["workspace_root"],
-        origin.workspace_root.to_str().unwrap()
+        origin.workspace_root().to_str().unwrap()
     );
 }
 
@@ -1064,10 +1065,7 @@ fn a_record_survives_its_first_write_and_a_rewrite() {
 }
 
 fn origin_at(root: &str) -> crate::project::SessionOrigin {
-    crate::project::SessionOrigin {
-        workspace_root: root.into(),
-        launch_directory: format!("{root}/sub").into(),
-    }
+    crate::project::SessionOrigin::new(root.into(), format!("{root}/sub").into()).unwrap()
 }
 
 fn record_with_origin(
@@ -1210,20 +1208,43 @@ fn latest_is_none_when_the_only_records_belong_to_another_workspace_root() {
     assert_eq!(store.latest().unwrap(), None);
 }
 
-#[test]
-fn a_v5_origin_with_relative_paths_is_invalid() {
+fn read_v5_with_origin(
+    workspace_root: &str,
+    launch_directory: &str,
+) -> Result<SessionRecord, SessionStoreError> {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let record = session_record(Utc::now());
     let mut value = serde_json::to_value(&record).unwrap();
-    value["origin"]["launch_directory"] = serde_json::json!("relative/dir");
+    value["origin"]["workspace_root"] = serde_json::json!(workspace_root);
+    value["origin"]["launch_directory"] = serde_json::json!(launch_directory);
     let path = store.session_path(record.id());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+    store.read(record.id())
+}
 
+#[test]
+fn a_v5_origin_with_relative_paths_is_invalid() {
     assert!(matches!(
-        store.read(record.id()),
-        Err(SessionStoreError::Validation(_))
+        read_v5_with_origin("/work/repo", "relative/dir"),
+        Err(SessionStoreError::Parse(_))
+    ));
+}
+
+#[test]
+fn a_v5_origin_with_a_launch_directory_outside_the_root_is_invalid() {
+    assert!(matches!(
+        read_v5_with_origin("/work/repo", "/work/other"),
+        Err(SessionStoreError::Parse(_))
+    ));
+}
+
+#[test]
+fn a_v5_origin_with_a_parent_component_is_invalid() {
+    assert!(matches!(
+        read_v5_with_origin("/work/repo", "/work/repo/../other"),
+        Err(SessionStoreError::Parse(_))
     ));
 }
 

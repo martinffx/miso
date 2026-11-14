@@ -832,10 +832,11 @@ async fn a_saved_resumed_session_keeps_the_stored_origin() {
     let writer = SessionStore::for_test(dir.path().to_path_buf(), project());
     let session = finalized_session("hello");
     seed(&writer, &session);
-    let handle_origin = crate::project::SessionOrigin {
-        workspace_root: "/tmp/projects/miso".into(),
-        launch_directory: "/tmp/projects/miso/sub".into(),
-    };
+    let handle_origin = crate::project::SessionOrigin::new(
+        "/tmp/projects/miso".into(),
+        "/tmp/projects/miso/sub".into(),
+    )
+    .unwrap();
     assert_ne!(handle_origin, crate::session_store::test_origin());
     let store = SessionStore::new(dir.path().to_path_buf(), project(), handle_origin.clone());
     let (mut runtime, view) =
@@ -1808,10 +1809,11 @@ fn downgrade_to_v4(path: &Path) {
 #[test]
 fn recovering_a_v4_root_with_an_unsettled_v4_child_rewrites_both_as_v5_with_the_origin() {
     let dir = tempfile::tempdir().unwrap();
-    let origin = crate::project::SessionOrigin {
-        workspace_root: "/tmp/handle-root".into(),
-        launch_directory: "/tmp/handle-root/sub".into(),
-    };
+    let origin = crate::project::SessionOrigin::new(
+        "/tmp/handle-root".into(),
+        "/tmp/handle-root/sub".into(),
+    )
+    .unwrap();
     let store = SessionStore::new(dir.path().into(), project(), origin.clone());
     let root = record_for(finalized_session("root"), Utc::now());
     let (unfinished, _) = awaiting_tool_response_session();
@@ -1845,9 +1847,8 @@ fn recovering_a_v4_root_with_an_unsettled_v4_child_rewrites_both_as_v5_with_the_
 #[test]
 fn recovering_a_resumed_record_keeps_the_stored_origin() {
     let dir = tempfile::tempdir().unwrap();
-    let origin_at = |root: &str| crate::project::SessionOrigin {
-        workspace_root: root.into(),
-        launch_directory: format!("{root}/sub").into(),
+    let origin_at = |root: &str| {
+        crate::project::SessionOrigin::new(root.into(), format!("{root}/sub").into()).unwrap()
     };
     let writer = SessionStore::new(dir.path().into(), project(), origin_at("/tmp/writer"));
     let root = record_for(finalized_session("root"), Utc::now());
@@ -1948,7 +1949,7 @@ fn continue_with_no_session_for_this_root_names_the_root() {
     ));
     assert!(
         err.to_string()
-            .contains(&origin_b.workspace_root.display().to_string()),
+            .contains(&origin_b.workspace_root().display().to_string()),
         "{err}"
     );
 }

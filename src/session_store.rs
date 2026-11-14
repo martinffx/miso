@@ -106,14 +106,7 @@ impl RawSessionRecord {
                 created_at,
                 updated_at,
                 session,
-            } => {
-                if !origin.workspace_root.is_absolute() || !origin.launch_directory.is_absolute() {
-                    return Err(SessionStoreError::Validation(
-                        "v5 record origin paths must be absolute".to_string(),
-                    ));
-                }
-                (origin, branch, created_at, updated_at, session)
-            }
+            } => (origin, branch, created_at, updated_at, session),
         };
         let session = Session::try_from(session)
             .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
@@ -326,7 +319,7 @@ impl SessionStore {
         let latest = scan
             .records
             .into_iter()
-            .filter(|record| record.origin.workspace_root == self.origin.workspace_root)
+            .filter(|record| record.origin.workspace_root() == self.origin.workspace_root())
             .max_by_key(|record| record.updated_at);
         if latest.is_none() && scan.unsupported > 0 {
             return Err(SessionStoreError::OnlyUnsupportedSessions {
@@ -460,10 +453,11 @@ impl SessionStore {
 
 #[cfg(test)]
 pub(crate) fn test_origin() -> SessionOrigin {
-    SessionOrigin {
-        workspace_root: PathBuf::from("/tmp/projects/miso"),
-        launch_directory: PathBuf::from("/tmp/projects/miso"),
-    }
+    SessionOrigin::new(
+        PathBuf::from("/tmp/projects/miso"),
+        PathBuf::from("/tmp/projects/miso"),
+    )
+    .unwrap()
 }
 
 /// Only a record's first write is synced, so a new Session is never left empty or torn after a

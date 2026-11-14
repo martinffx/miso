@@ -36,40 +36,40 @@ impl ProjectContext {
         limits: &ToolLimits,
         current_dir: &Path,
     ) -> Result<Self, ProjectError> {
-        if !origin.workspace_root.is_dir() {
-            return Err(ProjectError::MissingWorkspaceRoot(origin.workspace_root));
+        if !origin.workspace_root().is_dir() {
+            return Err(ProjectError::MissingWorkspaceRoot(
+                origin.workspace_root().to_path_buf(),
+            ));
         }
-        let origin = if origin.launch_directory.is_dir() {
+        let origin = if origin.launch_directory().is_dir() {
             origin
         } else {
             let same_root = current_dir.canonicalize().ok().filter(|current| {
                 SessionOrigin::from_launch(current)
-                    .is_ok_and(|here| here.workspace_root == origin.workspace_root)
+                    .is_ok_and(|here| here.workspace_root == origin.workspace_root())
             });
-            let launch_directory = same_root.unwrap_or_else(|| origin.workspace_root.clone());
+            let launch_directory =
+                same_root.unwrap_or_else(|| origin.workspace_root().to_path_buf());
             tracing::warn!(
-                missing = %origin.launch_directory.display(),
+                missing = %origin.launch_directory().display(),
                 replacement = %launch_directory.display(),
                 "stored Launch Directory is missing; using a replacement"
             );
-            SessionOrigin {
-                launch_directory,
-                ..origin
-            }
+            origin.with_launch_directory(launch_directory)?
         };
         let project = Project::from_origin(&origin)?;
         let git_root = project.repo_root();
         let instructions =
-            load_instruction_set(&user.config_path, &origin.launch_directory, git_root);
+            load_instruction_set(&user.config_path, origin.launch_directory(), git_root);
         let skills = Arc::new(SkillCatalog::discover(
             user.home.as_deref(),
-            &origin.launch_directory,
+            origin.launch_directory(),
             git_root,
             limits,
         ));
         let agents = Arc::new(AgentCatalog::load(
             &user.config_path,
-            &origin.workspace_root,
+            origin.workspace_root(),
         ));
         for diagnostic in agents.diagnostics() {
             tracing::warn!(agent_file = %diagnostic.path.display(), warning = %diagnostic.message,
@@ -177,10 +177,7 @@ mod tests {
     fn a_missing_workspace_root_is_a_typed_error_naming_the_path() {
         let f = fixture();
         let gone = f.repo.join("gone");
-        let origin = SessionOrigin {
-            workspace_root: gone.clone(),
-            launch_directory: gone.clone(),
-        };
+        let origin = SessionOrigin::new(gone.clone(), gone.clone()).unwrap();
 
         let err = resolve(&f, origin, &f.repo).unwrap_err();
 
@@ -191,14 +188,17 @@ mod tests {
     #[test]
     fn a_missing_launch_directory_falls_back_to_a_current_directory_inside_the_root() {
         let f = fixture();
-        let mut origin = SessionOrigin::from_launch(&f.repo).unwrap();
-        origin.launch_directory = f.repo.join("removed");
+        let origin = SessionOrigin::from_launch(&f.repo).unwrap();
+        let origin = origin
+            .clone()
+            .with_launch_directory(origin.workspace_root().join("removed"))
+            .unwrap();
 
         let ctx = resolve(&f, origin.clone(), &f.nested).unwrap();
 
-        assert_eq!(ctx.origin.workspace_root, origin.workspace_root);
+        assert_eq!(ctx.origin.workspace_root(), origin.workspace_root());
         assert_eq!(
-            ctx.origin.launch_directory,
+            ctx.origin.launch_directory(),
             f.nested.canonicalize().unwrap()
         );
     }
@@ -207,23 +207,29 @@ mod tests {
     fn a_missing_launch_directory_falls_back_to_the_root_when_the_current_directory_is_outside() {
         let f = fixture();
         let other = tempfile::tempdir().unwrap();
-        let mut origin = SessionOrigin::from_launch(&f.repo).unwrap();
-        origin.launch_directory = f.repo.join("removed");
+        let origin = SessionOrigin::from_launch(&f.repo).unwrap();
+        let origin = origin
+            .clone()
+            .with_launch_directory(origin.workspace_root().join("removed"))
+            .unwrap();
 
         let ctx = resolve(&f, origin.clone(), other.path()).unwrap();
 
-        assert_eq!(ctx.origin.launch_directory, origin.workspace_root);
+        assert_eq!(ctx.origin.launch_directory(), origin.workspace_root());
     }
 
     #[test]
     fn a_missing_launch_directory_falls_back_to_the_root_when_the_current_directory_is_missing() {
         let f = fixture();
-        let mut origin = SessionOrigin::from_launch(&f.repo).unwrap();
-        origin.launch_directory = f.repo.join("removed");
+        let origin = SessionOrigin::from_launch(&f.repo).unwrap();
+        let origin = origin
+            .clone()
+            .with_launch_directory(origin.workspace_root().join("removed"))
+            .unwrap();
 
         let ctx = resolve(&f, origin.clone(), &f.repo.join("also-removed")).unwrap();
 
-        assert_eq!(ctx.origin.launch_directory, origin.workspace_root);
+        assert_eq!(ctx.origin.launch_directory(), origin.workspace_root());
     }
 
     #[test]
@@ -237,12 +243,15 @@ mod tests {
         );
         let inside = wt.join("src");
         fs::create_dir_all(&inside).unwrap();
-        let mut origin = SessionOrigin::from_launch(&f.repo).unwrap();
-        origin.launch_directory = f.repo.join("removed");
+        let origin = SessionOrigin::from_launch(&f.repo).unwrap();
+        let origin = origin
+            .clone()
+            .with_launch_directory(origin.workspace_root().join("removed"))
+            .unwrap();
 
         let ctx = resolve(&f, origin.clone(), &inside).unwrap();
 
-        assert_eq!(ctx.origin.launch_directory, origin.workspace_root);
+        assert_eq!(ctx.origin.launch_directory(), origin.workspace_root());
     }
 
     #[test]

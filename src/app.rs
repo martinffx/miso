@@ -62,7 +62,11 @@ impl MisoApp {
                     provider_profile: config.model.provider().to_string(),
                     current_model: StartupSelectionMetadata::picker_model_name(&config.model),
                     current_theme,
-                    current_working_directory: context.origin.workspace_root.display().to_string(),
+                    current_working_directory: context
+                        .origin
+                        .workspace_root()
+                        .display()
+                        .to_string(),
                     modes: mode_entries,
                     current_mode: config.mode.clone(),
                     file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
@@ -216,7 +220,8 @@ impl MisoAgent {
         let (shell_permissions, rule_writer) = ShellPermissions::new(
             config_shell_rules,
             initial_session.shell_rules().clone(),
-            WorkspaceScope::new(context.origin.workspace_root.clone()).with_read_roots(&read_roots),
+            WorkspaceScope::new(context.origin.workspace_root().to_path_buf())
+                .with_read_roots(&read_roots),
         );
         Ok(Self {
             provider,
@@ -240,7 +245,7 @@ impl MisoAgent {
     /// The tools the Agent loop runs, scoped to the Session's Workspace Root and Client Environment.
     fn tool_registry(&self) -> Result<crate::tool::ToolRegistry, AgentError> {
         crate::agent::loop_task::runtime_tools(
-            self.context.origin.workspace_root.clone(),
+            self.context.origin.workspace_root().to_path_buf(),
             self.context.env.shell(),
             self.context.env.clone(),
             &self.tool_limits,
@@ -772,14 +777,14 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(app.agent.context.origin.workspace_root, root);
-        assert_eq!(app.agent.context.origin.launch_directory, startup.launch);
+        assert_eq!(app.agent.context.origin.workspace_root(), root);
+        assert_eq!(app.agent.context.origin.launch_directory(), startup.launch);
         assert_eq!(
             app.ui.selection_metadata.current_working_directory,
             root.display().to_string()
         );
         let resolver =
-            crate::tool::WorkspaceResolver::new(&app.agent.context.origin.workspace_root).unwrap();
+            crate::tool::WorkspaceResolver::new(app.agent.context.origin.workspace_root()).unwrap();
         assert_eq!(
             resolver.resolve("sibling.txt").unwrap().execution_path(),
             root.join("sibling.txt")
@@ -1039,7 +1044,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(agent.context.origin.workspace_root, a);
+        assert_eq!(agent.context.origin.workspace_root(), a);
         assert_eq!(read_through(&agent, "only-in-a.txt").await, "1: from a");
     }
 }

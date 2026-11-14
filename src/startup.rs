@@ -133,7 +133,7 @@ mod tests {
 
         let startup = start(&f, &f.b, StartupSessionMode::Resume(id)).unwrap();
 
-        assert_eq!(startup.context.origin.workspace_root, f.a);
+        assert_eq!(startup.context.origin.workspace_root(), f.a);
         assert_eq!(startup.target.origin, startup.context.origin);
         assert_eq!(startup.store.origin(), &startup.context.origin);
     }
@@ -147,14 +147,14 @@ mod tests {
         fs::remove_dir(&nested).unwrap();
 
         let startup = start(&f, &f.a, StartupSessionMode::Resume(id)).unwrap();
-        assert_eq!(startup.context.origin.launch_directory, f.a);
+        assert_eq!(startup.context.origin.launch_directory(), f.a);
         let store = startup.store.clone();
         let (mut live, _view) = LiveSession::start(startup.store, startup.target).unwrap();
         // Starting is not a change; the origin is stamped by the next save.
         live.update(|session| add_turn(session, "again"));
         live.flush().await;
 
-        assert_eq!(store.read(id).unwrap().origin.launch_directory, f.a);
+        assert_eq!(store.read(id).unwrap().origin.launch_directory(), f.a);
     }
 
     #[tokio::test]

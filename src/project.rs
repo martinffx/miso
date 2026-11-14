@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use thiserror::Error;
 
@@ -80,44 +80,157 @@ impl Project {
 }
 
 /// Where a Session was launched: the canonical Workspace Root and Launch Directory.
+///
+/// Both paths are absolute and free of `.`/`..`, and the Launch Directory is inside the Workspace Root.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawSessionOrigin")]
 pub struct SessionOrigin {
     #[serde(with = "origin_path")]
-    pub workspace_root: PathBuf,
+    workspace_root: PathBuf,
     #[serde(with = "origin_path")]
-    pub launch_directory: PathBuf,
+    launch_directory: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct RawSessionOrigin {
+    #[serde(with = "origin_path")]
+    workspace_root: PathBuf,
+    #[serde(with = "origin_path")]
+    launch_directory: PathBuf,
+}
+
+impl TryFrom<RawSessionOrigin> for SessionOrigin {
+    type Error = InvalidSessionOrigin;
+
+    fn try_from(raw: RawSessionOrigin) -> Result<Self, Self::Error> {
+        Self::new(raw.workspace_root, raw.launch_directory)
+    }
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum InvalidSessionOrigin {
+    #[error("session origin path must be absolute with no `.` or `..` components: {}", .0.display())]
+    BadPath(PathBuf),
+    #[error(
+        "launch directory {} is not inside workspace root {}",
+        launch_directory.display(),
+        workspace_root.display()
+    )]
+    LaunchOutsideRoot {
+        workspace_root: PathBuf,
+        launch_directory: PathBuf,
+    },
+}
+
+fn is_clean_absolute(path: &Path) -> bool {
+    path.is_absolute()
+        && path
+            .components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
 }
 
 /// A UTF-8 path is a plain string; any other path uses the reversible `unix-bytes:<hex>` form.
 mod origin_path {
-    use crate::agent::shell::authority_path_display;
     use serde::{Deserialize, Deserializer, Serializer};
     use std::path::{Path, PathBuf};
 
+    const PREFIX: &str = "unix-bytes:";
+
     pub fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&authority_path_display(path))
+        if let Some(text) = path.to_str() {
+            // Text that already looks like the encoded form is escaped so it reads back as itself.
+            if text.starts_with(PREFIX) || text.starts_with("utf8-bytes:") {
+                return serializer
+                    .serialize_str(&format!("utf8-bytes:{}", encode_hex(text.as_bytes())));
+            }
+            return serializer.serialize_str(text);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            serializer.serialize_str(&format!(
+                "{PREFIX}{}",
+                encode_hex(path.as_os_str().as_bytes())
+            ))
+        }
+        #[cfg(not(unix))]
+        unreachable!("non-Unix paths are valid UTF-8")
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
         let text = String::deserialize(deserializer)?;
         #[cfg(unix)]
-        if let Some(path) = crate::agent::shell::decode_unix_bytes_path(&text) {
+        if let Some(path) = decode_unix_bytes_path(&text) {
             return Ok(path);
         }
         Ok(PathBuf::from(text))
     }
+
+    fn encode_hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// Inverse of the `unix-bytes:` form; `None` for any other text.
+    #[cfg(unix)]
+    fn decode_unix_bytes_path(text: &str) -> Option<PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+
+        let hex = text.strip_prefix(PREFIX)?.as_bytes();
+        if hex.len() % 2 != 0 {
+            return None;
+        }
+        let nibble = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+        let bytes = hex
+            .chunks(2)
+            .map(|pair| Some(nibble(pair[0])? << 4 | nibble(pair[1])?))
+            .collect::<Option<Vec<u8>>>()?;
+        Some(std::ffi::OsString::from_vec(bytes).into())
+    }
 }
 
 impl SessionOrigin {
+    pub fn new(
+        workspace_root: PathBuf,
+        launch_directory: PathBuf,
+    ) -> Result<Self, InvalidSessionOrigin> {
+        for path in [&workspace_root, &launch_directory] {
+            if !is_clean_absolute(path) {
+                return Err(InvalidSessionOrigin::BadPath(path.clone()));
+            }
+        }
+        if !launch_directory.starts_with(&workspace_root) {
+            return Err(InvalidSessionOrigin::LaunchOutsideRoot {
+                workspace_root,
+                launch_directory,
+            });
+        }
+        Ok(Self {
+            workspace_root,
+            launch_directory,
+        })
+    }
+
+    pub fn workspace_root(&self) -> &Path {
+        &self.workspace_root
+    }
+
+    pub fn launch_directory(&self) -> &Path {
+        &self.launch_directory
+    }
+
+    pub fn with_launch_directory(
+        self,
+        launch_directory: PathBuf,
+    ) -> Result<Self, InvalidSessionOrigin> {
+        Self::new(self.workspace_root, launch_directory)
+    }
+
     /// The Workspace Root is the git worktree top-level of `dir`, or `dir` outside git.
     pub fn from_launch(dir: &Path) -> Result<Self, ProjectError> {
         let launch_directory = dir.canonicalize()?;
         let workspace_root =
             resolve_git_repo_root(&launch_directory)?.unwrap_or_else(|| launch_directory.clone());
-        Ok(Self {
-            workspace_root,
-            launch_directory,
-        })
+        Ok(Self::new(workspace_root, launch_directory)?)
     }
 }
 
@@ -185,6 +298,8 @@ pub enum ProjectError {
     Git(String),
     #[error("workspace root does not exist: {}", .0.display())]
     MissingWorkspaceRoot(PathBuf),
+    #[error(transparent)]
+    InvalidOrigin(#[from] InvalidSessionOrigin),
 }
 
 fn git_output(cwd: &Path, args: &[&str]) -> Result<String, ProjectError> {
@@ -268,6 +383,46 @@ pub(crate) mod test_git {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn a_session_origin_inside_its_root_is_valid() {
+        let origin = SessionOrigin::new("/work/repo".into(), "/work/repo/src".into()).unwrap();
+        assert_eq!(origin.workspace_root(), Path::new("/work/repo"));
+        assert_eq!(origin.launch_directory(), Path::new("/work/repo/src"));
+    }
+
+    #[test]
+    fn a_session_origin_rejects_relative_paths() {
+        let err = SessionOrigin::new("/work/repo".into(), "repo/src".into()).unwrap_err();
+        assert_eq!(err, InvalidSessionOrigin::BadPath("repo/src".into()));
+        assert!(err.to_string().contains("repo/src"));
+    }
+
+    #[test]
+    fn a_session_origin_rejects_parent_components() {
+        let err =
+            SessionOrigin::new("/work/repo".into(), "/work/repo/../other".into()).unwrap_err();
+        assert!(matches!(err, InvalidSessionOrigin::BadPath(_)));
+    }
+
+    #[test]
+    fn a_session_origin_rejects_a_launch_directory_outside_the_root() {
+        let err = SessionOrigin::new("/work/repo".into(), "/work/other".into()).unwrap_err();
+        assert!(matches!(
+            err,
+            InvalidSessionOrigin::LaunchOutsideRoot { .. }
+        ));
+        assert!(err.to_string().contains("/work/other"));
+    }
+
+    #[test]
+    fn a_utf8_session_origin_serializes_as_plain_strings() {
+        let origin = SessionOrigin::new("/work/repo".into(), "/work/repo/src".into()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&origin).unwrap(),
+            serde_json::json!({"workspace_root": "/work/repo", "launch_directory": "/work/repo/src"})
+        );
+    }
 
     #[test]
     fn client_env_shell_is_shell_var_when_set() {
