@@ -1,6 +1,6 @@
 #[cfg(test)]
 use ratatui::style::ParseColorError;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 
 /// A UI theme defining semantic color roles for the realm UI.
 ///
@@ -13,6 +13,10 @@ pub struct UiTheme {
     pub accent_bold: Style,
     pub secondary: Style,
     pub primary_bold: Style,
+    /// Plain body text: the primary colour without the weight.
+    pub primary: Style,
+    /// A filled accent chip, such as the selected tab.
+    pub accent_reversed: Style,
     pub assistant_block: Style,
     pub user_block: Style,
     pub user_block_accent: Style,
@@ -232,16 +236,22 @@ pub fn solarized_theme() -> UiTheme {
 }
 
 fn build_theme(palette: ThemePalette) -> UiTheme {
-    let primary_bold = match palette.primary_text {
-        Some(color) => Style::default().fg(color).bold(),
-        None => Style::default().bold(),
+    let primary = match palette.primary_text {
+        Some(color) => Style::default().fg(color),
+        None => Style::default(),
     };
+    let primary_bold = primary.bold();
 
     UiTheme {
         accent: palette.accent,
         accent_bold: Style::default().fg(palette.accent).bold(),
         secondary: Style::default().fg(palette.secondary),
         primary_bold,
+        primary,
+        accent_reversed: Style::default()
+            .fg(palette.accent)
+            .bold()
+            .add_modifier(Modifier::REVERSED),
         assistant_block: Style::default(),
         user_block: Style::default(),
         user_block_accent: Style::default().fg(palette.user_block_accent).bold(),

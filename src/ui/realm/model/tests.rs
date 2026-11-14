@@ -851,17 +851,17 @@ fn a_later_owner_waits_behind_the_first_and_advances_when_it_clears() {
     let mut harness = UiHarness::new();
     harness.root(Session::default());
     let first = harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "first")]);
-    let second = harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "second")]);
+    harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "second")]);
 
     // The first owner to have something waiting stays in front.
     let frame = harness.frame();
-    assert!(frame.contains(&first.to_string()), "{frame}");
-    assert!(!frame.contains(&second.to_string()), "{frame}");
+    assert!(frame.contains("first"), "{frame}");
+    assert!(!frame.contains("second"), "{frame}");
 
     // Once its calls are decided, the next owner's prompt is shown.
     harness.clear_waiting(first);
     let frame = harness.frame();
-    assert!(frame.contains(&second.to_string()), "{frame}");
+    assert!(frame.contains("second"), "{frame}");
 }
 
 #[test]
@@ -2328,7 +2328,7 @@ fn attributed_approvals_queue_route_and_restore_focus() {
     let second = harness.waiting_child(vec![simple_call(other_item, "test")]);
 
     let frame = harness.frame();
-    assert!(frame.contains(&first.to_string()), "{frame}");
+    assert!(frame.contains("Approve · Reviewing"), "{frame}");
 
     harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
     assert_eq!(
@@ -2344,10 +2344,11 @@ fn attributed_approvals_queue_route_and_restore_focus() {
     // The decision takes effect on its own: there is no confirm step. The first session keeps
     // its place at the head while its decision is on its way, so the next owner waits.
     let frame = harness.frame();
-    assert!(!frame.contains(&second.to_string()), "{frame}");
+    assert!(frame.contains("1 of 2"), "{frame}");
     harness.clear_waiting(first);
     let frame = harness.frame();
-    assert!(frame.contains(&second.to_string()), "{frame}");
+    assert!(frame.contains("Approve · Reviewing"), "{frame}");
+    assert!(!frame.contains("1 of"), "{frame}");
 
     // Esc/Ctrl-C on a queued child's approval denies its waiting calls rather
     // than cancelling the child outright.
@@ -2378,7 +2379,7 @@ fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling(
     ]);
     let displaying_child = harness.frame();
     assert!(
-        displaying_child.contains(&child.to_string()),
+        displaying_child.contains("Approve · Reviewing"),
         "{displaying_child}"
     );
 
@@ -2453,7 +2454,7 @@ fn a_child_error_offers_the_rejected_decision_again() {
         );
     });
     let offered_again = harness.frame();
-    assert!(offered_again.contains("Approve ·"), "{offered_again}");
+    assert!(offered_again.contains("Approve"), "{offered_again}");
     assert!(offered_again.contains("child call"), "{offered_again}");
     assert!(!offered_again.contains("Sent; waiting"), "{offered_again}");
 }
@@ -2527,7 +2528,7 @@ fn root_approval_queues_behind_a_displayed_child_without_misrouting() {
     let child = harness.waiting_child(vec![simple_call(child_item, "child call")]);
     let displaying_child = harness.frame();
     assert!(
-        displaying_child.contains(&child.to_string()),
+        displaying_child.contains("Approve · Reviewing"),
         "{displaying_child}"
     );
 
@@ -2539,7 +2540,7 @@ fn root_approval_queues_behind_a_displayed_child_without_misrouting() {
     // overwrite the display while still routing to the child's session.
     let still_displaying_child = harness.frame();
     assert!(
-        still_displaying_child.contains(&child.to_string()),
+        still_displaying_child.contains("Approve · Reviewing"),
         "{still_displaying_child}"
     );
     assert!(still_displaying_child.contains("child call"));
@@ -2561,7 +2562,7 @@ fn root_approval_queues_behind_a_displayed_child_without_misrouting() {
     harness.clear_waiting(child);
     let displaying_root = harness.frame();
     assert!(
-        displaying_root.contains(&root_id.to_string()),
+        displaying_root.contains("Approve") && !displaying_root.contains("Approve ·"),
         "{displaying_root}"
     );
     assert!(displaying_root.contains("root call"), "{displaying_root}");
@@ -2582,7 +2583,7 @@ fn two_keys_handled_in_one_batch_decide_only_one_call() {
     );
     harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "child call")]);
     let shown = harness.frame();
-    assert!(shown.contains("Approve ·"), "{shown}");
+    assert!(shown.contains("Approve"), "{shown}");
 
     // Two keystrokes queued in the same tick are handled before the next frame: the second
     // must not reach a call that was never drawn, whoever owns it.
@@ -2681,7 +2682,7 @@ fn a_question_over_an_open_permissions_panel_is_one_screen() {
     assert_eq!(screen.keys, Keys::Prompt(PromptKind::Question));
     assert_eq!(harness.focus(), Some(Id::Question));
     let frame = harness.frame();
-    assert!(frame.contains("┌ Question"), "{frame}");
+    assert!(frame.contains("\nQuestion"), "{frame}");
 }
 
 #[test]
@@ -2835,7 +2836,7 @@ fn control_modified_decision_keys_send_no_command() {
     let item = uuid::Uuid::new_v4();
     harness.waiting(root, proposing_batch(item, &["cargo publish *"]));
     let shown = harness.frame();
-    assert!(shown.contains("Approve ·"), "{shown}");
+    assert!(shown.contains("Approve"), "{shown}");
 
     for key in ['a', 'd', 'r', '1', '2'] {
         harness.key_with_modifiers(
@@ -3077,7 +3078,7 @@ fn an_approval_shows_over_the_permissions_panel_and_takes_its_keyboard() {
     harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
     assert_eq!(harness.focus(), Some(Id::Approval));
     let frame = harness.frame();
-    assert!(frame.contains("Approve ·"), "{frame}");
+    assert!(frame.contains("Approve"), "{frame}");
     assert!(frame.contains("Session rules (editable)"), "{frame}");
     assert!(!frame.contains("Ctrl-O"), "{frame}");
 
@@ -8240,13 +8241,13 @@ fn a_question_over_a_draft_takes_the_keyboard_and_gives_it_back() {
         vec![asked_item(id.tool_item_id), simple_call(waiting_id, "Run")],
     ));
     let frame = frame_text(&mut model);
-    assert!(frame.contains("Approve ·"), "{frame}");
-    assert!(!frame.contains("┌ Question"), "{frame}");
+    assert!(frame.contains("Approve"), "{frame}");
+    assert!(!frame.contains("\nQuestion"), "{frame}");
     // Once nothing is left to approve, the question is next.
     model.publish(session_awaiting(base, vec![asked_item(id.tool_item_id)]));
     let frame = frame_text(&mut model);
-    assert!(frame.contains("┌ Question"), "{frame}");
-    assert!(!frame.contains("Approve ·"), "{frame}");
+    assert!(frame.contains("\nQuestion"), "{frame}");
+    assert!(!frame.contains("Approve"), "{frame}");
     assert_eq!(model.app.focus(), Some(&Id::Question));
     complete_question(&mut model, id);
     assert_eq!(model.app.focus(), Some(&Id::Composer));
@@ -8360,9 +8361,9 @@ fn question_disconnect_keeps_the_question_without_success_or_quit() {
     // dismisses the question locally.
     question_key(&mut model, tuirealm::event::Key::Esc);
     assert_eq!(model.app.focus(), Some(&Id::Question));
-    assert!(frame_text(&mut model).contains("┌ Question"));
+    assert!(frame_text(&mut model).contains("\nQuestion"));
     question_key(&mut model, tuirealm::event::Key::Esc);
-    assert!(!frame_text(&mut model).contains("┌ Question"));
+    assert!(!frame_text(&mut model).contains("\nQuestion"));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
     model.interrupt(InterruptSource::CtrlC);
@@ -8475,7 +8476,7 @@ fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
                 },
             ));
     model.process_realm_messages(message.into_iter().collect());
-    assert!(!frame_text(&mut model).contains("┌ Question"));
+    assert!(!frame_text(&mut model).contains("\nQuestion"));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
 }
@@ -8527,7 +8528,7 @@ fn question_replacement_session_rejects_obsolete_events() {
     model.publish(Session::default());
     let old_id = present_question(&mut model);
     model.publish(Session::default());
-    assert!(!frame_text(&mut model).contains("┌ Question"));
+    assert!(!frame_text(&mut model).contains("\nQuestion"));
     let new_id = present_question(&mut model);
     let current = model.agent.borrow().select(Session::clone).unwrap();
     model.publish(current);
@@ -8536,7 +8537,7 @@ fn question_replacement_session_rejects_obsolete_events() {
         old_id,
         crate::agent::protocol::AgentError::Other("stale".into()),
     );
-    assert!(frame_text(&mut model).contains("┌ Question"));
+    assert!(frame_text(&mut model).contains("\nQuestion"));
     assert_eq!(model.app.focus(), Some(&Id::Question));
     question_key(&mut model, tuirealm::event::Key::Enter);
     assert!(matches!(rx.try_recv(), Ok(Command::QuestionResponse(r)) if r.id == new_id));
@@ -10716,7 +10717,7 @@ fn approving_through_the_panel_starts_the_call() {
     let snapshot = session_awaiting(harness.bases[&root].clone(), vec![running]);
     harness.model.publish(snapshot);
     let frame = harness.frame();
-    assert!(!frame.contains("Approve ·"), "{frame}");
+    assert!(!frame.contains("Approve"), "{frame}");
     assert_eq!(harness.focus(), Some(Id::Composer));
 }
 
@@ -10730,12 +10731,12 @@ fn a_prompt_replaces_the_composer_and_the_draft_returns_after_it() {
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "late call")]);
 
     let frame = harness.frame();
-    assert!(frame.contains("Approve ·"), "{frame}");
+    assert!(frame.contains("Approve"), "{frame}");
     assert!(!frame.contains("> hi"), "{frame}");
     assert!(!frame.contains("Ctrl-O"), "{frame}");
     // The prompt took the composer's rows: the status bar follows it with no gap.
     let rows: Vec<&str> = frame.lines().collect();
-    let bottom = rows.iter().position(|row| row.starts_with('└')).unwrap();
+    let bottom = rows.iter().rposition(|row| row.starts_with('─')).unwrap();
     assert!(!rows[bottom + 1].trim().is_empty(), "{frame}");
 
     harness.clear_waiting(root);
@@ -11139,7 +11140,7 @@ fn a_refused_reply_for_a_question_no_longer_shown_tells_the_user_and_keeps_its_a
         "{frame}"
     );
     assert!(frame.contains("Choose language"), "{frame}");
-    assert!(frame.contains("✓"), "answers were lost: {frame}");
+    assert!(frame.contains("✔"), "answers were lost: {frame}");
 
     // One Enter repeats the very reply that was refused.
     harness.key(Key::Enter);
@@ -11257,7 +11258,7 @@ fn a_squeezed_question_fills_the_frame() {
 
     let frame = harness.frame();
     assert_eq!(harness.focus(), Some(Id::Question));
-    assert!(frame.contains("┌ Question"), "{frame}");
+    assert!(frame.contains("\nQuestion"), "{frame}");
     assert!(
         !frame.contains("code mode"),
         "the prompt fills the frame: {frame}"
@@ -12704,7 +12705,7 @@ fn question_drafts_do_not_survive_a_new_session() {
     harness.key(tuirealm::event::Key::Char('2'));
     harness.key(tuirealm::event::Key::Enter);
     let frame = harness.frame();
-    assert!(frame.contains("✓ 1. Question 1"), "{frame}");
+    assert!(frame.contains("✔ 1. Question 1"), "{frame}");
 
     // A new session asks a question with the same call id: nothing answered carries over.
     let second = harness.root(Session::default());
@@ -12712,8 +12713,8 @@ fn question_drafts_do_not_survive_a_new_session() {
     harness.waiting(second, vec![asked_two_questions(tool_item_id)]);
     let frame = harness.frame();
     assert!(frame.contains("Choose language"), "{frame}");
-    assert!(!frame.contains('✓'), "{frame}");
-    assert!(frame.contains("> 1. Rust"), "{frame}");
+    assert!(!frame.contains('✔'), "{frame}");
+    assert!(frame.contains("❯ 1. Rust"), "{frame}");
 }
 
 /// Submits `draft` from the Composer and returns the submission id the Agent was sent.

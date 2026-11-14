@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::prompt::{
-    PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState, prompt_msg,
+    BodyLine, PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState, prompt_msg,
 };
 use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::question::{QuestionReply, QuestionSelection, ValidatedQuestionRequest};
@@ -132,7 +132,7 @@ impl QuestionPrompt {
                 });
                 let mark = |position: usize, label: &str| {
                     if recorded == Some(position) {
-                        format!("{label} ✓")
+                        format!("{label} ✔")
                     } else {
                         label.to_owned()
                     }
@@ -165,7 +165,7 @@ impl QuestionPrompt {
                     key: index,
                     label: format!("{}. {header}", index + 1),
                     banner: None,
-                    body: question.question.clone(),
+                    body: vec![BodyLine::strong(question.question.clone())],
                     // The question's first line says what is being asked.
                     required_lines: 1,
                     options,
@@ -478,8 +478,8 @@ mod tests {
         draw(&mut prompt, 80, 24);
         assert_eq!(tap(&mut prompt, Key::Enter), None);
         let screen = draw(&mut prompt, 80, 24);
-        assert!(shows(&screen, "○ 2. Header b"), "{screen:#?}");
-        assert!(shows(&screen, "✓ 1. Header a"));
+        assert!(shows(&screen, "□ 2. Header b"), "{screen:#?}");
+        assert!(shows(&screen, "✔ 1. Header a"));
     }
 
     #[test]
@@ -529,7 +529,7 @@ mod tests {
 
         prompt.set_question(&two, ItemState::Open);
         let screen = draw(&mut prompt, 80, 24);
-        assert!(!shows(&screen, "✓"), "{screen:#?}");
+        assert!(!shows(&screen, "✔"), "{screen:#?}");
     }
 
     #[test]
@@ -587,10 +587,10 @@ mod tests {
         let screen = draw(&mut prompt, 80, 24);
 
         let recorded = screen.iter().find(|row| row.contains("Second a"));
-        assert!(recorded.is_some_and(|row| row.contains('✓')), "{screen:#?}");
+        assert!(recorded.is_some_and(|row| row.contains('✔')), "{screen:#?}");
         let highlighted = screen.iter().find(|row| row.contains("First a"));
         assert!(
-            highlighted.is_some_and(|row| row.contains('>') && !row.contains('✓')),
+            highlighted.is_some_and(|row| row.contains('❯') && !row.contains('✔')),
             "{screen:#?}"
         );
     }
@@ -644,10 +644,10 @@ mod tests {
         assert_eq!(tap(&mut prompt, Key::Enter), None);
 
         prompt.set_question(&second, ItemState::Open);
-        assert!(!shows(&draw(&mut prompt, 80, 24), "✓"));
+        assert!(!shows(&draw(&mut prompt, 80, 24), "✔"));
         prompt.set_question(&first, ItemState::Open);
         let rows = draw(&mut prompt, 80, 24);
-        assert!(shows(&rows, "✓"), "{rows:#?}");
+        assert!(shows(&rows, "✔"), "{rows:#?}");
     }
 
     #[test]
@@ -692,13 +692,13 @@ mod tests {
         prompt.set_question(&old, ItemState::Open);
         let rows = draw(&mut prompt, 80, 24);
         assert!(
-            !shows(&rows, "✓"),
+            !shows(&rows, "✔"),
             "the old session's answer is gone: {rows:#?}"
         );
         prompt.set_question(&kept, ItemState::Open);
         let rows = draw(&mut prompt, 80, 24);
         assert!(
-            shows(&rows, "✓"),
+            shows(&rows, "✔"),
             "the new session's answer is kept: {rows:#?}"
         );
     }

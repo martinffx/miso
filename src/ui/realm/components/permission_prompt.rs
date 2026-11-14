@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use super::prompt::{
-    PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState, prompt_msg,
+    BodyLine, PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState, prompt_msg,
 };
 use crate::agent::protocol::Decision;
 use crate::agent::types::{ApprovalNote, ItemId};
@@ -24,10 +24,14 @@ use tuirealm::event::NoUserEvent;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::state::State;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Lines of a command shown before the rest is folded behind "view all". Approving never waits
 /// on viewing the rest.
 const COMMAND_CLIP_LINES: usize = 12;
+
+/// Widest tab label, in cells, before it is cut with `…`.
+const TAB_LABEL_CELLS: usize = 24;
 
 /// What a numbered option does. The options a call shows depend on whether it offers rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,19 +80,21 @@ impl PermissionPrompt {
         }
     }
 
-    /// Shows `calls` of the session named `owner`, the first of `waiting` sessions waiting.
-    /// Drafts of calls that are still listed are kept.
+    /// Shows `calls` of the Subagent Run named `owner` (none for the main session), the first of
+    /// `waiting` sessions waiting. Drafts of calls that are still listed are kept.
     pub(crate) fn set_calls(
         &mut self,
-        owner: &str,
+        owner: Option<&str>,
         waiting: usize,
         calls: &[(ApprovalCall, ItemState)],
     ) {
-        self.chip = if waiting > 1 {
-            format!("Approve · {owner} · 1 of {waiting}")
-        } else {
-            format!("Approve · {owner}")
-        };
+        let waiting_place = (waiting > 1).then(|| format!("1 of {waiting}"));
+        self.chip = ["Approve".to_owned()]
+            .into_iter()
+            .chain(owner.map(str::to_owned))
+            .chain(waiting_place)
+            .collect::<Vec<_>>()
+            .join(" · ");
         self.calls = calls.to_vec();
         let ids: HashSet<ItemId> = self
             .calls
@@ -103,18 +109,37 @@ impl PermissionPrompt {
         let tabs = self
             .calls
             .iter()
-            .enumerate()
-            .map(|(index, (call, state))| self.tab(index, call, *state))
+            .map(|(call, state)| self.tab(call, *state))
             .collect();
         self.panel.set_tabs(self.chip.clone(), tabs);
     }
 
-    fn tab(&self, index: usize, call: &ApprovalCall, state: ItemState) -> PromptTab<ItemId> {
-        let kind = if call.request.shell.is_some() {
-            "Shell command".to_owned()
-        } else {
-            sanitize_terminal_text(&call.request.title)
+    /// The tab label: the command's first line, so the tabs tell calls apart; a non-shell call
+    /// keeps its title.
+    fn label(call: &ApprovalCall) -> String {
+        let Some(command) = command(call) else {
+            return sanitize_terminal_text(&call.request.title);
         };
+        let sanitized = sanitize_terminal_text(command);
+        let first = sanitized.split('\n').next().unwrap_or_default();
+        if first.width() <= TAB_LABEL_CELLS {
+            return first.to_owned();
+        }
+        let mut label = String::new();
+        let mut cells = 0;
+        for ch in first.chars() {
+            let width = ch.width().unwrap_or(0);
+            if cells + width > TAB_LABEL_CELLS - 1 {
+                break;
+            }
+            cells += width;
+            label.push(ch);
+        }
+        label.push('…');
+        label
+    }
+
+    fn tab(&self, call: &ApprovalCall, state: ItemState) -> PromptTab<ItemId> {
         let options = choices(call)
             .into_iter()
             .map(|choice| match choice {
@@ -124,9 +149,10 @@ impl PermissionPrompt {
                 },
                 Choice::AlwaysAllow => PromptOption {
                     label: "Run and always allow".into(),
-                    description: Some(
-                        "Also allows, without asking, the rules listed above.".to_owned(),
-                    ),
+                    description: Some(format!(
+                        "Also allows {}, here and in Subagent Runs",
+                        Self::offered_rules(call).join(", ")
+                    )),
                 },
                 Choice::Deny => PromptOption {
                     label: "Deny".into(),
@@ -137,7 +163,7 @@ impl PermissionPrompt {
         let (body, required_lines) = self.body(call);
         PromptTab {
             key: call.tool_item_id,
-            label: format!("{}. {kind}", index + 1),
+            label: Self::label(call),
             banner: None,
             body,
             required_lines,
@@ -149,30 +175,30 @@ impl PermissionPrompt {
         }
     }
 
-    /// What "Run and always allow" stores, one rule per row, or none when the call offers no
-    /// rules. These rows are part of the body, so the tab does not arm until they were on screen.
-    fn remembered_rules(call: &ApprovalCall) -> Vec<String> {
+    /// The rules "Run and always allow" stores, shown beside that option.
+    fn offered_rules(call: &ApprovalCall) -> Vec<String> {
         call.request
             .shell
             .iter()
             .flat_map(|shell| shell.offer.iter())
-            .map(|rule| format!("  {}", sanitize_terminal_text(&rule.to_string())))
+            .map(|rule| sanitize_terminal_text(&rule.to_string()))
             .collect()
     }
 
-    /// The body text and how many of its leading lines identify the call: the command as far as
+    /// The body lines and how many of its leading lines identify the call: the command as far as
     /// it is shown, or all of a non-shell call's text.
-    fn body(&self, call: &ApprovalCall) -> (String, usize) {
-        let mut lines: Vec<String> = Vec::new();
+    fn body(&self, call: &ApprovalCall) -> (Vec<BodyLine>, usize) {
         let Some(command) = command(call) else {
-            lines.push(sanitize_terminal_text(&call.request.title));
-            lines.push(sanitize_terminal_text(&call.request.details.to_string()));
-            return (lines.join("\n"), 2);
+            let lines = vec![
+                BodyLine::strong(sanitize_terminal_text(&call.request.title)),
+                BodyLine::strong(sanitize_terminal_text(&call.request.details.to_string())),
+            ];
+            return (lines, 2);
         };
-        lines.push("Command (tabs display as spaces):".to_owned());
         let command_lines: Vec<String> = sanitize_terminal_text(command)
             .split('\n')
-            .map(|line| format!("  {line}"))
+            .enumerate()
+            .map(|(index, line)| format!("{} {line}", if index == 0 { "$" } else { " " }))
             .collect();
         // review-decision: lines past the 12th of a command are announced ("N more lines, press V")
         // but not required reading — the clip keeps the prompt usable. Reconsider if commands over
@@ -184,37 +210,35 @@ impl PermissionPrompt {
         } else {
             &command_lines[..]
         };
-        lines.extend(shown.iter().cloned());
+        let mut lines: Vec<BodyLine> = shown.iter().cloned().map(BodyLine::strong).collect();
         if long {
-            lines.push(if clipped {
+            lines.push(BodyLine::muted(if clipped {
                 format!(
-                    "  [{} more lines] press V to view all",
+                    "  {} more lines · V to view all",
                     command_lines.len() - COMMAND_CLIP_LINES
                 )
             } else {
-                "  [showing all lines] press V to collapse".to_owned()
-            });
+                "  showing all lines · V to collapse".to_owned()
+            }));
         }
-        let rules = Self::remembered_rules(call);
-        if !rules.is_empty() {
-            lines.push(
-                "Run and always allow also allows, without asking, in the main session and all Subagent Runs:"
-                    .to_owned(),
-            );
-            lines.extend(rules);
+        if command.contains('\t') {
+            lines.push(BodyLine::muted("Tabs shown as spaces"));
         }
         let required_lines = lines.len();
         let details = &call.request.details;
-        lines.push(format!("Timeout: {} ms", details["timeout_ms"]));
-        lines.push(format!(
+        lines.push(BodyLine::muted(format!(
+            "Timeout: {} ms",
+            details["timeout_ms"]
+        )));
+        lines.push(BodyLine::muted(format!(
             "Workspace Root: {}",
             sanitize_terminal_text(details["workspace_root"].as_str().unwrap_or_default())
-        ));
-        lines.push(format!(
+        )));
+        lines.push(BodyLine::muted(format!(
             "Shell: {} -c",
             sanitize_terminal_text(details["shell"].as_str().unwrap_or_default())
-        ));
-        (lines.join("\n"), required_lines)
+        )));
+        (lines, required_lines)
     }
 
     /// The call whose command `V` would fold or unfold, if it is long enough to be clipped.
@@ -379,7 +403,7 @@ mod tests {
             crate::ui::realm::components::prompt::system_clock(),
         )
         .without_dwell();
-        prompt.set_calls("root", 1, &open(calls));
+        prompt.set_calls(None, 1, &open(calls));
         draw(&mut prompt, 80, 30);
         prompt
     }
@@ -413,7 +437,41 @@ mod tests {
         let screen = draw(&mut prompt_for(&[offered]), 80, 30);
         assert!(shows(&screen, "2. Run and always allow"), "{screen:#?}");
         assert!(shows(&screen, "3. Deny"));
-        assert!(shows(&screen, "git status"));
+        assert!(shows(&screen, "Also allows git status"), "{screen:#?}");
+    }
+
+    #[test]
+    fn the_tab_is_labelled_by_the_command_cut_to_24_cells() {
+        let long = "abcdefghijklmnopqrstuvwxyz0123";
+        let calls = [shell_call("cargo build\nmore", &[]), shell_call(long, &[])];
+        let screen = draw(&mut prompt_for(&calls), 80, 30);
+        assert!(shows(&screen, "cargo build"), "{screen:#?}");
+        assert!(!shows(&screen, "Shell command"), "{screen:#?}");
+        assert!(shows(&screen, "abcdefghijklmnopqrstuvw…"), "{screen:#?}");
+        assert!(!shows(&screen, "abcdefghijklmnopqrstuvwx…"), "{screen:#?}");
+    }
+
+    #[test]
+    fn the_tabs_note_appears_only_for_a_command_with_a_tab() {
+        let plain = draw(&mut prompt_for(&[shell_call("echo hi", &[])]), 80, 30);
+        assert!(!shows(&plain, "Tabs shown as spaces"), "{plain:#?}");
+        let tabbed = draw(&mut prompt_for(&[shell_call("echo\thi", &[])]), 80, 30);
+        assert!(shows(&tabbed, "Tabs shown as spaces"), "{tabbed:#?}");
+    }
+
+    #[test]
+    fn the_rules_are_in_the_option_description_not_the_body() {
+        let screen = draw(
+            &mut prompt_for(&[shell_call("git status", &["git status"])]),
+            80,
+            30,
+        );
+        assert!(
+            !shows(&screen, "Run and always allow also allows"),
+            "{screen:#?}"
+        );
+        assert!(!shows(&screen, "tabs display"), "{screen:#?}");
+        assert!(shows(&screen, "here and in Subagent Runs"), "{screen:#?}");
     }
 
     #[test]
@@ -484,7 +542,7 @@ mod tests {
             crate::ui::realm::components::prompt::system_clock(),
         )
         .without_dwell();
-        prompt.set_calls("root", 1, &open(&[call]));
+        prompt.set_calls(None, 1, &open(&[call]));
 
         let clipped = draw(&mut prompt, 80, 60);
         assert!(shows(&clipped, "echo line-11"));
@@ -508,10 +566,10 @@ mod tests {
             crate::ui::realm::components::prompt::system_clock(),
         )
         .without_dwell();
-        prompt.set_calls("root", 1, &open(std::slice::from_ref(&call)));
+        prompt.set_calls(None, 1, &open(std::slice::from_ref(&call)));
 
         let first = draw(&mut prompt, 80, 28);
-        assert!(!shows(&first, "evil.example"), "{first:#?}");
+        assert!(!shows(&first, "curl evil"), "{first:#?}");
         assert_eq!(tap(&mut prompt, Key::Enter), None);
 
         let mut decided = None;
@@ -523,7 +581,7 @@ mod tests {
             let screen = draw(&mut prompt, 80, 28);
             decided = tap(&mut prompt, Key::Enter);
             if decided.is_some() {
-                assert!(shows(&screen, "evil.example"), "{screen:#?}");
+                assert!(shows(&screen, "curl evil"), "{screen:#?}");
                 break;
             }
         }
@@ -534,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn the_rules_that_always_allow_would_store_must_be_drawn_before_the_tab_arms() {
+    fn the_rules_that_always_allow_would_store_are_on_screen_when_the_tab_arms() {
         let offer: Vec<String> = (1..=13).map(|n| format!("tool{n} *")).collect();
         let offer: Vec<&str> = offer.iter().map(String::as_str).collect();
         let call = shell_call("pwd", &offer);
@@ -543,27 +601,13 @@ mod tests {
             crate::ui::realm::components::prompt::system_clock(),
         )
         .without_dwell();
-        prompt.set_calls("root", 1, &open(std::slice::from_ref(&call)));
-
-        let first = draw(&mut prompt, 60, 12);
-        assert!(!shows(&first, "tool13 *"), "{first:#?}");
+        prompt.set_calls(None, 1, &open(std::slice::from_ref(&call)));
         assert_eq!(tap(&mut prompt, Key::Enter), None);
 
-        let mut decided = None;
-        for _ in 0..30 {
-            prompt.on_key(&KeyEvent {
-                code: Key::Down,
-                modifiers: KeyModifiers::CONTROL,
-            });
-            let screen = draw(&mut prompt, 60, 12);
-            decided = tap(&mut prompt, Key::Enter);
-            if decided.is_some() {
-                assert!(shows(&screen, "tool13 *"), "{screen:#?}");
-                break;
-            }
-        }
+        let screen = draw(&mut prompt, 60, 12);
+        assert!(shows(&screen, "tool13 *"), "{screen:#?}");
         assert_eq!(
-            decided,
+            tap(&mut prompt, Key::Enter),
             decide(call.tool_item_id, Decision::Approve { note: None })
         );
     }
@@ -615,13 +659,26 @@ mod tests {
             crate::ui::realm::components::prompt::system_clock(),
         )
         .without_dwell();
-        prompt.set_calls("root", 3, &open(&[shell_call("pwd", &[])]));
+        prompt.set_calls(None, 3, &open(&[shell_call("pwd", &[])]));
         let screen = draw(&mut prompt, 80, 30);
-        assert!(shows(&screen, "root"), "{screen:#?}");
+        assert!(shows(&screen, "Approve"), "{screen:#?}");
         assert!(shows(&screen, "1 of 3"));
+        assert!(!shows(&screen, "root"), "{screen:#?}");
 
-        prompt.set_calls("root", 1, &open(&[shell_call("pwd", &[])]));
+        prompt.set_calls(None, 1, &open(&[shell_call("pwd", &[])]));
         assert!(!shows(&draw(&mut prompt, 80, 30), "1 of 1"));
+    }
+
+    #[test]
+    fn a_child_heading_names_the_subagent() {
+        let mut prompt = PermissionPrompt::new(
+            default_theme(),
+            crate::ui::realm::components::prompt::system_clock(),
+        )
+        .without_dwell();
+        prompt.set_calls(Some("Researcher"), 1, &open(&[shell_call("pwd", &[])]));
+        let screen = draw(&mut prompt, 80, 30);
+        assert!(shows(&screen, "Approve · Researcher"), "{screen:#?}");
     }
 
     #[test]
@@ -632,7 +689,7 @@ mod tests {
             crate::ui::realm::components::prompt::system_clock(),
         )
         .without_dwell();
-        prompt.set_calls("root", 1, &[(call, ItemState::Sent)]);
+        prompt.set_calls(None, 1, &[(call, ItemState::Sent)]);
         draw(&mut prompt, 80, 30);
         assert_eq!(tap(&mut prompt, Key::Enter), None);
     }
