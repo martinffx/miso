@@ -1,4 +1,4 @@
-.PHONY: help test lint fmt run build build-dev
+.PHONY: help test lint fmt run build build-dev storybook
 
 help: ## Show available commands
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z_-]+:.*## / { printf "  make %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -28,3 +28,6 @@ build: ## Build Miso for production
 
 build-dev: ## Build Miso for local development
 	cargo build --locked
+
+storybook: ## Run the Storybook mock
+	cd design/storybook && bun install && bun run storybook

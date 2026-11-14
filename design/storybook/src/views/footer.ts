@@ -1,0 +1,48 @@
+// Subset of src/ui/views/footer.rs.
+import type { StyledSpan } from '../tui/text';
+import { sanitizeTerminalText } from './text';
+export const EXIT_CONFIRMATION_WINDOW = 1500; // ms
+
+export type DiffStat = { insertions: number; deletions: number };
+
+/** Branch and diff read by one probe. */
+export type GitSnapshot =
+  /** Detached HEAD or no repository: both git segments are hidden. */
+  | 'NoBranch'
+  /** On a branch. `diff` absent is an unborn branch, which has no `HEAD` to diff. */
+  | { Branch: { name: string; diff?: DiffStat } };
+
+/** After a first Ctrl-C the window is armed; a second Ctrl-C inside it quits. `until` is epoch ms. */
+export type ExitConfirmation = 'Disarmed' | { Armed: { until: number } };
+
+export const arm = (now: number): ExitConfirmation => ({
+  Armed: { until: now + EXIT_CONFIRMATION_WINDOW },
+});
+
+export const isArmed = (exit: ExitConfirmation, now: number): boolean =>
+  exit !== 'Disarmed' && now < exit.Armed.until;
+
+/** `status_bar_line`: `model  ⎇ branch  (+3,-1)`. */
+export function statusBarLine(model: string, git: GitSnapshot | null): StyledSpan[] {
+  const spans: StyledSpan[] = [{ text: sanitizeTerminalText(model), style: 'secondary' }];
+  if (git && git !== 'NoBranch') {
+    const { name, diff } = git.Branch;
+    spans.push({ text: `  ⎇ ${sanitizeTerminalText(name)}`, style: 'git_accent' });
+    if (diff) {
+      spans.push(
+        { text: '  (', style: 'secondary' },
+        { text: `+${diff.insertions}`, style: 'diff_add' },
+        { text: ',', style: 'secondary' },
+        { text: `-${diff.deletions}`, style: 'diff_delete' },
+        { text: ')', style: 'secondary' },
+      );
+    }
+  }
+  return spans;
+}
+
+/** `mode_line_armed`: the Mode Line when the caller already knows whether the exit window is open. */
+export function modeLineArmed(mode: string, armed: boolean): StyledSpan[] {
+  const text = armed ? 'Press Ctrl-C again to exit' : `${sanitizeTerminalText(mode)} mode (shift+tab to cycle)`;
+  return [{ text, style: 'secondary' }];
+}
