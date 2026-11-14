@@ -49,3 +49,5 @@ export const TabInCommand: Story = {
   name: 'Tab in command',
   args: { calls: [{ ...clippy, tool_item_id: 'tab-call', command: "printf 'a\tb'" }] },
 };
+/** Tab opens a note under the highlighted option (press Tab in the story). */
+export const NoteHint: Story = { name: 'Note (press Tab)' };
