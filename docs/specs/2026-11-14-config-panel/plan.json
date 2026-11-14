@@ -1,0 +1,358 @@
+{
+  "feature": "config-panel",
+  "spec": "docs/specs/2026-11-14-config-panel/design.md",
+  "goal": "Add a tabbed /config Config Panel (Settings, Status, Permissions, Agents) where the Agent applies settings live and saves them to miso.toml, keeping comments.",
+  "deviations": [
+    "Theme applies in the UI: the Settings tab applies it through the /theme picker's path and sends SetSetting only to save it. There is no theme frame step.",
+    "Setting::Theme and Setting::LogLevel stay Strings; log_level accepts any tracing filter today.",
+    "EnvLock { var, value } carries the effective value so a locked row can show it.",
+    "Saving the model also removes the legacy top-level provider key.",
+    "Base::Config carries no tab. ConfigPanel owns the active Tab, and OpenConfig(ConfigTab) only sets the initial tab.",
+    "The Agents picker's ↓ shortcut (only when children exist) and its Space hide/show toggle move to the Agents tab.",
+    "/clear keeps live.config. ConfigFile::save resolves symlinks."
+  ],
+  "preserved_behavior": [
+    "/theme, /model, /provider and /mode stay session-only and never write miso.toml",
+    "The Permissions body behaves as today: add and remove Session rules, read-only Config and Default rules, Esc closes",
+    "Existing miso.toml files still load, including free-form log_level filters and the legacy provider key; env vars still override",
+    "A prompt over a full-screen base keeps its bottom band; only Root lets it fill the frame",
+    "Inspector ←/→ cycles children and Esc leaves",
+    "↓ in an empty Composer does nothing when there are no children",
+    "Children never accept config Commands (child_command_allowed is an allowlist)"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Config core",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Load Saved Defaults and Env Locks",
+          "depends_on": [],
+          "inputs": [
+            "design.md API Design and Data Model",
+            "src/config.rs load_from_env (:494), parse_table (:521-555, reads MISO_PROVIDER/MISO_MODEL), apply_env_overrides_from (:557-571)",
+            "RUST_LOG is read only in init_tracing (src/main.rs:103)"
+          ],
+          "description": "Add SettingKey (with applies_on_restart for LogLevel and MaxConcurrentAgents), Setting, Settings, EnvLock { var: &'static str, value: String } and ConfigState { saved, env_locks, path, save_error } in a new src/config/settings.rs. All derive PartialEq and Eq; Same compares Arcs by pointer. Load keeps the file values (Config::settings(), the Saved Defaults) apart from the env-overridden effective Config, and records an EnvLock for each override: MISO_THEME, MISO_MODEL/MISO_PROVIDER, MISO_LOG_LEVEL, RUST_LOG and MISO_REASONING_EFFORT. Load must still succeed when an env var rescues an unsupported file value. Theme and LogLevel stay Strings. config.rs is already 835 lines, so new code goes in the submodule.",
+          "files": {
+            "reuse": ["src/config.rs (parse_effort, ModelId, AgentsConfig)", "src/identity.rs (Same)"],
+            "create": ["src/config/settings.rs"],
+            "modify": ["src/config.rs", "src/config/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {"name": "SettingKey / Setting / Settings", "requirement": "US-2/US-3: the six editable settings and their Saved Defaults", "consumers": ["Command::SetSetting", "Settings tab"]},
+            {"name": "EnvLock", "requirement": "US-4: show the effective value and VAR on a locked row; the Agent refuses locked keys", "consumers": ["apply_setting", "Settings tab"]},
+            {"name": "ConfigState", "requirement": "Publish config to the UI through LiveState", "consumers": ["LiveState.config", "Settings tab", "Status tab"]}
+          ],
+          "validation": {
+            "tests": [
+              "each of MISO_THEME, MISO_MODEL, MISO_PROVIDER, MISO_LOG_LEVEL, RUST_LOG, MISO_REASONING_EFFORT locks its key and carries its value",
+              "Saved Defaults equal the file values when env overrides are set",
+              "a log_level filter string such as 'miso=debug,info' still loads",
+              "max_concurrent = 0 is still rejected",
+              "an env provider rescuing an unsupported file provider still loads"
+            ],
+            "acceptance": ["All existing config tests pass", "make lint and make test pass"]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Save one setting to miso.toml, keeping comments",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md Data Model table (keys and written values)",
+            "default_config_toml (src/config.rs:737, private)",
+            "Legacy provider key pairing in parse_model_setting (src/config.rs:308)"
+          ],
+          "description": "Add toml_edit = \"0.22\" to Cargo.toml (already in Cargo.lock through toml 0.8). The pure edit::set(doc, &Setting) -> Result<String, ConfigError> keeps comments and order, creates [agents] when missing, removes reasoning_effort for None, and removes the top-level provider key when writing model. ConfigFile { path } has save(&Setting), which resolves a symlink to its target, re-reads the file, edits it, writes a temp file in the same directory and renames it into place. A missing file is first created from default_config_toml() (make it pub(crate)). A parse failure is ConfigError::ParseError.",
+          "files": {
+            "reuse": ["src/config.rs (default_config_toml, ConfigError, config_path)"],
+            "create": ["src/config/edit.rs"],
+            "modify": ["Cargo.toml", "Cargo.lock", "src/config.rs", "src/config/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {"name": "edit::set", "requirement": "US-3: save while keeping comments and layout", "consumers": ["ConfigFile::save"]},
+            {"name": "ConfigFile", "requirement": "US-3: the Agent saves settings to miso.toml", "consumers": ["apply_setting in the Agent loop"]}
+          ],
+          "validation": {
+            "tests": [
+              "edit::set writes each of the six keys with the Data Model value",
+              "edit::set keeps comments and key order",
+              "edit::set creates [agents] when missing",
+              "edit::set removes reasoning_effort for None",
+              "edit::set(Model) removes the top-level provider key",
+              "ConfigFile::save creates a missing file from the default template",
+              "ConfigFile::save returns ParseError for an unparseable file and leaves it unchanged",
+              "ConfigFile::save fails in a read-only directory",
+              "ConfigFile::save through a symlink keeps the link and edits the target"
+            ],
+            "acceptance": ["make lint and make test pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Agent",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Publish ConfigState on the root Session",
+          "depends_on": ["T1"],
+          "inputs": [
+            "LiveState fields, Same impl and set_mode pattern (src/agent/types/live.rs:37-94, :129)",
+            "reset_for_new_session keeps only mode (live.rs:245-251)",
+            "Session::set_model (src/agent/types/mod.rs:655); CallSettings (:339)",
+            "MisoAgent::new (src/app.rs:212) and its callers (app.rs:84 and tests :888, :931, :966, :996)"
+          ],
+          "description": "Add LiveState.config: Option<Arc<ConfigState>> with config() and set_config (a no-op when Same), include it in the Same impl, and keep it in reset_for_new_session. Add Session::set_reasoning_effort, modelled on set_model, which returns before make_mut when the value is unchanged. main.rs and app.rs build ConfigState from the load and pass it through MisoAppInputs to MisoAgent::new, which sets it on the initial root Session. Children never get it.",
+          "files": {
+            "reuse": ["src/agent/live_session.rs (LiveSession::update)"],
+            "create": [],
+            "modify": ["src/agent/types/live.rs", "src/agent/types/mod.rs", "src/app.rs", "src/main.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "the first published root Session has live.config() equal to the loaded ConfigState",
+              "live.config() survives /clear (NewSession)",
+              "a child Session has no config",
+              "set_reasoning_effort with the same value publishes nothing",
+              "set_config with a Same value publishes nothing"
+            ],
+            "acceptance": ["make lint and make test pass"]
+          }
+        },
+        {
+          "id": "T4a",
+          "name": "SetSetting: refuse locked keys and save the save-only keys",
+          "depends_on": ["T2", "T3"],
+          "inputs": [
+            "Command enum and command_variants_exist (src/agent/protocol.rs:53)",
+            "Command match sites: startup loop_task.rs:2177, idle :2366, stream :2486",
+            "send_error (loop_task.rs:3062)",
+            "LoopHarness (src/agent/loop_task/harness.rs:39)"
+          ],
+          "description": "Add Command::SetSetting(Setting) and extend command_variants_exist. One apply_setting helper is called from all three matches. Thread ConfigFile into the loop through MisoAgent::new and agent_task_with_subagents, and give LoopHarness a temp-dir ConfigFile. The helper refuses a locked key with send_error and does not touch the file. For Theme, LogLevel and MaxConcurrentAgents it runs ConfigFile::save on spawn_blocking, then calls set_config with saved updated and save_error cleared on success, or save_error set to (key, message) on failure. Model, Mode and ReasoningEffort are left for T4b; until then they are refused with a clear error.",
+          "files": {
+            "reuse": ["send_error", "LiveSession::update", "ConfigFile::save"],
+            "create": ["src/agent/loop_task/config_tests.rs"],
+            "modify": ["src/agent/protocol.rs", "src/agent/loop_task.rs", "src/agent/loop_task/harness.rs", "src/app.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {"name": "apply_setting", "requirement": "US-3/US-4: one path for SetSetting in every loop phase", "consumers": ["startup, idle and stream Command matches"]}
+          ],
+          "validation": {
+            "tests": [
+              "SetSetting(Theme), SetSetting(LogLevel) and SetSetting(MaxConcurrentAgents) each write the file and publish the new saved value",
+              "a locked key is refused through live.error and the file is unchanged",
+              "a save failure sets save_error and the next successful save clears it",
+              "a child receiving SetSetting is not acted on"
+            ],
+            "acceptance": ["make lint and make test pass"]
+          }
+        },
+        {
+          "id": "T4b",
+          "name": "SetSetting: apply Model, Mode and ReasoningEffort live, and save only when applied",
+          "depends_on": ["T4a"],
+          "inputs": [
+            "set_model_while_running (loop_task.rs:1647), set_model_when_idle (:1676-1744, five non-applying exits including Cancel at :1718), apply_set_mode (:1775)",
+            "ModeState { settings: CallSettings, active_id } (loop_task.rs:648)",
+            "provider_switch_tests.rs"
+          ],
+          "description": "Make set_model_while_running, set_model_when_idle and apply_set_mode report whether the change applied (for example an Applied/Refused outcome alongside IdleAction), without changing what SetModel and SetMode do. apply_setting applies Model through those setters, Mode through apply_set_mode, and ReasoningEffort through ModeState.settings plus Session::set_reasoning_effort, then saves (as in T4a) only when the change applied. A refusal leaves the file and saved untouched.",
+          "files": {
+            "reuse": ["set_model_when_idle", "set_model_while_running", "apply_set_mode", "Session::set_reasoning_effort"],
+            "create": [],
+            "modify": ["src/agent/loop_task.rs", "src/agent/loop_task/config_tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a cross-provider SetSetting(Model) mid-turn is refused and nothing is saved",
+              "a Cancel during a provider switch saves nothing",
+              "SetSetting(Mode) with an unknown mode is refused and nothing is saved",
+              "SetSetting(ReasoningEffort) applies and the next provider call carries the new effort",
+              "SetSetting(Model) idle switches the model and saves it",
+              "existing provider_switch_tests pass unchanged"
+            ],
+            "acceptance": ["make lint and make test pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "UI",
+      "tasks": [
+        {
+          "id": "T5a",
+          "name": "Rename the Permissions panel's routing to Config",
+          "depends_on": [],
+          "inputs": [
+            "Builtin::OpenPermissions (protocol.rs:155); builtin_for (submission.rs:72, test table :133)",
+            "Base/Keys/screen() (src/ui/store/screen.rs:22-81)",
+            "Id::Permissions (src/ui/realm/types.rs); model.rs open_permissions (:2056), close_permissions (:2073), sync_focus (:1627), view (:3225-3255), finish_accepted_submission (:1756)"
+          ],
+          "description": "A mechanical rename with no behaviour change. Add pub enum ConfigTab { Settings, Status, Permissions, Agents } in protocol.rs. Replace Builtin::OpenPermissions with OpenConfig(ConfigTab), so /permissions maps to OpenConfig(Permissions). Rename Base::Permissions to Base::Config, Keys::Permissions to Keys::Config and Id::Permissions to Id::Config; screen() keeps a bool for whether the Panel is mounted. PermissionsPanel stays the mounted component under Id::Config for now. Migrate the test references (open_permissions helper, Base::Permissions assertions).",
+          "files": {
+            "reuse": ["PermissionsPanel"],
+            "create": [],
+            "modify": ["src/agent/protocol.rs", "src/agent/command/submission.rs", "src/ui/store/screen.rs", "src/ui/realm/types.rs", "src/ui/realm/model.rs", "src/ui/realm/model/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {"name": "ConfigTab", "requirement": "US-1/US-6/US-7: /config, /permissions and /agents open a given tab", "consumers": ["Builtin::OpenConfig", "ConfigPanel"]}
+          ],
+          "validation": {
+            "tests": ["every existing permissions panel and screen test passes after migration", "/permissions resolves to OpenConfig(Permissions)"],
+            "acceptance": ["no behaviour change", "make lint and make test pass"]
+          }
+        },
+        {
+          "id": "T5b",
+          "name": "Config Panel shell with tab row and /config",
+          "depends_on": ["T5a"],
+          "inputs": [
+            "src/command/registry.rs (BUILTIN_COMMANDS, SlashCommandId) and its tests registry_contains_all_v1_builtins, every_builtin_and_alias_maps_to_its_command",
+            "PermissionsPanel::on_key (components/permissions.rs:91-157) and its test Fixture",
+            "refresh_themed_components (model.rs:2823)",
+            "docs/ui-architecture.md component anatomy"
+          ],
+          "description": "Add the config slash command, mapping to OpenConfig(Settings). The ConfigPanel component in src/ui/realm/components/config.rs owns the active Tab, the tab row drawing and whether focus is on the tab row. Tab and Shift+Tab switch tabs; ↑ from a body's first row moves focus to the tab row, where ←/→ switch tabs and ↓ returns to the body. Each body answers a key with Handled | Close | AboveFirstRow; a body entering text (such as adding a rule) keeps Tab. PermissionsPanel becomes the Permissions body, and its Esc while browsing returns Close. Settings, Status and Agents get placeholders. OpenConfig(tab) mounts the Panel on that tab, or switches tab if it is already open. Add the Panel to refresh_themed_components.",
+          "files": {
+            "reuse": ["PermissionsPanel", "UiTheme"],
+            "create": ["src/ui/realm/components/config.rs"],
+            "modify": ["src/command/registry.rs", "src/agent/command/submission.rs", "src/ui/realm/components/mod.rs", "src/ui/realm/components/permissions.rs", "src/ui/realm/model.rs", "src/ui/realm/model/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {"name": "ConfigPanel", "requirement": "US-1: a full-screen tabbed Panel", "consumers": ["Model (Id::Config)"]},
+            {"name": "body key outcome (Handled | Close | AboveFirstRow)", "requirement": "US-1: tab-row focus and Esc layering across tab bodies", "consumers": ["Permissions body", "Settings body", "Agents body"]}
+          ],
+          "validation": {
+            "tests": [
+              "component: Tab and Shift+Tab cycle tabs; ↑ on the first row focuses the tab row and ←/→ switch tabs",
+              "component: Tab while adding a permission rule stays in the body",
+              "component: Esc in the Permissions body closes the Panel",
+              "UiHarness: /config opens on Settings; /permissions opens on Permissions",
+              "UiHarness: a permission prompt arriving over the Panel shows in the prompt band and has the keys",
+              "registry tests include config"
+            ],
+            "acceptance": ["make lint and make test pass"]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Settings tab: browse, filter, choose and save",
+          "depends_on": ["T4b", "T5b"],
+          "inputs": [
+            "LiveState::config() from T3; Command::SetSetting from T4a/T4b",
+            "StartupSelectionMetadata.modes (model.rs:216)",
+            "Model catalog per provider (src/ui/realm/slash/catalog.rs:59 lists only the current provider)",
+            "Theme names in src/ui/theme.rs; apply_theme (model.rs:2857)",
+            "views/checklist.rs Memo example"
+          ],
+          "description": "Add a view in src/ui/views/config_settings.rs that builds one row per setting from live.config() (Saved Default, lock, restart marker, save_error), with a Memo keyed by the props and width. The Settings body state is Browsing{filter, selected} | Choosing{key, options, selected} | EnteringNumber{text, error}. Typing filters rows by name. Enter opens a list for theme, model (every provider's models), mode, effort (default, low, medium, high) and log level (error, warn, info, debug, trace), or a number entry for max concurrent agents, parsed to NonZeroUsize with an inline error. Choosing dispatches SetSetting through the Agent Store. A theme choice first returns a UiMsg that the Model handles with apply_theme. Locked rows are dimmed, show 'set by VAR' with the EnvLock value, and ignore Enter. Esc in Choosing or EnteringNumber returns to Browsing; Esc in Browsing clears the filter, then a second Esc returns Close.",
+          "files": {
+            "reuse": ["Memo", "AgentStore::dispatch", "apply_theme", "StartupSelectionMetadata.modes", "model catalog"],
+            "create": ["src/ui/views/config_settings.rs", "src/ui/realm/components/config/settings.rs"],
+            "modify": ["src/ui/realm/components/config.rs", "src/ui/realm/types.rs", "src/ui/realm/model.rs", "src/ui/views/mod.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "typing filters rows by name",
+              "Enter then a choice dispatches SetSetting with the chosen value",
+              "a theme choice returns the theme UiMsg and dispatches SetSetting(Theme)",
+              "an invalid or zero number shows an inline error and dispatches nothing",
+              "a locked row shows 'set by VAR' with its value and Enter does nothing",
+              "a restart-only row is marked 'applies on restart'",
+              "a save_error shows on its row",
+              "Esc layering: Choosing to Browsing, filter cleared, then Close",
+              "drawing twice gives the same buffer"
+            ],
+            "acceptance": ["make lint and make test pass"]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Status tab",
+          "depends_on": ["T3", "T5b"],
+          "inputs": [
+            "StartupSelectionMetadata (model.rs:210-233) and its constructors (app.rs:64, model/tests.rs)",
+            "ResolvedAuth (src/auth.rs:291) built in resolve_startup_state (src/main.rs:86); API-key fallback (auth.rs:368-372, :436-448)"
+          ],
+          "description": "Add StartupSelectionMetadata.auth_source: String. main.rs derives a short label from ResolvedAuth (such as 'OAuth (stored)' or 'OPENAI_API_KEY (env)') and passes it through MisoAppInputs. The Status body is a read-only pure view of: Miso version, config path (live.config().path), the session's provider and model, mode, reasoning effort, auth source, workspace root and session id.",
+          "files": {
+            "reuse": ["StartupSelectionMetadata", "Session settings and live mode"],
+            "create": ["src/ui/views/config_status.rs"],
+            "modify": ["src/main.rs", "src/app.rs", "src/ui/realm/model.rs", "src/ui/realm/components/config.rs", "src/ui/views/mod.rs", "src/ui/realm/model/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": ["the Status tab draws every fact from a scripted Session and metadata", "the auth label for each ResolvedAuth variant"],
+            "acceptance": ["make lint and make test pass"]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Agents tab, and remove the Agents picker",
+          "depends_on": ["T5b"],
+          "inputs": [
+            "UiPicker::Agents (protocol.rs:135); submission.rs:71, :132; slash/picker.rs:23, :82; slash/render.rs:28, :186",
+            "model.rs Agents picker paths: ↓ on empty Composer (:1833), refresh_agent_picker (:2129-2141), empty guard (:2227), items (:2250), Space toggle (:2506-2520), commit to Inspector (:2623)",
+            "src/ui/realm/agents.rs (open_inspector :309, inspect_key :318, picker_items, toggle visibility :293)",
+            "screen(): the Inspector outranks the Panel"
+          ],
+          "description": "/agents maps to OpenConfig(Agents). ↓ in an empty Composer opens the Panel on the Agents tab only when children exist. The Agents body lists live.children with their status. Enter opens the Inspector, and leaving the Inspector returns to the tab because the Panel stays mounted underneath. Space hides or shows that child. Remove UiPicker::Agents, PickerKind::Agents and all their branches. Rename picker_items to a neutral child-list name; the Inspector's ←/→ cycling still uses it.",
+          "files": {
+            "reuse": ["AgentViews (agents.rs)", "open_inspector", "the visibility toggle"],
+            "create": ["src/ui/realm/components/config/agents.rs"],
+            "modify": ["src/agent/protocol.rs", "src/agent/command/submission.rs", "src/ui/realm/slash/picker.rs", "src/ui/realm/slash/render.rs", "src/ui/realm/agents.rs", "src/ui/realm/components/config.rs", "src/ui/realm/model.rs", "src/ui/realm/model/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "UiHarness: /agents opens the Panel on the Agents tab",
+              "UiHarness: Enter opens the Inspector and Esc returns to the Agents tab",
+              "UiHarness: ↓ in an empty Composer opens the Agents tab with children and does nothing without",
+              "UiHarness: Space toggles a child's visibility",
+              "UiHarness: Inspector ←/→ still cycles children",
+              "submission test: /agents resolves to OpenConfig(Agents)"
+            ],
+            "acceptance": ["no PickerKind::Agents or UiPicker::Agents remains", "make lint and make test pass"]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Docs and glossary",
+          "depends_on": ["T6", "T7", "T8"],
+          "inputs": ["design.md Terminology", "docs/adr/0014 config-store note", "AGENTS.md Theme Configuration"],
+          "description": "Define Config Panel and Tab in src/ui/CONTEXT.md, and Saved Default and Env Lock in the root CONTEXT.md; add SetSetting to src/agent/CONTEXT.md if it lists Commands. Document /config, /permissions and /agents in docs/usage.md. Amend ADR-0014's 'no config store' note to say the Agent publishes config. Update the AGENTS.md theme section to mention /config.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": ["src/ui/CONTEXT.md", "CONTEXT.md", "src/agent/CONTEXT.md", "docs/usage.md", "docs/adr/0014-react-style-components-stores-and-a-frame-tick.md", "AGENTS.md"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [],
+            "acceptance": ["each term is defined once, in its owning CONTEXT.md", "no _Avoid_ words (overlay, page, preferences)"]
+          }
+        }
+      ]
+    }
+  ]
+}
