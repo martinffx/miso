@@ -29,7 +29,14 @@ export function Viewport({ width = 80, height, children }: { width?: number; hei
         // Focus never leaves the grid: Tab and Shift+Tab are inert (the mock has no cycling).
         onKeyDown={(e) => e.key === 'Tab' && e.preventDefault()}
         className={`bg-terminal-bg text-terminal-fg font-mono text-[14px] leading-[1.25] outline-none focus:ring-1 focus:ring-subtle${height === undefined ? '' : ' flex flex-col justify-end overflow-hidden'}`}
-        style={{ width: `${width}ch`, ...(height === undefined ? {} : { height: `${height}lh` }) }}
+        // A terminal window's inner margin (mock chrome): 1 cell each side, half a row top and bottom.
+        // The frame grows by the margin so the grid stays exactly width x height cells.
+        style={{
+          boxSizing: 'content-box',
+          padding: '0.5lh 1ch',
+          width: `${width}ch`,
+          ...(height === undefined ? {} : { height: `${height}lh` }),
+        }}
       >
         {children}
       </div>

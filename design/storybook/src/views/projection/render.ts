@@ -34,11 +34,21 @@ const kindStyle: Record<ItemKind, StyleName> = {
 
 /** `render_blocks_to_lines`. */
 export function renderBlocksToLines(blocks: RenderBlock[], width: number): RenderedLine[] {
-  return blocks.flatMap((block) => {
-    if ('UserBlock' in block) return renderUserBlock(block.UserBlock, width);
-    if ('ItemCard' in block) return renderItemCard(block.ItemCard, width);
-    return renderAnswerBlock(block.AnswerBlock, width);
-  });
+  const out: RenderedLine[] = [];
+  for (const block of blocks) {
+    const lines = renderBlock(block, width);
+    if (lines.length === 0) continue;
+    // `prepend_blank_lines` (commit.rs): one blank line separates each block from what came before.
+    if (out.length > 0) out.push([]);
+    out.push(...lines);
+  }
+  return out;
+}
+
+function renderBlock(block: RenderBlock, width: number): RenderedLine[] {
+  if ('UserBlock' in block) return renderUserBlock(block.UserBlock, width);
+  if ('ItemCard' in block) return renderItemCard(block.ItemCard, width);
+  return renderAnswerBlock(block.AnswerBlock, width);
 }
 
 /** `render_user_block`: `> ` then each logical line, cut at the width. */
