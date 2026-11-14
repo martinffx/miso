@@ -488,7 +488,8 @@ mod tests {
     fn the_second_option_remembers_and_carries_the_note() {
         let call = shell_call("pwd", &["pwd"]);
         let mut prompt = prompt_for(std::slice::from_ref(&call));
-        tap(&mut prompt, Key::Char('2'));
+        // A digit would answer at once, so the note is added after moving to the option.
+        tap(&mut prompt, Key::Down);
         tap(&mut prompt, Key::Tab);
         for ch in "fine".chars() {
             tap(&mut prompt, Key::Char(ch));
@@ -510,9 +511,9 @@ mod tests {
             let call = shell_call("pwd", offer);
             let mut prompt = prompt_for(std::slice::from_ref(&call));
             let last = if offer.is_empty() { '2' } else { '3' };
-            tap(&mut prompt, Key::Char(last));
+            // The digit answers at once.
             assert_eq!(
-                tap(&mut prompt, Key::Enter),
+                tap(&mut prompt, Key::Char(last)),
                 decide(call.tool_item_id, Decision::Deny { note: None })
             );
         }

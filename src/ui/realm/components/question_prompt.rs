@@ -163,7 +163,7 @@ impl QuestionPrompt {
                 };
                 PromptTab {
                     key: index,
-                    label: format!("{}. {header}", index + 1),
+                    label: header.clone(),
                     banner: None,
                     body: vec![BodyLine::strong(question.question.clone())],
                     // The question's first line says what is being asked.
@@ -396,14 +396,12 @@ mod tests {
 
     /// Answers tab "a" with its second option and a note, then tab "b" with "None of the above".
     fn answer_both(prompt: &mut QuestionPrompt) -> Option<PromptEvent> {
-        tap(prompt, Key::Char('2'));
         tap(prompt, Key::Tab);
         type_text(prompt, "because");
         tap(prompt, Key::Tab);
-        assert_eq!(tap(prompt, Key::Enter), None);
+        assert_eq!(tap(prompt, Key::Char('2')), None);
         draw(prompt, 80, 24);
-        tap(prompt, Key::Char('3'));
-        tap(prompt, Key::Enter)
+        tap(prompt, Key::Char('3'))
     }
 
     #[test]
@@ -438,8 +436,7 @@ mod tests {
         // Back to the first tab and pick the second option instead.
         tap(&mut prompt, Key::Left);
         draw(&mut prompt, 80, 24);
-        tap(&mut prompt, Key::Char('2'));
-        assert_eq!(tap(&mut prompt, Key::Enter), None);
+        assert_eq!(tap(&mut prompt, Key::Char('2')), None);
         draw(&mut prompt, 80, 24);
 
         assert_eq!(
@@ -478,8 +475,8 @@ mod tests {
         draw(&mut prompt, 80, 24);
         assert_eq!(tap(&mut prompt, Key::Enter), None);
         let screen = draw(&mut prompt, 80, 24);
-        assert!(shows(&screen, "□ 2. Header b"), "{screen:#?}");
-        assert!(shows(&screen, "✔ 1. Header a"));
+        assert!(shows(&screen, "□ Header b"), "{screen:#?}");
+        assert!(shows(&screen, "✔ Header a"));
     }
 
     #[test]
@@ -548,6 +545,16 @@ mod tests {
     }
 
     #[test]
+    fn tab_labels_are_the_header_without_a_number() {
+        let question = waiting();
+        let screen = draw(&mut prompt_for(&question), 80, 24);
+        assert!(shows(&screen, "□ Header a"), "{screen:#?}");
+        assert!(shows(&screen, "□ Header b"), "{screen:#?}");
+        assert!(!shows(&screen, "1. Header"), "{screen:#?}");
+        assert!(!shows(&screen, "2. Header"), "{screen:#?}");
+    }
+
+    #[test]
     fn model_text_is_sanitized() {
         let mut question = waiting();
         let request = QuestionRequest {
@@ -577,13 +584,12 @@ mod tests {
     fn an_answered_tab_marks_the_recorded_answer_apart_from_the_highlight() {
         let question = waiting();
         let mut prompt = prompt_for(&question);
-        tap(&mut prompt, Key::Char('2'));
-        tap(&mut prompt, Key::Enter);
+        assert_eq!(tap(&mut prompt, Key::Char('2')), None);
         draw(&mut prompt, 80, 24);
 
         tap(&mut prompt, Key::Left);
         draw(&mut prompt, 80, 24);
-        tap(&mut prompt, Key::Char('1'));
+        tap(&mut prompt, Key::Up);
         let screen = draw(&mut prompt, 80, 24);
 
         let recorded = screen.iter().find(|row| row.contains("Second a"));
@@ -654,14 +660,12 @@ mod tests {
     fn a_question_offered_again_repeats_the_reply_that_was_refused() {
         let (first, second) = (waiting(), waiting());
         let mut prompt = prompt_for(&first);
-        tap(&mut prompt, Key::Char('2'));
         tap(&mut prompt, Key::Tab);
         type_text(&mut prompt, "why");
         tap(&mut prompt, Key::Tab);
-        tap(&mut prompt, Key::Enter);
+        tap(&mut prompt, Key::Char('2'));
         draw(&mut prompt, 80, 24);
-        tap(&mut prompt, Key::Char('3'));
-        let original = tap(&mut prompt, Key::Enter);
+        let original = tap(&mut prompt, Key::Char('3'));
         assert!(original.is_some());
 
         prompt.set_question(&second, ItemState::Open);

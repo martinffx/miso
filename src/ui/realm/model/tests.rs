@@ -2682,7 +2682,7 @@ fn a_question_over_an_open_permissions_panel_is_one_screen() {
     assert_eq!(screen.keys, Keys::Prompt(PromptKind::Question));
     assert_eq!(harness.focus(), Some(Id::Question));
     let frame = harness.frame();
-    assert!(frame.contains("\nQuestion"), "{frame}");
+    assert!(frame.contains("── Question "), "{frame}");
 }
 
 #[test]
@@ -5109,7 +5109,7 @@ fn interrupt_idle_empty_prompts_then_quits_on_second_press() {
 
     assert!(rx.try_recv().is_err());
     assert_eq!(model.turn_summary(), TurnSummary::Idle);
-    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
+    assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
     assert!(!model.quit);
 
     model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
@@ -5139,7 +5139,7 @@ fn a_ready_turn_retained_after_a_provider_failure_does_not_block_exit() {
     model.update(ctrl_c());
 
     assert!(rx.try_recv().is_err());
-    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
+    assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
     assert!(!model.quit);
 
     model.update(ctrl_c());
@@ -5207,7 +5207,7 @@ fn idle_activity_is_blank_and_status_bar_shows_the_model() {
             .unwrap();
 
     assert_eq!(activity_text(&model), "");
-    assert_eq!(status_text(&model), "openai/gpt-5.5");
+    assert_eq!(status_text(&model), "  Model: openai/gpt-5.5");
 }
 
 #[test]
@@ -5270,7 +5270,7 @@ fn composer_height_uses_available_layout_space() {
             false,
             Model::<RealmTerminal>::footer_rows(24, false, None)
         ),
-        20
+        19
     );
 }
 
@@ -5296,8 +5296,8 @@ fn layout_metrics_use_full_terminal_height_cap() {
     assert_eq!(metrics.stream_composer_gap_height, 1);
     assert_eq!(metrics.activity_height, 0);
     assert_eq!(metrics.status_height, 1);
-    assert_eq!(metrics.mode_line_height, 1);
-    assert_eq!(metrics.composer_height, 6);
+    assert_eq!(metrics.mode_line_height, 2);
+    assert_eq!(metrics.composer_height, 5);
 }
 
 #[test]
@@ -5312,7 +5312,8 @@ fn layout_areas_order_stream_composer_status_mode_line() {
     assert_eq!(areas.activity.height, 0);
     assert_eq!(areas.composer.y, areas.stream.bottom() + 1);
     assert_eq!(areas.status.y, areas.composer.bottom());
-    assert_eq!(areas.mode_line.y, areas.status.bottom());
+    // One blank row separates the Status Bar from the Mode Line.
+    assert_eq!(areas.mode_line.y, areas.status.bottom() + 1);
     assert_eq!(areas.mode_line.height, 1);
     assert_eq!(areas.mode_line.bottom(), metrics.viewport_height);
 }
@@ -5597,8 +5598,8 @@ fn view_calls_draw_with_height_for_exact_height() {
     model.draw();
 
     let terminal = model.terminal.as_ref().unwrap();
-    // Height = 1 (stream) + 1 (gap) + 3 (composer minimum) + 1 (status) + 1 (mode line) = 7
-    assert_eq!(terminal.last_height, 7);
+    // Height = 1 (stream) + 1 (gap) + 3 (composer minimum) + 1 (status) + 1 (gap) + 1 (mode line) = 8
+    assert_eq!(terminal.last_height, 8);
 }
 
 #[test]
@@ -5629,8 +5630,8 @@ fn view_height_grows_with_composer_lines() {
     model.draw();
 
     let terminal = model.terminal.as_ref().unwrap();
-    // Height = 1 (stream) + 1 (gap) + 6 (composer: 4 lines + separators) + 1 (status) + 1 (mode line) = 10
-    assert_eq!(terminal.last_height, 10);
+    // Height = 1 (stream) + 1 (gap) + 6 (composer: 4 lines + separators) + 1 (status) + 1 (gap) + 1 (mode line) = 11
+    assert_eq!(terminal.last_height, 11);
 }
 
 #[test]
@@ -5808,8 +5809,9 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
         before_projection
     );
     let terminal = model.terminal.as_ref().unwrap();
-    // One row per builtin command (9 with /provider), the picker chrome and the Mode Line.
-    assert_eq!(terminal.last_height, 15);
+    // One row per builtin command (9 with /provider), the picker chrome and the Mode Line
+    // with its gap row.
+    assert_eq!(terminal.last_height, 16);
     let buffer = &terminal.terminal.backend().buffer();
     let rendered = buffer
         .content()
@@ -5832,7 +5834,7 @@ fn theme_picker_renders_inline_list_rows() {
 
     // The Modal replaces the 3-row Composer with a 1-row title.
     let terminal = model.terminal.as_ref().unwrap();
-    assert_eq!(terminal.last_height, 9);
+    assert_eq!(terminal.last_height, 10);
     let rendered = terminal
         .terminal
         .backend()
@@ -5858,8 +5860,9 @@ fn picker_view_grows_status_area_height() {
     model.draw();
 
     let terminal = model.terminal.as_ref().unwrap();
-    // One row per builtin command (9 with /provider), the picker chrome and the Mode Line.
-    assert_eq!(terminal.last_height, 15);
+    // One row per builtin command (9 with /provider), the picker chrome and the Mode Line
+    // with its gap row.
+    assert_eq!(terminal.last_height, 16);
 }
 
 #[test]
@@ -5965,7 +5968,8 @@ fn mode_line_stays_visible_with_a_picker_open() {
 fn composer_height_cap_reserves_the_mode_line() {
     let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None, 0, false);
 
-    assert_eq!(metrics.mode_line_height, 1);
+    // The Mode Line's slot is its row plus the blank row above it.
+    assert_eq!(metrics.mode_line_height, 2);
     assert_eq!(
         metrics.stream_height
             + metrics.stream_composer_gap_height
@@ -5983,7 +5987,7 @@ fn picker_height_leaves_room_for_the_composer_gap_and_mode_line() {
         .collect::<Vec<_>>();
     let picker = PickerState::new(PickerKind::Commands, items);
 
-    // 8 rows: stream 1 + gap 1 + Composer 3 + Mode Line 1 leaves 2 for the picker.
+    // 8 rows: stream 1 + gap 1 + Composer 3 + Mode Line 2 (gap + line) leaves 1 for the picker.
     assert_eq!(
         Model::<RealmTerminal>::footer_rows(
             8,
@@ -5991,7 +5995,7 @@ fn picker_height_leaves_room_for_the_composer_gap_and_mode_line() {
             Some(&ActivePicker::References(picker.clone()))
         )
         .status,
-        2
+        1
     );
     // 6 rows: too short for the Mode Line, which gives way; stream + gap + Composer leave 1.
     assert_eq!(
@@ -7677,18 +7681,21 @@ fn theme_selection_updates_live_component_styles() {
         .unwrap_borders();
     assert_eq!(composer_borders.color, model.theme.accent);
 
-    // The mounted Status Bar and Mode Line carry the new theme's secondary colour.
-    let expected = model.theme.secondary.fg.unwrap();
+    // The mounted Status Bar ("  Model: ", secondary) and Mode Line ("  ⏵⏵ code mode", accent)
+    // carry the new theme's colours; column 2 is the first drawn cell after the indent.
     let drawn_fg = |id: Id, model: &mut Model<RealmTerminal>| {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 1)).unwrap();
         terminal
             .draw(|frame| model.app.view(&id, frame, frame.area()))
             .unwrap();
-        terminal.backend().buffer()[(0, 0)].fg
+        terminal.backend().buffer()[(2, 0)].fg
     };
-    assert_eq!(drawn_fg(Id::StatusBar, &mut model), expected);
-    assert_eq!(drawn_fg(Id::ModeLine, &mut model), expected);
+    assert_eq!(
+        drawn_fg(Id::StatusBar, &mut model),
+        model.theme.secondary.fg.unwrap()
+    );
+    assert_eq!(drawn_fg(Id::ModeLine, &mut model), model.theme.accent);
 }
 
 #[test]
@@ -8242,11 +8249,11 @@ fn a_question_over_a_draft_takes_the_keyboard_and_gives_it_back() {
     ));
     let frame = frame_text(&mut model);
     assert!(frame.contains("Approve"), "{frame}");
-    assert!(!frame.contains("\nQuestion"), "{frame}");
+    assert!(!frame.contains("── Question "), "{frame}");
     // Once nothing is left to approve, the question is next.
     model.publish(session_awaiting(base, vec![asked_item(id.tool_item_id)]));
     let frame = frame_text(&mut model);
-    assert!(frame.contains("\nQuestion"), "{frame}");
+    assert!(frame.contains("── Question "), "{frame}");
     assert!(!frame.contains("Approve"), "{frame}");
     assert_eq!(model.app.focus(), Some(&Id::Question));
     complete_question(&mut model, id);
@@ -8361,9 +8368,9 @@ fn question_disconnect_keeps_the_question_without_success_or_quit() {
     // dismisses the question locally.
     question_key(&mut model, tuirealm::event::Key::Esc);
     assert_eq!(model.app.focus(), Some(&Id::Question));
-    assert!(frame_text(&mut model).contains("\nQuestion"));
+    assert!(frame_text(&mut model).contains("── Question "));
     question_key(&mut model, tuirealm::event::Key::Esc);
-    assert!(!frame_text(&mut model).contains("\nQuestion"));
+    assert!(!frame_text(&mut model).contains("── Question "));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
     model.interrupt(InterruptSource::CtrlC);
@@ -8476,7 +8483,7 @@ fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
                 },
             ));
     model.process_realm_messages(message.into_iter().collect());
-    assert!(!frame_text(&mut model).contains("\nQuestion"));
+    assert!(!frame_text(&mut model).contains("── Question "));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
 }
@@ -8528,7 +8535,7 @@ fn question_replacement_session_rejects_obsolete_events() {
     model.publish(Session::default());
     let old_id = present_question(&mut model);
     model.publish(Session::default());
-    assert!(!frame_text(&mut model).contains("\nQuestion"));
+    assert!(!frame_text(&mut model).contains("── Question "));
     let new_id = present_question(&mut model);
     let current = model.agent.borrow().select(Session::clone).unwrap();
     model.publish(current);
@@ -8537,7 +8544,7 @@ fn question_replacement_session_rejects_obsolete_events() {
         old_id,
         crate::agent::protocol::AgentError::Other("stale".into()),
     );
-    assert!(frame_text(&mut model).contains("\nQuestion"));
+    assert!(frame_text(&mut model).contains("── Question "));
     assert_eq!(model.app.focus(), Some(&Id::Question));
     question_key(&mut model, tuirealm::event::Key::Enter);
     assert!(matches!(rx.try_recv(), Ok(Command::QuestionResponse(r)) if r.id == new_id));
@@ -9548,7 +9555,7 @@ fn idle_model() -> Model<RealmTerminal> {
 fn status_bar_starts_with_the_model_only() {
     let model = idle_model();
 
-    assert_eq!(status_text(&model), "openai/gpt-5.5");
+    assert_eq!(status_text(&model), "  Model: openai/gpt-5.5");
 }
 
 #[test]
@@ -9560,7 +9567,10 @@ fn git_snapshot_message_shows_branch_and_diff_in_the_status_bar() {
         Some((3, 1)),
     ))));
 
-    assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ main  (+3,-1)");
+    assert_eq!(
+        status_text(&model),
+        "  Model: openai/gpt-5.5   ⎇ main  (+3,-1)"
+    );
 }
 
 #[test]
@@ -9573,7 +9583,10 @@ fn a_later_failed_probe_keeps_the_previous_snapshot() {
 
     model.update(UiMsg::GitProbeFinished(None));
 
-    assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ main  (+3,-1)");
+    assert_eq!(
+        status_text(&model),
+        "  Model: openai/gpt-5.5   ⎇ main  (+3,-1)"
+    );
 }
 
 #[test]
@@ -9586,7 +9599,7 @@ fn a_newer_snapshot_replaces_the_previous_one() {
 
     model.update(UiMsg::GitProbeFinished(Some(git_snapshot(None, None))));
 
-    assert_eq!(status_text(&model), "openai/gpt-5.5");
+    assert_eq!(status_text(&model), "  Model: openai/gpt-5.5");
 }
 
 #[test]
@@ -9600,13 +9613,13 @@ fn model_switch_updates_the_status_bar() {
         Some("main"),
         None,
     ))));
-    assert_eq!(status_text(&model), "custom/model  ⎇ main");
+    assert_eq!(status_text(&model), "  Model: custom/model   ⎇ main");
 
     model.update(UiMsg::OpenPicker(PickerKind::Models));
     model.update(UiMsg::PickerMovePrevious);
     model.update(UiMsg::PickerSelect);
 
-    assert_eq!(status_text(&model), "openai/gpt-5.6-luna  ⎇ main");
+    assert_eq!(status_text(&model), "  Model: openai/gpt-5.6-luna   ⎇ main");
 }
 
 #[test]
@@ -9619,7 +9632,10 @@ fn theme_change_keeps_the_status_text() {
 
     model.apply_theme("catppuccin");
 
-    assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ main  (+0,-0)");
+    assert_eq!(
+        status_text(&model),
+        "  Model: openai/gpt-5.5   ⎇ main  (+0,-0)"
+    );
 }
 
 /// Puts the model mid-turn through public input: a snapshot with a pending user turn.
@@ -9673,7 +9689,10 @@ fn a_probe_result_reaches_the_status_bar_at_the_start_of_the_next_frame() {
 
     model.begin_frame();
 
-    assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ feature  (+2,-0)");
+    assert_eq!(
+        status_text(&model),
+        "  Model: openai/gpt-5.5   ⎇ feature  (+2,-0)"
+    );
 }
 
 #[test]
@@ -9847,11 +9866,14 @@ fn a_probe_result_is_applied_by_the_frame_tick_without_a_wake_event() {
         assert!(Instant::now() < deadline, "the probe never reported");
         std::thread::yield_now();
     }
-    assert_eq!(status_text(&model), "openai/gpt-5.5");
+    assert_eq!(status_text(&model), "  Model: openai/gpt-5.5");
 
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
-    assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ feature  (+2,-0)");
+    assert_eq!(
+        status_text(&model),
+        "  Model: openai/gpt-5.5   ⎇ feature  (+2,-0)"
+    );
 }
 
 #[test]
@@ -9935,7 +9957,7 @@ fn startup_runs_one_probe() {
     model.run().unwrap();
     // The run's own frame may already have drained the result, so frame until it shows.
     let deadline = Instant::now() + Duration::from_secs(5);
-    while status_text(&model) != "openai/gpt-5.5  ⎇ main  (+0,-0)" {
+    while status_text(&model) != "  Model: openai/gpt-5.5   ⎇ main  (+0,-0)" {
         assert!(Instant::now() < deadline, "the probe never reported");
         model.begin_frame();
         std::thread::sleep(Duration::from_millis(1));
@@ -10011,7 +10033,10 @@ fn the_probe_gets_the_working_directory_and_configured_timeout() {
 fn mode_line_starts_with_the_current_mode() {
     let model = idle_model();
 
-    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
 }
 
 #[test]
@@ -10020,7 +10045,10 @@ fn mode_changed_updates_the_mode_line() {
 
     model.update_published(|session| session.live_mut().set_mode("plan"));
 
-    assert_eq!(mode_line_text(&model), "plan mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ plan mode (shift+tab to cycle)"
+    );
 }
 
 /// A clock the test moves by hand, injected through `ModelOpts::with_clock`.
@@ -10059,7 +10087,7 @@ fn ticks_inside_the_window_keep_the_exit_prompt() {
     clock.advance(Duration::from_millis(1499));
     model.update(UiMsg::Tick);
 
-    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
+    assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
 }
 
 #[test]
@@ -10070,7 +10098,10 @@ fn ticks_past_the_window_restore_the_mode_line() {
     clock.advance(Duration::from_millis(1500));
     model.update(UiMsg::Tick);
 
-    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
 }
 
 #[test]
@@ -10093,7 +10124,7 @@ fn a_press_after_the_window_arms_again_instead_of_quitting() {
     model.update(ctrl_c());
 
     assert!(!model.quit);
-    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
+    assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
 }
 
 #[test]
@@ -10103,7 +10134,10 @@ fn editing_the_composer_disarms_the_exit_prompt() {
 
     model.update(UiMsg::ComposerChanged(1));
 
-    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
     model.update(ctrl_c());
     assert!(!model.quit, "the next press must arm again, not quit");
 }
@@ -10115,7 +10149,10 @@ fn submitting_disarms_the_exit_prompt() {
 
     model.update(UiMsg::SubmitComposer("hello".to_string()));
 
-    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
 }
 
 #[test]
@@ -10124,11 +10161,14 @@ fn a_mode_change_while_armed_shows_once_the_window_ends() {
     model.update(ctrl_c());
 
     model.update_published(|session| session.live_mut().set_mode("plan"));
-    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
+    assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
 
     clock.advance(Duration::from_millis(1500));
     model.update(UiMsg::Tick);
-    assert_eq!(mode_line_text(&model), "plan mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ plan mode (shift+tab to cycle)"
+    );
 }
 
 #[test]
@@ -10138,7 +10178,10 @@ fn interrupt_while_streaming_does_not_arm_the_exit_prompt() {
 
     model.update(ctrl_c());
 
-    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
 }
 
 #[test]
@@ -10153,9 +10196,12 @@ fn interrupt_with_a_non_empty_composer_does_not_arm_the_exit_prompt() {
     model.update(ctrl_c());
 
     assert_eq!(model.composer_text(), "");
-    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
     model.update(ctrl_c());
-    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
+    assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
     assert!(!model.quit);
 }
 
@@ -10165,7 +10211,10 @@ fn theme_change_keeps_the_mode_line_text() {
 
     model.apply_theme("catppuccin");
 
-    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
 }
 
 #[test]
@@ -10210,7 +10259,10 @@ fn esc_on_an_idle_empty_composer_neither_arms_nor_quits() {
     model.update(esc());
 
     assert!(!model.quit);
-    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
 }
 
 #[test]
@@ -10221,7 +10273,7 @@ fn esc_inside_the_exit_window_does_not_confirm_the_exit() {
     model.update(esc());
 
     assert!(!model.quit);
-    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
+    assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
     model.update(ctrl_c());
     assert!(model.quit);
 }
@@ -10265,12 +10317,14 @@ fn footer_heights(height: u16, activity: bool) -> (u16, u16) {
 #[test]
 fn short_terminals_give_up_the_mode_line_then_the_status_bar() {
     // Fixed rows: stream 1 + gap 1 + Composer 3 = 5 (+1 with the Activity Row).
+    // The Mode Line needs two rows: its own and the blank row above it.
     assert_eq!(footer_heights(5, false), (0, 0));
     assert_eq!(footer_heights(6, false), (1, 0));
-    assert_eq!(footer_heights(7, false), (1, 1));
+    assert_eq!(footer_heights(7, false), (1, 0));
+    assert_eq!(footer_heights(8, false), (1, 2));
     assert_eq!(footer_heights(6, true), (0, 0));
     assert_eq!(footer_heights(7, true), (1, 0));
-    assert_eq!(footer_heights(8, true), (1, 1));
+    assert_eq!(footer_heights(9, true), (1, 2));
 }
 
 #[test]
@@ -10291,7 +10345,7 @@ fn short_terminals_keep_a_composer_text_row() {
                 areas.composer.height
             );
             assert!(metrics.viewport_height <= height);
-            assert_eq!(areas.mode_line.height, metrics.mode_line_height);
+            assert_eq!(areas.mode_line.height, metrics.mode_line_height.min(1));
         }
     }
 }
@@ -10357,8 +10411,8 @@ fn an_open_picker_keeps_a_composer_text_row_while_streaming() {
 fn a_tall_enough_terminal_shows_the_whole_picker() {
     let picker = picker_with(5);
 
-    // 10 rows: 1 + 1 + 3 + Mode Line 1 leave 4 rows, so a 5-item picker is capped at 4 and
-    // the rows still add up to the terminal height.
+    // 10 rows: 1 + 1 + 3 + Mode Line 2 (gap + line) leave 3 rows, so a 5-item picker is capped
+    // at 3 and the rows still add up to the terminal height.
     let metrics = Model::<RealmTerminal>::layout_metrics(
         1,
         0,
@@ -10369,7 +10423,7 @@ fn a_tall_enough_terminal_shows_the_whole_picker() {
         false,
     );
 
-    assert_eq!(metrics.status_height, 4);
+    assert_eq!(metrics.status_height, 3);
     assert_eq!(
         metrics.stream_height
             + metrics.stream_composer_gap_height
@@ -10427,7 +10481,10 @@ fn ctrl_c_under_an_approval_overlay_neither_arms_nor_quits() {
     model.update(ctrl_c());
 
     assert!(!model.quit, "a prompt on screen owns Ctrl-C");
-    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
 }
 
 #[test]
@@ -10873,8 +10930,8 @@ fn a_question_call_shows_a_tab_per_question_and_sends_one_reply_when_all_are_ans
     assert_eq!(harness.focus(), Some(Id::Question));
 
     let frame = harness.frame();
-    assert!(frame.contains("1. Question 1"), "{frame}");
-    assert!(frame.contains("2. Question 2"), "{frame}");
+    assert!(frame.contains("Question 1"), "{frame}");
+    assert!(frame.contains("Question 2"), "{frame}");
     assert!(frame.contains("Choose language"), "{frame}");
 
     // The first answer moves to the second question and sends nothing yet.
@@ -11069,7 +11126,8 @@ fn a_new_waiting_session_keeps_the_selection_and_note_on_the_shown_prompt() {
     harness.frame();
     harness.key(Key::Right);
     harness.frame();
-    harness.key(Key::Char('2'));
+    // A digit would answer at once, so the note is added after moving to the option.
+    harness.key(Key::Down);
     harness.key(Key::Tab);
     harness.key(Key::Char('x'));
     harness.frame();
@@ -11258,7 +11316,7 @@ fn a_squeezed_question_fills_the_frame() {
 
     let frame = harness.frame();
     assert_eq!(harness.focus(), Some(Id::Question));
-    assert!(frame.contains("\nQuestion"), "{frame}");
+    assert!(frame.contains("── Question "), "{frame}");
     assert!(
         !frame.contains("code mode"),
         "the prompt fills the frame: {frame}"
@@ -11604,13 +11662,22 @@ fn published_mode_drives_the_mode_line_and_a_blank_mode_changes_nothing() {
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
-    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
 
     model.publish(Session::default());
-    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
 
     model.update_published(|session| session.live_mut().set_mode("plan"));
-    assert_eq!(mode_line_text(&model), "plan mode (shift+tab to cycle)");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ plan mode (shift+tab to cycle)"
+    );
 }
 
 #[test]
@@ -12415,7 +12482,7 @@ fn selecting_the_current_model_leaves_no_pending_model() {
         Command::SetModel("openai/gpt-6.1-sol".parse().unwrap())
     );
     assert_eq!(model.pending_model(), None);
-    assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
+    assert_eq!(status_text(&model), "  Model: openai/gpt-6.1-sol");
 }
 
 /// The content the Status Bar, Mode Line and Activity Row hold for the stores as they are now.
@@ -12476,8 +12543,11 @@ fn a_tool_progress_publish_leaves_the_status_and_mode_rows_unchanged() {
         footer_kept(&content, &footer_content(&mut model)),
         (true, true, true)
     );
-    assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
-    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    assert_eq!(status_text(&model), "  Model: openai/gpt-6.1-sol");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
     let last_rows = |frame: &str| {
         frame
             .lines()
@@ -12618,15 +12688,15 @@ fn picking_the_current_model_after_an_in_flight_pick_shows_the_current_model() {
 
     model.set_model("openai/gpt-5.5".parse().unwrap());
     model.set_model("openai/gpt-6.1-sol".parse().unwrap());
-    assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
+    assert_eq!(status_text(&model), "  Model: openai/gpt-6.1-sol");
 
     // The Agent publishes the earlier pick first; the status must not flash it.
     model.publish(snapshot_with_model("openai/gpt-5.5"));
-    assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
+    assert_eq!(status_text(&model), "  Model: openai/gpt-6.1-sol");
 
     model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
     assert_eq!(model.pending_model(), None);
-    assert_eq!(status_text(&model), "openai/gpt-6.1-sol");
+    assert_eq!(status_text(&model), "  Model: openai/gpt-6.1-sol");
 }
 
 #[test]
@@ -12705,7 +12775,7 @@ fn question_drafts_do_not_survive_a_new_session() {
     harness.key(tuirealm::event::Key::Char('2'));
     harness.key(tuirealm::event::Key::Enter);
     let frame = harness.frame();
-    assert!(frame.contains("✔ 1. Question 1"), "{frame}");
+    assert!(frame.contains("✔ Question 1"), "{frame}");
 
     // A new session asks a question with the same call id: nothing answered carries over.
     let second = harness.root(Session::default());
@@ -12918,12 +12988,12 @@ fn a_handled_error_does_not_clear_a_later_pending_model() {
     });
 
     model.set_model("openai/gpt-5.5".parse().unwrap());
-    assert_eq!(status_text(&model), "openai/gpt-5.5");
+    assert_eq!(status_text(&model), "  Model: openai/gpt-5.5");
 
     // The error is still on the Session while an unrelated turn lands: it is not new.
     append_assistant_turn(&mut model, "next");
 
-    assert_eq!(status_text(&model), "openai/gpt-5.5");
+    assert_eq!(status_text(&model), "  Model: openai/gpt-5.5");
 }
 
 #[test]

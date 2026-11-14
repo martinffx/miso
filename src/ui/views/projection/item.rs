@@ -381,10 +381,9 @@ pub(super) fn question_body(
     {
         lines.push(result.model_content());
     }
-    Some(vec![RenderedContentBlock::Pre(pre_block(
-        &lines.join("\n"),
-        false,
-    ))])
+    Some(vec![RenderedContentBlock::Paragraph(ParagraphBlock {
+        text: lines.join("\n"),
+    })])
 }
 
 /// The shell tool's structured result, parsed once from its output payload

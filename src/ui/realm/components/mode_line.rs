@@ -163,9 +163,9 @@ mod tests {
             system_clock(),
             UiTheme::default(),
         );
-        assert_eq!(drawn(&mut line), "code mode (shift+tab to cycle)");
+        assert_eq!(drawn(&mut line), "  ⏵⏵ code mode (shift+tab to cycle)");
         let first = line.current_line();
-        assert_eq!(drawn(&mut line), "code mode (shift+tab to cycle)");
+        assert_eq!(drawn(&mut line), "  ⏵⏵ code mode (shift+tab to cycle)");
         assert!(
             Arc::ptr_eq(&line.current_line(), &first),
             "an unchanged frame reuses the line"
@@ -173,7 +173,7 @@ mod tests {
 
         ui.borrow_mut()
             .dispatch(UiAction::Exit(Some(Instant::now())));
-        assert_eq!(drawn(&mut line), "Press Ctrl-C again to exit");
+        assert_eq!(drawn(&mut line), "  Press Ctrl-C again to exit");
         let armed = line.current_line();
         assert!(
             !Arc::ptr_eq(&armed, &first),
@@ -181,7 +181,7 @@ mod tests {
         );
 
         line.set_theme(crate::ui::theme::resolve("dracula"));
-        assert_eq!(drawn(&mut line), "Press Ctrl-C again to exit");
+        assert_eq!(drawn(&mut line), "  Press Ctrl-C again to exit");
         assert!(
             !Arc::ptr_eq(&line.current_line(), &armed),
             "a new theme rebuilds the line"
@@ -191,12 +191,12 @@ mod tests {
     #[test]
     fn the_row_shows_the_mode_or_the_exit_prompt() {
         let cases = [
-            (row("code", false), "code mode (shift+tab to cycle)"),
-            (row("plan", false), "plan mode (shift+tab to cycle)"),
-            (row("code", true), "Press Ctrl-C again to exit"),
+            (row("code", false), "  ⏵⏵ code mode (shift+tab to cycle)"),
+            (row("plan", false), "  ⏵⏵ plan mode (shift+tab to cycle)"),
+            (row("code", true), "  Press Ctrl-C again to exit"),
             (
                 row("bad\u{1b}[31mmode", false),
-                "badmode mode (shift+tab to cycle)",
+                "  ⏵⏵ badmode mode (shift+tab to cycle)",
             ),
         ];
         for (drawn, text) in cases {

@@ -173,16 +173,16 @@ mod tests {
             UiTheme::default(),
         );
         set_footer(&ui, "gpt-5", None);
-        assert_eq!(drawn(&mut bar), "openai/gpt-5");
+        assert_eq!(drawn(&mut bar), "  Model: openai/gpt-5");
         let first = bar.current_line();
-        assert_eq!(drawn(&mut bar), "openai/gpt-5");
+        assert_eq!(drawn(&mut bar), "  Model: openai/gpt-5");
         assert!(
             Arc::ptr_eq(&bar.current_line(), &first),
             "an unchanged frame reuses the line"
         );
 
         set_footer(&ui, "gpt-6", None);
-        assert_eq!(drawn(&mut bar), "openai/gpt-6");
+        assert_eq!(drawn(&mut bar), "  Model: openai/gpt-6");
         let after_model = bar.current_line();
         assert!(
             !Arc::ptr_eq(&after_model, &first),
@@ -190,7 +190,7 @@ mod tests {
         );
 
         set_footer(&ui, "gpt-6", Some(branch(Some((3, 1)))));
-        assert_eq!(drawn(&mut bar), "openai/gpt-6  ⎇ main  (+3,-1)");
+        assert_eq!(drawn(&mut bar), "  Model: openai/gpt-6   ⎇ main  (+3,-1)");
         let after_git = bar.current_line();
         assert!(
             !Arc::ptr_eq(&after_git, &after_model),
@@ -198,7 +198,7 @@ mod tests {
         );
 
         bar.set_theme(crate::ui::theme::resolve("dracula"));
-        assert_eq!(drawn(&mut bar), "openai/gpt-6  ⎇ main  (+3,-1)");
+        assert_eq!(drawn(&mut bar), "  Model: openai/gpt-6   ⎇ main  (+3,-1)");
         assert!(
             !Arc::ptr_eq(&bar.current_line(), &after_git),
             "a new theme rebuilds the line"
@@ -208,14 +208,20 @@ mod tests {
     #[test]
     fn the_row_shows_the_model_and_git() {
         let cases = [
-            (row("gpt-5", None), "openai/gpt-5"),
-            (row("gpt-5", Some(GitSnapshot::NoBranch)), "openai/gpt-5"),
-            (row("gpt-5", Some(branch(None))), "openai/gpt-5  ⎇ main"),
+            (row("gpt-5", None), "  Model: openai/gpt-5"),
+            (
+                row("gpt-5", Some(GitSnapshot::NoBranch)),
+                "  Model: openai/gpt-5",
+            ),
+            (
+                row("gpt-5", Some(branch(None))),
+                "  Model: openai/gpt-5   ⎇ main",
+            ),
             (
                 row("gpt-5", Some(branch(Some((3, 1))))),
-                "openai/gpt-5  ⎇ main  (+3,-1)",
+                "  Model: openai/gpt-5   ⎇ main  (+3,-1)",
             ),
-            (row("bad\u{1b}[31mred", None), "openai/badred"),
+            (row("bad\u{1b}[31mred", None), "  Model: openai/badred"),
         ];
         for (drawn, text) in cases {
             assert_eq!(drawn, text);
@@ -237,6 +243,6 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         let text: String = (0..20).map(|x| buffer[(x, 0)].symbol()).collect();
-        assert_eq!(text.trim_end(), "startup");
+        assert_eq!(text.trim_end(), "  Model: startup");
     }
 }

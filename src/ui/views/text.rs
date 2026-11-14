@@ -119,6 +119,47 @@ fn strip_until_osc_terminator(chars: &mut std::iter::Peekable<std::str::Chars<'_
     }
 }
 
+/// Rows of at most `width` cells, broken after a run of spaces so words stay whole.
+///
+/// No row is wider than `width`: spaces at a break that do not fit are dropped (a row wider than the
+/// terminal would wrap on screen and break the row counts), and a word wider than a row is split by
+/// display width. Every other character is kept, in order.
+pub(crate) fn wrap_words(line: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthChar;
+    let max = width.max(1);
+    let cells = |ch: char| ch.width().unwrap_or(0);
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    let mut row_width = 0;
+    let mut rest = line;
+    while !rest.is_empty() {
+        let word_end = rest.find(' ').unwrap_or(rest.len());
+        let token_end = rest[word_end..]
+            .find(|ch: char| ch != ' ')
+            .map_or(rest.len(), |offset| word_end + offset);
+        let (word, spaces) = (&rest[..word_end], &rest[word_end..token_end]);
+        rest = &rest[token_end..];
+        let word_width: usize = word.chars().map(cells).sum();
+        if row_width > 0 && row_width + word_width > max {
+            rows.push(std::mem::take(&mut row));
+            row_width = 0;
+        }
+        for ch in word.chars() {
+            if row_width > 0 && row_width + cells(ch) > max {
+                rows.push(std::mem::take(&mut row));
+                row_width = 0;
+            }
+            row.push(ch);
+            row_width += cells(ch);
+        }
+        let room = max.saturating_sub(row_width).min(spaces.len());
+        row.push_str(&spaces[..room]);
+        row_width += room;
+    }
+    rows.push(row);
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,5 +221,39 @@ mod tests {
         // Each of these characters is two cells wide: 10 characters need 20 cells.
         assert_eq!(wrapped_rows(&lines("日本語日本語日本語日"), 10), 2);
         assert_eq!(wrapped_rows(&[Line::from("a"), Line::from("b")], 10), 2);
+    }
+
+    #[test]
+    fn wrap_words_breaks_between_words_and_drops_only_spaces_at_a_break() {
+        let text = "When should a Shell Call run without asking for consent this time?";
+        let rows = wrap_words(text, 30);
+        assert_eq!(
+            rows,
+            [
+                "When should a Shell Call run ",
+                "without asking for consent ",
+                "this time?"
+            ]
+        );
+        assert!(rows.iter().all(|row| row.chars().count() <= 30));
+        assert_eq!(rows.concat().replace(' ', ""), text.replace(' ', ""));
+    }
+
+    #[test]
+    fn wrap_words_splits_a_word_wider_than_the_row() {
+        assert_eq!(
+            wrap_words(&"x".repeat(25), 10),
+            ["xxxxxxxxxx", "xxxxxxxxxx", "xxxxx"]
+        );
+    }
+
+    #[test]
+    fn wrap_words_measures_wide_characters_in_cells() {
+        assert_eq!(wrap_words("日本語 ab", 4), ["日本", "語 ", "ab"]);
+    }
+
+    #[test]
+    fn wrap_words_of_nothing_is_one_empty_row() {
+        assert_eq!(wrap_words("", 5), [""]);
     }
 }
