@@ -34,6 +34,8 @@ const toolBlocks: RenderBlock[] = [
   { AnswerBlock: { text: 'The loader is in src/config.rs and the tests pass.' } },
 ];
 
+export const empty: Session = { ...base, blocks: [], turn: 'Idle', waiting: [] };
+
 export const idle: Session = {
   ...base,
   blocks: [{ UserBlock: { text: 'hello' } }, { AnswerBlock: { text: 'Hi, how can I help?' } }],
@@ -49,6 +51,22 @@ export const working: Session = {
 };
 
 export const toolCards: Session = { ...base, blocks: toolBlocks, turn: 'Idle', waiting: [] };
+
+export const longConversation: Session = {
+  ...base,
+  blocks: [
+    ...toolBlocks,
+    { UserBlock: { text: 'now rename the loader to load_settings' } },
+    { ItemCard: { kind: 'Search', title: 'Search', summary: 'load_config', body: ['src/config.rs:42', 'src/main.rs:17', 'tests/config.rs:9'] } },
+    { ItemCard: { kind: 'Edit', title: 'Edit', summary: 'src/main.rs', body: ['+ let cfg = load_settings();', '- let cfg = load_config();'] } },
+    { AnswerBlock: { text: 'Renamed to load_settings in three files.' } },
+    { UserBlock: { text: 'run the tests again' } },
+    { ItemCard: { kind: 'Shell', title: 'Shell', summary: 'cargo test', body: ['stdout: test result: ok. 14 passed; 0 failed'] } },
+    { AnswerBlock: { text: 'All 14 tests pass.' } },
+  ],
+  turn: 'Idle',
+  waiting: [],
+};
 
 export const error: Session = {
   ...base,
@@ -78,6 +96,20 @@ export const oneWaiting: Session = {
   waiting: [call(1, 'cargo test', ['cargo test *'])],
 };
 
+export const oneWaitingNoRules: Session = {
+  ...base,
+  blocks: [{ UserBlock: { text: 'lint it' } }],
+  turn: 'AwaitingToolResponse',
+  waiting: [call(1, 'cargo clippy --all-targets', [])],
+};
+
+export const longCommand: Session = {
+  ...base,
+  blocks: [{ UserBlock: { text: 'run the release script' } }],
+  turn: 'AwaitingToolResponse',
+  waiting: [call(1, Array.from({ length: 16 }, (_, i) => `echo "step ${i + 1}" && sleep 1`).join('\n'), [])],
+};
+
 export const threeWaiting: Session = {
   ...base,
   blocks: [{ UserBlock: { text: 'build, test and lint' } }],
@@ -89,4 +121,16 @@ export const threeWaiting: Session = {
   ],
 };
 
-export const sessions = { idle, working, toolCards, error, interrupted, oneWaiting, threeWaiting };
+export const sessions = {
+  empty,
+  idle,
+  longConversation,
+  oneWaitingNoRules,
+  longCommand,
+  working,
+  toolCards,
+  error,
+  interrupted,
+  oneWaiting,
+  threeWaiting,
+};

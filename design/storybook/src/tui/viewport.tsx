@@ -16,8 +16,8 @@ export function NestedArea({ width, children }: { width: number; children: React
   return <AreaContext.Provider value={{ width, height: 0 }}>{children}</AreaContext.Provider>;
 }
 
-/** The terminal Viewport: a monospace grid, 1 cell = 1ch. Sole source for useArea. */
-export function Viewport({ width = 80, children }: { width?: number; children: ReactNode }) {
+/** The terminal Viewport: a monospace grid, 1 cell = 1ch. Sole source for useArea. `height` is the terminal window's rows, used only for the frame: content sits at the bottom and older lines clip at the top, like scrollback. */
+export function Viewport({ width = 80, height, children }: { width?: number; height?: number; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => ref.current?.focus(), []);
   return (
@@ -28,8 +28,8 @@ export function Viewport({ width = 80, children }: { width?: number; children: R
         onClick={() => ref.current?.focus()}
         // Focus never leaves the grid: Tab and Shift+Tab are inert (the mock has no cycling).
         onKeyDown={(e) => e.key === 'Tab' && e.preventDefault()}
-        className="bg-terminal-bg text-terminal-fg font-mono text-[14px] leading-[1.25] outline-none focus:ring-1 focus:ring-subtle"
-        style={{ width: `${width}ch` }}
+        className={`bg-terminal-bg text-terminal-fg font-mono text-[14px] leading-[1.25] outline-none focus:ring-1 focus:ring-subtle${height === undefined ? '' : ' flex flex-col justify-end overflow-hidden'}`}
+        style={{ width: `${width}ch`, ...(height === undefined ? {} : { height: `${height}lh` }) }}
       >
         {children}
       </div>

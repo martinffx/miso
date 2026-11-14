@@ -27,7 +27,7 @@ Line 1 of each mirrored file names its Rust file.
 
 | TS | Rust |
 |---|---|
-| `<Viewport width>`: monospace grid, 1 cell = 1ch | the terminal Viewport |
+| `<Viewport width height>`: monospace grid, 1 cell = 1ch; `height` rows clip at the top | the terminal window size |
 | `<Column style>` | `Layout::vertical` with `Constraint::Length` rows; `style` is `Paragraph::style` |
 | `<Line>`, `<Span style="accent_bold">` | `Line`, `Span::styled(.., theme.accent_bold)` |
 | `<Panel title style>` | `Block::bordered().title(..).border_style(..)` |
@@ -60,6 +60,10 @@ How `root.tsx` mirrors the Model: `SubmitComposer` becomes `Command::SubmitCompo
 2. Translate `view` into JSX over `tui/` primitives only; take colours from `theme.ts` style names, never Tailwind classes.
 3. Translate struct fields into `useState`/`useMemo`, `Component::on` into `useKeys`, and emitted `UiMsg` into `onMsg`.
 4. Add a story per named state, wrapped in the providers seeded from `fixtures/sessions.ts`; extend the fake Agent only if a new `Command` needs an answer.
+
+## Screens
+
+Open `screens/Screens` (`components/screens.stories.tsx`) for full layouts, sized by the width and height controls; content anchors to the bottom and the top clips like scrollback.
 
 ## Known limitations
 
