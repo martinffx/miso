@@ -29,7 +29,10 @@ export function Composer({ hidden, onMsg, initialDraft = '' }: ComposerProps) {
         setDraft((d) => `${d}\n`);
       } else if (draft.trim() !== '') {
         onMsg({ SubmitComposer: draft });
-        setDraft(''); // cleared once the submit is accepted (:465)
+        // Shortcut: Rust clears the draft in `Model::finish_accepted_submission`
+        // (src/ui/realm/model.rs) after the submit is accepted; the mock clears
+        // it here because root cannot reach the Composer's draft.
+        setDraft('');
       }
       return true;
     }
