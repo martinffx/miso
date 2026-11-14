@@ -428,10 +428,20 @@ fn recover_startup_session(mut session: Session) -> SessionRecovery {
 #[cfg(test)]
 mod tests;
 
+/// Test support: appends one settled user turn.
+#[cfg(test)]
+pub(crate) fn add_turn(session: &mut Session, text: &str) {
+    let id = session
+        .create_pending_user_turn(crate::agent::types::UserMessage::new(text))
+        .unwrap();
+    session.mark_user_turn_ready(id).unwrap();
+    let selected = session.select_ready_user_turns();
+    session.mark_submitting_user_turns_done(&selected).unwrap();
+}
+
 #[cfg(test)]
 mod flush_tests {
     use super::*;
-    use crate::agent::types::UserMessage;
     use crate::project::Project;
 
     fn live() -> (tempfile::TempDir, LiveSession) {
@@ -440,15 +450,6 @@ mod flush_tests {
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (live, _view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
         (dir, live)
-    }
-
-    fn add_turn(session: &mut Session, text: &str) {
-        let id = session
-            .create_pending_user_turn(UserMessage::new(text))
-            .unwrap();
-        session.mark_user_turn_ready(id).unwrap();
-        let selected = session.select_ready_user_turns();
-        session.mark_submitting_user_turns_done(&selected).unwrap();
     }
 
     #[tokio::test]

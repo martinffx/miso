@@ -1097,12 +1097,10 @@ fn a_v4_record_reads_with_the_handles_origin() {
     let handle_origin = origin_at("/work/handle");
     let store = SessionStore::new(dir.path().to_path_buf(), project(), handle_origin.clone());
     let record = session_record(Utc::now());
-    let mut value = serde_json::to_value(&record).unwrap();
-    value["format"] = serde_json::json!("miso-session-v4");
-    value.as_object_mut().unwrap().remove("origin");
     let path = store.session_path(record.id());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&record).unwrap()).unwrap();
+    downgrade_to_v4(&path);
 
     let read = store.read(record.id()).unwrap();
 

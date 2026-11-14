@@ -4,6 +4,8 @@ use crate::agent::types::{
     TurnStatus, UserMessage, UserTurnStatus,
 };
 use crate::project::Project;
+use crate::project::test_git::repo_with_worktree;
+use crate::session_store::downgrade_to_v4;
 use chrono::Duration;
 use std::path::Path;
 use std::sync::Arc;
@@ -1803,15 +1805,6 @@ fn overlay_keeps_config_without_a_stored_model_id() {
     assert_eq!(overlay_session_model(config.clone(), None), config);
 }
 
-/// Rewrites a stored file as a v4 record: the old marker and no origin.
-fn downgrade_to_v4(path: &Path) {
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    value["format"] = serde_json::json!("miso-session-v4");
-    value.as_object_mut().unwrap().remove("origin");
-    std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
-}
-
 #[test]
 fn recovering_a_v4_root_with_an_unsettled_v4_child_rewrites_both_as_v5_with_the_origin() {
     let dir = tempfile::tempdir().unwrap();
@@ -1898,20 +1891,6 @@ fn record_at(
     )
 }
 
-/// A temp git repo with a second worktree, as canonical paths.
-fn repo_with_worktree() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
-    use crate::project::test_git::git;
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
-    let repo = base.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q"]);
-    git(&repo, &["commit", "--allow-empty", "-q", "-m", "init"]);
-    let other = base.join("other");
-    git(&repo, &["worktree", "add", "-q", other.to_str().unwrap()]);
-    (tmp, repo, other)
-}
-
 fn store_for(state: &Path, origin: &crate::project::SessionOrigin) -> SessionStore {
     let project = Project::from_origin(origin).unwrap();
     SessionStore::new(state.to_path_buf(), project, origin.clone())
@@ -1987,12 +1966,10 @@ fn a_v4_records_target_uses_the_launch_origin() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), project());
     let record = record_for(finalized_session("old"), Utc::now());
-    let mut value = serde_json::to_value(&record).unwrap();
-    value["format"] = serde_json::json!("miso-session-v4");
-    value.as_object_mut().unwrap().remove("origin");
     let path = store.session_path(record.id());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&record).unwrap()).unwrap();
+    downgrade_to_v4(&path);
 
     let (origin, _) =
         LiveSession::validate_startup(&store, StartupSessionMode::Resume(record.id())).unwrap();

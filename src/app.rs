@@ -961,31 +961,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_resumed_session_runs_in_its_stored_root_not_the_launch_directory() {
-        use crate::project::test_git::git;
-        let tmp = tempfile::tempdir().unwrap();
+        let (tmp, a, b) = crate::project::test_git::repo_with_worktree();
         let base = tmp.path().canonicalize().unwrap();
-        let (a, b) = (base.join("a"), base.join("b"));
-        std::fs::create_dir_all(&a).unwrap();
-        git(&a, &["init", "-q"]);
-        std::fs::write(a.join("seed.txt"), "seed").unwrap();
-        git(&a, &["add", "."]);
-        git(&a, &["commit", "-q", "-m", "init"]);
-        git(
-            &a,
-            &["worktree", "add", "-q", "-b", "other", b.to_str().unwrap()],
-        );
         std::fs::write(a.join("only-in-a.txt"), "from a").unwrap();
         let (created_store, created_target, _) =
             resolve(&base, &a, StartupSessionMode::New).into_parts();
         let (mut live, _view) = LiveSession::start(created_store, created_target.session).unwrap();
-        live.update(|session| {
-            let id = session
-                .create_pending_user_turn(crate::agent::types::UserMessage::new("hi"))
-                .unwrap();
-            session.mark_user_turn_ready(id).unwrap();
-            let selected = session.select_ready_user_turns();
-            session.mark_submitting_user_turns_done(&selected).unwrap();
-        });
+        live.update(|session| crate::agent::live_session::add_turn(session, "hi"));
         live.flush().await;
         let id = live.session().id();
 

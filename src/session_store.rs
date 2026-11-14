@@ -603,6 +603,17 @@ fn check_persistable(record: &SessionRecord) -> Result<(), SessionStoreError> {
     Ok(())
 }
 
+/// Test support: rewrites a stored file as a v4 record, with the old format
+/// marker and no origin.
+#[cfg(test)]
+pub(crate) fn downgrade_to_v4(path: &std::path::Path) {
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    value["format"] = serde_json::json!("miso-session-v4");
+    value.as_object_mut().unwrap().remove("origin");
+    std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
 #[cfg(test)]
 mod tests;
 

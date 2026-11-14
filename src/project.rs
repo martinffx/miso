@@ -365,7 +365,7 @@ fn hex_hash(path: &Path) -> String {
 /// Git fixtures pinned away from the developer's git config.
 #[cfg(test)]
 pub(crate) mod test_git {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
 
     pub(crate) fn git(dir: &Path, args: &[&str]) {
@@ -382,6 +382,32 @@ pub(crate) mod test_git {
             .status()
             .expect("git runs");
         assert!(status.success(), "git {args:?} failed");
+    }
+
+    /// A temp git repo with one commit and a linked worktree, as canonical
+    /// paths: `(tmp, main checkout "repo", linked worktree "other")`.
+    pub(crate) fn repo_with_worktree() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let repo = base.join("repo");
+        let other = base.join("other");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("marker.txt"), "marker").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "other",
+                other.to_str().unwrap(),
+            ],
+        );
+        (tmp, repo, other)
     }
 }
 
@@ -542,15 +568,7 @@ mod tests {
 
     #[test]
     fn two_worktrees_share_a_project_key_with_different_workspace_roots() {
-        let tmp = tempfile::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        let other = tmp.path().join("other");
-        std::fs::create_dir_all(&repo).unwrap();
-        init_repo(&repo);
-        git(
-            &repo,
-            &["worktree", "add", "-q", other.to_str().unwrap(), "-b", "wt"],
-        );
+        let (_tmp, repo, other) = test_git::repo_with_worktree();
 
         let a = SessionOrigin::from_launch(&repo).unwrap();
         let b = SessionOrigin::from_launch(&other).unwrap();

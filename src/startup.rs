@@ -88,8 +88,8 @@ pub fn resolve_startup(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::types::UserMessage;
-    use crate::project::test_git::git;
+    use crate::agent::live_session::add_turn;
+    use crate::project::test_git::{git, repo_with_worktree};
     use std::fs;
     use uuid::Uuid;
 
@@ -101,19 +101,7 @@ mod tests {
 
     /// A git repo `a` with one commit and a linked worktree `b`.
     fn fixture() -> Fixture {
-        let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
-        let a = base.join("a");
-        let b = base.join("b");
-        fs::create_dir_all(&a).unwrap();
-        git(&a, &["init", "-q"]);
-        fs::write(a.join("marker.txt"), "marker").unwrap();
-        git(&a, &["add", "."]);
-        git(&a, &["commit", "-q", "-m", "init"]);
-        git(
-            &a,
-            &["worktree", "add", "-q", "-b", "other", b.to_str().unwrap()],
-        );
+        let (tmp, a, b) = repo_with_worktree();
         Fixture { tmp, a, b }
     }
 
@@ -133,15 +121,6 @@ mod tests {
             launch,
             mode,
         )
-    }
-
-    fn add_turn(session: &mut crate::agent::types::Session, text: &str) {
-        let id = session
-            .create_pending_user_turn(UserMessage::new(text))
-            .unwrap();
-        session.mark_user_turn_ready(id).unwrap();
-        let selected = session.select_ready_user_turns();
-        session.mark_submitting_user_turns_done(&selected).unwrap();
     }
 
     /// Starts the Live Session, makes it save once and returns its Session id.
