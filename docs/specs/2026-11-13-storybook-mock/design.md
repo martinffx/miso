@@ -13,7 +13,7 @@
   - One story per named state of each component.
   - One interactive root story driven by the keyboard.
   - A README that maps each TS construct to its Rust counterpart.
-- **Out of scope:** Checklist, Agent Blocks, inspector, permissions panel, Composer Pickers, Question Prompt, themes other than `default`, text wrapping and Native Scrollback, CI integration, automated story tests, and any change to the Rust code.
+- **Out of scope:** Composer History, the Composer argument hint, `Reading files...`, the `V` unfold of a clipped command, Checklist, Agent Blocks, inspector, permissions panel, Composer Pickers, Question Prompt, themes other than `default`, text wrapping and Native Scrollback, CI integration, automated story tests, and any change to the Rust code.
 
 ## User Stories
 
@@ -22,7 +22,7 @@
 - **US-2 (must)** As a developer, I want to drive the root layout with the keyboard, so that I can show a behaviour rather than describe it.
   - Given the interactive root story, when I type and press Enter, then `UiMsg::SubmitComposer` and `Command::SubmitComposer` appear in the Actions panel and a User Block appears in the Stream Section, followed by `working...` and then an AnswerBlock.
   - Given a call awaiting approval, then the Permission Prompt replaces the Composer. Pressing `1`–`3` or `↑`/`↓` and then Enter emits one `Decide`, and the Composer returns with its draft.
-  - Given an idle turn and an empty Composer, when I press Ctrl-C, then the Mode Line reads `Press Ctrl-C again to exit` for 1.5 s, and a second Ctrl-C within that window logs `Quit`.
+  - Given an idle turn and an empty Composer, when I press Ctrl-C, then the Mode Line reads `Press Ctrl-C again to exit` for 1.5 s, and a second Ctrl-C within that window logs `Interrupt(CtrlC)` and `quit`.
 - **US-3 (must)** As a developer, I want to port a mock component to tuirealm by translation, not redesign.
   - Given a mock component, then its file name, props type, Selectors, `UiMsg` variants and theme style names match the Rust counterpart, and the README maps each primitive and hook to its Rust construct.
 - **US-4 (must)** As a developer, I want to bring an existing Rust component into Storybook the same way.
@@ -45,11 +45,11 @@ The mock copies today's rendering and props:
 | Text primitives | ratatui `Line`/`Span`/`Style`, `Layout`, `Block` | new: React primitives with the same names | Components port 1:1 |
 | Status Bar | `views/status_bar.rs` `StatusBarProps{model, git}`; `views/footer.rs` `status_bar_line` renders `model  ⎇ branch  (+3,-1)`; `GitSnapshot::{NoBranch, Branch{name, diff?}}` | reuse | Status Bar stories |
 | Mode Line | `views/mode_line.rs` `ModeLineProps{mode, exit_armed}`; `mode_line_armed` renders `{mode} mode (shift+tab to cycle)` or `Press Ctrl-C again to exit`; 1.5 s `ExitConfirmation` | reuse | Mode Line and Exit Confirmation stories |
-| Activity Row | `views/activity.rs` `ActivityProps`, `Activity`, `text()` (`⠋ working...`, `awaiting tool response`, `Reading files...`, `interrupted`, `error: …`); spinner frames in `views/thinking_indicator.rs` | reuse | Activity stories |
+| Activity Row | `views/activity.rs` `ActivityProps`, `Activity`, `text()` (`⠋ working...`, `awaiting tool response`, `interrupted`, `error: …`); spinner frames in `views/thinking_indicator.rs` | reuse | Activity stories |
 | Stream Section | `views/projection/render.rs`: User Block `> text`; ItemCard `⏺ Title(summary)` coloured by `ItemKind`, body lines `  - `, `    ... N lines hidden` after 5 rows (10 for shell); thinking card in `thinking_accent`; AnswerBlock `⏺ ` then a `  ` indent | reuse | Stream Section stories |
-| Composer | `realm/components/composer.rs`: top `─` rule, `> ` gutter in `accent_bold`, bottom `─` rule or `─ {argument_hint} `; Composer History on Up/Down | reuse | Composer stories and typing |
-| Permission Prompt | `realm/components/prompt.rs` `PromptPanel`: bordered in `accent_bold`, title chip, tab strip (`○ … ✓ !`), body in `primary_bold`, options `> 1. Run once`, two-line keys footer. `permission_prompt.rs`: chip `Approve · owner · 1 of N`, `Command (tabs display as spaces):`, clipped at 12 lines with `V`, options Run once / Run and always allow (only when rules are offered) / Deny, emits `UiMsg::Decide(id, Decision)` | reuse | Permission Prompt stories and answering |
-| UI Store | `store/ui.rs`: `UiState` plus pure `reduce(state, UiAction)` | reuse a subset: `size`, `phase`, `awaiting`, `git`, `exit` | Shared facts the layout reads |
+| Composer | `realm/components/composer.rs`: top `─` rule, `> ` gutter in `accent_bold`, bottom `─` rule (the argument hint and Composer History are cut) | reuse | Composer stories and typing |
+| Permission Prompt | `realm/components/prompt.rs` `PromptPanel`: bordered in `accent_bold`, title chip, tab strip (`○ … ✓ !`), body in `primary_bold`, options `> 1. Run once`, two-line keys footer. `permission_prompt.rs`: chip `Approve · owner · 1 of N`, `Command (tabs display as spaces):`, clipped at 12 lines (the `V` unfold is cut), options Run once / Run and always allow (only when rules are offered) / Deny, emits `UiMsg::Decide(id, Decision)` | reuse | Permission Prompt stories and answering |
+| UI Store | `store/ui.rs`: `UiState` plus pure `reduce(state, UiAction)` | reuse a subset: `phase`, `awaiting`, `git`, `exit` | Shared facts the layout reads |
 | Agent Store | `store/agent.rs`: `AgentStore{root, dispatch(Command) -> bool}`, `AgentLink` | reuse with a fixture Session; `dispatch` logs to Actions | Show what goes to the Agent |
 | Screen | `store/screen.rs`: `Screen{base, prompt, keys}`, derived; a prompt band replaces the Composer | reuse: derived, never stored | The prompt replaces the Composer |
 | Memo / Same | `component/memo.rs` `Memo<D: Same, T>` | reuse as `useMemo` keyed on props and width | Mirror component shape |
@@ -65,23 +65,24 @@ Approach: idiomatic React over a shared TUI primitive set. Rendering differs bet
 design/storybook/
   package.json  .storybook/{main,preview}.ts  README.md (TS ↔ Rust mapping)
   src/
-    tui/        Viewport Column Row Line Span Panel  useArea  useKeys
+    tui/        Viewport Column Line Span Panel  useArea  useKeys
     theme.ts    StyleName -> Tailwind classes; default palette as @theme tokens
-    store/      agent.tsx (AgentStore + scripted fake Agent)  ui.ts (UiState, UiAction, reduce)  screen.ts (screen)
-    views/      props types and Selectors: status_bar, mode_line, activity, footer, projection/block
-    components/ status_bar mode_line activity stream_section composer permission_prompt root  (+ *.stories.tsx)
-    fixtures/   sessions.ts
+    store/      agent.tsx (AgentStore)  ui.ts (UiState, UiAction, reduce)  screen.ts (screen)
+    views/      props types and view functions: status_bar, mode_line, activity, footer, projection/{block,render}
+    components/ status_bar mode_line activity stream_section composer prompt permission_prompt root  (+ *.stories.tsx)
+    fixtures/   sessions.ts  fake_agent.ts (scripted fake Agent)
 ```
 
 **Primitives (`tui/`).** These are the only things a component renders:
 
 | TS | Rust |
 |---|---|
-| `<Viewport width height>`: monospace grid, 1 cell = 1ch | the terminal Viewport |
-| `<Column>` / `<Row>`, children carrying `size={n \| "fill"}` | `Layout::vertical/horizontal` with `Constraint::{Length, Fill}` |
+| `<Viewport width>`: monospace grid, 1 cell = 1ch | the terminal Viewport |
+| `<Column style>`: rows stack, each its own line count | `Layout::vertical` with `Constraint::Length`; `style` is `Paragraph::style` |
+| `<NestedArea width>`: a smaller `area` for a Block's inner Rect | the inner `Rect` of a Block |
 | `<Line>`, `<Span style="accent_bold">` | `Line`, `Span::styled(.., theme.accent_bold)` |
 | `<Panel title style>` | `Block::bordered().title(..).border_style(..)` |
-| `useArea()` → `{width, height}` | the `area: Rect` passed to `view` |
+| `useArea()` → `{width, height}`, `<NestedArea>` for a Block's inner area | the `area: Rect` passed to `view` |
 | `useKeys(handler, active)` | `Component::on(&Event)` |
 | `useState` | component struct field |
 | `useMemo` | `Memo` |
@@ -91,7 +92,7 @@ Tailwind classes appear only inside `theme.ts`, for colour and text modifiers. T
 
 **Stores.**
 - `AgentStoreProvider` holds the fixture `Session` and `dispatch(Command)`.
-- `dispatch` logs to the Storybook Actions panel and runs a scripted fake Agent:
+- `dispatch` logs to the Storybook Actions panel and runs a scripted fake Agent (`fixtures/fake_agent.ts`):
   - `SubmitComposer` → append a User Block, set the turn to `Streaming`, then after about 1 s append an AnswerBlock and return to `Idle`.
   - If the text contains `run`, it adds a pending `ApprovalCall` instead.
   - `ToolApproval` settles the call. `Cancel` sets `Interrupted`.
@@ -104,7 +105,8 @@ Tailwind classes appear only inside `theme.ts`, for colour and text modifiers. T
 - The `active` flag passed to `useKeys` mirrors `sync_focus`.
 
 **Components.**
-- There is one file per Rust component, with the same name.
+- There is one file per Rust component, with the same name. The generic panel is `prompt.tsx` (`PromptPanel`); `permission_prompt.tsx` builds its tabs.
+- Selectors live in the component file, as in Rust.
 - Each one selects its props, keeps local state in `useState`, memoises rows in `useMemo`, and returns primitives.
 - Outgoing intents are `UiMsg` values with the Rust variant names.
 - `root` turns them into `Command`s, mirroring `Model::update`.
@@ -122,15 +124,16 @@ type StyleName = 'accent_bold' | 'secondary' | 'primary_bold' | 'user_block_text
   | 'item_card_prefix' | 'item_card_body' | 'thinking_accent' | 'shell_accent' | 'search_accent'
   | 'read_accent' | 'edit_accent' | 'permission_accent' | 'error_accent' | 'diff_add' | 'diff_delete'
   | 'muted' | 'subtle';                                   // UiTheme fields
-type Key = { code: 'Enter' | 'Esc' | 'Tab' | 'BackTab' | 'Up' | 'Down' | 'Left' | 'Right' | 'Backspace' | { Char: string }; ctrl?: true }; // crossterm KeyEvent
+type Key = { code: 'Enter' | 'Esc' | 'Tab' | 'BackTab' | 'Up' | 'Down' | 'Left' | 'Right' | 'Backspace' | { Char: string }; ctrl?: true; shift?: true; alt?: true }; // crossterm KeyEvent
 type Decision = { Approve: { note?: string } } | { Remember: { note?: string } } | { Deny: { note?: string } }; // agent::protocol::Decision
-type UiMsg = { SubmitComposer: string } | { Decide: [ItemId, Decision] } | 'HistoryOlder' | { HistoryNewer: { agents_shortcut: boolean } }
-  | 'Cancel' | 'Quit' | 'CycleMode';                     // subset of realm/types.rs UiMsg
-type Command = { SubmitComposer: { submission_id: string; text: string } }
+type UiMsg = { SubmitComposer: string } | { Decide: [ItemId, Decision] }
+  | { Interrupt: 'CtrlC' | 'Esc' };                       // subset of realm/types.rs UiMsg
+type Command = { SessionCommand: { session_id: string; command: Command } }
+  | { SubmitComposer: { submission_id: string; text: string } }
   | { ToolApproval: { tool_item_id: ItemId; decision: Decision } } | 'Cancel'; // subset of agent::protocol::Command
 ```
 
-The `Cancel`, `Quit` and `CycleMode` variants of `UiMsg` stand in for the Rust Model's handling of those keys. During implementation, use the exact Rust variant names where they exist.
+`Interrupt` carries the key that raised it. The Model decides what it means: cancel the turn, clear the Composer, or arm the Exit Confirmation. `SessionCommand` is the wrapper the Model puts around a Command so it reaches the session that owns the prompt; `Decide` becomes `SessionCommand{ToolApproval}` and `Cancel` from a prompt is wrapped the same way.
 
 ## Data Model
 
@@ -139,7 +142,7 @@ The fixture types are not persisted:
 ```ts
 type GitSnapshot = 'NoBranch' | { Branch: { name: string; diff?: { insertions: number; deletions: number } } };
 type TurnSummary = 'Idle' | 'Streaming' | 'AwaitingToolResponse' | 'Interrupted' | { Error: string };
-type ItemKind = 'Thinking' | 'Shell' | 'Search' | 'Read' | 'Write' | 'Edit';
+type ItemKind = 'Thinking' | 'Question' | 'Shell' | 'Search' | 'Read' | 'Write' | 'Edit' | 'Web' | 'Docs' | 'Git' | 'Permission' | 'Error' | 'Unknown'; // views/projection/block.rs
 type RenderBlock = { UserBlock: { text: string } }
   | { ItemCard: { kind: ItemKind; title: string; summary?: string; body: string[] } }
   | { AnswerBlock: { text: string } };

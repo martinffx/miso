@@ -20,6 +20,10 @@ export function Composer({ hidden, onMsg, initialDraft = '' }: ComposerProps) {
 
   // key_to_action: Enter submits, a shift, ctrl or alt Enter inserts a newline.
   useKeys((key) => {
+    if (key.code === 'Esc' || (key.ctrl && typeof key.code === 'object' && key.code.Char === 'c')) {
+      onMsg({ Interrupt: key.code === 'Esc' ? 'Esc' : 'CtrlC' });
+      return true;
+    }
     if (key.code === 'Enter') {
       if (key.shift || key.ctrl || key.alt) {
         setDraft((d) => `${d}\n`);

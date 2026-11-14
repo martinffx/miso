@@ -26,6 +26,8 @@ export function Viewport({ width = 80, children }: { width?: number; children: R
         ref={ref}
         tabIndex={0}
         onClick={() => ref.current?.focus()}
+        // Focus never leaves the grid: Tab and Shift+Tab are inert (the mock has no cycling).
+        onKeyDown={(e) => e.key === 'Tab' && e.preventDefault()}
         className="bg-terminal-bg text-terminal-fg font-mono text-[14px] leading-[1.25] outline-none focus:ring-1 focus:ring-subtle"
         style={{ width: `${width}ch` }}
       >

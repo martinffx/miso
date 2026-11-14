@@ -6,6 +6,55 @@
 make storybook   # from the repo root: bun install, then Storybook on http://localhost:6006
 ```
 
+Open `components/Root` for the interactive layout (click the grid for keyboard focus): type and press Enter, include "run" to raise an approval, press Ctrl-C twice to see the Exit Confirmation.
+
 ## TS and Rust mapping
 
-Filled in with the component tasks.
+Each TS file mirrors one Rust file at the same relative path under `src/` (`src/ui/realm/components/prompt.rs` is `src/components/prompt.tsx`, `src/ui/views/footer.rs` is `src/views/footer.ts`). Type and variant names are verbatim. Only `fixtures/` and the fake Agent have no Rust counterpart.
+
+| TS | Rust |
+|---|---|
+| `<Viewport width>`: monospace grid, 1 cell = 1ch | the terminal Viewport |
+| `<Column style>` | `Layout::vertical` with `Constraint::Length` rows; `style` is `Paragraph::style` |
+| `<Line>`, `<Span style="accent_bold">` | `Line`, `Span::styled(.., theme.accent_bold)` |
+| `<Panel title style>` | `Block::bordered().title(..).border_style(..)` |
+| `<NestedArea width>` / `useArea()` giving `{width, height}` | the inner `Rect` of a Block / the `area: Rect` passed to `view` |
+| `useKeys(handler, active)`, `Key` | `Component::on(&Event)`, crossterm `KeyEvent`; `active` mirrors `sync_focus` |
+| `useState` | component struct field (draft, selected tab) |
+| `useMemo` | `Memo` |
+| `useEffect`: the 250 ms interval; the blocks effect | the `Tick` subscription / `PHASE_PERIOD` (`model.rs`); `take_awaiting` (`model.rs`) |
+| `AgentStoreProvider`, `useAgentStore(selector)`, `useAgentDispatch()` | `Shared<AgentStore>`: `select` over the published Session, `dispatch(Command) -> bool` |
+| `UiStoreProvider`, `useUiStore(selector)`, `useUiDispatch()`, `UiAction`, `reduce` | `Shared<UiStore>`, `UiAction`, the pure `reduce` in `store/ui.rs` (subset: `phase`, `awaiting`, `git`, `exit`) |
+| `screen(session, ..)` in `store/screen.ts` | `store/screen.rs`: `Screen{base, prompt, keys}`, derived each render and never stored |
+| `UiMsg` (`SubmitComposer`, `Decide`, `Interrupt(CtrlC \| Esc)`) | `realm/types.rs` `UiMsg`, a subset |
+| `Command` (`SubmitComposer`, `ToolApproval`, `Cancel`, `SessionCommand` wrapper) | `agent::protocol::Command`, a subset |
+| Selectors (`useStatusBarProps`, `useActivityProps`, `useModeLineProps`) in the component file | the `*_props` selectors in the component file |
+| Style names in `theme.ts` (`accent_bold`, `diff_add`, ..) | `UiTheme` fields in `src/ui/theme.rs` |
+
+How `root.tsx` mirrors the Model: `SubmitComposer` becomes `Command::SubmitComposer` and sets `Awaiting`; `Decide` becomes `SessionCommand{ToolApproval}`; an interrupt with a prompt shown sends `SessionCommand{Cancel}`, and with a turn working sends `Cancel`; an idle Ctrl-C arms the Exit Confirmation for 1.5 s and a second one logs `quit` (the mock cannot exit). Every `UiMsg` and `Command` is logged to the Actions panel.
+
+## Port a mock component to tuirealm
+
+1. Create the Rust file at the path the mock file mirrors; keep the type, props and selector names.
+2. Replace each primitive with its Rust construct from the table; style names map to `UiTheme` fields.
+3. Turn `useState` into struct fields, `useMemo` into `Memo`, store hooks into selectors over the shared stores.
+4. Turn `useKeys` into `Component::on`, and each `onMsg(UiMsg)` into the returned `UiMsg`; map it to a `Command` in `Model::update`.
+5. Drop the fake Agent: the real Agent publishes the Session.
+
+## Port a Rust component to the mock
+
+1. Create the TS file at the mirrored path and copy the props type and selector, keeping names and variants verbatim.
+2. Translate `view` into JSX over `tui/` primitives only; take colours from `theme.ts` style names, never Tailwind classes.
+3. Translate struct fields into `useState`/`useMemo`, `Component::on` into `useKeys`, and emitted `UiMsg` into `onMsg`.
+4. Add a story per named state, wrapped in the providers seeded from `fixtures/sessions.ts`; extend the fake Agent only if a new `Command` needs an answer.
+
+## Known limitations
+
+- No text wrapping (rows clip) and no scrollback or commit.
+- Default theme only.
+- Not mocked: Composer History, argument hint, `V` unfold of a clipped command, the note editor, arming a decision, `Reading files...`, Checklist, Agent Blocks, inspector, permissions panel, Composer Pickers and Question Prompt.
+- Tab, Shift+Tab, Home/End and Ctrl-Up/Down are inert, even though footers mention them.
+- Esc or Ctrl-C with a Composer draft does not clear it (Rust does): the draft is Composer-local state the root cannot read.
+- Detail lines (Timeout, Workspace Root, Shell) are omitted from the Permission Prompt.
+- Fonts are not bundled; the grid uses the system monospace font.
+- Tailwind layout classes also appear in `tui/` (the primitives); components use none.
