@@ -19,7 +19,7 @@ ADR-0008 says `update` is the one place UI state changes, but a draw also record
 ## Considered Options
 
 - **Elm: state in the Model, a draw report applied as `UiMsg::Drawn`, a second draw.** Rejected: it fights tuirealm and keeps the Model as the hub.
-- **A generic `Store<S, A>` with subscriptions (zustand-style).** Rejected for the reasons in ADR-0013. The stores are pull-based, with no subscriptions and no config store until a second `miso.toml` field needs one.
+- **A generic `Store<S, A>` with subscriptions (zustand-style).** Rejected for the reasons in ADR-0013. The stores are pull-based, with no subscriptions and no config store until a second `miso.toml` field needs one. *Amended 2026-11-14: the Agent publishes config in the Session's live state, and the UI sends `SetSetting`; the UI still keeps no config store.*
 - **A `use_effect` primitive.** Rejected: most of what it would run depends on earlier observations, and a generic primitive hides the order that the named steps make explicit.
 - **Deriving everything with `Memo`.** Rejected: queue order, launch order, delivery and the hold depend on history a Session no longer states.
 

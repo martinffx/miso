@@ -60,6 +60,8 @@ pub enum UiMsg {
         crate::agent::protocol::Decision,
     ),
     ConfigClose,
+    /// A theme chosen on the Settings tab: show it now. The tab saves it itself.
+    ApplyTheme(String),
     /// Enter on an Agents tab row: open the Inspector on that child.
     InspectAgent(uuid::Uuid),
     /// Space on an Agents tab row: hide or show that child in the viewport.

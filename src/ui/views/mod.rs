@@ -4,6 +4,7 @@ mod activity;
 mod agent_blocks;
 pub(crate) mod agent_header;
 mod checklist;
+pub(crate) mod config_settings;
 pub(crate) mod config_status;
 pub(crate) mod footer;
 mod inspector;

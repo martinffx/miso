@@ -1514,6 +1514,7 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::Decide(id, decision) => self.decide(id, decision),
             UiMsg::ConfigClose => self.close_config(),
+            UiMsg::ApplyTheme(name) => self.apply_theme(&name),
             UiMsg::InspectAgent(id) => {
                 self.agents.borrow_mut().open_inspector(id);
                 self.inspector_command(INSPECTOR_CMD_RESET_SCROLL);
@@ -2082,6 +2083,7 @@ impl<T: MisoTerminal> Model<T> {
                 auth_source: self.selection_metadata.auth_source.clone(),
                 workspace_root: self.selection_metadata.current_working_directory.clone(),
             },
+            self.selection_metadata.modes.clone(),
             self.theme.clone(),
         );
         if let Err(error) = self.app.mount(Id::Config, Box::new(panel), Vec::new()) {

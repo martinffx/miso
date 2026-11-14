@@ -144,6 +144,8 @@ theme = "catppuccin"
 
 If the config file is missing or the theme is unrecognized, the `default` theme is used.
 
+`/config` can change and save the theme (and other settings) without editing the file; `/theme` stays session-only.
+
 ## Documentation Map
 
 Miso is one bounded context; its glossary is split across the files below by owning module. A term is defined once, in the file that owns it.

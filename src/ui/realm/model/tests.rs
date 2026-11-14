@@ -13317,7 +13317,7 @@ fn config_opens_on_settings_and_permissions_opens_on_permissions() {
     assert!(
         frame.contains("Settings")
             && frame.contains("Permissions")
-            && frame.contains("coming soon"),
+            && frame.contains("type to filter"),
         "{frame}"
     );
 
@@ -13329,6 +13329,34 @@ fn config_opens_on_settings_and_permissions_opens_on_permissions() {
     assert!(!harness.model.config_open());
     harness.open_config();
     assert!(harness.frame().contains("Session rules (editable)"));
+}
+
+#[test]
+fn choosing_a_theme_on_the_settings_tab_applies_it_and_saves_it() {
+    use crate::agent::protocol::ConfigTab;
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    harness.model.update_published(|session| {
+        session
+            .live_mut()
+            .set_config(Arc::new(crate::config::ConfigState::for_test(
+                Default::default(),
+                Path::new("/cfg/miso.toml"),
+            )));
+    });
+    harness.open_config_with("/config", ConfigTab::Settings);
+    harness.key(Key::Enter);
+    harness.key(Key::Down);
+    harness.key(Key::Down);
+    harness.key(Key::Enter);
+    assert_eq!(harness.model.current_theme_name(), "dracula");
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SetSetting(crate::config::Setting::Theme(
+            "dracula".into()
+        ))]
+    );
 }
 
 #[test]

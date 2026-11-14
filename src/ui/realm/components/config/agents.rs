@@ -1,7 +1,7 @@
 //! The Agents tab body: the root Session's children with their status. Enter inspects a child,
 //! Space hides or shows a running one.
 
-use super::BodyOutcome;
+use super::{BodyKey, BodyOutcome};
 use crate::ui::realm::agents::{AgentViews, ChildRow, ChildState};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::Shared;
@@ -13,12 +13,6 @@ use tuirealm::ratatui::layout::Rect;
 use tuirealm::ratatui::style::Style;
 use tuirealm::ratatui::text::{Line, Span};
 use tuirealm::ratatui::widgets::Paragraph;
-
-/// What the body made of a key: an outcome for the panel, or a message for the Model.
-pub(super) enum AgentsKey {
-    Body(BodyOutcome),
-    Msg(UiMsg),
-}
 
 pub(super) struct AgentsBody {
     agents: Shared<AgentViews>,
@@ -38,32 +32,32 @@ impl AgentsBody {
             .cloned()
     }
 
-    pub(super) fn on_key(&mut self, key: &KeyEvent) -> AgentsKey {
+    pub(super) fn on_key(&mut self, key: &KeyEvent) -> BodyKey {
         let rows = self.agents.borrow().child_rows();
         // Clamp first: the list can shrink between draws.
         self.selected = self.selected.min(rows.len().saturating_sub(1));
         match key.code {
-            Key::Esc => AgentsKey::Body(BodyOutcome::Close),
-            Key::Up if self.selected == 0 => AgentsKey::Body(BodyOutcome::AboveFirstRow),
+            Key::Esc => BodyKey::Body(BodyOutcome::Close),
+            Key::Up if self.selected == 0 => BodyKey::Body(BodyOutcome::AboveFirstRow),
             Key::Up => {
                 self.selected -= 1;
-                AgentsKey::Body(BodyOutcome::Handled)
+                BodyKey::Body(BodyOutcome::Handled)
             }
             Key::Down => {
                 self.selected = (self.selected + 1).min(rows.len().saturating_sub(1));
-                AgentsKey::Body(BodyOutcome::Handled)
+                BodyKey::Body(BodyOutcome::Handled)
             }
             Key::Enter => match self.selected_row(&rows) {
-                Some(row) => AgentsKey::Msg(UiMsg::InspectAgent(row.id)),
-                None => AgentsKey::Body(BodyOutcome::Handled),
+                Some(row) => BodyKey::Msg(UiMsg::InspectAgent(row.id)),
+                None => BodyKey::Body(BodyOutcome::Handled),
             },
             Key::Char(' ') => match self.selected_row(&rows) {
                 Some(row) if matches!(row.state, ChildState::Running { .. }) => {
-                    AgentsKey::Msg(UiMsg::ToggleAgentHidden(row.id))
+                    BodyKey::Msg(UiMsg::ToggleAgentHidden(row.id))
                 }
-                _ => AgentsKey::Body(BodyOutcome::Handled),
+                _ => BodyKey::Body(BodyOutcome::Handled),
             },
-            _ => AgentsKey::Body(BodyOutcome::Handled),
+            _ => BodyKey::Body(BodyOutcome::Handled),
         }
     }
 
@@ -108,7 +102,7 @@ mod tests {
     use super::*;
     use tuirealm::event::KeyModifiers;
 
-    fn press(body: &mut AgentsBody, code: Key) -> AgentsKey {
+    fn press(body: &mut AgentsBody, code: Key) -> BodyKey {
         body.on_key(&KeyEvent {
             code,
             modifiers: KeyModifiers::NONE,
@@ -120,19 +114,19 @@ mod tests {
         let mut body = AgentsBody::new(Shared::default());
         assert!(matches!(
             press(&mut body, Key::Up),
-            AgentsKey::Body(BodyOutcome::AboveFirstRow)
+            BodyKey::Body(BodyOutcome::AboveFirstRow)
         ));
         assert!(matches!(
             press(&mut body, Key::Enter),
-            AgentsKey::Body(BodyOutcome::Handled)
+            BodyKey::Body(BodyOutcome::Handled)
         ));
         assert!(matches!(
             press(&mut body, Key::Char(' ')),
-            AgentsKey::Body(BodyOutcome::Handled)
+            BodyKey::Body(BodyOutcome::Handled)
         ));
         assert!(matches!(
             press(&mut body, Key::Esc),
-            AgentsKey::Body(BodyOutcome::Close)
+            BodyKey::Body(BodyOutcome::Close)
         ));
     }
 }

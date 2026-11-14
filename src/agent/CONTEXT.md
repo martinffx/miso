@@ -174,11 +174,11 @@ A live runtime signal inside the Agent (provider output, tool progress, schedule
 _Avoid_: Durable history unit.
 
 **Agent Command**:
-A request sent to the Agent boundary, such as submitting Composer text or interrupting work.
+A request sent to the Agent boundary, such as submitting Composer text, interrupting work or saving a setting (`SetSetting`).
 _Avoid_: UI-only command.
 
 **Composer Submission**:
-One exact raw Composer text value with a correlation ID. The Agent resolves it once into ordinary user input, an explicit Skill request, or a built-in (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/clear`, `/quit`). Only the first two create a User Turn.
+One exact raw Composer text value with a correlation ID. The Agent resolves it once into ordinary user input, an explicit Skill request, or a built-in (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/config`, `/permissions`, `/clear`, `/quit`). Only the first two create a User Turn.
 _Avoid_: Enqueue, prepared message, UI-parsed command.
 
 ## Operational Rules

@@ -212,16 +212,24 @@ _Avoid_: Config editor, provider discovery.
 The Modal opened by `/provider` that lists each Provider Profile, marks the current one, and says whether it has a Credential. Choosing one with a Credential opens the Model Picker for it; choosing one without closes the picker and shows the error in the Activity Row. It only filters the Model Picker: no provider changes until a model is chosen.
 _Avoid_: Config editor, credential manager.
 
+**Config Panel**:
+The full-screen tabbed Panel opened by `/config`, `/permissions` and `/agents` (and by Down in an empty Composer when child agents exist). It replaces the Composer and owns the keys while shown; Esc closes it and the draft returns untouched.
+_Avoid_: Overlay, page, preferences, settings screen.
+
+**Tab**:
+One body of the Config Panel: Settings, Status, Permissions or Agents. It is not a Screen and not a Modal.
+_Avoid_: Page.
+
 **Theme Picker**:
-The Modal that lets the user choose the live UI Theme.
+The Modal that lets the user choose the live UI Theme. A session-only choice; saving a theme belongs to the Config Panel's Settings tab.
 _Avoid_: Persistent settings screen, Agent control.
 
 ## Operational Rules
 
 - Once the Agent has disconnected nothing can answer a submission, so `/quit` and `/exit` exit locally. While it is connected, `/quit` exits the UI as soon as the Agent acknowledges it; the parent process then shuts the Agent down.
 
-- Running Agent Blocks appear above the Composer by default. `/agents` Space toggles the selected running child's visibility. Identity colors remain consistent across blocks, picker, inspector, and scrollback.
-- Child inspection reuses transcript rendering without a Composer. `/agents` or plain Down from an empty unlocked Composer that is not browsing Composer History opens the picker (Ctrl+N never does); Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.
+- Running Agent Blocks appear above the Composer by default. The Config Panel's Agents tab Space toggles the selected running child's visibility. Identity colors remain consistent across blocks, Agents tab, inspector, and scrollback.
+- Child inspection reuses transcript rendering without a Composer. `/agents` or plain Down from an empty unlocked Composer that is not browsing Composer History opens the Agents tab (Ctrl+N never does), and Enter on a child inspects it; Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
 - Prompts keep immutable Session ownership. A prompt replaces the Composer and has the keyboard while shown; the Composer keeps its draft and gets the keyboard back when the prompt goes. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. A key the prompt does not bind is dropped, never typed into the Composer.
 

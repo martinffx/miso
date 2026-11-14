@@ -116,6 +116,14 @@ _Avoid_: Active skills, body cache.
 The user-controlled startup configuration that selects product behavior such as Provider, Model, Mode, Theme, and log level.
 _Avoid_: Session state, auth state.
 
+**Saved Default**:
+A setting's value in `miso.toml`, used when a new session starts. It differs from the session's current value after a session-only picker choice or on a resumed session.
+_Avoid_: Current setting, preference.
+
+**Env Lock**:
+An environment variable that overrides a Saved Default, which makes that setting read-only in the Config Panel.
+_Avoid_: Disabled setting.
+
 **Theme**:
 The configured visual style used by the UI.
 _Avoid_: Palette when referring to the user-facing setting.

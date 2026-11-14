@@ -2,20 +2,23 @@
 //!
 //! [`ConfigPanel`] owns the active tab and whether the keys are on the tab row. A body answers
 //! each key with a [`BodyOutcome`], so the panel decides what Esc and an upward key mean without
-//! knowing the body's rows. Settings is a placeholder until its body lands.
+//! knowing the body's rows.
 
 mod agents;
+mod settings;
 
 use crate::agent::protocol::ConfigTab;
 use crate::agent::shell_permissions::ShellRules;
-use crate::agent::types::Effort;
 use crate::ui::realm::agents::AgentViews;
 use crate::ui::realm::components::permissions::PermissionsPanel;
+use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::{AgentStore, Shared};
 use crate::ui::theme::UiTheme;
+use crate::ui::views::config_settings::effort_name;
 use crate::ui::views::{ConfigStatusProps, PermissionsSources, StatusStartup};
-use agents::{AgentsBody, AgentsKey};
+use agents::AgentsBody;
+use settings::SettingsBody;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -46,6 +49,12 @@ pub(crate) enum BodyOutcome {
     AboveFirstRow,
 }
 
+/// What a body made of a key: an outcome for the panel, or a message for the Model.
+pub(super) enum BodyKey {
+    Body(BodyOutcome),
+    Msg(UiMsg),
+}
+
 /// Selector: the Status tab's facts from the pinned root Session and the startup facts.
 pub(crate) fn status_props(
     agent: &Shared<AgentStore>,
@@ -65,11 +74,9 @@ pub(crate) fn status_props(
             provider: settings.model.provider().to_string(),
             model: settings.model.model().to_string(),
             mode: mode.to_owned(),
-            reasoning_effort: settings.reasoning_effort.map(|effort| match effort {
-                Effort::Low => "low",
-                Effort::Medium => "medium",
-                Effort::High => "high",
-            }),
+            reasoning_effort: settings
+                .reasoning_effort
+                .map(|effort| effort_name(Some(effort))),
             auth_source: startup.auth_source.clone(),
             workspace_root: startup.workspace_root.clone(),
             session_id: session.id().to_string(),
@@ -95,6 +102,7 @@ pub(crate) struct ConfigPanel {
     startup: StatusStartup,
     permissions: PermissionsPanel,
     agents: AgentsBody,
+    settings: SettingsBody,
 }
 
 impl ConfigPanel {
@@ -104,6 +112,7 @@ impl ConfigPanel {
         children: Shared<AgentViews>,
         sources: Arc<PermissionsSources>,
         startup: StatusStartup,
+        modes: Vec<ModeCatalogEntry>,
         theme: UiTheme,
     ) -> Self {
         Self {
@@ -111,6 +120,7 @@ impl ConfigPanel {
             on_tab_row: false,
             permissions: PermissionsPanel::new(agent.clone(), sources, theme.clone()),
             agents: AgentsBody::new(children),
+            settings: SettingsBody::new(agent.clone(), modes),
             agent,
             startup,
             theme,
@@ -139,7 +149,11 @@ impl ConfigPanel {
     }
 
     fn body_entering_text(&self) -> bool {
-        self.tab == ConfigTab::Permissions && self.permissions.is_entering_text()
+        match self.tab {
+            ConfigTab::Permissions => self.permissions.is_entering_text(),
+            ConfigTab::Settings => self.settings.is_entering_text(),
+            ConfigTab::Status | ConfigTab::Agents => false,
+        }
     }
 
     /// Handle a key, with the Permissions body given the Session rules now in force.
@@ -173,10 +187,14 @@ impl ConfigPanel {
         let outcome = match self.tab {
             ConfigTab::Permissions => self.permissions.on_key(key, session),
             ConfigTab::Agents => match self.agents.on_key(key) {
-                AgentsKey::Body(outcome) => outcome,
-                AgentsKey::Msg(msg) => return Some(msg),
+                BodyKey::Body(outcome) => outcome,
+                BodyKey::Msg(msg) => return Some(msg),
             },
-            ConfigTab::Settings | ConfigTab::Status => match key.code {
+            ConfigTab::Settings => match self.settings.on_key(key) {
+                BodyKey::Body(outcome) => outcome,
+                BodyKey::Msg(msg) => return Some(msg),
+            },
+            ConfigTab::Status => match key.code {
                 Key::Esc => BodyOutcome::Close,
                 Key::Up => BodyOutcome::AboveFirstRow,
                 _ => BodyOutcome::Handled,
@@ -225,13 +243,7 @@ impl Component for ConfigPanel {
                 }
             }
             ConfigTab::Agents => self.agents.draw(frame, body, &self.theme),
-            ConfigTab::Settings => {
-                let text = format!("{}: coming soon", label(self.tab));
-                frame.render_widget(
-                    Paragraph::new(Line::styled(text, self.theme.secondary)),
-                    body,
-                );
-            }
+            ConfigTab::Settings => self.settings.draw(frame, body, &self.theme),
         }
     }
 
@@ -271,8 +283,31 @@ mod tests {
     }
 
     fn panel(tab: ConfigTab) -> ConfigPanel {
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
         let fixture = crate::ui::store::test_support::LiveFixture::new();
+        build_panel(tab, &fixture)
+    }
+
+    /// A panel over a Session that has published its config, with the fixture to keep alive.
+    fn panel_with_config(
+        tab: ConfigTab,
+    ) -> (ConfigPanel, crate::ui::store::test_support::LiveFixture) {
+        let mut fixture = crate::ui::store::test_support::LiveFixture::new();
+        fixture.live.update(|session| {
+            session
+                .live_mut()
+                .set_config(Arc::new(crate::config::ConfigState::for_test(
+                    Default::default(),
+                    std::path::Path::new("/cfg/miso.toml"),
+                )));
+        });
+        (build_panel(tab, &fixture), fixture)
+    }
+
+    fn build_panel(
+        tab: ConfigTab,
+        fixture: &crate::ui::store::test_support::LiveFixture,
+    ) -> ConfigPanel {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
         let mut store = AgentStore::new(fixture.view.clone(), tx);
         store.pin_root();
         ConfigPanel::new(
@@ -281,6 +316,10 @@ mod tests {
             Shared::default(),
             Arc::new(PermissionsSources::default()),
             StatusStartup::default(),
+            vec![
+                ModeCatalogEntry::new("code", "Code"),
+                ModeCatalogEntry::new("plan", "Plan"),
+            ],
             UiTheme::default(),
         )
     }
@@ -319,7 +358,7 @@ mod tests {
     /// The text only a tab's body draws.
     fn marker(tab: ConfigTab) -> &'static str {
         match tab {
-            ConfigTab::Settings => "coming soon",
+            ConfigTab::Settings => "type to filter",
             ConfigTab::Status => "Version",
             ConfigTab::Permissions => "Session rules",
             ConfigTab::Agents => "No agents",
@@ -397,6 +436,25 @@ mod tests {
         assert_eq!(press(&mut panel, Key::Esc), None);
         press(&mut panel, Key::Tab);
         assert_shows(&mut panel, ConfigTab::Agents);
+    }
+
+    #[test]
+    fn tab_while_choosing_a_setting_stays_in_the_body_but_not_while_browsing() {
+        let (mut panel, _fixture) = panel_with_config(ConfigTab::Settings);
+        // A filter alone does not hold Tab.
+        press(&mut panel, Key::Char('t'));
+        press(&mut panel, Key::Tab);
+        assert_shows(&mut panel, ConfigTab::Status);
+        press(&mut panel, Key::BackTab);
+        assert_shows(&mut panel, ConfigTab::Settings);
+
+        // A list in progress does.
+        press(&mut panel, Key::Enter);
+        press(&mut panel, Key::Tab);
+        assert!(draw(&mut panel).0.contains("Choose theme"));
+        assert_eq!(press(&mut panel, Key::Esc), None);
+        press(&mut panel, Key::Tab);
+        assert_shows(&mut panel, ConfigTab::Status);
     }
 
     #[test]
