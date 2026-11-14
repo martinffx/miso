@@ -81,7 +81,7 @@ make lint       # check formatting and run strict Clippy
 make fmt        # fix formatting
 make run        # start Miso
 make build      # release build
-make storybook  # run the UI Storybook mock (needs bun)
+make storybook  # run the UI Storybook mock (needs bun, plus Node 20.19+ or 22.12+ when node is on PATH)
 ```
 
 Run `make help` for the full list. Design decisions live in [docs/adr](docs/adr)

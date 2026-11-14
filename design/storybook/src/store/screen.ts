@@ -21,8 +21,8 @@ export type Screen = { base: Base; prompt: PromptBand | null; keys: Keys };
  */
 export function screen(
   session: Session | null,
-  inspecting: string | null = null,
-  permissions_open = false,
+  inspecting: string | null,
+  permissions_open: boolean,
   prompt: PromptBand | null,
 ): Screen {
   const base: Base =

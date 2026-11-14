@@ -2,7 +2,7 @@
 import { action } from 'storybook/actions';
 import { useEffect, useRef } from 'react';
 import type { Command } from '../agent/protocol';
-import type { UiMsg } from '../realm/types';
+import type { InterruptSource, UiMsg } from '../realm/types';
 import { useAgentDispatch, useAgentStore } from '../store/agent';
 import { screen } from '../store/screen';
 import { useUiDispatch, useUiStore } from '../store/ui';
@@ -51,7 +51,7 @@ export function Root() {
   const scoped = (command: Command): Command => ({ SessionCommand: { session_id: session.id, command } });
 
   /** `Model::interrupt`. */
-  const interrupt = (source: 'CtrlC' | 'Esc') => {
+  const interrupt = (source: InterruptSource) => {
     // A shown prompt decides this key: it cancels the turn (Owner::Root).
     if (current.prompt) {
       dispatchAgent(scoped('Cancel'));

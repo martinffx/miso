@@ -6,11 +6,24 @@
 make storybook   # from the repo root: bun install, then Storybook on http://localhost:6006
 ```
 
+Needs bun, plus Node 20.19+ or 22.12+ when node is on PATH.
+
 Open `components/Root` for the interactive layout (click the grid for keyboard focus): type and press Enter, include "run" to raise an approval, press Ctrl-C twice to see the Exit Confirmation.
 
 ## TS and Rust mapping
 
-Each TS file mirrors one Rust file at the same relative path under `src/` (`src/ui/realm/components/prompt.rs` is `src/components/prompt.tsx`, `src/ui/views/footer.rs` is `src/views/footer.ts`). Type and variant names are verbatim. Only `fixtures/` and the fake Agent have no Rust counterpart.
+Each mirrored TS file maps to a Rust file under `src/ui/` (type and variant names are verbatim):
+
+- `components/*.tsx` → `src/ui/realm/components/*.rs`
+- `realm/` → `src/ui/realm/`
+- `views/`, `store/` → `src/ui/views/`, `src/ui/store/`
+- `theme.ts` → `src/ui/theme.rs`
+- `agent/` → `src/agent/`
+- `components/root.tsx` → `src/ui/realm/model.rs` (the Model; there is no root.rs)
+- `tui/` → ratatui primitives (no Rust file)
+- `fixtures/` and the fake Agent → none
+
+Line 1 of each mirrored file names its Rust file.
 
 | TS | Rust |
 |---|---|
@@ -52,6 +65,7 @@ How `root.tsx` mirrors the Model: `SubmitComposer` becomes `Command::SubmitCompo
 
 - No text wrapping (rows clip) and no scrollback or commit.
 - Default theme only.
+- The ItemCard status badge is not mocked, so tool card `⏺` markers always use `item_card_prefix` (Rust colours them by badge tone).
 - Not mocked: Composer History, argument hint, `V` unfold of a clipped command, the note editor, arming a decision, `Reading files...`, Checklist, Agent Blocks, inspector, permissions panel, Composer Pickers and Question Prompt.
 - Tab, Shift+Tab, Home/End and Ctrl-Up/Down are inert, even though footers mention them.
 - Esc or Ctrl-C with a Composer draft does not clear it (Rust does): the draft is Composer-local state the root cannot read.
