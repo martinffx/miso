@@ -964,7 +964,7 @@ fn saved_defaults_ignore_env_overrides() {
     assert_eq!(loaded.config.reasoning_effort, Some(Effort::High));
     assert_eq!(
         loaded.saved,
-        Settings {
+        SavedDefaults {
             theme: "gruvbox".into(),
             model: "openai/gpt-6-luna".parse().unwrap(),
             mode: "plan".into(),

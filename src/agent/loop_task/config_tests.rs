@@ -22,7 +22,7 @@ fn root(locks: BTreeMap<SettingKey, EnvLock>) -> LoopHarness {
     LoopHarness::root_with_config(inert(), Arc::new(inert()), locks)
 }
 
-fn saved(session: &Session) -> Arc<crate::config::Settings> {
+fn saved(session: &Session) -> Arc<crate::config::SavedDefaults> {
     session
         .live()
         .config()

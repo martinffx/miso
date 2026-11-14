@@ -69,7 +69,7 @@ const DEFAULT_MAX_CONCURRENT: NonZeroUsize = NonZeroUsize::new(4).unwrap();
 
 /// The Saved Defaults: what `miso.toml` holds, before any environment override.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Settings {
+pub struct SavedDefaults {
     pub theme: String,
     pub model: ModelId,
     pub mode: String,
@@ -78,7 +78,7 @@ pub struct Settings {
     pub max_concurrent_agents: NonZeroUsize,
 }
 
-impl Settings {
+impl SavedDefaults {
     /// Reads the file's values leniently: a value that is missing or unsupported falls back to
     /// its default, because an environment override may be what makes the config load at all.
     /// `Config` validation still rejects what the effective config cannot use.
@@ -121,14 +121,18 @@ pub struct EnvLock {
 /// outcome of the last save.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigState {
-    pub saved: Arc<Settings>,
+    pub saved: Arc<SavedDefaults>,
     pub env_locks: Arc<BTreeMap<SettingKey, EnvLock>>,
     pub path: Arc<Path>,
     pub save_error: Option<Arc<(SettingKey, String)>>,
 }
 
 impl ConfigState {
-    pub fn new(saved: Settings, env_locks: BTreeMap<SettingKey, EnvLock>, path: &Path) -> Self {
+    pub fn new(
+        saved: SavedDefaults,
+        env_locks: BTreeMap<SettingKey, EnvLock>,
+        path: &Path,
+    ) -> Self {
         Self {
             saved: Arc::new(saved),
             env_locks: Arc::new(env_locks),
@@ -142,7 +146,7 @@ impl ConfigState {
 impl ConfigState {
     /// Default Saved Defaults for tests, saving to `path`.
     pub(crate) fn for_test(env_locks: BTreeMap<SettingKey, EnvLock>, path: &Path) -> Self {
-        let saved = Settings {
+        let saved = SavedDefaults {
             theme: "default".into(),
             model: super::Config::default().model,
             mode: "code".into(),

@@ -14,7 +14,7 @@ struct StartupConfig {
 }
 
 type LoadedState = (
-    miso::config::Settings,
+    miso::config::SavedDefaults,
     std::collections::BTreeMap<miso::config::SettingKey, miso::config::EnvLock>,
 );
 

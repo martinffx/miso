@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 mod edit;
 mod settings;
 pub use edit::ConfigFile;
-pub use settings::{ConfigState, EnvLock, Setting, SettingKey, Settings};
+pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey};
 
 pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
 pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";
@@ -494,7 +494,7 @@ fn removed_config_key_error(key: &str) -> ConfigError {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadedConfig {
     pub config: Config,
-    pub saved: Settings,
+    pub saved: SavedDefaults,
     pub env_locks: std::collections::BTreeMap<SettingKey, EnvLock>,
 }
 
@@ -533,7 +533,7 @@ impl Config {
             .parse::<toml::Table>()
             .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e))?;
         reject_removed_keys(&table)?;
-        let saved = Settings::from_file(&table);
+        let saved = SavedDefaults::from_file(&table);
         let mut config = Self::parse_table(path, &contents, &mut table, &mut get_env)?;
         config.apply_env_overrides_from(&mut get_env)?;
         config.validate()?;

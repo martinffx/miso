@@ -117,7 +117,7 @@
 Approach B: the Agent owns config. It publishes `ConfigState` in the Session's live-only state, applies changes, and saves the file. The UI sends `SetSetting` and draws what is published.
 
 1. **`config` (functional core plus file edge)**
-   - Typed `Setting`/`SettingKey`, `Settings` and `ConfigState`.
+   - Typed `Setting`/`SettingKey`, `SavedDefaults` and `ConfigState`.
    - `load_from_env` also returns the Env Locks. `RUST_LOG` locks LogLevel.
    - Pure `edit::set(doc, &Setting) -> Result<String>` with `toml_edit`. It keeps comments and creates `[agents]` if it's missing.
    - `ConfigFile::save` re-reads the file, edits it, writes a temp file and renames it into place. A missing file is first created from `default_config_toml()`.
@@ -164,9 +164,9 @@ pub enum Setting {
     ReasoningEffort(Option<Effort>), LogLevel(String),    // accepts any tracing filter today
     MaxConcurrentAgents(NonZeroUsize),
 }
-pub struct Settings { theme, model, mode, reasoning_effort, log_level, max_concurrent_agents }
+pub struct SavedDefaults { theme, model, mode, reasoning_effort, log_level, max_concurrent_agents }
 pub struct ConfigState {
-    pub saved: Arc<Settings>,
+    pub saved: Arc<SavedDefaults>,
     pub env_locks: Arc<BTreeMap<SettingKey, EnvLock>>,  // EnvLock { var: &'static str, value: String }
     pub path: Arc<Path>,
     pub save_error: Option<Arc<(SettingKey, String)>>, // cleared on next successful save
