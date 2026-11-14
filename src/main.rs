@@ -35,23 +35,7 @@ fn startup_session_error(
     e: miso::agent::live_session::LiveSessionError,
 ) -> std::io::Error {
     tracing::error!(error = %e, command = ?command, "failed to validate startup session");
-    match e {
-        miso::agent::live_session::LiveSessionError::Store(err) => match err {
-            miso::session_store::SessionStoreError::Io(err) => err,
-            miso::session_store::SessionStoreError::NotFound { .. } => {
-                startup_error(std::io::ErrorKind::NotFound, err)
-            }
-            miso::session_store::SessionStoreError::Parse(_)
-            | miso::session_store::SessionStoreError::Validation(_)
-            | miso::session_store::SessionStoreError::UnsupportedFormat { .. }
-            | miso::session_store::SessionStoreError::OnlyUnsupportedSessions { .. } => {
-                startup_error(std::io::ErrorKind::InvalidData, err)
-            }
-        },
-        miso::agent::live_session::LiveSessionError::NoStoredSessionForWorkspaceRoot { .. } => {
-            startup_error(std::io::ErrorKind::NotFound, e)
-        }
-    }
+    miso::app::map_live_session_error(e)
 }
 
 fn startup_resolve_error(
@@ -283,13 +267,6 @@ fn main() -> std::io::Result<()> {
         startup_mode,
     )
     .map_err(|e| startup_resolve_error(&command, e))?;
-    for diagnostic in context.agents.diagnostics() {
-        tracing::warn!(agent_file = %diagnostic.path.display(), warning = %diagnostic.message,
-            "skipped agent definition");
-    }
-    for diagnostic in context.skills.diagnostics() {
-        tracing::warn!(path = %diagnostic.path.display(), message = %diagnostic.message, "skill discovery failed");
-    }
     let context = std::sync::Arc::new(context);
     let config =
         miso::agent::live_session::overlay_session_model(config, startup_target.model.as_ref());

@@ -9,6 +9,7 @@ test: ## Run all tests, with and without optional features
 
 lint: ## Check formatting and run strict Clippy
 	cargo fmt --check
+	cargo clippy --all-targets --locked -- -D warnings
 	cargo clippy --all-targets --all-features --locked -- -D warnings
 
 fmt: ## Fix formatting

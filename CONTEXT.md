@@ -65,7 +65,7 @@ The canonical directory a Session was started from. It is recorded with the Sess
 _Avoid_: cwd, Workspace Root when the exact starting directory matters.
 
 **Session Origin**:
-The pair of Workspace Root and Launch Directory recorded when a Session is created. Attaching or resuming from elsewhere keeps it, except that a Launch Directory that no longer exists is replaced by the current directory if that is inside the Workspace Root, otherwise by the Workspace Root.
+The pair of Workspace Root and Launch Directory recorded when a Session is created. Attaching or resuming from elsewhere keeps it, except that a Launch Directory that no longer exists is replaced by the current directory if that has the same Workspace Root (a nested worktree does not qualify), otherwise by the Workspace Root.
 _Avoid_: Project, working directory.
 
 **Project Context**:

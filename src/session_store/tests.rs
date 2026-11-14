@@ -974,6 +974,23 @@ fn latest_with_only_old_format_roots_reports_how_many_are_unsupported() {
 }
 
 #[test]
+fn latest_reports_only_unsupported_when_the_readable_roots_belong_to_another_workspace_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().to_path_buf(), project());
+    write_old_format_root(&store);
+    store
+        .write(&record_with_origin(origin_at("/work/other"), Utc::now()))
+        .unwrap();
+
+    let err = store.latest().unwrap_err();
+
+    assert!(
+        matches!(err, SessionStoreError::OnlyUnsupportedSessions { count: 1 }),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn latest_still_fails_strictly_on_a_corrupt_file_next_to_an_old_format_root() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());

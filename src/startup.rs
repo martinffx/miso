@@ -26,6 +26,7 @@ pub struct Startup {
     pub context: ProjectContext,
 }
 
+/// Blocking (runs the Project Context IO); call from `spawn_blocking` on async paths.
 /// Resolves `mode` from the launch at `launch_directory` (canonical). The Session's own origin
 /// wins over the launch's, then the Project Context may replace a missing Launch Directory; the
 /// store and target carry that final origin so it is what gets saved.

@@ -47,9 +47,9 @@ impl Project {
         })
     }
 
-    /// Resolve the Project for an explicit directory.
-    fn resolve_at(dir: &Path) -> Result<Self, ProjectError> {
-        let dir = dir.canonicalize()?;
+    /// The Project of an origin, resolved from its Workspace Root.
+    pub fn from_origin(origin: &SessionOrigin) -> Result<Self, ProjectError> {
+        let dir = origin.workspace_root.canonicalize()?;
         match resolve_git_repo_root(&dir)? {
             Some(repo_root) => {
                 let git_common_dir = PathBuf::from(git_output(
@@ -64,11 +64,6 @@ impl Project {
             }
             None => Self::from_cwd(&dir),
         }
-    }
-
-    /// The Project of an origin, resolved from its Workspace Root.
-    pub fn from_origin(origin: &SessionOrigin) -> Result<Self, ProjectError> {
-        Self::resolve_at(&origin.workspace_root)
     }
 
     pub fn key(&self) -> &ProjectKey {

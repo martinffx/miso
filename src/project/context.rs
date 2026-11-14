@@ -26,7 +26,8 @@ pub struct ProjectContext {
 }
 
 impl ProjectContext {
-    /// The only IO. A missing Workspace Root is an error; a missing Launch Directory
+    /// The only IO, and it is blocking (git subprocesses and filesystem walks; call it from
+    /// `spawn_blocking` on async paths). A missing Workspace Root is an error; a missing Launch Directory
     /// is replaced by `current_dir` when that has the same Workspace Root, else by the Workspace Root.
     pub fn resolve(
         origin: SessionOrigin,
@@ -41,14 +42,11 @@ impl ProjectContext {
         let origin = if origin.launch_directory.is_dir() {
             origin
         } else {
-            let current = current_dir.canonicalize()?;
-            let same_root = SessionOrigin::from_launch(&current)
-                .is_ok_and(|here| here.workspace_root == origin.workspace_root);
-            let launch_directory = if same_root {
-                current
-            } else {
-                origin.workspace_root.clone()
-            };
+            let same_root = current_dir.canonicalize().ok().filter(|current| {
+                SessionOrigin::from_launch(current)
+                    .is_ok_and(|here| here.workspace_root == origin.workspace_root)
+            });
+            let launch_directory = same_root.unwrap_or_else(|| origin.workspace_root.clone());
             tracing::warn!(
                 missing = %origin.launch_directory.display(),
                 replacement = %launch_directory.display(),
@@ -73,6 +71,13 @@ impl ProjectContext {
             &user.config_path,
             &origin.workspace_root,
         ));
+        for diagnostic in agents.diagnostics() {
+            tracing::warn!(agent_file = %diagnostic.path.display(), warning = %diagnostic.message,
+                "skipped agent definition");
+        }
+        for diagnostic in skills.diagnostics() {
+            tracing::warn!(path = %diagnostic.path.display(), message = %diagnostic.message, "skill discovery failed");
+        }
         Ok(Self {
             origin,
             project,
@@ -206,6 +211,17 @@ mod tests {
         origin.launch_directory = f.repo.join("removed");
 
         let ctx = resolve(&f, origin.clone(), other.path()).unwrap();
+
+        assert_eq!(ctx.origin.launch_directory, origin.workspace_root);
+    }
+
+    #[test]
+    fn a_missing_launch_directory_falls_back_to_the_root_when_the_current_directory_is_missing() {
+        let f = fixture();
+        let mut origin = SessionOrigin::from_launch(&f.repo).unwrap();
+        origin.launch_directory = f.repo.join("removed");
+
+        let ctx = resolve(&f, origin.clone(), &f.repo.join("also-removed")).unwrap();
 
         assert_eq!(ctx.origin.launch_directory, origin.workspace_root);
     }

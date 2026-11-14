@@ -41,7 +41,7 @@ Spec 1 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 - **US-1 (must):** As a user, a Session keeps the Workspace Root and Launch Directory it was created with.
   - Given a Session created in `repo/sub`, when I resume it by id from another directory of the same Project, then its tools run in its own Workspace Root, and its Instruction Files and Skills are discovered from `repo/sub`.
   - Given a stored Workspace Root that no longer exists, when I resume the Session, then startup fails with a typed error naming the path, and nothing falls back silently.
-  - Given a stored Launch Directory that no longer exists (its Workspace Root does), when I resume the Session, then its Launch Directory becomes the current directory if that is inside the Workspace Root, otherwise the Workspace Root, and the Session is saved with it.
+  - Given a stored Launch Directory that no longer exists (its Workspace Root does), when I resume the Session, then its Launch Directory becomes the current directory if that has the same Workspace Root (a nested worktree does not qualify), otherwise the Workspace Root, and the Session is saved with it on its next save.
   - Given a Session resumed from another directory, when I start `/new`, then the new Session takes the Live Session's origin, because its tools run there.
 - **US-2 (must):** As a user, `--continue` resumes the latest Session whose Workspace Root is my current one.
   - Given Sessions in worktrees A and B of one repository, when I run `miso --continue` in B, then I get B's latest Session and never A's.
@@ -79,7 +79,7 @@ Spec 1 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 | Instruction Set | `load_startup_instruction_set` (`main.rs:320-346`) → `LoopEnv.instruction_set`, snapshotted into children (`loop_task.rs:782`) | modify: built by the Project Context | US-1 |
 | Skill Catalog | `SkillCatalog::discover(home, launch, git_root, limits)` (`main.rs:247`). Its read roots feed the file tools (`loop_task.rs:180-188`); also used by the UI slash catalog. | modify: built by the Project Context | US-1 |
 | Shell and environment | `resolved_shell()` reads `$SHELL` (`agent/shell.rs:189-194`). `spawn_shell` inherits the process env (`tools/shell.rs:578-595`). | modify: Client Environment captured per Live Session; shell resolved from it; spawn with an explicit env | US-4 |
-| Session Store | Bound to one `Project` at construction (`session_store.rs:100-114`); `project_dir()` is `sessions/<key>` (395-397) | modify: Project passed per call | US-5 |
+| Session Store | Bound to one `Project` at construction (`session_store.rs:100-114`); `project_dir()` is `sessions/<key>` (395-397) | modify: the handle carries its Project and Session Origin | US-5 |
 | Session Record | `miso-session-v4`; stores `branch` only, no origin (`session_store.rs:11-60`). `parse_record` rejects unknown formats (515-529). The v3→v4 bump dropped v3. | modify: v5 adds `origin`; v4 still read | US-1, US-3 |
 | Startup modes | `validate_startup`: Continue uses `store.latest()` across the Project Key; Resume reads `sessions/<launch key>/<id>.json` (`live_session.rs:81-124`) | modify: Continue filters by Workspace Root; the origin comes from the record | US-2 |
 | Child Sessions | Share the root's tools (and with them its root and shell) and the store clone; instructions are snapshotted (`loop_task.rs:272-389`, `subagents.rs:25-85`) | reuse: share the parent's Project Context | US-1 |
@@ -109,7 +109,6 @@ Spec 1 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
     - `origin`
     - `project` (key and branch, resolved from the Workspace Root)
     - `env`
-    - `shell`
     - `instructions`
     - `skills`
     - `agents`
@@ -164,7 +163,7 @@ Spec 1 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 ## API Design
 
 - No CLI, flag or protocol changes.
-- `LiveSessionError` gains `WorkspaceRootMissing { path }`.
+- `ProjectError` gains `MissingWorkspaceRoot(path)`, surfaced as `StartupError::Project`.
 - `NoStoredSessionForWorkspaceRoot` (renamed from `NoStoredSessionForProject`) means that no Session has the current Workspace Root, and its message names the root.
 - `SessionStore`:
   - stays a handle of the store root, the Project and the Session Origin. The method signatures are unchanged.

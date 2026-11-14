@@ -226,7 +226,7 @@ your current config; a Session saved before this change has no Model ID and uses
 Child (subagent) Sessions are excluded from `--continue` and
 `--resume`.
 
-**Alpha warning.** Miso reads v4 Session files and rewrites them as v5 on their next save; it does not migrate anything older.
+**Alpha warning.** Miso reads v4 Session files and rewrites them as v5 on their next save; it does not migrate anything older. Sessions saved by this version (v5) cannot be read by older Miso versions.
 `--continue` skips them with a logged warning and resumes the newest readable one;
 `--resume` on one fails with "written by an older miso, not migrated". Those are
 not rewritten or deleted.

@@ -138,7 +138,7 @@ struct DirectoryScan {
 pub struct SessionStore {
     root: PathBuf,
     project: Project,
-    /// The v4 fallback at parse, and the origin stamped on every write.
+    /// The v4 fallback at parse, and the origin the Live Session's writers stamp.
     origin: SessionOrigin,
     /// Test seam: how many fsyncs `write` issued.
     #[cfg(test)]
@@ -322,17 +322,18 @@ impl SessionStore {
     /// sessions", so the user learns why `--continue` found nothing.
     pub fn latest(&self) -> Result<Option<SessionRecord>, SessionStoreError> {
         let scan = self.scan_roots()?;
-        if scan.records.is_empty() && scan.unsupported > 0 {
+        // Only Sessions of this Workspace Root; v4 records took the handle's origin.
+        let latest = scan
+            .records
+            .into_iter()
+            .filter(|record| record.origin.workspace_root == self.origin.workspace_root)
+            .max_by_key(|record| record.updated_at);
+        if latest.is_none() && scan.unsupported > 0 {
             return Err(SessionStoreError::OnlyUnsupportedSessions {
                 count: scan.unsupported,
             });
         }
-        // Only Sessions of this Workspace Root; v4 records took the handle's origin.
-        Ok(scan
-            .records
-            .into_iter()
-            .filter(|record| record.origin.workspace_root == self.origin.workspace_root)
-            .max_by_key(|record| record.updated_at))
+        Ok(latest)
     }
 
     /// Ordinary Sessions eligible for root activation. A corrupt record here fails

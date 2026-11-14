@@ -376,7 +376,7 @@ fn hard_exit_with(
     exit();
 }
 
-fn map_live_session_error(err: LiveSessionError) -> io::Error {
+pub fn map_live_session_error(err: LiveSessionError) -> io::Error {
     match err {
         LiveSessionError::Store(store_err) => map_session_store_error(store_err),
         LiveSessionError::NoStoredSessionForWorkspaceRoot { .. } => {
