@@ -1,0 +1,328 @@
+{
+  "feature": "storybook-mock",
+  "spec": "docs/specs/2026-11-13-storybook-mock/design.md",
+  "goal": "A clickable Storybook mock of the root layout whose components port to and from tuirealm by translation",
+  "preserved_behavior": [
+    "No file under src/ changes; make lint and make test still pass",
+    "Cargo builds ignore design/storybook/"
+  ],
+  "conventions": [
+    "Mirror rule: each TS file mirrors one Rust file at the same relative path under design/storybook/src/ (src/agent/protocol.rs -> src/agent/protocol.ts, src/ui/views/footer.rs -> src/views/footer.ts, src/ui/realm/components/prompt.rs -> src/components/prompt.tsx)",
+    "Selectors live in the component file, as in Rust; type and variant names are verbatim",
+    "Components render only the tui/ primitives; Tailwind classes appear only in theme.ts",
+    "Only fixtures/ and the fake Agent have no Rust counterpart",
+    "All paths in tasks are relative to design/storybook/ unless they start with src/ui, src/agent, docs/ or .gitignore at the repo root (Rust references are repo-relative)"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Foundation",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Scaffold the Storybook project with TUI primitives and the default theme",
+          "depends_on": [],
+          "inputs": [
+            "design.md Constraints and Architecture (primitives table)",
+            "src/ui/theme.rs default_theme and build_theme (palette -> style fields)"
+          ],
+          "description": "Create design/storybook with pnpm, pinned exact versions (Storybook 10 react-vite, Vite 8, React 19, Tailwind 4 via @tailwindcss/vite, TypeScript; fall back to typescript ~6.0 if tsc 7 rejects the config) and a committed pnpm-lock.yaml. main.ts sets typescript.reactDocgen false; manager.ts sets enableShortcuts false so Storybook does not steal 1, 3 or Esc. Primitives: Viewport (width only, story control default 80, focusable, focuses on mount and click, sole source for useArea), Column (stacks children by line count, mirroring Constraint::Length rows; no Row, no fill), Line/Span (white-space pre, overflow hidden, Span style is a StyleName), Panel (bordered block with title and style), useKeys(handler, active) mapping keydown to crossterm-named Key (Enter, Esc, Up, Down, Left, Right, Backspace, {Char}, ctrl) with preventDefault on handled keys. theme.ts maps StyleName (UiTheme field names) to Tailwind classes; palette tokens are declared in index.css @theme. Use a monospace font that has the glyphs ⏺ ⎇ ⠋ ○ ✓ ─. Add node_modules/ and storybook-static/ to the root .gitignore. README starts with run instructions.",
+          "files": {
+            "reuse": ["src/ui/theme.rs"],
+            "create": [
+              "design/storybook/package.json",
+              "design/storybook/pnpm-lock.yaml",
+              "design/storybook/tsconfig.json",
+              "design/storybook/vite.config.ts",
+              "design/storybook/.storybook/main.ts",
+              "design/storybook/.storybook/preview.ts",
+              "design/storybook/.storybook/manager.ts",
+              "design/storybook/src/index.css",
+              "design/storybook/src/theme.ts",
+              "design/storybook/src/tui/viewport.tsx",
+              "design/storybook/src/tui/column.tsx",
+              "design/storybook/src/tui/text.tsx",
+              "design/storybook/src/tui/panel.tsx",
+              "design/storybook/src/tui/keys.tsx",
+              "design/storybook/README.md"
+            ],
+            "modify": [".gitignore"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "TUI primitives (Viewport, Column, Line, Span, Panel, useArea, useKeys)",
+              "requirement": "US-3/US-4: components port 1:1 to ratatui Layout, Line, Span, Block and Component::on",
+              "consumers": ["status_bar", "mode_line", "activity", "stream_section", "composer", "prompt", "permission_prompt", "root"]
+            },
+            {
+              "name": "theme.ts StyleName -> Tailwind",
+              "requirement": "US-1: the mock looks like the TUI in the default theme",
+              "consumers": ["all components via Span/Panel"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "pnpm install succeeds",
+              "pnpm typecheck (tsc --noEmit) passes",
+              "pnpm build-storybook passes"
+            ],
+            "acceptance": [
+              "In any story, pressing 1, 3 or Esc leaves focus in the story",
+              "No Row or fill constraint exists"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Types, stores, Screen, fixtures and the scripted fake Agent",
+          "depends_on": ["T1"],
+          "inputs": [
+            "src/agent/protocol.rs Command, Decision, SessionCommand",
+            "src/ui/realm/types.rs UiMsg, InterruptSource",
+            "src/ui/views/footer.rs GitSnapshot, ExitConfirmation, EXIT_CONFIRMATION_WINDOW (1500 ms)",
+            "src/ui/views/projection/block.rs RenderBlock, ItemKind",
+            "src/ui/store/ui.rs UiState, UiAction, reduce",
+            "src/ui/store/agent.rs AgentStore, AgentLink",
+            "src/ui/store/screen.rs screen, Screen, PromptBand, Keys",
+            "src/ui/realm/model.rs:2012-2030 (Decide is scoped into a SessionCommand)"
+          ],
+          "description": "Port the type subsets verbatim into files that mirror their Rust files: agent/protocol.ts (Command: SessionCommand, SubmitComposer, ToolApproval, Cancel; Decision), realm/types.ts (UiMsg: SubmitComposer, Decide, Interrupt(CtrlC | Esc)), views/footer.ts (GitSnapshot, ExitConfirmation, isArmed), views/projection/block.ts. store/ui.ts: UiState {phase, awaiting, git, exit}, UiAction {Phase, Awaiting, Git, Exit(number | null)} and a pure reduce. store/agent.tsx: AgentStoreProvider, useAgentStore(selector), dispatch(Command) that logs via Storybook action() and forwards to the fake Agent. store/screen.ts: screen(session, inspecting = null, permissions_open = false, prompt) returning {base, prompt, keys} with the Rust signature. The fixture Session (fixtures/sessions.ts) is flattened: blocks, turn, waiting calls, model, mode; fixtures cover idle, working, tool cards, error, interrupted, and one or three waiting calls. fixtures/fake_agent.ts: SubmitComposer appends a User Block and sets Streaming, then after ~1 s appends an AnswerBlock and sets Idle; text containing 'run' instead raises an ApprovalCall after ~1 s; ToolApproval settles the call; Cancel sets Interrupted.",
+          "files": {
+            "reuse": [
+              "src/agent/protocol.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/views/footer.rs",
+              "src/ui/views/projection/block.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/store/agent.rs",
+              "src/ui/store/screen.rs"
+            ],
+            "create": [
+              "design/storybook/src/agent/protocol.ts",
+              "design/storybook/src/realm/types.ts",
+              "design/storybook/src/views/footer.ts",
+              "design/storybook/src/views/projection/block.ts",
+              "design/storybook/src/store/ui.ts",
+              "design/storybook/src/store/agent.tsx",
+              "design/storybook/src/store/screen.ts",
+              "design/storybook/src/fixtures/sessions.ts",
+              "design/storybook/src/fixtures/fake_agent.ts",
+              "design/storybook/src/store/agent.stories.tsx"
+            ],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "UI Store and Agent Store (TS)",
+              "requirement": "US-1/US-2: components select their props from shared state as in src/ui/store",
+              "consumers": ["status_bar", "mode_line", "activity", "stream_section", "root"]
+            },
+            {
+              "name": "Fake Agent",
+              "requirement": "US-2: the interactive story must move forward after a Command",
+              "consumers": ["AgentStoreProvider", "root.stories"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Agent story: a button per Command dispatches it, and the printed Session changes as the fake Agent rules state",
+              "Each dispatch shows in the Actions panel",
+              "pnpm typecheck passes"
+            ],
+            "acceptance": [
+              "Type and variant names match the Rust source verbatim",
+              "screen() has the Rust parameter list",
+              "No UiMsg variant without a Rust counterpart"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Components",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Status Bar, Mode Line and Activity Row show each named state",
+          "depends_on": ["T2"],
+          "inputs": [
+            "src/ui/views/footer.rs status_bar_line, mode_line_armed",
+            "src/ui/views/status_bar.rs, mode_line.rs, activity.rs (props, Activity, text, visible)",
+            "src/ui/views/thinking_indicator.rs spinner frames",
+            "src/ui/realm/components/status_bar.rs, mode_line.rs, activity.rs (selectors)"
+          ],
+          "description": "Port the props and line builders to views/*.ts, and the components (with their selectors) to components/*.tsx. The components render only primitives, use useMemo for lines, and select from the stores. The Activity spinner animates from UiState.phase.",
+          "files": {
+            "reuse": [
+              "src/ui/views/footer.rs",
+              "src/ui/views/status_bar.rs",
+              "src/ui/views/mode_line.rs",
+              "src/ui/views/activity.rs",
+              "src/ui/views/thinking_indicator.rs",
+              "src/ui/realm/components/status_bar.rs",
+              "src/ui/realm/components/mode_line.rs",
+              "src/ui/realm/components/activity.rs"
+            ],
+            "create": [
+              "design/storybook/src/views/status_bar.ts",
+              "design/storybook/src/views/mode_line.ts",
+              "design/storybook/src/views/activity.ts",
+              "design/storybook/src/components/status_bar.tsx",
+              "design/storybook/src/components/mode_line.tsx",
+              "design/storybook/src/components/activity.tsx",
+              "design/storybook/src/components/status_bar.stories.tsx",
+              "design/storybook/src/components/mode_line.stories.tsx",
+              "design/storybook/src/components/activity.stories.tsx"
+            ],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "Status Bar stories: Model only, Detached HEAD, Branch with diff, Unborn branch",
+              "Mode Line stories: Mode, Exit Confirmation",
+              "Activity stories: Idle (hidden), Submitting, Working (spinner animates), Awaiting tool response, Interrupted, Error"
+            ],
+            "acceptance": [
+              "Text matches Rust exactly: '  ⎇ main  (+3,-1)', 'code mode (shift+tab to cycle)', 'Press Ctrl-C again to exit', '⠋ working...', 'error: …'",
+              "visible() and text() follow the Rust rules"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Stream Section renders User Blocks, ItemCards and AnswerBlocks",
+          "depends_on": ["T2"],
+          "inputs": [
+            "src/ui/views/projection/render.rs (render_user_block, render_item_card, render_thinking_card, render_answer_block)",
+            "src/ui/views/projection/block.rs"
+          ],
+          "description": "Port the block-to-lines rendering to views/projection/render.ts, with truncation only (no wrapping). StreamSection selects the blocks from the Agent Store and memoises the lines by blocks and width.",
+          "files": {
+            "reuse": ["src/ui/views/projection/render.rs", "src/ui/views/projection/block.rs"],
+            "create": [
+              "design/storybook/src/views/projection/render.ts",
+              "design/storybook/src/components/stream_section.tsx",
+              "design/storybook/src/components/stream_section.stories.tsx"
+            ],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "Stories: User Block, ItemCard per ItemKind, Hidden lines (>5 rows, >10 for shell), Thinking, AnswerBlock, Full turn"
+            ],
+            "acceptance": [
+              "Prefixes and styles match render.rs: '> ', '⏺ Title(summary)', '  - ', '    ... N lines hidden', '⏺ ' then '  '"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Composer edits and submits a draft",
+          "depends_on": ["T2"],
+          "inputs": [
+            "src/ui/realm/components/composer.rs (draw :540-585, clears the draft on submit :465)"
+          ],
+          "description": "The Composer has no Selector; root passes its props, the way the Model pushes into it. The draft is local useState. Characters and Backspace edit the draft; Enter emits UiMsg SubmitComposer and clears the draft. A hidden prop renders nothing but keeps the component mounted (mirrors height 0), so the draft survives a prompt. The draw has a top ─ rule, a '> ' gutter in accent_bold, and a bottom ─ rule.",
+          "files": {
+            "reuse": ["src/ui/realm/components/composer.rs"],
+            "create": [
+              "design/storybook/src/components/composer.tsx",
+              "design/storybook/src/components/composer.stories.tsx"
+            ],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "Stories: Empty, Draft, Multi-line",
+              "Typing edits the draft; Enter logs SubmitComposer and clears it"
+            ],
+            "acceptance": [
+              "Rules and gutter match the Rust draw",
+              "A hidden Composer keeps its draft when shown again"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Permission Prompt answers a waiting call with one Decide",
+          "depends_on": ["T2"],
+          "inputs": [
+            "src/ui/realm/components/prompt.rs (generic PromptPanel<K>, PromptTab, PromptOption, tab_strip, option_lines, view footer)",
+            "src/ui/realm/components/permission_prompt.rs (choices, chip, body, 12-line clip, tests for option counts)"
+          ],
+          "description": "prompt.tsx is the generic panel: a Panel in accent_bold with a title chip, a tab strip (○ … ✓ !) when there is more than one tab, the body in primary_bold, options '> N. label' with descriptions, and the two-line keys footer. permission_prompt.tsx builds the tabs from ApprovalCalls: the chip is 'Approve · owner[ · 1 of N]'; the body is 'Command (tabs display as spaces):' and is clipped after 12 lines with the '[N more lines] press V to view all' note shown statically; the options are Run once, Run and always allow (only when rules are offered) and Deny. Keys: 1-3 and Up/Down choose, Left/Right switch tabs, Enter emits one UiMsg Decide(id, Decision), Esc emits Interrupt(Esc). It takes props from root.",
+          "files": {
+            "reuse": ["src/ui/realm/components/prompt.rs", "src/ui/realm/components/permission_prompt.rs"],
+            "create": [
+              "design/storybook/src/components/prompt.tsx",
+              "design/storybook/src/components/permission_prompt.tsx",
+              "design/storybook/src/components/permission_prompt.stories.tsx"
+            ],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "Stories: One call, Offers rules, Three tabs, Long command (clipped)",
+              "Pressing 2 then Enter logs exactly one Decide with the highlighted Decision",
+              "Esc logs Interrupt(Esc)"
+            ],
+            "acceptance": [
+              "2 options without rules and 3 with rules, as in the Rust tests",
+              "The generic panel and the permission prompt are separate files mirroring Rust"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Root",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "Interactive root layout, README mapping and design.md corrections",
+          "depends_on": ["T3", "T4", "T5", "T6"],
+          "inputs": [
+            "src/ui/store/screen.rs",
+            "src/ui/realm/model.rs mappings: SubmitComposer -> Command::SubmitComposer; Decide -> SessionCommand{ToolApproval} (:2012-2030); Esc on a root prompt -> Cancel (:2955); Ctrl-C arms the Exit Confirmation, and a second Ctrl-C sets quit (:3003)",
+            "plan draft Challenged section (design.md corrections)"
+          ],
+          "description": "root.tsx composes a Column: Stream Section, Activity Row, then either the Composer (always mounted, hidden while a prompt shows) or the Permission Prompt, then Status Bar and Mode Line. It derives screen() each render and activates useKeys from screen().keys. It maps UiMsg to Command as the Model does, and dispatches UiActions (Awaiting, Exit, Phase on a 250 ms interval). root.stories.tsx is the interactive story. Complete the README with the TS <-> Rust mapping table (primitives, hooks, stores, UiMsg/Command) and porting steps in both directions. Update design.md to match the plan: UiMsg Interrupt instead of Cancel/Quit/CycleMode; the SessionCommand wrapper; selectors in component files; no Row/fill; the prompt.tsx split; and the cut scope (Composer History, argument hint, Reading files, V unfold).",
+          "files": {
+            "reuse": ["src/ui/store/screen.rs", "src/ui/realm/model.rs"],
+            "create": [
+              "design/storybook/src/components/root.tsx",
+              "design/storybook/src/components/root.stories.tsx"
+            ],
+            "modify": ["design/storybook/README.md", "docs/specs/2026-11-13-storybook-mock/design.md"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "Submit 'hello': a User Block appears, then 'working...', then an AnswerBlock; Actions shows the SubmitComposer UiMsg and Command",
+              "Submit 'run tests', then type 'draft' before the prompt appears: the prompt replaces the Composer; 2 then Enter logs one SessionCommand{ToolApproval}; the Composer returns showing 'draft'",
+              "Ctrl-C on an idle, empty Composer: the Mode Line shows 'Press Ctrl-C again to exit' for 1.5 s; a second Ctrl-C logs Interrupt(CtrlC) and quit"
+            ],
+            "acceptance": [
+              "pnpm typecheck and pnpm build-storybook pass",
+              "make lint and make test pass with no change under src/",
+              "The README mapping covers every primitive, hook and store used"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
