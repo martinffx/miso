@@ -180,9 +180,10 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (runtime, mut session_view) =
-            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let session = session_view.observe();
         let flush = runtime.flush_handle();
         let root = session.id();
@@ -464,9 +465,9 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
 #[tokio::test]
 async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let (runtime, mut session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let session = session_view.observe();
     let root = session.id();
     let factory_store = store.clone();
@@ -658,9 +659,10 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
 async fn root_runtime_launches_routes_and_drains_owned_children() {
     for action in ["cancel", "new", "shutdown", "targeted"] {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (runtime, mut session_view) =
-            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let session = session_view.observe();
         let root = session.id();
         let catalog = Arc::new(AgentCatalog::default());
@@ -880,7 +882,7 @@ impl Provider for UnusedProvider {
 #[tokio::test]
 async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let catalog = Arc::new(AgentCatalog::default());
     let limits = ToolLimits::default();
     let admission = crate::tool::SharedAdmission::new(NonZeroUsize::new(4).unwrap());
@@ -956,9 +958,9 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
 #[tokio::test]
 async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let (runtime, mut session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let session = session_view.observe();
     let root = session.id();
     let children = RootSubagents::new(
@@ -1118,9 +1120,9 @@ impl Provider for ObservedChild {
 #[tokio::test]
 async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let (runtime, session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let session = session_view.observe();
     let root = session.id();
     let catalog = Arc::new(AgentCatalog::default());
@@ -1220,8 +1222,8 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
 #[tokio::test]
 async fn a_late_child_version_from_a_root_the_loop_has_left_is_not_listed() {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (mut live, _view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let (mut live, _view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     let first = live.session().id();
     let late = ChildEvent::Session {
         delegating_session_id: first,
@@ -1255,8 +1257,8 @@ async fn a_late_child_version_from_a_root_the_loop_has_left_is_not_listed() {
 #[tokio::test]
 async fn a_finished_child_is_listed_and_its_result_imported_exactly_once() {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (mut live, _view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let (mut live, _view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     let root = live.session().id();
     let child = terminal_child(
         root,
@@ -1560,8 +1562,8 @@ async fn new_session_signals_drains_persists_then_drains_children() {
 #[tokio::test]
 async fn delegated_session_refuses_a_subagent_coordinator() {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, _) = LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let (runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let child = terminal_child(
         uuid::Uuid::new_v4(),
         RunOutcome::Completed {

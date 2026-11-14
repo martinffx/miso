@@ -213,7 +213,10 @@ fn shared_request_builder_uses_the_shell_tool_contract() {
         test_policy(),
     );
     let expected = crate::agent::shell::shell_tool_definition(
-        &crate::agent::shell::resolved_shell().display().to_string(),
+        &crate::project::ClientEnv::capture()
+            .shell()
+            .display()
+            .to_string(),
     );
 
     assert_eq!(serde_json::to_value(&request.tools[0]).unwrap(), expected);

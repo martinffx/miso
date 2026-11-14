@@ -336,12 +336,18 @@ pub(crate) fn project() -> Project {
     Project::from_cwd(Path::new("/tmp/projects/miso")).unwrap()
 }
 
+pub(crate) fn origin() -> miso::project::SessionOrigin {
+    miso::project::SessionOrigin::new("/tmp/projects/miso".into(), "/tmp/projects/miso".into())
+        .unwrap()
+}
+
 pub(crate) fn session_store(root: &Path) -> SessionStore {
-    SessionStore::new(root.to_path_buf(), project())
+    SessionStore::new(root.to_path_buf(), project(), origin())
 }
 
 pub(crate) fn stored_record(session: Session, updated_at: chrono::DateTime<Utc>) -> SessionRecord {
     SessionRecord::new(
+        origin(),
         Some("main".to_string()),
         updated_at - Duration::seconds(5),
         updated_at,
@@ -595,7 +601,7 @@ pub(crate) fn start_runtime(
     store: SessionStore,
     mode: StartupSessionMode,
 ) -> (LiveSession, Session) {
-    let (runtime, view) = LiveSession::start(store.clone(), mode).unwrap();
+    let (runtime, view) = LiveSession::start_mode(store.clone(), mode).unwrap();
     track_flush(&store, &runtime);
     remember_view(&view);
     (runtime, view.observe())
@@ -669,7 +675,7 @@ impl ShellTestAgent {
     ) -> Self {
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
         let observations = ProviderObservations::default();
-        let (runtime, view) = LiveSession::start(store.clone(), mode).unwrap();
+        let (runtime, view) = LiveSession::start_mode(store.clone(), mode).unwrap();
         track_flush(store, &runtime);
         remember_view(&view);
         let session = view.observe();

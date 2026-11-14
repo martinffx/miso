@@ -1,5 +1,5 @@
 use crate::agent::types::{RawSession, Session, SessionKind};
-use crate::project::Project;
+use crate::project::{Project, SessionOrigin};
 use chrono::{DateTime, Utc};
 use serde_json::Error as SerdeError;
 use std::fs;
@@ -8,17 +8,30 @@ use std::path::PathBuf;
 use thiserror::Error;
 use uuid::Uuid;
 
-/// The on-disk format marker. A record without exactly this marker was written
-/// by an older miso and is not migrated (`SessionStoreError::UnsupportedFormat`).
+/// The on-disk format marker. V4 records are read (they take the store handle's origin) and
+/// every write is V5. Any other marker is `SessionStoreError::UnsupportedFormat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum SessionFormat {
+enum SessionFormat {
     #[serde(rename = "miso-session-v4")]
     V4,
+    #[serde(rename = "miso-session-v5")]
+    V5,
+}
+
+impl SessionFormat {
+    /// The format a marker string names, derived from the serde renames.
+    fn from_marker(marker: &str) -> Option<Self> {
+        use serde::Deserialize as _;
+        Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(marker))
+            .ok()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SessionRecord {
-    pub format: SessionFormat,
+    /// Always `SessionFormat::V5`; kept first so `format` leads the written JSON.
+    format: SessionFormat,
+    pub origin: SessionOrigin,
     pub branch: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -27,13 +40,15 @@ pub struct SessionRecord {
 
 impl SessionRecord {
     pub fn new(
+        origin: SessionOrigin,
         branch: Option<String>,
         created_at: DateTime<Utc>,
         updated_at: DateTime<Utc>,
         session: Session,
     ) -> Self {
         Self {
-            format: SessionFormat::V4,
+            format: SessionFormat::V5,
+            origin,
             branch,
             created_at,
             updated_at,
@@ -48,11 +63,20 @@ impl SessionRecord {
     }
 }
 
-/// The input struct for a stored record. `SessionRecord` is not
-/// `Deserialize`: `SessionRecord::try_from(raw)` validates the session.
+/// The input for a v4 record. It stores no origin; an `origin` field is ignored.
+/// `SessionRecord` is not `Deserialize`: `into_record` validates the session.
 #[derive(serde::Deserialize)]
-struct RawSessionRecord {
-    format: SessionFormat,
+struct RawV4Record {
+    branch: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    session: RawSession,
+}
+
+/// The input for a v5 record.
+#[derive(serde::Deserialize)]
+struct RawV5Record {
+    origin: SessionOrigin,
     branch: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -68,25 +92,24 @@ impl<'de> serde::Deserialize<'de> for SessionRecord {
     where
         D: serde::Deserializer<'de>,
     {
-        let raw = <RawSessionRecord as serde::Deserialize>::deserialize(deserializer)?;
-        SessionRecord::try_from(raw).map_err(serde::de::Error::custom)
+        let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+        parse_record(&value.to_string(), &test_origin()).map_err(serde::de::Error::custom)
     }
 }
 
-impl TryFrom<RawSessionRecord> for SessionRecord {
-    type Error = SessionStoreError;
-
-    fn try_from(raw: RawSessionRecord) -> Result<Self, Self::Error> {
-        let session = Session::try_from(raw.session)
-            .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
-        Ok(SessionRecord {
-            format: raw.format,
-            branch: raw.branch,
-            created_at: raw.created_at,
-            updated_at: raw.updated_at,
-            session,
-        })
-    }
+/// Validates the session and assembles the record; `origin` is the v5 origin or the v4 fallback.
+fn into_record(
+    origin: SessionOrigin,
+    branch: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    session: RawSession,
+) -> Result<SessionRecord, SessionStoreError> {
+    let session = Session::try_from(session)
+        .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
+    Ok(SessionRecord::new(
+        origin, branch, created_at, updated_at, session,
+    ))
 }
 
 #[derive(Default)]
@@ -100,19 +123,28 @@ struct DirectoryScan {
 pub struct SessionStore {
     root: PathBuf,
     project: Project,
+    /// The v4 fallback at parse, and the origin the Live Session's writers stamp.
+    origin: SessionOrigin,
     /// Test seam: how many fsyncs `write` issued.
     #[cfg(test)]
     syncs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl SessionStore {
-    pub fn new(root: PathBuf, project: Project) -> Self {
+    pub fn new(root: PathBuf, project: Project, origin: SessionOrigin) -> Self {
         Self {
             root,
             project,
+            origin,
             #[cfg(test)]
             syncs: Default::default(),
         }
+    }
+
+    /// Test constructor: every test store shares one fixed origin.
+    #[cfg(test)]
+    pub(crate) fn for_test(root: PathBuf, project: Project) -> Self {
+        Self::new(root, project, test_origin())
     }
 
     fn sync(&self, file: &std::fs::File) -> io::Result<()> {
@@ -121,12 +153,12 @@ impl SessionStore {
         file.sync_all()
     }
 
-    pub fn from_config_root(config_root: PathBuf, project: Project) -> Self {
-        Self::new(config_root, project)
+    pub fn from_config_root(config_root: PathBuf, project: Project, origin: SessionOrigin) -> Self {
+        Self::new(config_root, project, origin)
     }
 
-    pub fn project_key(&self) -> &str {
-        self.project.key().as_str()
+    pub fn origin(&self) -> &SessionOrigin {
+        &self.origin
     }
 
     pub fn project_branch(&self) -> Option<&str> {
@@ -206,6 +238,7 @@ impl SessionStore {
         session: Session,
     ) -> Result<(), SessionStoreError> {
         self.write(&SessionRecord {
+            origin: self.origin.clone(),
             session,
             ..record.clone()
         })
@@ -251,7 +284,7 @@ impl SessionStore {
             io::ErrorKind::NotFound => not_found(),
             _ => SessionStoreError::Io(err),
         })?;
-        let record = parse_record(&contents)?;
+        let record = parse_record(&contents, &self.origin)?;
         if record.id() != session_id {
             return Err(SessionStoreError::Validation(
                 "record id must match requested session id".to_string(),
@@ -266,15 +299,18 @@ impl SessionStore {
     /// sessions", so the user learns why `--continue` found nothing.
     pub fn latest(&self) -> Result<Option<SessionRecord>, SessionStoreError> {
         let scan = self.scan_roots()?;
-        if scan.records.is_empty() && scan.unsupported > 0 {
+        // Only Sessions of this Workspace Root; v4 records took the handle's origin.
+        let latest = scan
+            .records
+            .into_iter()
+            .filter(|record| record.origin.workspace_root() == self.origin.workspace_root())
+            .max_by_key(|record| record.updated_at);
+        if latest.is_none() && scan.unsupported > 0 {
             return Err(SessionStoreError::OnlyUnsupportedSessions {
                 count: scan.unsupported,
             });
         }
-        Ok(scan
-            .records
-            .into_iter()
-            .max_by_key(|record| record.updated_at))
+        Ok(latest)
     }
 
     /// Ordinary Sessions eligible for root activation. A corrupt record here fails
@@ -288,7 +324,7 @@ impl SessionStore {
     }
 
     fn scan_roots(&self) -> Result<DirectoryScan, SessionStoreError> {
-        let mut scan = Self::scan_directory(&self.project_dir(), false)?;
+        let mut scan = Self::scan_directory(&self.project_dir(), false, &self.origin)?;
         scan.records
             .retain(|record| matches!(record.session.kind(), SessionKind::Root { .. }));
         Ok(scan)
@@ -307,7 +343,7 @@ impl SessionStore {
             .project_dir()
             .join(delegating_session_id.to_string())
             .join("children");
-        Ok(Self::scan_directory(&dir, true)?
+        Ok(Self::scan_directory(&dir, true, &self.origin)?
             .records
             .into_iter()
             .filter(|record| match record.session.kind() {
@@ -322,6 +358,7 @@ impl SessionStore {
     fn scan_directory(
         dir: &std::path::Path,
         skip_invalid: bool,
+        origin: &SessionOrigin,
     ) -> Result<DirectoryScan, SessionStoreError> {
         match fs::symlink_metadata(dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -350,7 +387,7 @@ impl SessionStore {
             else {
                 continue;
             };
-            match Self::load_record(&entry.path(), expected_id) {
+            match Self::load_record(&entry.path(), expected_id, origin) {
                 Ok(record) => scan.records.push(record),
                 Err(error @ SessionStoreError::UnsupportedFormat { .. }) => {
                     // Not corruption: a file written by an older miso. Skipped
@@ -379,10 +416,11 @@ impl SessionStore {
     fn load_record(
         path: &std::path::Path,
         expected_id: Uuid,
+        origin: &SessionOrigin,
     ) -> Result<SessionRecord, SessionStoreError> {
         repair_private_file(path)?;
         let contents = fs::read_to_string(path)?;
-        let record = parse_record(&contents)?;
+        let record = parse_record(&contents, origin)?;
         if record.id() != expected_id {
             return Err(SessionStoreError::Validation(
                 "record id must match scanned session id".to_string(),
@@ -395,6 +433,15 @@ impl SessionStore {
     fn project_dir(&self) -> PathBuf {
         self.root.join("sessions").join(self.project.key().as_str())
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_origin() -> SessionOrigin {
+    SessionOrigin::new(
+        PathBuf::from("/tmp/projects/miso"),
+        PathBuf::from("/tmp/projects/miso"),
+    )
+    .unwrap()
 }
 
 /// Only a record's first write is synced, so a new Session is never left empty or torn after a
@@ -510,20 +557,32 @@ struct FormatProbe {
 }
 
 /// Parses stored bytes: JSON into the input structs, then the validating
-/// conversion. A rule violation is a `Validation` error carrying the rule's
+/// conversion (v4 takes `v4_origin`). A rule violation is a `Validation` error carrying the rule's
 /// message; malformed JSON is a `Parse` error.
-fn parse_record(contents: &str) -> Result<SessionRecord, SessionStoreError> {
+fn parse_record(
+    contents: &str,
+    v4_origin: &SessionOrigin,
+) -> Result<SessionRecord, SessionStoreError> {
     let probe = serde_json::from_str::<FormatProbe>(contents)?;
-    let supported = probe.format.as_deref().is_some_and(|format| {
-        serde_json::from_value::<SessionFormat>(serde_json::Value::String(format.to_owned()))
-            .is_ok()
-    });
-    if !supported {
-        return Err(SessionStoreError::UnsupportedFormat {
+    match probe.format.as_deref().and_then(SessionFormat::from_marker) {
+        Some(SessionFormat::V4) => {
+            let r = serde_json::from_str::<RawV4Record>(contents)?;
+            into_record(
+                v4_origin.clone(),
+                r.branch,
+                r.created_at,
+                r.updated_at,
+                r.session,
+            )
+        }
+        Some(SessionFormat::V5) => {
+            let r = serde_json::from_str::<RawV5Record>(contents)?;
+            into_record(r.origin, r.branch, r.created_at, r.updated_at, r.session)
+        }
+        None => Err(SessionStoreError::UnsupportedFormat {
             found: probe.format,
-        });
+        }),
     }
-    SessionRecord::try_from(serde_json::from_str::<RawSessionRecord>(contents)?)
 }
 
 /// Store policy (not a `Session` rule): a streaming assistant turn with no
@@ -542,6 +601,17 @@ fn check_persistable(record: &SessionRecord) -> Result<(), SessionStoreError> {
         ));
     }
     Ok(())
+}
+
+/// Test support: rewrites a stored file as a v4 record, with the old format
+/// marker and no origin.
+#[cfg(test)]
+pub(crate) fn downgrade_to_v4(path: &std::path::Path) {
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    value["format"] = serde_json::json!("miso-session-v4");
+    value.as_object_mut().unwrap().remove("origin");
+    std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
 }
 
 #[cfg(test)]

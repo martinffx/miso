@@ -15,5 +15,6 @@ pub mod prompt;
 pub mod provider;
 pub mod session_store;
 pub mod skills;
+pub mod startup;
 pub mod tool;
 pub mod ui;

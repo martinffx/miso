@@ -1,5 +1,9 @@
 {
-  "format": "miso-session-v4",
+  "format": "miso-session-v5",
+  "origin": {
+    "workspace_root": "/tmp/projects/miso",
+    "launch_directory": "/tmp/projects/miso/sub"
+  },
   "branch": null,
   "created_at": "2023-11-14T22:13:20Z",
   "updated_at": "2023-11-14T22:13:25Z",

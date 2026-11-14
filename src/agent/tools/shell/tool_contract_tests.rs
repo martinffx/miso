@@ -15,6 +15,7 @@ fn shell_tool(root: &Path, interpreter: PathBuf) -> ShellTool {
     ShellTool::with_permissions(
         root.to_path_buf(),
         interpreter,
+        crate::project::ClientEnv::capture(),
         &crate::config::ToolLimits::default(),
         ShellPermissions::prompt_always(),
     )
@@ -192,6 +193,7 @@ fn tool_with(root: &std::path::Path, config: &[&str], session: &[&str]) -> Shell
     ShellTool::with_permissions(
         root.to_path_buf(),
         PathBuf::from("/bin/sh"),
+        crate::project::ClientEnv::capture(),
         &crate::config::ToolLimits::default(),
         permissions,
     )

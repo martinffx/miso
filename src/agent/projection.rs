@@ -456,7 +456,7 @@ pub(crate) fn test_registry_at(root: &std::path::Path) -> ToolRegistry {
     registry
         .register_all(crate::agent::tools::shell_tools(
             std::env::current_dir().unwrap(),
-            crate::agent::shell::resolved_shell(),
+            crate::project::ClientEnv::capture().shell(),
         ))
         .unwrap();
     registry

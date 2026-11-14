@@ -60,12 +60,18 @@ fn baseline_clone_append_and_write_on_a_300_turn_session() {
     });
 
     let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
+    let store = SessionStore::for_test(
         state.path().to_path_buf(),
         Project::from_cwd(state.path()).unwrap(),
     );
     let now = Utc::now();
-    let record = SessionRecord::new(None, now, now, session.durable_snapshot());
+    let record = SessionRecord::new(
+        crate::session_store::test_origin(),
+        None,
+        now,
+        now,
+        session.durable_snapshot(),
+    );
     let write = average(|| store.write(&record).unwrap());
 
     // One long reply (5000 deltas, ~300 KB) in a one-turn Session: the append

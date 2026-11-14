@@ -11,6 +11,7 @@ pub fn shell_tools(
     vec![std::sync::Arc::new(shell::ShellTool::with_permissions(
         workspace_root,
         interpreter,
+        crate::project::ClientEnv::capture(),
         &crate::config::ToolLimits::default(),
         crate::agent::shell_permissions::ShellPermissions::prompt_always(),
     ))]

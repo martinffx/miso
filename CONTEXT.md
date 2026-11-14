@@ -9,7 +9,7 @@ The product the user launches to work with a coding agent in the terminal.
 _Avoid_: App, client, shell when referring to the product.
 
 **MisoApp**:
-The application runtime that coordinates the UI and the Agent for one active run of Miso.
+The application runtime that coordinates the UI and the Agent for one active run of Miso. ADR-0015 will retire it: Clients reach the Daemon through the Protocol.
 _Avoid_: Product, shell when the distinction from Miso matters.
 
 **UI**:
@@ -20,6 +20,18 @@ _Avoid_: Agent, session owner, transcript owner.
 The assistant runtime that owns the active Session and advances it in response to user input and provider output, producing user-visible output and tool activity.
 _Avoid_: Bot, model, LLM when referring to the whole workflow; UI, product.
 
+**Daemon**:
+The single long-running Miso process that hosts the Agent and every Live Session, shared by all Clients. Every stop of the Daemon is treated as a crash.
+_Avoid_: Server process, backend, service.
+
+**Client**:
+An interface that drives Sessions through the Protocol, such as the terminal UI or an editor through ACP. A Client shows a replica of what it reads and never writes a Session.
+_Avoid_: Miso (the product); UI when the interface is not the terminal one.
+
+**Protocol**:
+The contract between Clients and the Daemon: requests with replies, and Session updates that every attached Client receives.
+_Avoid_: ACP (an external protocol Miso adapts to); Command when referring to the wire.
+
 **Session**:
 A conversation context, owned and written only by the Agent and read by the UI, that the user can later continue or resume. Only its durable part goes into a Session Record.
 _Avoid_: Transcript, chat log when the resumable scope matters.
@@ -28,8 +40,12 @@ _Avoid_: Transcript, chat log when the resumable scope matters.
 The single writable instance of a Session during a run, held by the Agent loop that owns it. Every change to it is published to the UI and saved to the Session Store in the background.
 _Avoid_: Session runtime, session service.
 
+**Client Environment**:
+The environment variables captured from a Client for a Live Session, never stored.
+_Avoid_: Process env, ambient environment.
+
 **Session View**:
-Read-only access to the latest published Session, held by the UI.
+Read-only access to the latest published Session, held by the UI. ADR-0015 will retire it and replace it with the Client's replica.
 _Avoid_: Session Projection, which is the rendered form.
 
 **Project**:
@@ -41,8 +57,20 @@ The storage-safe identifier derived from a `Project` and used in session-store p
 _Avoid_: Project, branch name.
 
 **Workspace Root**:
-The canonical root for file tools, the file picker, and Shell Call execution: the Git worktree top-level, or canonical launch directory outside Git.
+The canonical root a Session is scoped to for file tools, the file picker and Shell Call execution: the Git worktree top-level of the directory the Session was created from, or that directory outside Git. It is fixed when the Session is created, and attaching or resuming from elsewhere keeps it.
 _Avoid_: Project when referring to command execution.
+
+**Launch Directory**:
+The canonical directory a Session was started from. It is recorded with the Session and may be inside or equal to the Workspace Root. Instruction Files and Skills are discovered from it.
+_Avoid_: cwd, Workspace Root when the exact starting directory matters.
+
+**Session Origin**:
+The pair of Workspace Root and Launch Directory recorded when a Session is created. Attaching or resuming from elsewhere keeps it, except that a Launch Directory that no longer exists is replaced by the current directory if that has the same Workspace Root (a nested worktree does not qualify), otherwise by the Workspace Root.
+_Avoid_: Project, working directory.
+
+**Project Context**:
+The per-Session state resolved from a Session Origin and a Client Environment: the Project, shell, Instruction Files, Skill Catalog and Agent Catalog that apply to that Session.
+_Avoid_: Project when the Session's own discovered instructions, skills and agents are meant, global config.
 
 **Tool Registry**:
 The ordered collection coupling each Tool Definition, input-schema validator, and Tool implementation. It supplies eligible Provider definitions and execution lookup.
@@ -99,7 +127,7 @@ Stable model-facing instructions and contextual guidance, composed from the acti
 _Avoid_: Session turn, transcript.
 
 **Continue**:
-Open the most recent existing Session in the current `Project`.
+Open the most recent existing Session whose Workspace Root is the current one.
 _Avoid_: Resume when the user is not selecting a specific Session.
 
 **Resume**:

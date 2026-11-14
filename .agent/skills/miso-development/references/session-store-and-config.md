@@ -4,10 +4,10 @@ Decisions: ADR-0002 (private permissions), ADR-0011 (saving is best effort, back
 
 ## Session store
 
-- `SessionStore` (`src/session_store.rs`) writes one JSON `SessionRecord` per Session at `<config dir>/sessions/<project key>/<id>.json`; a child lives at `<root id>/children/<id>.json` (`session_path`, `child_session_path`). `SessionFormat::V4` is the marker `miso-session-v4`; any other marker is `SessionStoreError::UnsupportedFormat` and is skipped, never rewritten.
+- `SessionStore` (`src/session_store.rs`) writes one JSON `SessionRecord` per Session at `<config dir>/sessions/<project key>/<id>.json`; a child lives at `<root id>/children/<id>.json` (`session_path`, `child_session_path`). `SessionFormat::V5` is the marker `miso-session-v5`; V4 records are still read and rewritten as v5 on their next save; any other marker is `SessionStoreError::UnsupportedFormat` and is skipped, never rewritten. A `SessionStore` handle carries its Project and Session Origin.
 - Parse once: `RawSessionRecord` becomes `SessionRecord` through `TryFrom`, which runs `Session::try_from(RawSession)`. Production reads report rule violations as typed `SessionStoreError`s.
 - Writes are a temp file plus rename; only a record's first write fsyncs. Directories `0700`, files `0600` (ADR-0002).
-- `LiveSession` owns the writer: `StartupSessionMode::{New, Continue, Resume(Uuid)}` selects `latest()` or `read()`, and `saver.rs` coalesces writes. CLI: `--continue` and `--resume <id>` in `src/cli.rs`. Project identity (`ProjectKey`, branch, workspace root) is `src/project.rs`.
+- `LiveSession` owns the writer: `StartupSessionMode::{New, Continue, Resume(Uuid)}` selects `latest()` or `read()`, and `validate_startup` resolves the Session once into a `StartupTarget` (origin, Model ID, id) and `start` loads it by id; `startup::resolve_startup` composes store, target and Project Context so their origins agree; `saver.rs` coalesces writes. CLI: `--continue` and `--resume <id>` in `src/cli.rs`. Project identity (`ProjectKey`, branch, workspace root) is `src/project.rs`.
 - Changing the persisted shape: edit `RawSession` and its conversion, add a fixture under `src/session_store/fixtures/`, extend `src/session_store/golden_tests.rs`, and bump `SessionFormat` for a breaking change (commit `3570864` did this for shell rules, v3). A breaking change also needs a `feat!` or `refactor!` commit (ADR-0006).
 
 ## Config

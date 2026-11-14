@@ -29,6 +29,7 @@ pub struct ShellTool {
     definition: ToolDefinition,
     workspace_root: PathBuf,
     shell: PathBuf,
+    env: crate::project::ClientEnv,
     limits: ToolLimits,
     permissions: ShellPermissions,
 }
@@ -37,6 +38,7 @@ impl ShellTool {
     pub(crate) fn with_permissions(
         workspace_root: PathBuf,
         shell: PathBuf,
+        env: crate::project::ClientEnv,
         limits: &ToolLimits,
         permissions: ShellPermissions,
     ) -> Self {
@@ -51,6 +53,7 @@ impl ShellTool {
             },
             workspace_root,
             shell,
+            env,
             limits: limits.clone(),
             permissions,
         }
@@ -102,6 +105,7 @@ impl Tool for ShellTool {
             &input,
             &self.workspace_root,
             &self.shell,
+            &self.env,
             context.cancellation.token(),
             Some(output),
             &self.limits,
@@ -411,6 +415,7 @@ pub async fn execute_shell_with_cancellation(
         input,
         workspace_root,
         shell,
+        &crate::project::ClientEnv::capture(),
         cancellation,
         None,
         &ToolLimits::default(),
@@ -422,11 +427,12 @@ pub(crate) async fn execute_shell_with_cancellation_and_output(
     input: &ShellInput,
     workspace_root: &std::path::Path,
     shell: &std::path::Path,
+    env: &crate::project::ClientEnv,
     cancellation: tokio_util::sync::CancellationToken,
     output: Option<ShellOutputSink>,
     limits: &ToolLimits,
 ) -> ShellResult {
-    let process = match spawn_shell(shell, workspace_root, &input.command) {
+    let process = match spawn_shell(shell, env, workspace_root, &input.command) {
         Ok(process) => process,
         Err(err) => return spawn_error(err),
     };
@@ -577,6 +583,7 @@ async fn wait_for_child_bounded(
 
 fn spawn_shell(
     shell: &std::path::Path,
+    env: &crate::project::ClientEnv,
     workspace_root: &std::path::Path,
     command: &str,
 ) -> io::Result<ShellProcess> {
@@ -584,6 +591,8 @@ fn spawn_shell(
     process
         .arg("-c")
         .arg(command)
+        .env_clear()
+        .envs(env.iter())
         .current_dir(workspace_root)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

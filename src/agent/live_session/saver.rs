@@ -50,6 +50,7 @@ impl Saved {
             branch: self.store.project_branch().map(str::to_string),
         });
         self.store.write(&SessionRecord::new(
+            self.store.origin().clone(),
             active_record.branch.clone(),
             active_record.created_at,
             now,

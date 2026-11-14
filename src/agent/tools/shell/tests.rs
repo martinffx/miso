@@ -18,6 +18,7 @@ async fn configured_shell_limits_control_schema_gate_and_output() {
     let tool = ShellTool::with_permissions(
         root.path().to_path_buf(),
         "/bin/sh".into(),
+        crate::project::ClientEnv::capture(),
         &limits,
         crate::agent::shell_permissions::ShellPermissions::prompt_always(),
     );
@@ -61,6 +62,7 @@ async fn configured_shell_default_timeout_terminates_the_command() {
     let tool = ShellTool::with_permissions(
         root.path().to_path_buf(),
         "/bin/sh".into(),
+        crate::project::ClientEnv::capture(),
         &limits,
         crate::agent::shell_permissions::ShellPermissions::prompt_always(),
     );
@@ -775,4 +777,47 @@ async fn wait_for_process_exit(pid: i32, attempts: usize) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("process {pid} did not exit");
+}
+
+/// Runs `/usr/bin/env` through a Shell Tool built on `env` and returns its stdout.
+async fn env_output(env: crate::project::ClientEnv) -> String {
+    let root = tempfile::tempdir().unwrap();
+    let tool = ShellTool::with_permissions(
+        root.path().to_path_buf(),
+        "/bin/sh".into(),
+        env,
+        &ToolLimits::default(),
+        crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+    );
+    let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+    let task = tokio::spawn(async move {
+        tool.execute(json!({"command":"/usr/bin/env"}), context)
+            .await
+    });
+    runtime
+        .requests
+        .recv()
+        .await
+        .unwrap()
+        .decision
+        .send(Ok(()))
+        .unwrap();
+    let output = task.await.unwrap().unwrap();
+    output.data.unwrap()["stdout"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn shell_call_sees_a_captured_variable() {
+    let env = crate::project::ClientEnv::from_vars([("MISO_CAPTURED", "yes")]);
+    assert!(env_output(env).await.contains("MISO_CAPTURED=yes"));
+}
+
+#[tokio::test]
+async fn shell_call_does_not_see_a_variable_absent_from_the_client_env() {
+    // HOME is in the process env but not in the captured one.
+    assert!(std::env::var_os("HOME").is_some());
+    let env = crate::project::ClientEnv::from_vars([("MISO_CAPTURED", "yes")]);
+    let out = env_output(env).await;
+    assert!(!out.contains("HOME="), "{out}");
+    assert!(!out.contains("PATH="), "{out}");
 }

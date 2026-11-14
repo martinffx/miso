@@ -115,9 +115,9 @@ fn root_with_rules(config: ShellRules, session: ShellRules) -> (LoopHarness, She
 /// A store holding a persisted root session that already carries `stored` rules.
 fn seeded_store(stored: &[&str]) -> (tempfile::TempDir, SessionStore, uuid::Uuid) {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let (_runtime, session_view) =
-        LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     let stored: Vec<_> = stored.iter().map(|text| rule(text)).collect();
     session.add_shell_rules(&stored).unwrap();
@@ -996,6 +996,7 @@ async fn real_shell_calls(commands: &[&str]) -> (LoopHarness, tempfile::TempDir,
     let shell = crate::agent::tools::shell::ShellTool::with_permissions(
         workspace.path().to_path_buf(),
         "/bin/sh".into(),
+        crate::project::ClientEnv::capture(),
         &ToolLimits::default(),
         permissions.clone(),
     );
@@ -1144,6 +1145,7 @@ fn real_shell(workspace: &std::path::Path, permissions: &ShellPermissions) -> Ar
     Arc::new(crate::agent::tools::shell::ShellTool::with_permissions(
         workspace.to_path_buf(),
         "/bin/sh".into(),
+        crate::project::ClientEnv::capture(),
         &ToolLimits::default(),
         permissions.clone(),
     ))

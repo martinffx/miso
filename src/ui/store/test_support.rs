@@ -13,8 +13,8 @@ impl LiveFixture {
         let dir = tempfile::tempdir().unwrap();
         let project =
             crate::project::Project::from_cwd(std::path::Path::new("/tmp/projects/miso")).unwrap();
-        let store = crate::session_store::SessionStore::new(dir.path().into(), project);
-        let (live, view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+        let store = crate::session_store::SessionStore::for_test(dir.path().into(), project);
+        let (live, view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
         Self {
             live,
             view,

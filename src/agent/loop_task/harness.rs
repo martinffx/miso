@@ -25,6 +25,7 @@ pub(super) fn seed(store: &SessionStore, session: &Session) {
     let now = chrono::Utc::now();
     store
         .write(&crate::session_store::SessionRecord::new(
+            crate::session_store::test_origin(),
             Some("main".to_string()),
             now,
             now,
@@ -77,9 +78,10 @@ impl LoopHarness {
         C: Provider + Send + Sync + 'static,
     {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (runtime, session_view) =
-            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         Self::spawn_root(
             dir,
             store,
@@ -106,9 +108,10 @@ impl LoopHarness {
         C: Provider + Send + Sync + 'static,
     {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (runtime, session_view) =
-            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let settings = CallSettings {
             model,
             ..CallSettings::default()
@@ -158,9 +161,10 @@ impl LoopHarness {
         C: Provider + Send + Sync + 'static,
     {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (runtime, session_view) =
-            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         Self::spawn_root(
             dir,
             store,
@@ -206,9 +210,10 @@ impl LoopHarness {
         C: Provider + Send + Sync + 'static,
     {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (mut runtime, session_view) =
-            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         // The saver never writes a root without turns, so rule changes become durable only
         // once the Session holds one. Start from a Session that already does.
         runtime.update(|session| {
@@ -279,7 +284,7 @@ impl LoopHarness {
         C: Provider + Send + Sync + 'static,
     {
         let (runtime, session_view) =
-            LiveSession::start(store.clone(), StartupSessionMode::Resume(session_id)).unwrap();
+            LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(session_id)).unwrap();
         Self::spawn_root(
             dir,
             store,
@@ -420,9 +425,10 @@ impl LoopHarness {
         shell_rules: ShellPermissions,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (runtime, session_view) =
-            LiveSession::start(store.clone(), StartupSessionMode::New).unwrap();
+            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let session = session_view.observe();
         let parent = uuid::Uuid::new_v4();
         let session = Session::delegated_from(

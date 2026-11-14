@@ -226,7 +226,8 @@ mod tests {
     }
     fn fixture_with_events(credentials: bool, events: Vec<ProviderEvent>) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let admission = SharedAdmission::new(NonZeroUsize::new(1).unwrap());
         let release = Arc::new(Notify::new());
         let provider = Arc::new(HeldProvider(release.clone(), events));

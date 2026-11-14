@@ -41,8 +41,8 @@ Binaries are not signed yet. If macOS blocks one you downloaded in a browser, ru
 ```sh
 miso auth openai       # sign in with your OpenAI account (or: miso auth openrouter)
 miso                   # start a new session in the current project
-miso --continue        # reopen the latest session in this project
-miso --resume <uuid>   # reopen one exact session
+miso --continue        # reopen the latest session of this workspace root
+miso --resume <uuid>   # reopen one exact session, from any worktree of the project
 miso --version
 ```
 

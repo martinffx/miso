@@ -1,10 +1,12 @@
 use crate::agent::types::{CallSettings, RunOutcome, Session, SessionKind, TurnId};
 use crate::config::{Config, ModelId};
 use crate::identity::Same;
+use crate::project::SessionOrigin;
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
 pub use saver::FlushHandle;
 use saver::{Saved, Saver};
+use std::path::PathBuf;
 use thiserror::Error;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -70,52 +72,81 @@ pub(super) struct ActiveRecord {
 pub enum LiveSessionError {
     #[error("failed to access session store: {0}")]
     Store(#[from] SessionStoreError),
-    #[error("no stored session found for project {project_key}")]
-    NoStoredSessionForProject { project_key: String },
+    #[error("no stored session found for workspace root {}", workspace_root.display())]
+    NoStoredSessionForWorkspaceRoot { workspace_root: PathBuf },
+}
+
+/// What a startup resolved to, read from the record once: the Session to open and the Model ID
+/// the Session was last saved with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartupTarget {
+    /// `None` for a new Session or a record saved before Model IDs were stored.
+    pub model: Option<ModelId>,
+    pub session: StartupSession,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupSession {
+    New,
+    Stored(Uuid),
 }
 
 impl LiveSession {
-    /// Checks that the Session `mode` asks for can be started, and returns the Model ID it was
-    /// last saved with (`None` for a new Session or a record saved before Model IDs were stored),
-    /// so the provider can be built for it before the Live Session starts.
+    /// Resolves what `mode` asks for. Continue becomes the latest Session of the handle's
+    /// Workspace Root. Also returns the origin the Live Session keeps: the store's for a new
+    /// Session, else the stored record's (a v4 record takes the handle's), so a Session resumed
+    /// from another directory keeps where it began.
     pub fn validate_startup(
         store: &SessionStore,
         mode: StartupSessionMode,
-    ) -> Result<Option<ModelId>, LiveSessionError> {
-        match mode {
-            StartupSessionMode::New => Ok(None),
-            StartupSessionMode::Continue => {
-                let record =
-                    store
-                        .latest()?
-                        .ok_or_else(|| LiveSessionError::NoStoredSessionForProject {
-                            project_key: store.project_key().to_string(),
-                        })?;
-                Ok(stored_model(&record.session).cloned())
+    ) -> Result<(SessionOrigin, StartupTarget), LiveSessionError> {
+        let record = match mode {
+            StartupSessionMode::New => {
+                return Ok((
+                    store.origin().clone(),
+                    StartupTarget {
+                        model: None,
+                        session: StartupSession::New,
+                    },
+                ));
             }
-            StartupSessionMode::Resume(session_id) => {
-                let record = store.read(session_id)?;
-                ensure_root(&record.session)?;
-                Ok(stored_model(&record.session).cloned())
-            }
-        }
+            StartupSessionMode::Continue => store.latest()?.ok_or_else(|| {
+                LiveSessionError::NoStoredSessionForWorkspaceRoot {
+                    workspace_root: store.origin().workspace_root().to_path_buf(),
+                }
+            })?,
+            StartupSessionMode::Resume(session_id) => store.read(session_id)?,
+        };
+        ensure_root(&record.session)?;
+        Ok((
+            record.origin.clone(),
+            StartupTarget {
+                model: stored_model(&record.session).cloned(),
+                session: StartupSession::Stored(record.id()),
+            },
+        ))
     }
 
-    pub fn start(
+    /// Test support: `validate_startup` then `start`, for callers that hold a mode rather than
+    /// a target. The store's origin is used as given.
+    #[doc(hidden)]
+    pub fn start_mode(
         store: SessionStore,
         mode: StartupSessionMode,
     ) -> Result<(Self, SessionView), LiveSessionError> {
-        Self::validate_startup(&store, mode)?;
+        let (_origin, target) = Self::validate_startup(&store, mode)?;
+        Self::start(store, target.session)
+    }
 
-        match mode {
-            StartupSessionMode::New => Ok(Self::with_session(store, None, Session::default())),
-            StartupSessionMode::Continue => {
-                let record = store
-                    .latest()?
-                    .expect("validated startup mode guarantees latest session exists");
-                start_from_record(store, record)
-            }
-            StartupSessionMode::Resume(session_id) => {
+    /// Starts the Live Session `session` names, loading a stored Session by id. The store's
+    /// origin is the one every write stamps, including after `/new`.
+    pub fn start(
+        store: SessionStore,
+        session: StartupSession,
+    ) -> Result<(Self, SessionView), LiveSessionError> {
+        match session {
+            StartupSession::New => Ok(Self::with_session(store, None, Session::default())),
+            StartupSession::Stored(session_id) => {
                 let record = store.read(session_id)?;
                 start_from_record(store, record)
             }
@@ -397,26 +428,28 @@ fn recover_startup_session(mut session: Session) -> SessionRecovery {
 #[cfg(test)]
 mod tests;
 
+/// Test support: appends one settled user turn.
+#[cfg(test)]
+pub(crate) fn add_turn(session: &mut Session, text: &str) {
+    let id = session
+        .create_pending_user_turn(crate::agent::types::UserMessage::new(text))
+        .unwrap();
+    session.mark_user_turn_ready(id).unwrap();
+    let selected = session.select_ready_user_turns();
+    session.mark_submitting_user_turns_done(&selected).unwrap();
+}
+
 #[cfg(test)]
 mod flush_tests {
     use super::*;
-    use crate::agent::types::UserMessage;
     use crate::project::Project;
 
     fn live() -> (tempfile::TempDir, LiveSession) {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (live, _view) = LiveSession::start(store, StartupSessionMode::New).unwrap();
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (live, _view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
         (dir, live)
-    }
-
-    fn add_turn(session: &mut Session, text: &str) {
-        let id = session
-            .create_pending_user_turn(UserMessage::new(text))
-            .unwrap();
-        session.mark_user_turn_ready(id).unwrap();
-        let selected = session.select_ready_user_turns();
-        session.mark_submitting_user_turns_done(&selected).unwrap();
     }
 
     #[tokio::test]
