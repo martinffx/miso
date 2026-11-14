@@ -76,11 +76,10 @@ pub enum LiveSessionError {
     NoStoredSessionForWorkspaceRoot { workspace_root: PathBuf },
 }
 
-/// What a startup resolved to, read from the record once: the Session to open, the origin the
-/// Live Session keeps, and the Model ID the Session was last saved with.
+/// What a startup resolved to, read from the record once: the Session to open and the Model ID
+/// the Session was last saved with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartupTarget {
-    pub origin: SessionOrigin,
     /// `None` for a new Session or a record saved before Model IDs were stored.
     pub model: Option<ModelId>,
     pub session: StartupSession,
@@ -94,19 +93,22 @@ pub enum StartupSession {
 
 impl LiveSession {
     /// Resolves what `mode` asks for. Continue becomes the latest Session of the handle's
-    /// Workspace Root. The origin comes from the stored record (a v4 record takes the handle's),
-    /// so a Session resumed from another directory keeps where it began.
+    /// Workspace Root. Also returns the origin the Live Session keeps: the store's for a new
+    /// Session, else the stored record's (a v4 record takes the handle's), so a Session resumed
+    /// from another directory keeps where it began.
     pub fn validate_startup(
         store: &SessionStore,
         mode: StartupSessionMode,
-    ) -> Result<StartupTarget, LiveSessionError> {
+    ) -> Result<(SessionOrigin, StartupTarget), LiveSessionError> {
         let record = match mode {
             StartupSessionMode::New => {
-                return Ok(StartupTarget {
-                    origin: store.origin().clone(),
-                    model: None,
-                    session: StartupSession::New,
-                });
+                return Ok((
+                    store.origin().clone(),
+                    StartupTarget {
+                        model: None,
+                        session: StartupSession::New,
+                    },
+                ));
             }
             StartupSessionMode::Continue => store.latest()?.ok_or_else(|| {
                 LiveSessionError::NoStoredSessionForWorkspaceRoot {
@@ -116,32 +118,33 @@ impl LiveSession {
             StartupSessionMode::Resume(session_id) => store.read(session_id)?,
         };
         ensure_root(&record.session)?;
-        Ok(StartupTarget {
-            origin: record.origin.clone(),
-            model: stored_model(&record.session).cloned(),
-            session: StartupSession::Stored(record.id()),
-        })
+        Ok((
+            record.origin.clone(),
+            StartupTarget {
+                model: stored_model(&record.session).cloned(),
+                session: StartupSession::Stored(record.id()),
+            },
+        ))
     }
 
     /// Test support: `validate_startup` then `start`, for callers that hold a mode rather than
-    /// a target.
+    /// a target. The store's origin is used as given.
     #[doc(hidden)]
     pub fn start_mode(
         store: SessionStore,
         mode: StartupSessionMode,
     ) -> Result<(Self, SessionView), LiveSessionError> {
-        let target = Self::validate_startup(&store, mode)?;
-        Self::start(store, target)
+        let (_origin, target) = Self::validate_startup(&store, mode)?;
+        Self::start(store, target.session)
     }
 
-    /// Starts the Live Session `target` names, loading a stored Session by id. The store handle
-    /// is rebound to the target's origin so every write stamps it, including after `/new`.
+    /// Starts the Live Session `session` names, loading a stored Session by id. The store's
+    /// origin is the one every write stamps, including after `/new`.
     pub fn start(
         store: SessionStore,
-        target: StartupTarget,
+        session: StartupSession,
     ) -> Result<(Self, SessionView), LiveSessionError> {
-        let store = store.with_origin(target.origin);
-        match target.session {
+        match session {
             StartupSession::New => Ok(Self::with_session(store, None, Session::default())),
             StartupSession::Stored(session_id) => {
                 let record = store.read(session_id)?;

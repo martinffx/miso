@@ -149,14 +149,6 @@ impl SessionStore {
         }
     }
 
-    /// The same store stamping `origin` instead.
-    pub fn with_origin(&self, origin: SessionOrigin) -> Self {
-        Self {
-            origin,
-            ..self.clone()
-        }
-    }
-
     /// Test constructor: every test store shares one fixed origin.
     #[cfg(test)]
     pub(crate) fn for_test(root: PathBuf, project: Project) -> Self {

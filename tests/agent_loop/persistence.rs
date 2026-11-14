@@ -864,7 +864,8 @@ fn startup_settings(
     Session,
     CallSettings,
 ) {
-    let stored = miso::agent::live_session::LiveSession::validate_startup(&store, mode).unwrap();
+    let (_, stored) =
+        miso::agent::live_session::LiveSession::validate_startup(&store, mode).unwrap();
     let config =
         miso::agent::live_session::overlay_session_model(config.clone(), stored.model.as_ref());
     let (runtime, session) = start_runtime(store, mode);

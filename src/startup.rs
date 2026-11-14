@@ -2,11 +2,12 @@
 //! that agree on the Session's origin.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::agent::live_session::{
     LiveSession, LiveSessionError, StartupSessionMode, StartupTarget,
 };
-use crate::config::ToolLimits;
+use crate::config::{ModelId, ToolLimits};
 use crate::project::{ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths};
 use crate::session_store::SessionStore;
 
@@ -18,12 +19,27 @@ pub enum StartupError {
     Session(#[from] LiveSessionError),
 }
 
-/// What a launch resolved to. `target.origin`, `context.origin` and `store`'s origin are equal.
+/// What a launch resolved to. The store and the context are built here from one origin.
 #[derive(Debug)]
 pub struct Startup {
-    pub store: SessionStore,
-    pub target: StartupTarget,
-    pub context: ProjectContext,
+    store: SessionStore,
+    target: StartupTarget,
+    context: Arc<ProjectContext>,
+}
+
+impl Startup {
+    /// The Model ID the Session was last saved with, if any.
+    pub fn model(&self) -> Option<&ModelId> {
+        self.target.model.as_ref()
+    }
+
+    pub fn context(&self) -> &Arc<ProjectContext> {
+        &self.context
+    }
+
+    pub(crate) fn into_parts(self) -> (SessionStore, StartupTarget, Arc<ProjectContext>) {
+        (self.store, self.target, self.context)
+    }
 }
 
 /// Blocking (runs the Project Context IO); call from `spawn_blocking` on async paths.
@@ -42,10 +58,8 @@ pub fn resolve_startup(
     let launch_project = Project::from_origin(&launch_origin)?;
     let launch_store =
         SessionStore::from_config_root(config_root.clone(), launch_project, launch_origin);
-    let mut target = LiveSession::validate_startup(&launch_store, mode)?;
-    let context =
-        ProjectContext::resolve(target.origin.clone(), env, user, limits, launch_directory)?;
-    target.origin = context.origin.clone();
+    let (origin, target) = LiveSession::validate_startup(&launch_store, mode)?;
+    let context = ProjectContext::resolve(origin, env, user, limits, launch_directory)?;
     let store = SessionStore::from_config_root(
         config_root,
         context.project.clone(),
@@ -54,7 +68,7 @@ pub fn resolve_startup(
     Ok(Startup {
         store,
         target,
-        context,
+        context: Arc::new(context),
     })
 }
 
@@ -120,7 +134,7 @@ mod tests {
     /// Starts the Live Session, makes it save once and returns its Session id.
     async fn create_session(f: &Fixture, launch: &Path) -> Uuid {
         let startup = start(f, launch, StartupSessionMode::New).unwrap();
-        let (mut live, _view) = LiveSession::start(startup.store, startup.target).unwrap();
+        let (mut live, _view) = LiveSession::start(startup.store, startup.target.session).unwrap();
         live.update(|session| add_turn(session, "hello"));
         live.flush().await;
         live.session().id()
@@ -134,7 +148,6 @@ mod tests {
         let startup = start(&f, &f.b, StartupSessionMode::Resume(id)).unwrap();
 
         assert_eq!(startup.context.origin.workspace_root(), f.a);
-        assert_eq!(startup.target.origin, startup.context.origin);
         assert_eq!(startup.store.origin(), &startup.context.origin);
     }
 
@@ -149,7 +162,7 @@ mod tests {
         let startup = start(&f, &f.a, StartupSessionMode::Resume(id)).unwrap();
         assert_eq!(startup.context.origin.launch_directory(), f.a);
         let store = startup.store.clone();
-        let (mut live, _view) = LiveSession::start(startup.store, startup.target).unwrap();
+        let (mut live, _view) = LiveSession::start(startup.store, startup.target.session).unwrap();
         // Starting is not a change; the origin is stamped by the next save.
         live.update(|session| add_turn(session, "again"));
         live.flush().await;

@@ -251,11 +251,7 @@ fn main() -> std::io::Result<()> {
         .expect("config path always has a parent")
         .to_path_buf();
     let startup_mode = startup_session_mode(&command).expect("auth commands already returned");
-    let miso::startup::Startup {
-        store: session_store,
-        target: startup_target,
-        context,
-    } = miso::startup::resolve_startup(
+    let startup = miso::startup::resolve_startup(
         store_root,
         &miso::project::UserPaths {
             config_path: config_path.clone(),
@@ -267,9 +263,7 @@ fn main() -> std::io::Result<()> {
         startup_mode,
     )
     .map_err(|e| startup_resolve_error(&command, e))?;
-    let context = std::sync::Arc::new(context);
-    let config =
-        miso::agent::live_session::overlay_session_model(config, startup_target.model.as_ref());
+    let config = miso::agent::live_session::overlay_session_model(config, startup.model());
 
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
@@ -280,7 +274,7 @@ fn main() -> std::io::Result<()> {
             &config,
             &auth_path,
             &auth_store,
-            startup_target.model.as_ref(),
+            startup.model(),
         ))
         .map_err(|e| {
             tracing::error!(error = %e, "failed to resolve startup state");
@@ -291,10 +285,8 @@ fn main() -> std::io::Result<()> {
             config,
             provider,
             initial_settings,
-            session_store,
-            startup_target,
+            startup,
             prompt_modes,
-            context,
             auth_path,
             config_path,
         }))
@@ -308,10 +300,8 @@ struct AppOpts {
     config: miso::config::Config,
     provider: miso::provider::factory::ActiveProvider,
     initial_settings: miso::agent::types::CallSettings,
-    session_store: miso::session_store::SessionStore,
-    startup_target: miso::agent::live_session::StartupTarget,
+    startup: miso::startup::Startup,
     prompt_modes: miso::prompt::PromptModeRegistry,
-    context: std::sync::Arc<miso::project::ProjectContext>,
     auth_path: std::path::PathBuf,
     config_path: std::path::PathBuf,
 }
@@ -321,10 +311,8 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         config,
         provider,
         initial_settings,
-        session_store,
-        startup_target,
+        startup,
         prompt_modes,
-        context,
         auth_path,
         config_path,
     } = opts;
@@ -336,11 +324,9 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         theme,
         provider,
         initial_settings,
-        session_store,
-        startup_target,
+        startup,
         config: &config,
         prompt_modes,
-        context,
         auth_path,
         config_path,
     })?;

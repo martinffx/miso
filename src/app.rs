@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::live_session::{LiveSession, LiveSessionError, SessionView, StartupTarget};
+use crate::agent::live_session::{LiveSession, LiveSessionError, SessionView};
 use crate::agent::loop_task::agent_task_with_subagents;
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
@@ -15,7 +15,8 @@ use crate::config::{Config, ToolLimits};
 use crate::project::ProjectContext;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
-use crate::session_store::{SessionStore, SessionStoreError};
+use crate::session_store::SessionStoreError;
+use crate::startup::Startup;
 use crate::ui::realm::{ModeCatalogEntry, Model, PermissionsOverview, StartupSelectionMetadata};
 use crate::ui::store::AgentStore;
 use crate::ui::theme::UiTheme;
@@ -31,14 +32,13 @@ impl MisoApp {
             theme,
             provider,
             initial_settings,
-            session_store,
-            startup_target,
+            startup,
             config,
             prompt_modes,
-            context,
             auth_path,
             config_path,
         } = inputs;
+        let context = startup.context().clone();
         let read_roots = ReadRoot::resolve_all(&config.permissions.read_roots);
         let config_shell_rules =
             crate::agent::shell_permissions::ShellRules::lenient(config.permissions.shell.clone());
@@ -84,11 +84,9 @@ impl MisoApp {
             agent: MisoAgent::new(
                 provider,
                 initial_settings,
-                session_store,
-                startup_target,
+                startup,
                 prompt_modes,
                 config.mode.clone(),
-                context,
                 config.tools.limits.clone(),
                 config_shell_rules,
                 read_roots.clone(),
@@ -134,11 +132,9 @@ pub struct MisoAppInputs<'a> {
     pub theme: UiTheme,
     pub provider: ActiveProvider,
     pub initial_settings: CallSettings,
-    pub session_store: SessionStore,
-    pub startup_target: StartupTarget,
+    pub startup: Startup,
     pub config: &'a Config,
     pub prompt_modes: PromptModeRegistry,
-    pub context: Arc<ProjectContext>,
     pub auth_path: PathBuf,
     /// The `miso.toml` the config was read from, shown beside the Config permission rules.
     pub config_path: PathBuf,
@@ -201,11 +197,9 @@ impl MisoAgent {
     pub fn new(
         provider: ActiveProvider,
         initial_settings: CallSettings,
-        session_store: SessionStore,
-        startup_target: StartupTarget,
+        startup: Startup,
         prompt_modes: PromptModeRegistry,
         initial_mode_id: String,
-        context: Arc<ProjectContext>,
         tool_limits: ToolLimits,
         config_shell_rules: ShellRules,
         read_roots: Vec<ReadRoot>,
@@ -213,8 +207,9 @@ impl MisoAgent {
         auth_path: PathBuf,
         max_children: usize,
     ) -> io::Result<Self> {
+        let (session_store, target, context) = startup.into_parts();
         let (live_session, view) =
-            LiveSession::start(session_store, startup_target).map_err(map_live_session_error)?;
+            LiveSession::start(session_store, target.session).map_err(map_live_session_error)?;
         let mut initial_session = live_session.session().clone();
         initial_session.replace_settings(initial_settings.clone());
         let (shell_permissions, rule_writer) = ShellPermissions::new(
@@ -413,20 +408,13 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::path::Path;
 
-    /// What `resolve_startup` makes of a launch directory, with the New startup target.
-    struct Startup {
+    /// A launch directory whose New `Startup` the tests resolve.
+    struct Launched {
         _tmp: tempfile::TempDir,
         launch: PathBuf,
-        store: SessionStore,
-        target: StartupTarget,
-        context: Arc<ProjectContext>,
     }
 
-    fn resolve(
-        user_dir: &Path,
-        launch: &Path,
-        mode: StartupSessionMode,
-    ) -> crate::startup::Startup {
+    fn resolve(user_dir: &Path, launch: &Path, mode: StartupSessionMode) -> Startup {
         crate::startup::resolve_startup(
             user_dir.join("state"),
             &UserPaths {
@@ -441,7 +429,7 @@ mod tests {
         .unwrap()
     }
 
-    impl Startup {
+    impl Launched {
         fn new() -> Self {
             Self::with_launch(|root| root.to_path_buf())
         }
@@ -453,40 +441,26 @@ mod tests {
             let launch = launch(&root);
             std::fs::create_dir_all(&launch).unwrap();
             let launch = launch.canonicalize().unwrap();
-            let resolved = resolve(tmp.path(), &launch, StartupSessionMode::New);
-            Self {
-                _tmp: tmp,
-                launch,
-                store: resolved.store,
-                target: resolved.target,
-                context: Arc::new(resolved.context),
-            }
+            Self { _tmp: tmp, launch }
         }
 
-        fn target(&self) -> StartupTarget {
-            self.target.clone()
+        fn startup(&self) -> Startup {
+            resolve(self._tmp.path(), &self.launch, StartupSessionMode::New)
         }
 
-        fn agent(&self, target: StartupTarget) -> MisoAgent {
-            self.agent_with(target, PromptModeRegistry::built_in(), "code")
+        fn agent(&self) -> MisoAgent {
+            self.agent_with(PromptModeRegistry::built_in(), "code")
         }
 
-        fn agent_with(
-            &self,
-            target: StartupTarget,
-            modes: PromptModeRegistry,
-            mode_id: &str,
-        ) -> MisoAgent {
+        fn agent_with(&self, modes: PromptModeRegistry, mode_id: &str) -> MisoAgent {
             MisoAgent::new(
                 ActiveProvider::OpenAi(
                     OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
                 ),
                 CallSettings::default(),
-                self.store.clone(),
-                target,
+                self.startup(),
                 modes,
                 mode_id.to_string(),
-                self.context.clone(),
                 ToolLimits::default(),
                 ShellRules::default(),
                 Vec::new(),
@@ -648,7 +622,7 @@ mod tests {
             })
             .mount(&server)
             .await;
-        let startup = Startup::new();
+        let startup = Launched::new();
         let config = Config {
             model: crate::config::ModelId::from_legacy(
                 crate::config::ProviderKind::OpenAi,
@@ -662,11 +636,9 @@ mod tests {
                 OpenAiProvider::for_api_key_at(SecretValue::from("test"), server.uri()).unwrap(),
             ),
             initial_settings: CallSettings::default(),
-            session_store: startup.store.clone(),
-            startup_target: startup.target(),
+            startup: startup.startup(),
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
-            context: startup.context.clone(),
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
         })
@@ -754,7 +726,7 @@ mod tests {
 
     #[test]
     fn nested_git_startup_scopes_tools_and_picker_to_the_whole_worktree() {
-        let startup = Startup::with_launch(|root| {
+        let startup = Launched::with_launch(|root| {
             crate::project::test_git::git(root, &["init", "-q"]);
             std::fs::write(root.join("sibling.txt"), "sibling").unwrap();
             root.join("nested")
@@ -767,11 +739,9 @@ mod tests {
                 OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
             ),
             initial_settings: CallSettings::default(),
-            session_store: startup.store.clone(),
-            startup_target: startup.target(),
+            startup: startup.startup(),
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
-            context: startup.context.clone(),
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
         })
@@ -819,18 +789,16 @@ mod tests {
             ..Config::default()
         };
 
-        let startup = Startup::new();
+        let startup = Launched::new();
         let app = MisoApp::new(MisoAppInputs {
             theme: crate::ui::theme::default_theme(),
             provider,
             initial_settings: CallSettings::with_model(
                 "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
             ),
-            session_store: startup.store.clone(),
-            startup_target: startup.target(),
+            startup: startup.startup(),
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
-            context: startup.context.clone(),
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
         })
@@ -876,18 +844,16 @@ mod tests {
             ..Config::default()
         };
 
-        let startup = Startup::new();
+        let startup = Launched::new();
         let app = MisoApp::new(MisoAppInputs {
             theme: crate::ui::theme::default_theme(),
             provider,
             initial_settings: CallSettings::with_model(
                 "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
             ),
-            session_store: startup.store.clone(),
-            startup_target: startup.target(),
+            startup: startup.startup(),
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
-            context: startup.context.clone(),
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
         })
@@ -912,7 +878,7 @@ mod tests {
 
     #[test]
     fn miso_agent_uses_configured_call_settings() {
-        let startup = Startup::new();
+        let startup = Launched::new();
         let settings = CallSettings {
             model: "openai/o3-mini".parse().unwrap(),
             reasoning_effort: Some(crate::agent::types::Effort::High),
@@ -923,11 +889,9 @@ mod tests {
                 OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
             ),
             settings,
-            startup.store.clone(),
-            startup.target(),
+            startup.startup(),
             PromptModeRegistry::built_in(),
             "code".to_string(),
-            startup.context.clone(),
             ToolLimits::default(),
             ShellRules::default(),
             Vec::new(),
@@ -953,12 +917,12 @@ mod tests {
 
     #[test]
     fn miso_agent_stores_configured_prompt_modes() {
-        let startup = Startup::new();
+        let startup = Launched::new();
         let modes = PromptModeRegistry::with_configured(vec![
             crate::prompt::PromptMode::new("review", "Review", "review system").unwrap(),
         ]);
 
-        let agent = startup.agent_with(startup.target(), modes, "review");
+        let agent = startup.agent_with(modes, "review");
 
         assert!(agent.prompt_modes.get("review").is_some());
         assert_eq!(agent.initial_mode_id, "review");
@@ -984,13 +948,13 @@ mod tests {
 
     #[tokio::test]
     async fn miso_agent_tools_run_in_the_context_workspace_root() {
-        let startup = Startup::with_launch(|root| {
+        let startup = Launched::with_launch(|root| {
             crate::project::test_git::git(root, &["init", "-q"]);
             root.join("nested")
         });
         let root = startup.launch.parent().unwrap().to_path_buf();
         std::fs::write(root.join("marker.txt"), "marker").unwrap();
-        let agent = startup.agent(startup.target());
+        let agent = startup.agent();
 
         assert_eq!(read_through(&agent, "marker.txt").await, "1: marker");
     }
@@ -1011,8 +975,9 @@ mod tests {
             &["worktree", "add", "-q", "-b", "other", b.to_str().unwrap()],
         );
         std::fs::write(a.join("only-in-a.txt"), "from a").unwrap();
-        let created = resolve(&base, &a, StartupSessionMode::New);
-        let (mut live, _view) = LiveSession::start(created.store, created.target).unwrap();
+        let (created_store, created_target, _) =
+            resolve(&base, &a, StartupSessionMode::New).into_parts();
+        let (mut live, _view) = LiveSession::start(created_store, created_target.session).unwrap();
         live.update(|session| {
             let id = session
                 .create_pending_user_turn(crate::agent::types::UserMessage::new("hi"))
@@ -1030,11 +995,9 @@ mod tests {
                 OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
             ),
             CallSettings::default(),
-            resumed.store,
-            resumed.target,
+            resumed,
             PromptModeRegistry::built_in(),
             "code".to_string(),
-            Arc::new(resumed.context),
             ToolLimits::default(),
             ShellRules::default(),
             Vec::new(),
