@@ -13,9 +13,9 @@ struct StartupConfig {
 /// How the config load went: fully loaded, or failed in a way only auth commands survive.
 #[derive(Debug, PartialEq)]
 enum ConfigLoad {
-    Loaded(miso::config::LoadedConfig),
+    Loaded(Box<miso::config::LoadedConfig>),
     Deferred {
-        config: miso::config::Config,
+        config: Box<miso::config::Config>,
         error: String,
     },
 }
@@ -99,12 +99,12 @@ fn resolve_startup_config(
     match config_result {
         Ok(loaded) => Ok(StartupConfig {
             prompt_modes,
-            load: ConfigLoad::Loaded(loaded),
+            load: ConfigLoad::Loaded(Box::new(loaded)),
         }),
         Err(err) if command_defers_config_errors(command) => Ok(StartupConfig {
             prompt_modes,
             load: ConfigLoad::Deferred {
-                config: miso::config::Config::default(),
+                config: Box::new(miso::config::Config::default()),
                 error: err.to_string(),
             },
         }),
@@ -127,7 +127,7 @@ fn load_startup_config(
                 ConfigLoad::Loaded(loaded)
             }
             Err(err) if command_defers_config_errors(command) => ConfigLoad::Deferred {
-                config: loaded.config,
+                config: Box::new(loaded.config),
                 error: err.to_string(),
             },
             Err(err) => return Err(err),

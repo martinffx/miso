@@ -19,6 +19,8 @@ impl From<crate::agent::protocol::UiPicker> for PickerKind {
             UiPicker::Providers(_) => PickerKind::Providers,
             UiPicker::Themes => PickerKind::Themes,
             UiPicker::Modes => PickerKind::Modes,
+            // Shim: the model opens the Agents tab instead; this arm is never used.
+            UiPicker::Agents => PickerKind::Commands,
         }
     }
 }

@@ -8,7 +8,6 @@ mod agents;
 mod permissions;
 mod settings;
 
-use crate::agent::protocol::ConfigTab;
 use crate::ui::realm::agents::AgentViews;
 use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::types::UiMsg;
@@ -30,6 +29,15 @@ use tuirealm::ratatui::style::Modifier;
 use tuirealm::ratatui::text::{Line, Span};
 use tuirealm::ratatui::widgets::Paragraph;
 use tuirealm::state::State;
+
+/// A tab of the Config Panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfigTab {
+    Settings,
+    Status,
+    Permissions,
+    Agents,
+}
 
 const TABS: [ConfigTab; 4] = [
     ConfigTab::Settings,

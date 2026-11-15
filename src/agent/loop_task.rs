@@ -1304,6 +1304,18 @@ async fn handle_submission(
         Ok(ResolvedSubmission::Builtin(Builtin::NewSession)) => {
             return Ok(SubmissionStep::NewSession);
         }
+        Ok(ResolvedSubmission::Builtin(Builtin::OpenConfig(_))) => {
+            let current = live.session().settings().model.provider();
+            let entries = env
+                .provider_statuses
+                .map(|statuses| provider_entries(statuses, current))
+                .unwrap_or_default();
+            record_submission(
+                live,
+                submission_id,
+                Ok(AcceptedSubmission::Builtin(Builtin::OpenConfig(entries))),
+            );
+        }
         Ok(ResolvedSubmission::Builtin(Builtin::ChooseProvider)) => {
             let current = live.session().settings().model.provider();
             choose_provider(env, live, submission_id, activity, current);
@@ -1319,6 +1331,18 @@ async fn handle_submission(
     Ok(SubmissionStep::Handled)
 }
 
+/// The providers with their credential status, `current` marked.
+fn provider_entries(statuses: &ProviderStatuses, current: ProviderKind) -> Vec<ProviderEntry> {
+    statuses()
+        .into_iter()
+        .map(|(kind, status)| ProviderEntry {
+            provider: kind,
+            status,
+            current: kind == current,
+        })
+        .collect()
+}
+
 /// Answers `/provider`: the Providers picker when idle, otherwise a failure.
 fn choose_provider(
     env: LoopEnv<'_>,
@@ -1330,19 +1354,9 @@ fn choose_provider(
     let result = match (env.provider_statuses, activity) {
         (None, _) => Err("provider switching is unavailable"),
         (Some(_), TurnActivity::Running) => Err(TURN_ACTIVE_REFUSAL),
-        (Some(statuses), TurnActivity::Idle) => {
-            let entries = statuses()
-                .into_iter()
-                .map(|(kind, status)| ProviderEntry {
-                    provider: kind,
-                    status,
-                    current: kind == current,
-                })
-                .collect();
-            Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(
-                UiPicker::Providers(entries),
-            )))
-        }
+        (Some(statuses), TurnActivity::Idle) => Ok(AcceptedSubmission::Builtin(
+            Builtin::OpenPicker(UiPicker::Providers(provider_entries(statuses, current))),
+        )),
     };
     record_submission(
         live,
@@ -3212,7 +3226,11 @@ fn setting_applied(setting: &Setting, mode: &ModeState) -> bool {
         Setting::ReasoningEffort(_)
         | Setting::Theme(_)
         | Setting::LogLevel(_)
-        | Setting::MaxConcurrentAgents(_) => true,
+        | Setting::MaxConcurrentAgents(_)
+        | Setting::GitTimeout(_)
+        | Setting::ToolLimit(..)
+        | Setting::ShellRules(_)
+        | Setting::ReadRoots(_) => true,
     }
 }
 
@@ -3233,6 +3251,10 @@ fn apply_live_setting(
         Setting::Theme(_)
         | Setting::LogLevel(_)
         | Setting::MaxConcurrentAgents(_)
+        | Setting::GitTimeout(_)
+        | Setting::ToolLimit(..)
+        | Setting::ShellRules(_)
+        | Setting::ReadRoots(_)
         | Setting::Model(_) => {}
     }
 }

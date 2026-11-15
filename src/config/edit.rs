@@ -141,6 +141,42 @@ fn assign(table: &mut Table, key: &str, new: impl Into<toml_edit::Value>) {
     }
 }
 
+/// Sets `key` in the nested table at `path`, creating missing tables.
+fn assign_in(
+    root: &mut Table,
+    path: &[&str],
+    key: &str,
+    new: impl Into<toml_edit::Value>,
+) -> Result<(), ConfigError> {
+    let mut table: &mut dyn toml_edit::TableLike = root;
+    for name in path {
+        table = table
+            .entry(name)
+            .or_insert_with(|| Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or_else(|| ConfigError::Validation(format!("`{name}` must be a table")))?;
+    }
+    match table.get_mut(key) {
+        Some(item) => replace_value(item, new),
+        None => {
+            table.insert(key, value(new));
+        }
+    }
+    Ok(())
+}
+
+fn too_large(name: &str) -> ConfigError {
+    ConfigError::Validation(format!("`{name}` is too large"))
+}
+
+fn int(n: usize) -> Result<i64, ConfigError> {
+    i64::try_from(n).map_err(|_| too_large("value"))
+}
+
+fn array(items: &[String]) -> toml_edit::Array {
+    items.iter().map(String::as_str).collect()
+}
+
 fn replace_value(item: &mut Item, new: impl Into<toml_edit::Value>) {
     let mut new = new.into();
     if let Some(old) = item.as_value() {
@@ -167,21 +203,18 @@ pub fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
         Setting::ReasoningEffort(None) => remove_keeping_comments(&mut parsed, "reasoning_effort"),
         Setting::LogLevel(v) => assign(root, "log_level", v.as_str()),
         Setting::MaxConcurrentAgents(n) => {
-            let agents = root
-                .entry("agents")
-                .or_insert_with(|| Item::Table(Table::new()))
-                .as_table_like_mut()
-                .ok_or_else(|| ConfigError::Validation("`agents` must be a table".into()))?;
-            let n = i64::try_from(n.get()).map_err(|_| {
-                ConfigError::Validation("`agents.max_concurrent` is too large".into())
-            })?;
-            match agents.get_mut("max_concurrent") {
-                Some(item) => replace_value(item, n),
-                None => {
-                    agents.insert("max_concurrent", value(n));
-                }
-            }
+            assign_in(root, &["agents"], "max_concurrent", int(n.get())?)?;
         }
+        Setting::GitTimeout(n) => {
+            let n =
+                i64::try_from(n.get()).map_err(|_| too_large("file_reference_git_timeout_ms"))?;
+            assign(root, "file_reference_git_timeout_ms", n);
+        }
+        Setting::ToolLimit(limit, n) => {
+            assign_in(root, &["tools", "limits"], limit.as_str(), int(n.get())?)?;
+        }
+        Setting::ShellRules(rules) => assign_in(root, &["permissions"], "shell", array(rules))?,
+        Setting::ReadRoots(roots) => assign_in(root, &["permissions"], "read_roots", array(roots))?,
     }
     Ok(parsed.to_string())
 }

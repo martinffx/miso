@@ -2,13 +2,13 @@
 //! environment overrides) and the Env Locks that record which overrides are in force.
 
 use super::{
-    AgentsConfig, DEFAULT_MODEL, ModelId, ProviderKind, default_log_level, default_mode,
-    effective_log_filter, resolve_model,
+    AgentsConfig, DEFAULT_MODEL, ModelId, ProviderKind, ToolLimits, default_log_level,
+    default_mode, effective_log_filter, resolve_model,
 };
 use crate::agent::types::Effort;
 use crate::identity::Same;
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -20,6 +20,67 @@ pub enum SettingKey {
     ReasoningEffort,
     LogLevel,
     MaxConcurrentAgents,
+    GitTimeout,
+    ToolLimit(ToolLimit),
+    ShellRules,
+    ReadRoots,
+}
+
+/// One field of `ToolLimits`, in the order the Config Panel groups them.
+macro_rules! tool_limits {
+    ($($variant:ident => $field:ident, $group:literal;)*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum ToolLimit { $($variant),* }
+
+        impl ToolLimit {
+            pub const ALL: [ToolLimit; tool_limits!(@count $($variant)*)] = [$(Self::$variant),*];
+
+            /// The `[tools.limits]` field name.
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => stringify!($field)),* }
+            }
+
+            /// The Config Panel group: Read, Edit, Shell, Calls or Other.
+            pub fn group(self) -> &'static str {
+                match self { $(Self::$variant => $group),* }
+            }
+        }
+
+        impl ToolLimits {
+            pub fn get(&self, limit: ToolLimit) -> NonZeroUsize {
+                match limit { $(ToolLimit::$variant => self.$field),* }
+            }
+        }
+    };
+    (@count) => { 0usize };
+    (@count $head:ident $($tail:ident)*) => { 1usize + tool_limits!(@count $($tail)*) };
+}
+
+tool_limits! {
+    ReadSourceBytes => read_source_bytes, "Read";
+    ReadOutputBytes => read_output_bytes, "Read";
+    ReadLines => read_lines, "Read";
+    ReadLineChars => read_line_chars, "Read";
+    EditSourceBytes => edit_source_bytes, "Edit";
+    EditResultBytes => edit_result_bytes, "Edit";
+    WriteContentBytes => write_content_bytes, "Edit";
+    ShellCommandBytes => shell_command_bytes, "Shell";
+    ShellDefaultTimeoutMs => shell_default_timeout_ms, "Shell";
+    ShellMaxTimeoutMs => shell_max_timeout_ms, "Shell";
+    ShellDrainTimeoutMs => shell_drain_timeout_ms, "Shell";
+    ShellOutputBytes => shell_output_bytes, "Shell";
+    ShellLiveOutputBytes => shell_live_output_bytes, "Shell";
+    ShellLiveOutputLines => shell_live_output_lines, "Shell";
+    ArgumentsBytes => arguments_bytes, "Calls";
+    CallsPerTurn => calls_per_turn, "Calls";
+    ConcurrentTools => concurrent_tools, "Calls";
+    SkillSourceBytes => skill_source_bytes, "Other";
+    MaterializationOutputBytes => materialization_output_bytes, "Other";
+    ProgressQueueCapacity => progress_queue_capacity, "Other";
+    ProgressTextBytes => progress_text_bytes, "Other";
+    ProgressDataBytes => progress_data_bytes, "Other";
+    SchedulerSignalCapacity => scheduler_signal_capacity, "Other";
+    ProjectionToolOutputChars => projection_tool_output_chars, "Other";
 }
 
 impl std::fmt::Display for SettingKey {
@@ -32,6 +93,10 @@ impl std::fmt::Display for SettingKey {
             Self::ReasoningEffort => "reasoning_effort",
             Self::LogLevel => "log_level",
             Self::MaxConcurrentAgents => "agents.max_concurrent",
+            Self::GitTimeout => "file_reference_git_timeout_ms",
+            Self::ToolLimit(limit) => return write!(f, "tools.limits.{}", limit.as_str()),
+            Self::ShellRules => "permissions.shell",
+            Self::ReadRoots => "permissions.read_roots",
         })
     }
 }
@@ -39,7 +104,15 @@ impl std::fmt::Display for SettingKey {
 impl SettingKey {
     /// Whether a change takes effect only after Miso restarts.
     pub fn applies_on_restart(self) -> bool {
-        matches!(self, Self::LogLevel | Self::MaxConcurrentAgents)
+        matches!(
+            self,
+            Self::LogLevel
+                | Self::MaxConcurrentAgents
+                | Self::GitTimeout
+                | Self::ToolLimit(_)
+                | Self::ShellRules
+                | Self::ReadRoots
+        )
     }
 }
 
@@ -53,6 +126,12 @@ pub enum Setting {
     ReasoningEffort(Option<Effort>),
     LogLevel(String),
     MaxConcurrentAgents(NonZeroUsize),
+    GitTimeout(NonZeroU64),
+    ToolLimit(ToolLimit, NonZeroUsize),
+    /// `[permissions] shell`, saved whole.
+    ShellRules(Vec<String>),
+    /// `[permissions] read_roots`, saved whole.
+    ReadRoots(Vec<String>),
 }
 
 impl Setting {
@@ -64,6 +143,10 @@ impl Setting {
             Self::ReasoningEffort(_) => SettingKey::ReasoningEffort,
             Self::LogLevel(_) => SettingKey::LogLevel,
             Self::MaxConcurrentAgents(_) => SettingKey::MaxConcurrentAgents,
+            Self::GitTimeout(_) => SettingKey::GitTimeout,
+            Self::ToolLimit(limit, _) => SettingKey::ToolLimit(*limit),
+            Self::ShellRules(_) => SettingKey::ShellRules,
+            Self::ReadRoots(_) => SettingKey::ReadRoots,
         }
     }
 }
@@ -77,6 +160,10 @@ pub struct SavedDefaults {
     pub reasoning_effort: Option<Effort>,
     pub log_level: String,
     pub max_concurrent_agents: NonZeroUsize,
+    pub file_reference_git_timeout_ms: NonZeroU64,
+    pub tool_limits: ToolLimits,
+    pub shell_rules: Vec<String>,
+    pub read_roots: Vec<String>,
 }
 
 impl SavedDefaults {
@@ -98,6 +185,29 @@ impl SavedDefaults {
             .and_then(toml::Value::as_integer)
             .and_then(|n| usize::try_from(n).ok())
             .and_then(NonZeroUsize::new);
+        let strings = |key: &str| -> Vec<String> {
+            table
+                .get("permissions")
+                .and_then(|permissions| permissions.get(key))
+                .and_then(toml::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let git_timeout = table
+            .get("file_reference_git_timeout_ms")
+            .and_then(toml::Value::as_integer)
+            .and_then(|n| u64::try_from(n).ok())
+            .and_then(NonZeroU64::new);
+        let tool_limits = table
+            .get("tools")
+            .and_then(|tools| tools.get("limits"))
+            .and_then(|limits| limits.clone().try_into().ok())
+            .unwrap_or_default();
         Self {
             theme: text("theme").unwrap_or_default().to_owned(),
             model,
@@ -107,8 +217,16 @@ impl SavedDefaults {
                 .and_then(|value| value.clone().try_into().ok()),
             log_level: text("log_level").map_or_else(default_log_level, str::to_owned),
             max_concurrent_agents: max_concurrent.unwrap_or_else(default_max_concurrent),
+            file_reference_git_timeout_ms: git_timeout.unwrap_or_else(default_git_timeout),
+            tool_limits,
+            shell_rules: strings("shell"),
+            read_roots: strings("read_roots"),
         }
     }
+}
+
+fn default_git_timeout() -> NonZeroU64 {
+    NonZeroU64::new(super::default_file_reference_git_timeout_ms()).unwrap_or(NonZeroU64::MIN)
 }
 
 fn default_max_concurrent() -> NonZeroUsize {
@@ -158,6 +276,10 @@ impl ConfigState {
             reasoning_effort: None,
             log_level: "info".into(),
             max_concurrent_agents: default_max_concurrent(),
+            file_reference_git_timeout_ms: default_git_timeout(),
+            tool_limits: ToolLimits::default(),
+            shell_rules: Vec::new(),
+            read_roots: Vec::new(),
         };
         Self::new(saved, env_locks, path)
     }

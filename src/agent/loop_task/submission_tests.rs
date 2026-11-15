@@ -229,18 +229,17 @@ async fn picker_builtins_open_pickers_without_turns_or_store_writes() {
 }
 
 #[tokio::test]
-async fn config_builtins_open_the_config_panel_without_turns_or_store_writes() {
-    use crate::agent::protocol::ConfigTab;
+async fn panel_builtins_open_without_turns_or_store_writes() {
     let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
-    for (text, tab) in [
-        ("/config", ConfigTab::Settings),
-        ("/permissions", ConfigTab::Permissions),
-        ("/agents", ConfigTab::Agents),
+    for (text, expected) in [
+        ("/config", Builtin::OpenConfig(Vec::new())),
+        ("/permissions", Builtin::OpenPermissions),
+        ("/agents", Builtin::OpenPicker(UiPicker::Agents)),
     ] {
         let id = submit(&harness, text);
         assert_eq!(
             answer(&mut harness, id).await,
-            Ok(AcceptedSubmission::Builtin(Builtin::OpenConfig(tab))),
+            Ok(AcceptedSubmission::Builtin(expected)),
             "{text}"
         );
         harness.flush().await;

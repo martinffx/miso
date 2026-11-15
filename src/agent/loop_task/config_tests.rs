@@ -59,6 +59,35 @@ async fn each_save_only_setting_is_written_and_published() {
 }
 
 #[tokio::test]
+async fn the_new_restart_only_keys_are_written_and_published() {
+    use crate::config::ToolLimit;
+    let mut harness = root(BTreeMap::new());
+    let n = NonZeroUsize::new(77).unwrap();
+
+    harness.send(Command::SetSetting(Setting::ToolLimit(
+        ToolLimit::ReadLines,
+        n,
+    )));
+    harness.send(Command::SetSetting(Setting::ShellRules(vec!["ls".into()])));
+    let session = harness
+        .session_until(|s| saved(s).tool_limits.get(ToolLimit::ReadLines) == n)
+        .await;
+    let session = if saved(&session).shell_rules.is_empty() {
+        harness
+            .session_until(|s| !saved(s).shell_rules.is_empty())
+            .await
+    } else {
+        session
+    };
+
+    assert_eq!(saved(&session).shell_rules, ["ls"]);
+    let file = file_text(&harness);
+    assert!(file.contains("read_lines = 77"), "{file}");
+    assert!(file.contains("shell = [\"ls\"]"), "{file}");
+    assert!(session.live().error().is_none());
+}
+
+#[tokio::test]
 async fn a_locked_key_is_refused_and_the_file_is_unchanged() {
     let lock = EnvLock {
         var: "MISO_THEME",

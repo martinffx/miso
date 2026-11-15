@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::protocol::{Command, ConfigTab, Decision, ProviderEntry};
+use crate::agent::protocol::{Command, Decision, ProviderEntry};
 use crate::agent::types::{
     AssistantTurn, AssistantTurnStatus, CallSettings, Item, ReasoningItem, ReasoningItemStatus,
     ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
@@ -7,6 +7,7 @@ use crate::agent::types::{
 };
 use crate::auth::CredentialStatus;
 use crate::ui::realm::components::activity::ActivityRow;
+use crate::ui::realm::components::config::ConfigTab;
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
@@ -713,14 +714,11 @@ impl UiHarness {
     /// Types `/permissions` and delivers the Agent's acceptance, the round trip that opens the
     /// panel. The submission itself is the only command sent.
     fn open_config(&mut self) {
-        self.open_config_with(
-            "/permissions",
-            crate::agent::protocol::ConfigTab::Permissions,
-        );
+        self.open_config_with("/permissions", ConfigTab::Permissions);
     }
 
     /// Types `slash` and delivers the Agent's acceptance as `OpenConfig(tab)`.
-    fn open_config_with(&mut self, slash: &str, tab: crate::agent::protocol::ConfigTab) {
+    fn open_config_with(&mut self, slash: &str, tab: ConfigTab) {
         self.send(UiMsg::SubmitComposer(slash.into()));
         let sent = self.commands();
         let [
@@ -736,10 +734,10 @@ impl UiHarness {
         let submission_id = *submission_id;
         self.model.accept_published(
             submission_id,
-            crate::agent::protocol::AcceptedSubmission::Builtin(
-                crate::agent::protocol::Builtin::OpenConfig(tab),
-            ),
+            crate::agent::protocol::AcceptedSubmission::Builtin(builtin_for_tab(tab)),
         );
+        // Shim: no built-in opens the Status tab yet, so select it directly.
+        self.model.open_config(tab);
     }
 
     /// Renders one frame and returns it as plain text, one row per line.
@@ -962,9 +960,7 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     };
     harness.model.accept_published(
         id,
-        crate::agent::protocol::AcceptedSubmission::Builtin(
-            crate::agent::protocol::Builtin::OpenConfig(ConfigTab::Agents),
-        ),
+        crate::agent::protocol::AcceptedSubmission::Builtin(builtin_for_tab(ConfigTab::Agents)),
     );
     assert_eq!(harness.model.composer_text(), "draft stays");
 
@@ -2338,7 +2334,7 @@ fn down_in_an_empty_composer_without_children_does_not_open_the_agents_tab() {
 
 #[test]
 fn slash_agents_opens_the_panel_on_the_agents_tab() {
-    use crate::agent::protocol::ConfigTab;
+    use crate::ui::realm::components::config::ConfigTab;
     let mut harness = harness_with_a_child();
 
     harness.open_config_with("/agents", ConfigTab::Agents);
@@ -9888,7 +9884,7 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
 
 #[test]
 fn an_outcome_published_just_before_the_agent_closes_still_settles_the_submission() {
-    use crate::agent::protocol::{AcceptedSubmission, Builtin};
+    use crate::agent::protocol::AcceptedSubmission;
     let (mut model, mut rx) = sink_model();
     model.publish(Session::default());
     let id = submit_pasted(&mut model, &mut rx, "/permissions");
@@ -9896,7 +9892,7 @@ fn an_outcome_published_just_before_the_agent_closes_still_settles_the_submissio
     model.update_published_unsynced(|session| {
         session.live_mut().set_submission(
             id,
-            Ok(AcceptedSubmission::Builtin(Builtin::OpenConfig(
+            Ok(AcceptedSubmission::Builtin(builtin_for_tab(
                 ConfigTab::Permissions,
             ))),
         )
@@ -11951,7 +11947,7 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
     let id = submit_pasted(&mut model, &mut rx, "/permissions");
     model.accept_published(
         id,
-        AcceptedSubmission::Builtin(Builtin::OpenConfig(ConfigTab::Permissions)),
+        AcceptedSubmission::Builtin(builtin_for_tab(ConfigTab::Permissions)),
     );
     assert!(model.config_open());
     model.close_config();
@@ -13308,7 +13304,7 @@ fn the_layout_sizes_the_prompt_from_the_rows_published_for_the_frame() {
 
 #[test]
 fn config_opens_on_settings_and_permissions_opens_on_permissions() {
-    use crate::agent::protocol::ConfigTab;
+    use crate::ui::realm::components::config::ConfigTab;
     let mut harness = UiHarness::new();
     harness.root(Session::default());
     harness.open_config_with("/config", ConfigTab::Settings);
@@ -13333,7 +13329,7 @@ fn config_opens_on_settings_and_permissions_opens_on_permissions() {
 
 #[test]
 fn choosing_a_theme_on_the_settings_tab_applies_it_and_saves_it() {
-    use crate::agent::protocol::ConfigTab;
+    use crate::ui::realm::components::config::ConfigTab;
     use tuirealm::event::Key;
     let mut harness = UiHarness::new();
     harness.root(Session::default());
@@ -13361,7 +13357,7 @@ fn choosing_a_theme_on_the_settings_tab_applies_it_and_saves_it() {
 
 #[test]
 fn the_status_tab_draws_every_fact_from_the_session_and_metadata() {
-    use crate::agent::protocol::ConfigTab;
+    use crate::ui::realm::components::config::ConfigTab;
     let mut harness = UiHarness::new();
     harness.model.selection_metadata.auth_source = "OPENAI_API_KEY (env)".into();
     harness.model.selection_metadata.current_working_directory = "/work/tree".into();
@@ -13415,7 +13411,7 @@ fn the_status_tab_draws_every_fact_from_the_session_and_metadata() {
 
 #[test]
 fn a_theme_change_with_the_config_panel_open_re_themes_it_in_place() {
-    use crate::agent::protocol::ConfigTab;
+    use crate::ui::realm::components::config::ConfigTab;
     use tuirealm::ratatui::style::Color;
     let mut harness = UiHarness::new();
     harness.root(Session::default());
@@ -13450,4 +13446,14 @@ fn a_theme_change_with_the_config_panel_open_re_themes_it_in_place() {
         crate::ui::theme::resolve("dracula").accent_bold.fg.unwrap()
     );
     assert_ne!(before, after);
+}
+
+/// The built-in the Agent answers for the slash command that opens `tab`.
+fn builtin_for_tab(tab: ConfigTab) -> crate::agent::protocol::Builtin {
+    use crate::agent::protocol::{Builtin, UiPicker};
+    match tab {
+        ConfigTab::Permissions => Builtin::OpenPermissions,
+        ConfigTab::Agents => Builtin::OpenPicker(UiPicker::Agents),
+        ConfigTab::Settings | ConfigTab::Status => Builtin::OpenConfig(Vec::new()),
+    }
 }

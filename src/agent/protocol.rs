@@ -134,6 +134,7 @@ pub enum UiPicker {
     Providers(Vec<ProviderEntry>),
     Themes,
     Modes,
+    Agents,
 }
 
 /// One provider as the Provider Picker lists it; the UI never sees `crate::provider`.
@@ -145,15 +146,6 @@ pub struct ProviderEntry {
     pub current: bool,
 }
 
-/// A tab of the Config Panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigTab {
-    Settings,
-    Status,
-    Permissions,
-    Agents,
-}
-
 /// A built-in the Agent executes or relays instead of creating a User Turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Builtin {
@@ -161,8 +153,11 @@ pub enum Builtin {
     /// `/provider`: the Agent answers with the Providers picker, or refuses mid-turn.
     /// Never acknowledged as itself.
     ChooseProvider,
-    /// Open the Config Panel on a tab. Not a picker: it is a mounted panel with its own keys.
-    OpenConfig(ConfigTab),
+    /// `/config`: open the Config Panel. Carries the Provider list the panel shows, as the
+    /// Providers picker does. Not a picker: it is a mounted panel with its own keys.
+    OpenConfig(Vec<ProviderEntry>),
+    /// Open the Permissions panel. Not a picker: it is a mounted panel with its own keys.
+    OpenPermissions,
     NewSession,
     Exit,
 }

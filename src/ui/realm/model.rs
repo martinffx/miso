@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use super::steps::{self, ChecklistMove};
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
-use crate::agent::protocol::ConfigTab;
 use crate::agent::protocol::{Command, Decision, DecisionRejection, FileReferenceFailureReason};
 use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
@@ -23,7 +22,7 @@ use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
 use crate::ui::realm::components::composer::COMPOSER_CMD_RESET_CURSOR;
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
-use crate::ui::realm::components::config::ConfigPanel;
+use crate::ui::realm::components::config::{ConfigPanel, ConfigTab};
 use crate::ui::realm::components::inspector::{AgentInspector, INSPECTOR_CMD_RESET_SCROLL};
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::permission_prompt::{ApprovalMount, PermissionPrompt};
@@ -1748,6 +1747,12 @@ impl<T: MisoTerminal> Model<T> {
                     self.open_provider_picker(entries);
                 }
             }
+            // Shim: the Agents picker is the Agents tab until the UI is rewired.
+            AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Agents)) => {
+                if !self.prompt_active() {
+                    self.open_config(ConfigTab::Agents);
+                }
+            }
             AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)) => {
                 // A Question or Approval that arrived while the built-in was in
                 // flight owns the keys; a picker opened now would hide it.
@@ -1755,9 +1760,15 @@ impl<T: MisoTerminal> Model<T> {
                     self.open_picker(picker.into());
                 }
             }
-            AcceptedSubmission::Builtin(Builtin::OpenConfig(tab)) => {
+            // Shim: the provider list is not used yet.
+            AcceptedSubmission::Builtin(Builtin::OpenConfig(_providers)) => {
                 if !self.prompt_active() {
-                    self.open_config(tab);
+                    self.open_config(ConfigTab::Settings);
+                }
+            }
+            AcceptedSubmission::Builtin(Builtin::OpenPermissions) => {
+                if !self.prompt_active() {
+                    self.open_config(ConfigTab::Permissions);
                 }
             }
             // The fresh Session's snapshot already reset the status.

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 mod edit;
 mod settings;
 pub use edit::save;
-pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey};
+pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 
 pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
 pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";
@@ -421,7 +421,7 @@ fn default_mode() -> String {
     CODE_MODE_ID.to_string()
 }
 
-fn default_file_reference_git_timeout_ms() -> u64 {
+pub(crate) fn default_file_reference_git_timeout_ms() -> u64 {
     DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS
 }
 

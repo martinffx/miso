@@ -3,7 +3,7 @@
 //! Text is parsed once here; callers receive a typed outcome and never
 //! re-inspect the string or command names.
 
-use crate::agent::protocol::{Builtin, ConfigTab, SubmissionError, UiPicker};
+use crate::agent::protocol::{Builtin, SubmissionError, UiPicker};
 use crate::agent::types::{SkillRequest, UserMessage};
 use crate::skills::SkillCatalog;
 
@@ -68,9 +68,9 @@ fn builtin_for(id: SlashCommandId) -> Builtin {
         SlashCommandId::Provider => Builtin::ChooseProvider,
         SlashCommandId::Theme => Builtin::OpenPicker(UiPicker::Themes),
         SlashCommandId::Mode => Builtin::OpenPicker(UiPicker::Modes),
-        SlashCommandId::Agents => Builtin::OpenConfig(ConfigTab::Agents),
-        SlashCommandId::Permissions => Builtin::OpenConfig(ConfigTab::Permissions),
-        SlashCommandId::Config => Builtin::OpenConfig(ConfigTab::Settings),
+        SlashCommandId::Agents => Builtin::OpenPicker(UiPicker::Agents),
+        SlashCommandId::Permissions => Builtin::OpenPermissions,
+        SlashCommandId::Config => Builtin::OpenConfig(Vec::new()),
         SlashCommandId::Clear => Builtin::NewSession,
         SlashCommandId::Quit => Builtin::Exit,
     }
@@ -130,9 +130,9 @@ mod tests {
             ("/provider", ChooseProvider),
             ("/theme", OpenPicker(Themes)),
             ("/mode", OpenPicker(Modes)),
-            ("/agents", OpenConfig(ConfigTab::Agents)),
-            ("/permissions", OpenConfig(ConfigTab::Permissions)),
-            ("/config", OpenConfig(ConfigTab::Settings)),
+            ("/agents", OpenPicker(Agents)),
+            ("/permissions", OpenPermissions),
+            ("/config", OpenConfig(Vec::new())),
             ("/clear", NewSession),
             ("/quit", Exit),
             ("/exit", Exit),

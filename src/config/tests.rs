@@ -1,6 +1,7 @@
 use super::*;
 use crate::identity::Same;
 use std::io::Write;
+use std::num::NonZeroU64;
 
 const OPERATIONAL_DEFAULTS: &[(&str, usize)] = &[
     ("arguments_bytes", 1048576),
@@ -971,6 +972,10 @@ fn saved_defaults_ignore_env_overrides() {
             reasoning_effort: Some(Effort::Low),
             log_level: "warn".into(),
             max_concurrent_agents: NonZeroUsize::new(2).unwrap(),
+            file_reference_git_timeout_ms: NonZeroU64::new(2000).unwrap(),
+            tool_limits: ToolLimits::default(),
+            shell_rules: Vec::new(),
+            read_roots: Vec::new(),
         }
     );
 }
@@ -1015,7 +1020,14 @@ fn only_log_level_and_max_concurrent_apply_on_restart() {
     for key in [Theme, Model, Mode, ReasoningEffort] {
         assert!(!key.applies_on_restart(), "{key:?}");
     }
-    for key in [LogLevel, MaxConcurrentAgents] {
+    for key in [
+        LogLevel,
+        MaxConcurrentAgents,
+        GitTimeout,
+        ToolLimit(self::ToolLimit::ReadLines),
+        ShellRules,
+        ReadRoots,
+    ] {
         assert!(key.applies_on_restart(), "{key:?}");
     }
 }
@@ -1054,6 +1066,22 @@ fn all_settings() -> Vec<(Setting, &'static str)> {
         (
             Setting::MaxConcurrentAgents(NonZeroUsize::new(7).unwrap()),
             "max_concurrent = 7",
+        ),
+        (
+            Setting::GitTimeout(NonZeroU64::new(1500).unwrap()),
+            "file_reference_git_timeout_ms = 1500",
+        ),
+        (
+            Setting::ToolLimit(ToolLimit::ReadLines, NonZeroUsize::new(77).unwrap()),
+            "read_lines = 77",
+        ),
+        (
+            Setting::ShellRules(vec!["cargo test *".into(), "ls".into()]),
+            "shell = [\"cargo test *\", \"ls\"]",
+        ),
+        (
+            Setting::ReadRoots(vec!["~/code/other".into()]),
+            "read_roots = [\"~/code/other\"]",
         ),
     ]
 }
@@ -1154,6 +1182,10 @@ fn config_file_save_round_trips_every_setting_through_load() {
             Setting::ReasoningEffort(v) => assert_eq!(saved.reasoning_effort, v),
             Setting::LogLevel(v) => assert_eq!(saved.log_level, v),
             Setting::MaxConcurrentAgents(v) => assert_eq!(saved.max_concurrent_agents, v),
+            Setting::GitTimeout(v) => assert_eq!(saved.file_reference_git_timeout_ms, v),
+            Setting::ToolLimit(limit, v) => assert_eq!(saved.tool_limits.get(limit), v),
+            Setting::ShellRules(v) => assert_eq!(saved.shell_rules, v),
+            Setting::ReadRoots(v) => assert_eq!(saved.read_roots, v),
         }
     }
 }
@@ -1348,5 +1380,61 @@ fn effective_log_filter_prefers_rust_log_then_miso_log_level_then_file() {
     assert_eq!(
         effective_log_filter("info", env(&[])),
         ("info".to_owned(), None)
+    );
+}
+
+#[test]
+fn tool_limit_names_and_groups_cover_every_field_in_group_order() {
+    let defaults = ToolLimits::default();
+    let mut names: Vec<_> = ToolLimit::ALL.iter().map(|l| l.as_str()).collect();
+    for (name, value) in OPERATIONAL_DEFAULTS {
+        let pos = names.iter().position(|n| n == name).expect(name);
+        names.remove(pos);
+        let limit = ToolLimit::ALL.iter().find(|l| l.as_str() == *name).unwrap();
+        assert_eq!(defaults.get(*limit).get(), *value, "{name}");
+    }
+    assert!(names.is_empty());
+    let groups: Vec<_> = ToolLimit::ALL.iter().map(|l| l.group()).collect();
+    let mut order: Vec<_> = groups.clone();
+    order.dedup();
+    assert_eq!(order, ["Read", "Edit", "Shell", "Calls", "Other"]);
+    assert_eq!(
+        SettingKey::ToolLimit(ToolLimit::ReadLines).to_string(),
+        "tools.limits.read_lines"
+    );
+}
+
+#[test]
+fn edit_set_creates_missing_tables_for_nested_and_permission_keys() {
+    let out = edit::set(
+        "mode = \"code\"\n",
+        &Setting::ToolLimit(ToolLimit::ShellOutputBytes, NonZeroUsize::new(9).unwrap()),
+    )
+    .unwrap();
+    let table: toml::Table = out.parse().unwrap();
+    assert_eq!(
+        table["tools"]["limits"]["shell_output_bytes"].as_integer(),
+        Some(9)
+    );
+    let out = edit::set("mode = \"code\"\n", &Setting::ShellRules(vec!["ls".into()])).unwrap();
+    assert_eq!(
+        SavedDefaults::from_file(&out.parse().unwrap()).shell_rules,
+        ["ls"]
+    );
+}
+
+#[test]
+fn edit_set_keeps_comments_around_new_keys() {
+    let doc = "# top\nfile_reference_git_timeout_ms = 2000 # git\n[tools.limits]\nread_lines = 5 # lines\n[permissions]\n# rules\nshell = [\"a\"] # mine\n";
+    let out = edit::set(doc, &Setting::GitTimeout(NonZeroU64::new(9).unwrap())).unwrap();
+    let out = edit::set(
+        &out,
+        &Setting::ToolLimit(ToolLimit::ReadLines, NonZeroUsize::new(6).unwrap()),
+    )
+    .unwrap();
+    let out = edit::set(&out, &Setting::ShellRules(vec!["a".into(), "b".into()])).unwrap();
+    assert_eq!(
+        out,
+        "# top\nfile_reference_git_timeout_ms = 9 # git\n[tools.limits]\nread_lines = 6 # lines\n[permissions]\n# rules\nshell = [\"a\", \"b\"] # mine\n"
     );
 }

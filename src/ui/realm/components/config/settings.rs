@@ -148,7 +148,12 @@ impl SettingsBody {
                     setting: Setting::LogLevel((*name).to_owned()),
                 })
                 .collect(),
-            SettingKey::MaxConcurrentAgents => Vec::new(),
+            // Shim: the panel does not edit these keys yet.
+            SettingKey::MaxConcurrentAgents
+            | SettingKey::GitTimeout
+            | SettingKey::ToolLimit(_)
+            | SettingKey::ShellRules
+            | SettingKey::ReadRoots => Vec::new(),
         }
     }
 

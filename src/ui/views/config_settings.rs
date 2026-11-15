@@ -48,6 +48,11 @@ pub(crate) fn saved_value(config: &ConfigState, key: SettingKey) -> String {
         SettingKey::ReasoningEffort => effort_name(saved.reasoning_effort).to_owned(),
         SettingKey::LogLevel => saved.log_level.clone(),
         SettingKey::MaxConcurrentAgents => saved.max_concurrent_agents.to_string(),
+        // Shim: the panel does not list these keys yet.
+        SettingKey::GitTimeout => saved.file_reference_git_timeout_ms.to_string(),
+        SettingKey::ToolLimit(limit) => saved.tool_limits.get(limit).to_string(),
+        SettingKey::ShellRules => saved.shell_rules.join(", "),
+        SettingKey::ReadRoots => saved.read_roots.join(", "),
     }
 }
 
