@@ -61,7 +61,7 @@ bd close <id>         # Complete work
 
 - Use `bd` for ALL task tracking — do NOT use TodoWrite, TaskCreate, or markdown TODO lists
 - Run `bd prime` for detailed command reference and session close protocol
-- Use `bd remember` for persistent knowledge — do NOT use MEMORY.md files
+- Do NOT use `bd remember` or MEMORY.md files: lasting knowledge lives in ADRs (`docs/adr/`), `CONTEXT.md` files, specs (`docs/specs/`) and this `AGENTS.md`
 
 ## Session Completion
 
@@ -92,6 +92,11 @@ bd close <id>         # Complete work
 - NEVER say "ready to push when you are" - YOU must push
 - If push fails, resolve and retry until it succeeds
 <!-- END BEADS INTEGRATION -->
+
+## Pull Requests
+
+- Merge PRs with rebase (`gh pr merge --rebase`), never squash.
+- Ask before merging, pushing or opening a PR.
 
 ## Build & Test
 
