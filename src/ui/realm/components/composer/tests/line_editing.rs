@@ -1,0 +1,105 @@
+use super::*;
+
+#[test]
+fn control_a_and_e_move_to_line_boundaries() {
+    let mut composer = Composer::new();
+    composer.on(&key(Key::Char('h')));
+    composer.on(&key(Key::Char('i')));
+
+    assert_eq!(
+        composer.on(&ctrl_key(Key::Char('a'))),
+        Some(UiMsg::ComposerChanged(1))
+    );
+    composer.on(&key(Key::Char('X')));
+    assert_eq!(composer_text(&composer), "Xhi");
+
+    assert_eq!(
+        composer.on(&ctrl_key(Key::Char('e'))),
+        Some(UiMsg::ComposerChanged(1))
+    );
+    composer.on(&key(Key::Char('!')));
+    assert_eq!(composer_text(&composer), "Xhi!");
+}
+
+#[test]
+fn control_u_and_k_delete_to_line_boundaries() {
+    let mut composer = Composer::new();
+    for ch in "hello world".chars() {
+        composer.on(&key(Key::Char(ch)));
+    }
+
+    assert_eq!(
+        composer.on(&ctrl_key(Key::Char('u'))),
+        Some(UiMsg::ComposerChanged(1))
+    );
+    assert!(composer_text(&composer).is_empty());
+
+    for ch in "hello world".chars() {
+        composer.on(&key(Key::Char(ch)));
+    }
+    composer.on(&ctrl_key(Key::Char('a')));
+
+    assert_eq!(
+        composer.on(&ctrl_key(Key::Char('k'))),
+        Some(UiMsg::ComposerChanged(1))
+    );
+    assert!(composer_text(&composer).is_empty());
+}
+
+#[test]
+fn control_y_yank_is_intentionally_not_supported() {
+    let mut composer = Composer::new();
+    for ch in "hello".chars() {
+        composer.on(&key(Key::Char(ch)));
+    }
+    composer.on(&ctrl_key(Key::Char('u')));
+
+    assert_eq!(composer.on(&ctrl_key(Key::Char('y'))), None);
+    assert!(composer_text(&composer).is_empty());
+}
+
+#[test]
+fn alt_word_bindings_move_and_delete_words() {
+    let mut composer = Composer::new();
+    for ch in "hello world".chars() {
+        composer.on(&key(Key::Char(ch)));
+    }
+
+    assert_eq!(
+        composer.on(&alt_key(Key::Char('b'))),
+        Some(UiMsg::ComposerChanged(1))
+    );
+    composer.on(&key(Key::Char('X')));
+    assert_eq!(composer_text(&composer), "hello Xworld");
+
+    assert_eq!(
+        composer.on(&alt_key(Key::Char('d'))),
+        Some(UiMsg::ComposerChanged(1))
+    );
+    assert_eq!(composer_text(&composer), "hello X");
+}
+
+#[test]
+fn paste_strips_terminal_control_sequences() {
+    let mut composer = Composer::new();
+
+    assert_eq!(
+        composer.on(&Event::Paste("hi\u{1b}[31m!".to_string())),
+        Some(UiMsg::ComposerChanged(1))
+    );
+
+    assert_eq!(composer_text(&composer), "hi!");
+}
+
+#[test]
+fn active_non_file_picker_ignores_paste_and_modified_enter() {
+    let mut composer = Composer::new();
+    let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
+
+    assert_eq!(composer.on(&Event::Paste("model".to_string())), None);
+    assert_eq!(
+        composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
+        None
+    );
+    assert_eq!(composer_text(&composer), "");
+}
