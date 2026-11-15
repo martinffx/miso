@@ -38,7 +38,6 @@ impl MisoApp {
             auth_path,
             config_path,
             config_state,
-            auth_source,
         } = inputs;
         let context = startup.context().clone();
         let read_roots = ReadRoot::resolve_all(&config.permissions.read_roots);
@@ -69,7 +68,6 @@ impl MisoApp {
                         .workspace_root()
                         .display()
                         .to_string(),
-                    auth_source,
                     modes: mode_entries,
                     current_mode: config.mode.clone(),
                     file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
@@ -144,8 +142,6 @@ pub struct MisoAppInputs<'a> {
     pub config_path: PathBuf,
     /// The Saved Defaults and Env Locks the root Session publishes.
     pub config_state: ConfigState,
-    /// A short label for the startup credential, shown on the Config Panel's Status tab.
-    pub auth_source: String,
 }
 
 pub struct MisoUi {
@@ -667,7 +663,6 @@ mod tests {
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
             config_state: config_state(),
-            auth_source: "OPENAI_API_KEY (env)".to_string(),
         })
         .unwrap();
         let root_id = app.agent.initial_session.id();
@@ -772,7 +767,6 @@ mod tests {
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
             config_state: config_state(),
-            auth_source: "OPENAI_API_KEY (env)".to_string(),
         })
         .unwrap();
 
@@ -831,7 +825,6 @@ mod tests {
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
             config_state: config_state(),
-            auth_source: "OPENAI_API_KEY (env)".to_string(),
         })
         .unwrap();
 
@@ -844,10 +837,6 @@ mod tests {
             "moonshotai/kimi-k2.6"
         );
         assert_eq!(app.ui.selection_metadata.current_mode, "code");
-        assert_eq!(
-            app.ui.selection_metadata.auth_source,
-            "OPENAI_API_KEY (env)"
-        );
         assert_eq!(
             app.ui.selection_metadata.current_working_directory,
             startup.launch.display().to_string()
@@ -892,7 +881,6 @@ mod tests {
             auth_path: PathBuf::from("/unused/auth.json"),
             config_path: PathBuf::from("/unused/miso.toml"),
             config_state: config_state(),
-            auth_source: "OPENAI_API_KEY (env)".to_string(),
         })
         .unwrap();
 

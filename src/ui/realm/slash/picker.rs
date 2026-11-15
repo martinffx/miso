@@ -1,5 +1,6 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerKind {
+    Agents,
     Commands,
     Help,
     Files,
@@ -19,8 +20,7 @@ impl From<crate::agent::protocol::UiPicker> for PickerKind {
             UiPicker::Providers(_) => PickerKind::Providers,
             UiPicker::Themes => PickerKind::Themes,
             UiPicker::Modes => PickerKind::Modes,
-            // Shim: the model opens the Agents tab instead; this arm is never used.
-            UiPicker::Agents => PickerKind::Commands,
+            UiPicker::Agents => PickerKind::Agents,
         }
     }
 }
@@ -79,9 +79,11 @@ impl PickerState {
             PickerKind::Models | PickerKind::Modes | PickerKind::Themes => {
                 items.iter().position(|item| item.current).unwrap_or(0)
             }
-            PickerKind::Commands | PickerKind::Help | PickerKind::Files | PickerKind::Providers => {
-                0
-            }
+            PickerKind::Agents
+            | PickerKind::Commands
+            | PickerKind::Help
+            | PickerKind::Files
+            | PickerKind::Providers => 0,
         }
     }
 
@@ -91,6 +93,18 @@ impl PickerState {
         } else {
             0
         };
+    }
+
+    pub(crate) fn replace_items(&mut self, items: Vec<PickerItem>) {
+        let selected = self.selected_item().map(|item| item.value.clone());
+        self.items = items;
+        self.selected = selected
+            .and_then(|id| {
+                self.visible_items()
+                    .iter()
+                    .position(|item| item.value == id)
+            })
+            .unwrap_or(0);
     }
 
     pub fn kind(&self) -> PickerKind {

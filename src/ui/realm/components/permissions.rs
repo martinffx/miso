@@ -1,24 +1,29 @@
-//! The Permissions body of the Config Panel: every effective shell Permission Rule, grouped by where it comes
+//! The `/permissions` panel: every effective shell Permission Rule, grouped by where it comes
 //! from. Session rules are editable; Config and Default rules are read-only, with the Config
 //! rules annotated by the file they came from.
 //!
-//! [`PermissionsBody`] is the body the Config Panel draws and gives keys to: it selects the Session
+//! [`PermissionsPanel`] is the mounted component and the panel itself: it selects the Session
 //! rules from the Agent Store each time it draws or reads a key, so a rule the Agent adds shows
 //! without reopening the panel. It keeps the selection, the rule being typed, the error and its
 //! scroll as local state; its draw clamps the selection and follows it with the scroll.
 
-use super::BodyOutcome;
 use crate::agent::protocol::Command;
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
+use crate::ui::realm::types::UiMsg;
 use crate::ui::store::{AgentStore, Shared};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{PermissionsData, PermissionsProps, PermissionsSources, PermissionsView};
 use std::sync::Arc;
-use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+use tuirealm::command::{Cmd, CmdResult};
+use tuirealm::component::{AppComponent, Component};
+use tuirealm::event::NoUserEvent;
+use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
+use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
+use tuirealm::state::State;
 
-pub(crate) struct PermissionsBody {
+pub(crate) struct PermissionsPanel {
     agent: Shared<AgentStore>,
     /// The startup Default and Config rules and paths, formatted once when the panel opens.
     sources: Arc<PermissionsSources>,
@@ -34,7 +39,7 @@ pub(crate) struct PermissionsBody {
     rows: PermissionsView,
 }
 
-impl PermissionsBody {
+impl PermissionsPanel {
     pub(crate) fn new(
         agent: Shared<AgentStore>,
         sources: Arc<PermissionsSources>,
@@ -50,17 +55,6 @@ impl PermissionsBody {
             scroll: 0,
             rows: PermissionsView::default(),
         }
-    }
-
-    /// True while a rule is being typed, when Tab is text for this body and not a tab switch.
-    pub(crate) fn is_entering_text(&self) -> bool {
-        self.adding.is_some()
-    }
-
-    pub(crate) fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        let session = self.session_rules();
-        let props = self.props(session);
-        self.rows.draw(&props, &mut self.scroll, area, frame);
     }
 
     pub(crate) fn set_theme(&mut self, theme: UiTheme) {
@@ -92,15 +86,9 @@ impl PermissionsBody {
         }
     }
 
-    /// Handle a key against the Session rules now in the Agent Store.
-    pub(crate) fn on_key(&mut self, key: &KeyEvent) -> BodyOutcome {
-        let session = self.session_rules();
-        self.on_key_with(key, &session)
-    }
-
     /// Handle a key given the Session rules now in force: adding and removing a rule send the
-    /// Command straight to the Agent Store; closing and moving above the first row are answered to the Config Panel.
-    fn on_key_with(&mut self, key: &KeyEvent, session: &ShellRules) -> BodyOutcome {
+    /// Command straight to the Agent Store; closing is the only message left for the Model.
+    pub(crate) fn on_key(&mut self, key: &KeyEvent, session: &ShellRules) -> Option<UiMsg> {
         let last = session.iter().count().saturating_sub(1);
         self.selected = self.selected.min(last);
 
@@ -109,7 +97,7 @@ impl PermissionsBody {
                 Key::Esc => {
                     self.adding = None;
                     self.error = None;
-                    BodyOutcome::Handled
+                    None
                 }
                 Key::Enter => match PermissionRule::try_from(text.clone()) {
                     Ok(rule) => {
@@ -118,16 +106,16 @@ impl PermissionsBody {
                         self.agent
                             .borrow_mut()
                             .dispatch(Command::AddSessionShellRules(vec![rule]));
-                        BodyOutcome::Handled
+                        None
                     }
                     Err(error) => {
                         self.error = Some(error.to_string());
-                        BodyOutcome::Handled
+                        None
                     }
                 },
                 Key::Backspace => {
                     text.pop();
-                    BodyOutcome::Handled
+                    None
                 }
                 Key::Char(ch)
                     if !key
@@ -135,27 +123,26 @@ impl PermissionsBody {
                         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
                 {
                     text.push(ch);
-                    BodyOutcome::Handled
+                    None
                 }
-                _ => BodyOutcome::Handled,
+                _ => None,
             };
         }
 
         match key.code {
-            Key::Esc => BodyOutcome::Close,
-            Key::Up if self.selected == 0 => BodyOutcome::AboveFirstRow,
+            Key::Esc => Some(UiMsg::PermissionsClose),
             Key::Up => {
-                self.selected -= 1;
-                BodyOutcome::Handled
+                self.selected = self.selected.saturating_sub(1);
+                None
             }
             Key::Down => {
                 self.selected = (self.selected + 1).min(last);
-                BodyOutcome::Handled
+                None
             }
             Key::Char('a' | 'A') => {
                 self.adding = Some(String::new());
                 self.error = None;
-                BodyOutcome::Handled
+                None
             }
             Key::Char('d' | 'D') | Key::Delete => {
                 if let Some(rule) = session.iter().nth(self.selected).cloned() {
@@ -163,10 +150,40 @@ impl PermissionsBody {
                         .borrow_mut()
                         .dispatch(Command::RemoveSessionShellRule(rule));
                 }
-                BodyOutcome::Handled
+                None
             }
-            _ => BodyOutcome::Handled,
+            _ => None,
         }
+    }
+}
+
+impl Component for PermissionsPanel {
+    fn view(&mut self, frame: &mut Frame, area: Rect) {
+        let session = self.session_rules();
+        let props = self.props(session);
+        self.rows.draw(&props, &mut self.scroll, area, frame);
+    }
+
+    fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
+        None
+    }
+
+    fn attr(&mut self, _attr: Attribute, _value: AttrValue) {}
+
+    fn state(&self) -> State {
+        State::None
+    }
+
+    fn perform(&mut self, cmd: Cmd) -> CmdResult {
+        CmdResult::Invalid(cmd)
+    }
+}
+
+impl AppComponent<UiMsg, NoUserEvent> for PermissionsPanel {
+    fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
+        let key = event.as_keyboard()?;
+        let session = self.session_rules();
+        self.on_key(key, &session)
     }
 }
 
@@ -176,7 +193,6 @@ mod tests {
     use crate::ui::theme::UiTheme;
     use crate::ui::views::PermissionsSources;
     use std::sync::Arc;
-    use tuirealm::event::{Event, NoUserEvent};
 
     fn key(code: Key) -> Event<NoUserEvent> {
         Event::Keyboard(KeyEvent {
@@ -191,15 +207,15 @@ mod tests {
 
     /// A panel together with the Session rules the Agent Store would give it.
     struct Fixture {
-        panel: PermissionsBody,
+        panel: PermissionsPanel,
         session: ShellRules,
         commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
     }
 
     impl Fixture {
-        fn on(&mut self, event: &Event<NoUserEvent>) -> BodyOutcome {
+        fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
             let key = event.as_keyboard().unwrap();
-            self.panel.on_key_with(key, &self.session)
+            self.panel.on_key(key, &self.session)
         }
 
         fn set_session(&mut self, session: &[&str]) {
@@ -226,7 +242,7 @@ mod tests {
         });
         let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
         let mut fixture = Fixture {
-            panel: PermissionsBody::new(
+            panel: PermissionsPanel::new(
                 Shared::new(AgentStore::detached().with_sink(tx)),
                 sources,
                 UiTheme::default(),
@@ -290,7 +306,7 @@ mod tests {
             !text.contains("> cargo test *") && !text.contains("> ls *"),
             "{text}"
         );
-        assert_eq!(panel.on(&key(Key::Char('d'))), BodyOutcome::Handled);
+        assert_eq!(panel.on(&key(Key::Char('d'))), None);
         assert_eq!(
             panel.sent(),
             vec![Command::RemoveSessionShellRule(rule("just build"))]
@@ -298,8 +314,8 @@ mod tests {
 
         // With no Session rules there is nothing to remove, whatever is on screen.
         let mut only_readonly = self::panel(&[]);
-        assert_eq!(only_readonly.on(&key(Key::Char('d'))), BodyOutcome::Handled);
-        assert_eq!(only_readonly.on(&key(Key::Delete)), BodyOutcome::Handled);
+        assert_eq!(only_readonly.on(&key(Key::Char('d'))), None);
+        assert_eq!(only_readonly.on(&key(Key::Delete)), None);
         assert!(only_readonly.sent().is_empty());
         let text = rendered(&mut only_readonly);
         assert!(text.contains("(none)"), "{text}");
@@ -310,11 +326,11 @@ mod tests {
     fn add_and_remove_emit_root_commands() {
         let mut panel = panel(&["make *", "just build"]);
 
-        assert_eq!(panel.on(&key(Key::Char('a'))), BodyOutcome::Handled);
+        assert_eq!(panel.on(&key(Key::Char('a'))), None);
         assert!(rendered(&mut panel).contains("Add rule: _"));
         type_text(&mut panel, "npm  run *");
         assert!(rendered(&mut panel).contains("Add rule: npm  run *_"));
-        assert_eq!(panel.on(&key(Key::Enter)), BodyOutcome::Handled);
+        assert_eq!(panel.on(&key(Key::Enter)), None);
         assert_eq!(
             panel.sent(),
             vec![Command::AddSessionShellRules(vec![rule("npm run *")])]
@@ -325,7 +341,7 @@ mod tests {
         );
 
         panel.on(&key(Key::Down));
-        assert_eq!(panel.on(&key(Key::Delete)), BodyOutcome::Handled);
+        assert_eq!(panel.on(&key(Key::Delete)), None);
         assert_eq!(
             panel.sent(),
             vec![Command::RemoveSessionShellRule(rule("just build"))]
@@ -337,7 +353,7 @@ mod tests {
         let mut panel = panel(&[]);
         panel.on(&key(Key::Char('a')));
         type_text(&mut panel, "cargo * test");
-        assert_eq!(panel.on(&key(Key::Enter)), BodyOutcome::Handled);
+        assert_eq!(panel.on(&key(Key::Enter)), None);
         assert!(panel.sent().is_empty());
         let text = rendered(&mut panel);
         assert!(text.contains("final standalone word"), "{text}");
@@ -350,11 +366,11 @@ mod tests {
         for _ in 0.."cargo * test".len() {
             panel.on(&key(Key::Backspace));
         }
-        assert_eq!(panel.on(&key(Key::Enter)), BodyOutcome::Handled);
+        assert_eq!(panel.on(&key(Key::Enter)), None);
         assert!(rendered(&mut panel).contains("blank"));
 
         type_text(&mut panel, "make");
-        assert_eq!(panel.on(&key(Key::Enter)), BodyOutcome::Handled);
+        assert_eq!(panel.on(&key(Key::Enter)), None);
         assert_eq!(
             panel.sent(),
             vec![Command::AddSessionShellRules(vec![rule("make")])]
@@ -366,13 +382,9 @@ mod tests {
         let mut panel = panel(&["make *"]);
         panel.on(&key(Key::Char('a')));
         type_text(&mut panel, "partial");
-        assert_eq!(
-            panel.on(&key(Key::Esc)),
-            BodyOutcome::Handled,
-            "cancels the entry only"
-        );
+        assert_eq!(panel.on(&key(Key::Esc)), None, "cancels the entry only");
         assert!(!rendered(&mut panel).contains("Add rule:"));
-        assert_eq!(panel.on(&key(Key::Esc)), BodyOutcome::Close);
+        assert_eq!(panel.on(&key(Key::Esc)), Some(UiMsg::PermissionsClose));
     }
 
     #[test]

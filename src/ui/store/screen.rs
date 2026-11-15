@@ -8,6 +8,7 @@ use crate::agent::types::Session;
 pub(crate) enum PromptKind {
     Approval,
     Question,
+    Config,
 }
 
 /// The one prompt band and the rows it wants at the terminal's width.
@@ -24,8 +25,8 @@ pub(crate) enum Base {
     Root,
     /// A Viewed Agent's inspector.
     Inspector(uuid::Uuid),
-    /// The Config Panel.
-    Config,
+    /// The permissions panel.
+    Permissions,
 }
 
 /// Who receives keys.
@@ -33,7 +34,7 @@ pub(crate) enum Base {
 pub(crate) enum Keys {
     Composer,
     Inspector,
-    Config,
+    Permissions,
     Prompt(PromptKind),
 }
 
@@ -47,7 +48,7 @@ pub(crate) struct Screen {
 impl Screen {
     /// Whether a prompt over the root layout takes the whole frame: the layout leaves it `room`
     /// rows, fewer than it needs (`min_rows`, or what it wants if that is less), so what it asks
-    /// about could not be read. Over the Config Panel or the inspector the prompt keeps its
+    /// about could not be read. Over the permissions panel or the inspector the prompt keeps its
     /// bottom band.
     pub(crate) fn prompt_fills_frame(&self, room: u16, min_rows: u16) -> bool {
         self.base == Base::Root
@@ -58,22 +59,22 @@ impl Screen {
 }
 
 /// Selector: the Screen for the published Session (`None` before the first publish), the child
-/// the inspector views, whether the Config Panel is open and the prompt band. An inspector
+/// the inspector views, whether the permissions panel is open and the prompt band. An inspector
 /// whose child the Session no longer lists is the root.
 pub(crate) fn screen(
     session: Option<&Session>,
     inspecting: Option<uuid::Uuid>,
-    config_open: bool,
+    permissions_open: bool,
     prompt: Option<PromptBand>,
 ) -> Screen {
     let base = match inspecting {
         Some(child) if lists_child(session, child) => Base::Inspector(child),
-        _ if config_open => Base::Config,
+        _ if permissions_open => Base::Permissions,
         _ => Base::Root,
     };
     let keys = match (prompt, base) {
         (Some(band), _) => Keys::Prompt(band.kind),
-        (None, Base::Config) => Keys::Config,
+        (None, Base::Permissions) => Keys::Permissions,
         (None, Base::Inspector(_)) => Keys::Inspector,
         (None, Base::Root) => Keys::Composer,
     };
@@ -111,9 +112,9 @@ mod tests {
     }
 
     #[test]
-    fn a_question_over_an_open_config_panel_is_one_screen() {
+    fn a_question_over_an_open_permissions_panel_is_one_screen() {
         let screen = screen(None, None, true, band(PromptKind::Question, 3));
-        assert_eq!(screen.base, Base::Config);
+        assert_eq!(screen.base, Base::Permissions);
         assert_eq!(screen.prompt, band(PromptKind::Question, 3));
         assert_eq!(screen.keys, Keys::Prompt(PromptKind::Question));
     }

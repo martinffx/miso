@@ -22,10 +22,11 @@ use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
 use crate::ui::realm::components::composer::COMPOSER_CMD_RESET_CURSOR;
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
-use crate::ui::realm::components::config::{ConfigPanel, ConfigTab};
+use crate::ui::realm::components::config_prompt::{ConfigMount, ConfigPrompt};
 use crate::ui::realm::components::inspector::{AgentInspector, INSPECTOR_CMD_RESET_SCROLL};
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::permission_prompt::{ApprovalMount, PermissionPrompt};
+use crate::ui::realm::components::permissions::PermissionsPanel;
 use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::components::question_prompt::{QuestionMount, QuestionPrompt};
 use crate::ui::realm::components::status_bar::StatusBar;
@@ -71,7 +72,7 @@ use crate::ui::views::projection::render_session_lines_with_style_and_tick;
 use crate::ui::views::text::SafeText;
 use crate::ui::views::{
     Activity, ActivityProps, AgentBlocksView, ChecklistView, InspectorView, PermissionsSources,
-    StatusStartup, StreamSection, SyncInputs,
+    StreamSection, SyncInputs,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
@@ -213,8 +214,6 @@ pub struct StartupSelectionMetadata {
     pub current_model: String,
     pub current_theme: String,
     pub current_working_directory: String,
-    /// Where the startup credential came from, as a short label for the Status tab.
-    pub auth_source: String,
     pub modes: Vec<ModeCatalogEntry>,
     pub current_mode: String,
     pub file_reference_git_timeout_ms: u64,
@@ -240,7 +239,6 @@ impl Default for StartupSelectionMetadata {
             current_model: "openai/gpt-5.5".to_string(),
             current_theme: "default".to_string(),
             current_working_directory: ".".to_string(),
-            auth_source: String::new(),
             modes: vec![
                 ModeCatalogEntry::new("code", "Code"),
                 ModeCatalogEntry::new("plan", "Plan"),
@@ -439,6 +437,8 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// The prompt on screen and the rows it wants, so the layout need not wrap its body again.
     /// Written by `sync_prompt_band`; a change of kind forgets the rows.
     prompt_band: Option<PromptBand>,
+    /// The Config Prompt while `/config` is open, shared with its mounted component.
+    config_prompt: Option<Shared<ConfigPrompt>>,
     /// The permission prompt, shared with its mounted component, which draws it and takes its
     /// keys; the Model pushes the shown calls in and reads the height and whether it was drawn.
     permission_prompt: Shared<PermissionPrompt>,
@@ -609,6 +609,7 @@ impl<T: MisoTerminal> Model<T> {
             )),
             prompt_calls: None,
             prompt_band: None,
+            config_prompt: None,
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             inspector: Shared::default(),
@@ -684,6 +685,7 @@ impl<T: MisoTerminal> Model<T> {
             ),
             prompt_calls: None,
             prompt_band: None,
+            config_prompt: None,
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             inspector: Shared::default(),
@@ -1105,10 +1107,14 @@ impl<T: MisoTerminal> Model<T> {
         let previous = self.observed.replace(session.clone());
         let previous = previous.as_ref();
 
-        self.observe_new_session(previous, &session);
+        let mut picker_stale = false;
+        picker_stale |= self.observe_new_session(previous, &session);
         self.observe_todos(previous, &session);
-        self.observe_agents(previous, &session);
+        picker_stale |= self.observe_agents(previous, &session);
         self.observe_prompts(previous, &session);
+        if picker_stale {
+            self.refresh_agent_picker();
+        }
 
         self.settle_submission(previous, &session);
         self.insert_restorations(previous, &session);
@@ -1120,20 +1126,23 @@ impl<T: MisoTerminal> Model<T> {
     /// A new Session starts with no prompt, no children and no failure on show. Keyed by the
     /// Session id (`PartialEq`): it runs once when the id is replaced, never for a first Session.
     /// The stream section is keyed by the id itself and needs no reset; the Question drafts of
-    /// the Sessions before it are forgotten.
-    fn observe_new_session(&mut self, previous: Option<&Session>, session: &Session) {
+    /// the Sessions before it are forgotten. Returns whether the agent picker listed children
+    /// that are gone.
+    fn observe_new_session(&mut self, previous: Option<&Session>, session: &Session) -> bool {
         if !steps::new_session(previous, session) {
-            return;
+            return false;
         }
         self.dispatch_turn(TurnAction::Notice(None));
         self.question_prompt
             .borrow_mut()
             .forget_other_sessions(session.id());
+        let had_children = self.agents.borrow().has_children();
         self.agents.borrow_mut().clear();
         self.dispatch_turn(TurnAction::Hold(None));
         self.dispatch_prompts(PromptAction::Cleared);
         self.show_prompt(None);
         self.sync_focus(true);
+        had_children
     }
 
     /// Collapses the checklist for a new Session or when the todos are cleared, and scrolls it
@@ -1147,15 +1156,18 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// Reads the children (launch order) and the results the root delivered.
-    fn observe_agents(&mut self, previous: Option<&Session>, session: &Session) {
+    /// Reads the children (launch order) and the results the root delivered. Returns whether the
+    /// agent picker is stale.
+    fn observe_agents(&mut self, previous: Option<&Session>, session: &Session) -> bool {
         let moved = steps::agents(previous, session);
+        let mut picker_stale = false;
         if moved.children {
-            self.agents.borrow_mut().sync(session.live().children());
+            picker_stale |= self.agents.borrow_mut().sync(session.live().children());
         }
         if moved.delivery {
-            self.agents.borrow_mut().record_delivered_results(session);
+            picker_stale |= self.agents.borrow_mut().record_delivered_results(session);
         }
+        picker_stale
     }
 
     /// Takes the waiting sessions into the prompt queue when the turns or the children changed,
@@ -1512,15 +1524,9 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::QuestionReply(response) => self.reply_to_question(response),
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::Decide(id, decision) => self.decide(id, decision),
+            UiMsg::PermissionsClose => self.close_permissions(),
             UiMsg::ConfigClose => self.close_config(),
             UiMsg::ApplyTheme(name) => self.apply_theme(&name),
-            UiMsg::InspectAgent(id) => {
-                self.agents.borrow_mut().open_inspector(id);
-                self.inspector_command(INSPECTOR_CMD_RESET_SCROLL);
-            }
-            UiMsg::ToggleAgentHidden(id) => {
-                self.agents.borrow_mut().toggle_hidden(id);
-            }
             UiMsg::Tick => {}
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
             UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
@@ -1585,7 +1591,7 @@ impl<T: MisoTerminal> Model<T> {
         screen(
             self.root().as_ref(),
             self.agents.borrow().inspected(),
-            self.config_open(),
+            self.permissions_open(),
             self.prompt_band,
         )
     }
@@ -1596,6 +1602,8 @@ impl<T: MisoTerminal> Model<T> {
             Some(PromptKind::Question)
         } else if self.approval_active() {
             Some(PromptKind::Approval)
+        } else if self.config_prompt.is_some() {
+            Some(PromptKind::Config)
         } else {
             None
         };
@@ -1610,8 +1618,11 @@ impl<T: MisoTerminal> Model<T> {
     /// a prompt's body is the costly part of the Screen, so it runs once a frame, here in `prepare_frame`
     /// before the draw; deriving the keys between frames needs only the prompt's kind.
     fn publish_prompt_rows(&mut self) {
-        if !self.prompt_active() {
+        if self.prompt_band.is_none() {
             return;
+        }
+        if let Some(config) = &self.config_prompt {
+            config.borrow_mut().sync();
         }
         let rows = self.prompt_desired_height(self.terminal_width());
         self.prompt_band = self.prompt_band.map(|band| PromptBand { rows, ..band });
@@ -1625,7 +1636,8 @@ impl<T: MisoTerminal> Model<T> {
         let target = match self.screen().keys {
             Keys::Prompt(PromptKind::Question) => Id::Question,
             Keys::Prompt(PromptKind::Approval) => Id::Approval,
-            Keys::Config => Id::Config,
+            Keys::Prompt(PromptKind::Config) => Id::Config,
+            Keys::Permissions => Id::Permissions,
             Keys::Inspector => Id::AgentInspector,
             Keys::Composer => Id::Composer,
         };
@@ -1747,12 +1759,6 @@ impl<T: MisoTerminal> Model<T> {
                     self.open_provider_picker(entries);
                 }
             }
-            // Shim: the Agents picker is the Agents tab until the UI is rewired.
-            AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Agents)) => {
-                if !self.prompt_active() {
-                    self.open_config(ConfigTab::Agents);
-                }
-            }
             AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)) => {
                 // A Question or Approval that arrived while the built-in was in
                 // flight owns the keys; a picker opened now would hide it.
@@ -1760,15 +1766,14 @@ impl<T: MisoTerminal> Model<T> {
                     self.open_picker(picker.into());
                 }
             }
-            // Shim: the provider list is not used yet.
-            AcceptedSubmission::Builtin(Builtin::OpenConfig(_providers)) => {
+            AcceptedSubmission::Builtin(Builtin::OpenConfig(providers)) => {
                 if !self.prompt_active() {
-                    self.open_config(ConfigTab::Settings);
+                    self.open_config(providers);
                 }
             }
             AcceptedSubmission::Builtin(Builtin::OpenPermissions) => {
                 if !self.prompt_active() {
-                    self.open_config(ConfigTab::Permissions);
+                    self.open_permissions();
                 }
             }
             // The fresh Session's snapshot already reset the status.
@@ -1843,11 +1848,8 @@ impl<T: MisoTerminal> Model<T> {
         }
         match self.history.newer(&self.composer_text()) {
             Some(text) => self.show_history_text(&text),
-            None if agents_shortcut
-                && self.composer_text().is_empty()
-                && self.agents.borrow().has_children() =>
-            {
-                self.open_config(ConfigTab::Agents);
+            None if agents_shortcut && self.composer_text().is_empty() => {
+                self.open_picker(PickerKind::Agents);
             }
             None => {}
         }
@@ -2008,6 +2010,10 @@ impl<T: MisoTerminal> Model<T> {
     fn prompt_desired_height(&self, width: u16) -> u16 {
         if self.question_active() {
             self.question_prompt.borrow().desired_height(width)
+        } else if !self.approval_active()
+            && let Some(config) = &self.config_prompt
+        {
+            config.borrow().desired_height(width)
         } else {
             self.permission_prompt.borrow().desired_height(width)
         }
@@ -2054,8 +2060,8 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// The panel is open while its component is mounted.
-    fn config_open(&self) -> bool {
-        self.app.mounted(&Id::Config)
+    fn permissions_open(&self) -> bool {
+        self.app.mounted(&Id::Permissions)
     }
 
     /// The startup Default and Config rules and paths, formatted once when the panel opens so the
@@ -2074,38 +2080,57 @@ impl<T: MisoTerminal> Model<T> {
         })
     }
 
-    /// Open the Config Panel on `tab`, or switch to it if the panel is already open.
-    fn open_config(&mut self, tab: ConfigTab) {
-        if self.is_awaiting_any() {
-            return;
-        }
-        if let Some(panel) = self.component_mut::<ConfigPanel>(Id::Config) {
-            panel.select_tab(tab);
+    fn open_permissions(&mut self) {
+        if self.permissions_open() || self.is_awaiting_any() {
             return;
         }
         self.close_picker();
-        let panel = ConfigPanel::new(
-            tab,
+        let panel = PermissionsPanel::new(
             self.agent.clone(),
-            self.agents.clone(),
             self.permissions_sources(),
-            StatusStartup {
-                mode: self.selection_metadata.current_mode.clone(),
-                auth_source: self.selection_metadata.auth_source.clone(),
-                workspace_root: self.selection_metadata.current_working_directory.clone(),
-            },
-            self.selection_metadata.modes.clone(),
             self.theme.clone(),
         );
-        if let Err(error) = self.app.mount(Id::Config, Box::new(panel), Vec::new()) {
+        if let Err(error) = self.app.mount(Id::Permissions, Box::new(panel), Vec::new()) {
             self.write_turn(TurnSummary::Error(error.to_string()));
             return;
         }
         self.sync_focus(true);
     }
 
+    /// Opens the Config Prompt in the prompt band, or hands an open one the fresh providers.
+    fn open_config(&mut self, providers: Vec<ProviderEntry>) {
+        if let Some(config) = &self.config_prompt {
+            config.borrow_mut().set_providers(providers);
+            return;
+        }
+        self.close_picker();
+        let prompt = Shared::new(ConfigPrompt::new(
+            self.agent.clone(),
+            providers,
+            self.selection_metadata.modes.clone(),
+            self.theme.clone(),
+            self.clock.clone(),
+        ));
+        if let Err(error) = self.app.mount(
+            Id::Config,
+            Box::new(ConfigMount(prompt.clone())),
+            Vec::new(),
+        ) {
+            self.write_turn(TurnSummary::Error(error.to_string()));
+            return;
+        }
+        self.config_prompt = Some(prompt);
+        self.sync_focus(true);
+    }
+
     fn close_config(&mut self) {
-        if self.app.umount(&Id::Config).is_err() {
+        self.config_prompt = None;
+        let _ = self.app.umount(&Id::Config);
+        self.sync_focus(true);
+    }
+
+    fn close_permissions(&mut self) {
+        if self.app.umount(&Id::Permissions).is_err() {
             return;
         }
         self.sync_focus(true);
@@ -2145,7 +2170,7 @@ impl<T: MisoTerminal> Model<T> {
             app.view(&Id::AgentInspector, frame, area);
             if area.height > 1 {
                 frame.render_widget(
-                    Paragraph::new("↑↓ scroll · ←→ siblings · Esc back · Ctrl-C stop viewed agent"),
+                    Paragraph::new("↑↓ scroll · ←→ siblings · Esc root · Ctrl-C stop viewed agent"),
                     Rect::new(area.x, area.bottom() - 1, area.width, 1),
                 );
             }
@@ -2153,12 +2178,26 @@ impl<T: MisoTerminal> Model<T> {
                 let prompt_id = match band.kind {
                     PromptKind::Question => Id::Question,
                     PromptKind::Approval => Id::Approval,
+                    PromptKind::Config => Id::Config,
                 };
                 let rows = band.rows.min(area.height / 2);
                 let at = Rect::new(area.x, area.bottom().saturating_sub(rows), area.width, rows);
                 app.view(&prompt_id, frame, at);
             }
         })
+    }
+
+    fn refresh_agent_picker(&mut self) {
+        if !self
+            .picker()
+            .is_some_and(|p| p.kind() == PickerKind::Agents)
+        {
+            return;
+        }
+        let items = self.agents.borrow().picker_items();
+        if let Some(picker) = self.picker_mut().filter(|p| p.kind() == PickerKind::Agents) {
+            picker.replace_items(items);
+        }
     }
 
     fn picker(&self) -> Option<&PickerState> {
@@ -2243,6 +2282,11 @@ impl<T: MisoTerminal> Model<T> {
         if self.prompt_active() {
             return;
         }
+        // An empty Agents picker is never useful, whether reached via the composer's
+        // Down arrow or the /agents slash command.
+        if kind == PickerKind::Agents && !self.agents.borrow().has_children() {
+            return;
+        }
         // The Provider Picker needs the Agent's entries; `open_provider_picker` opens it.
         if kind == PickerKind::Providers {
             return;
@@ -2263,6 +2307,7 @@ impl<T: MisoTerminal> Model<T> {
                 catalog.items
             }
             PickerKind::Help | PickerKind::Providers => Vec::new(),
+            PickerKind::Agents => self.agents.borrow().picker_items(),
             PickerKind::Files => {
                 self.start_file_reference_search();
                 let mut items = self.file_picker_items("");
@@ -2289,6 +2334,7 @@ impl<T: MisoTerminal> Model<T> {
             PickerKind::Files => ActivePicker::References(state),
             PickerKind::Help
             | PickerKind::Providers
+            | PickerKind::Agents
             | PickerKind::Models
             | PickerKind::Modes
             | PickerKind::Themes => ActivePicker::Modal(state),
@@ -2517,6 +2563,22 @@ impl<T: MisoTerminal> Model<T> {
             }
             return;
         }
+        if ch == ' '
+            && self
+                .picker()
+                .is_some_and(|p| p.kind() == PickerKind::Agents)
+        {
+            let id = self
+                .picker()
+                .and_then(|p| p.selected_item())
+                .and_then(|item| item.value.parse::<uuid::Uuid>().ok());
+            if let Some(id) = id
+                && self.agents.borrow_mut().toggle_hidden(id)
+            {
+                self.refresh_agent_picker();
+            }
+            return;
+        }
         if self
             .picker()
             .is_some_and(|picker| picker.kind() == PickerKind::Files)
@@ -2618,6 +2680,13 @@ impl<T: MisoTerminal> Model<T> {
             .cloned();
 
         match (kind, selected) {
+            (Some(PickerKind::Agents), item) => {
+                self.close_picker();
+                if let Some(id) = item.and_then(|i| i.value.parse().ok()) {
+                    self.agents.borrow_mut().open_inspector(id);
+                    self.inspector_command(INSPECTOR_CMD_RESET_SCROLL);
+                }
+            }
             (Some(PickerKind::Commands), _) => self.commit_command_picker(),
             (Some(PickerKind::Models), Some(item)) => {
                 if let Ok(model) = item.value.parse() {
@@ -2823,7 +2892,10 @@ impl<T: MisoTerminal> Model<T> {
         if let Some(checklist) = self.component_mut::<Checklist>(Id::Checklist) {
             checklist.set_theme(theme.clone());
         }
-        if let Some(panel) = self.component_mut::<ConfigPanel>(Id::Config) {
+        if let Some(config) = &self.config_prompt {
+            config.borrow_mut().set_theme(self.theme.clone());
+        }
+        if let Some(panel) = self.component_mut::<PermissionsPanel>(Id::Permissions) {
             panel.set_theme(theme.clone());
         }
         if let Some(stream) = self.component_mut::<Stream>(Id::Stream) {
@@ -3190,14 +3262,11 @@ impl<T: MisoTerminal> Model<T> {
         if inspecting {
             return self.view_inspector();
         }
-        let question_active = screen
-            .prompt
-            .is_some_and(|band| band.kind == PromptKind::Question);
         let prompt_active = screen.prompt.is_some();
-        let prompt_id = if question_active {
-            Id::Question
-        } else {
-            Id::Approval
+        let prompt_id = match screen.prompt.map(|band| band.kind) {
+            Some(PromptKind::Question) => Id::Question,
+            Some(PromptKind::Config) => Id::Config,
+            _ => Id::Approval,
         };
         let prompt_rows_wanted = screen.prompt.map_or(0, |band| band.rows);
         let prompt_rows = prompt_rows_wanted.min(PROMPT_MAX_HEIGHT);
@@ -3213,11 +3282,11 @@ impl<T: MisoTerminal> Model<T> {
             terminal_height,
             self.stream.borrow().live_line_count(),
         );
-        let config_open = screen.base == Base::Config;
+        let permissions_open = screen.base == Base::Permissions;
         // A prompt squeezed below a usable height cannot show what it asks about, so it takes
         // the whole frame and can be read.
         let prompt_fills_frame = screen.prompt_fills_frame(metrics.prompt_height, PROMPT_MIN_ROWS);
-        let viewport_height = if config_open || prompt_fills_frame {
+        let viewport_height = if permissions_open || prompt_fills_frame {
             terminal_height
         } else {
             metrics.viewport_height
@@ -3234,12 +3303,12 @@ impl<T: MisoTerminal> Model<T> {
                 app.view(&prompt_id, frame, frame.area());
                 return;
             }
-            if config_open {
+            if permissions_open {
                 let area = frame.area();
                 let rows = prompt_rows.min(area.height / 2);
                 let page = Rect::new(area.x, area.y, area.width, area.height - rows);
                 let bottom = Rect::new(area.x, area.bottom() - rows, area.width, rows);
-                app.view(&Id::Config, frame, page);
+                app.view(&Id::Permissions, frame, page);
                 if rows > 0 {
                     app.view(&prompt_id, frame, bottom);
                 }
@@ -3315,7 +3384,7 @@ impl<T: MisoTerminal> Model<T> {
         stream_line_count: usize,
     ) -> LayoutMetrics {
         let props = checklist_props(&self.agent, &self.ui, &self.theme);
-        let prompt_shown = self.prompt_active();
+        let prompt_shown = self.prompt_band.is_some();
         let todo_height = self
             .checklist_rows
             .borrow_mut()

@@ -36,6 +36,7 @@ pub enum Id {
     AgentBlocks,
     Approval,
     Question,
+    Permissions,
     Config,
     GlobalEvents,
     AgentInspector,
@@ -59,19 +60,16 @@ pub enum UiMsg {
         crate::agent::types::ItemId,
         crate::agent::protocol::Decision,
     ),
+    PermissionsClose,
     ConfigClose,
-    /// A theme chosen on the Settings tab: show it now. The tab saves it itself.
+    /// A theme chosen in the Config Prompt: show it now. The prompt saves it itself.
     ApplyTheme(String),
-    /// Enter on an Agents tab row: open the Inspector on that child.
-    InspectAgent(uuid::Uuid),
-    /// Space on an Agents tab row: hide or show that child in the viewport.
-    ToggleAgentHidden(uuid::Uuid),
     ComposerChanged(usize),
     OpenPicker(PickerKind),
     /// Up at the first line of the draft.
     HistoryOlder,
     /// Down at the last line of the draft. `agents_shortcut` is set only for
-    /// plain Down, which opens the Agents tab from an empty Composer.
+    /// plain Down, which opens the Agents picker from an empty Composer.
     HistoryNewer {
         agents_shortcut: bool,
     },
@@ -119,7 +117,12 @@ mod tests {
 
     #[test]
     fn component_ids_cover_initial_realm_components() {
-        let ids = [Id::Approval, Id::Composer, Id::Config, Id::GlobalEvents];
+        let ids = [
+            Id::Approval,
+            Id::Composer,
+            Id::Permissions,
+            Id::GlobalEvents,
+        ];
         assert_eq!(ids.len(), 4);
     }
 

@@ -7,7 +7,6 @@ use crate::agent::types::{
 };
 use crate::auth::CredentialStatus;
 use crate::ui::realm::components::activity::ActivityRow;
-use crate::ui::realm::components::config::ConfigTab;
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
@@ -620,14 +619,9 @@ impl UiHarness {
         id
     }
 
-    /// Opens the Config Panel on the Agents tab, the way `/agents` does.
-    fn open_agents_tab(&mut self) {
-        self.model.open_config(ConfigTab::Agents);
-    }
-
-    /// Opens the Agents tab and inspects its first agent, the way a user opens the inspector.
+    /// Opens the Agents picker and picks its first agent, the way a user opens the inspector.
     fn inspect_first_agent(&mut self) {
-        self.open_agents_tab();
+        self.send(UiMsg::OpenPicker(PickerKind::Agents));
         self.key(tuirealm::event::Key::Enter);
     }
 
@@ -713,13 +707,8 @@ impl UiHarness {
 
     /// Types `/permissions` and delivers the Agent's acceptance, the round trip that opens the
     /// panel. The submission itself is the only command sent.
-    fn open_config(&mut self) {
-        self.open_config_with("/permissions", ConfigTab::Permissions);
-    }
-
-    /// Types `slash` and delivers the Agent's acceptance as `OpenConfig(tab)`.
-    fn open_config_with(&mut self, slash: &str, tab: ConfigTab) {
-        self.send(UiMsg::SubmitComposer(slash.into()));
+    fn open_permissions(&mut self) {
+        self.send(UiMsg::SubmitComposer("/permissions".into()));
         let sent = self.commands();
         let [
             Command::SubmitComposer {
@@ -730,14 +719,44 @@ impl UiHarness {
         else {
             panic!("expected one SubmitComposer, got {sent:?}");
         };
-        assert_eq!(text, slash);
+        assert_eq!(text, "/permissions");
         let submission_id = *submission_id;
         self.model.accept_published(
             submission_id,
-            crate::agent::protocol::AcceptedSubmission::Builtin(builtin_for_tab(tab)),
+            crate::agent::protocol::AcceptedSubmission::Builtin(
+                crate::agent::protocol::Builtin::OpenPermissions,
+            ),
         );
-        // Shim: no built-in opens the Status tab yet, so select it directly.
-        self.model.open_config(tab);
+    }
+
+    /// Types `/config` and delivers the Agent's acceptance with two providers, the round trip
+    /// that opens the Config Prompt.
+    fn open_config(&mut self) {
+        self.send(UiMsg::SubmitComposer("/config".into()));
+        let sent = self.commands();
+        let [
+            Command::SubmitComposer {
+                submission_id,
+                text,
+            },
+        ] = sent.as_slice()
+        else {
+            panic!("expected one SubmitComposer, got {sent:?}");
+        };
+        assert_eq!(text, "/config");
+        let submission_id = *submission_id;
+        self.model.accept_published(
+            submission_id,
+            crate::agent::protocol::AcceptedSubmission::Builtin(
+                crate::agent::protocol::Builtin::OpenConfig(vec![
+                    crate::agent::protocol::ProviderEntry {
+                        provider: crate::config::ProviderKind::OpenAi,
+                        status: CredentialStatus::Available,
+                        current: true,
+                    },
+                ]),
+            ),
+        );
     }
 
     /// Renders one frame and returns it as plain text, one row per line.
@@ -760,6 +779,13 @@ impl UiHarness {
             .map(|row| buffer_row_string(buffer, row))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// The picker's status-area rows, reusing `rendered_picker`'s layout
+    /// math. See `rendered_picker` for how a picker's kind and selection
+    /// are identified from this text.
+    fn picker(&mut self) -> Vec<String> {
+        rendered_picker(&mut self.model)
     }
 
     fn focus(&self) -> Option<Id> {
@@ -960,7 +986,9 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     };
     harness.model.accept_published(
         id,
-        crate::agent::protocol::AcceptedSubmission::Builtin(builtin_for_tab(ConfigTab::Agents)),
+        crate::agent::protocol::AcceptedSubmission::Builtin(
+            crate::agent::protocol::Builtin::OpenPicker(crate::agent::protocol::UiPicker::Agents),
+        ),
     );
     assert_eq!(harness.model.composer_text(), "draft stays");
 
@@ -1024,10 +1052,6 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
 
     harness.key(Key::Char('x'));
     assert_eq!(harness.model.composer_text(), "draft stays");
-    // Esc leaves the inspector for the Agents tab underneath; a second Esc closes the panel.
-    harness.key(Key::Esc);
-    harness.frame();
-    assert_eq!(harness.focus(), Some(Id::Config));
     harness.key(Key::Esc);
     harness.frame();
     assert_eq!(harness.focus(), Some(Id::Composer));
@@ -1051,20 +1075,18 @@ fn child_inspector_root_transition_restores_composer_without_history_leak() {
     let root_id = harness.root(root.clone());
     let child = viewport_child(&root, "Reviewer");
     harness.child(root_id, child);
-    harness.open_agents_tab();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     let inspecting = harness.frame();
     assert!(inspecting.contains("Ctrl-C stop viewed agent"));
 
     // A brand-new root session (a different id, i.e. `/clear`) must force the
-    // inspector closed and hand focus back to the Agents tab underneath, which Esc closes.
+    // inspector closed and hand focus back to the composer.
     harness.root(Session::new());
     let after_new_session = harness.frame();
-    assert_eq!(harness.focus(), Some(Id::Config));
-    assert!(!after_new_session.contains("Ctrl-C stop viewed agent"));
-    harness.key(Key::Esc);
     assert_eq!(harness.focus(), Some(Id::Composer));
+    assert!(!after_new_session.contains("Ctrl-C stop viewed agent"));
     assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
 }
 
@@ -1082,7 +1104,7 @@ fn the_inspector_follows_a_child_publish_and_ignores_a_root_only_publish() {
         .turns_mut_for_test()
         .push(assistant_turn("first words", TurnStatus::Finalized));
     let child_id = harness.child(root_id, child);
-    harness.open_agents_tab();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     let before = harness.frame();
@@ -1118,7 +1140,7 @@ fn inspector_on_a_long_transcript(height: u16) -> UiHarness {
         .turns_mut_for_test()
         .push(assistant_turn(&transcript, TurnStatus::Finalized));
     harness.child(root_id, child);
-    harness.open_agents_tab();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     harness
@@ -1221,7 +1243,7 @@ fn reopening_the_inspector_starts_at_the_top() {
 
     // Closing and reopening the inspector starts at the top, not where it was left.
     harness.key(Key::Esc);
-    harness.open_agents_tab();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     harness.key(Key::Enter);
     let reopened = inspector_body(&harness.frame());
     assert!(
@@ -1401,7 +1423,7 @@ fn child_inspector_renders_owned_live_tool_progress() {
     ));
     let child_id = harness.child(root_id, child);
 
-    harness.open_agents_tab();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
 
@@ -1416,14 +1438,13 @@ fn child_inspector_renders_owned_live_tool_progress() {
     });
 
     // Closing the inspector shows the same live output in the compact
-    // viewport block underneath the composer, once the Agents tab closes too.
-    harness.key(Key::Esc);
+    // viewport block underneath the composer.
     harness.key(Key::Esc);
     let viewport = harness.frame();
     assert!(viewport.contains("child live output"));
 
     // Reopening the inspector on the same child shows it there too.
-    harness.open_agents_tab();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     harness.key(Key::Enter);
     let inspector = harness.frame();
     assert!(inspector.contains("child live output"));
@@ -1447,7 +1468,7 @@ fn child_inspector_resize_does_not_recommit_existing_root_history() {
     harness.child(root_id, child);
     let before = harness.model.terminal.as_ref().unwrap().inserted.clone();
 
-    harness.open_agents_tab();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     harness.model.terminal.as_mut().unwrap().width = 20;
@@ -1687,7 +1708,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
             .modifier
             .contains(Modifier::DIM)
     );
-    model.open_config(ConfigTab::Agents);
+    model.open_picker(PickerKind::Agents);
     model.draw();
     assert!(
         model
@@ -1701,19 +1722,23 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
             .iter()
             .filter(|cell| cell.bg == Color::Magenta)
             .count()
-            >= " Reviewer ".len()
+            >= 2 * " Reviewer ".len()
     );
-    let listed = frame_text(&mut model);
+    for ch in "Reviewer".chars() {
+        send_focused_key(&mut model, Key::Char(ch));
+    }
+    let narrowed = rendered_picker(&mut model);
     assert_eq!(
-        listed
-            .lines()
+        narrowed
+            .iter()
+            .skip(1) // the Modal's title row echoes the query
             .filter(|row| row.contains("Reviewer"))
             .count(),
         1,
-        "the Agents tab must list the one Reviewer row:\n{listed}"
+        "querying \"Reviewer\" must narrow the picker to exactly one row:\n{narrowed:?}"
     );
     send_focused_key(&mut model, Key::Char(' '));
-    let toggled: Vec<String> = frame_text(&mut model).lines().map(String::from).collect();
+    let toggled = rendered_picker(&mut model);
     assert!(
         toggled
             .iter()
@@ -1751,9 +1776,12 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     // Un-hide the child (through the same picker toggle used to hide it
     // above) so the emptiness check below is provably about delivered
     // attribution, not merely about the child still being hidden.
-    model.open_config(ConfigTab::Agents);
+    model.open_picker(PickerKind::Agents);
+    for ch in "Reviewer".chars() {
+        send_focused_key(&mut model, Key::Char(ch));
+    }
     send_focused_key(&mut model, Key::Char(' '));
-    model.close_config();
+    model.close_picker();
     assert!(agent_viewport_lines(&mut model, 80, 10).is_empty());
     model.draw();
     assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
@@ -1840,7 +1868,7 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
                     .any(|cell| cell.bg == full_badge_background)
             );
         }
-        model.open_config(ConfigTab::Agents);
+        model.open_picker(PickerKind::Agents);
         send_focused_key(&mut model, Key::Enter);
         model.draw();
         assert!(
@@ -2100,8 +2128,8 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     harness.key(Key::Down);
     let picker_frame = harness.frame();
     assert!(
-        picker_frame.contains("Inspect") && picker_frame.contains("Enter inspect"),
-        "Down must open the Agents tab listing the child:\n{picker_frame}"
+        picker_frame.contains("Inspect") && picker_frame.contains("Space toggle · Enter inspect"),
+        "Down must open the agent picker listing the child:\n{picker_frame}"
     );
     harness.key(Key::Enter);
     let inspecting = harness.frame();
@@ -2127,7 +2155,6 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
         }]
     );
 
-    harness.key(Key::Esc);
     harness.key(Key::Esc);
     harness.frame();
     let after_close = harness.frame();
@@ -2190,7 +2217,7 @@ fn attributed_progress_and_errors_are_isolated_and_stale_events_ignored() {
     ));
     let child_id = harness.child(root_id, child.clone());
 
-    harness.open_agents_tab();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
 
@@ -2220,7 +2247,7 @@ fn attributed_progress_and_errors_are_isolated_and_stale_events_ignored() {
     // A brand-new root session starts with no children.
     harness.root(Session::default());
     let before_reopen = harness.frame();
-    harness.open_agents_tab();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     assert_eq!(
         harness.frame(),
         before_reopen,
@@ -2237,7 +2264,7 @@ fn child_errors_clear_on_next_advancing_snapshot_for_that_child() {
     let child = viewport_child(&root, "general");
     let child_id = harness.child(root_id, child.clone());
 
-    harness.open_agents_tab();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     harness.key(Key::Enter);
     harness.update_child(child_id, |child| {
         child
@@ -2292,24 +2319,24 @@ fn agents_sort_by_launch_order_not_uuid() {
         "test fixture must not already be UUID-sorted"
     );
 
-    harness.open_agents_tab();
-    let rows: Vec<String> = harness.frame().lines().map(String::from).collect();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    let rows = harness.picker();
     let positions: Vec<_> = names
         .iter()
         .map(|name| {
             rows.iter()
                 .position(|row| row.contains(name))
-                .unwrap_or_else(|| panic!("{name} row visible on the Agents tab:\n{rows:?}"))
+                .unwrap_or_else(|| panic!("{name} row visible in picker:\n{rows:?}"))
         })
         .collect();
     assert!(
         positions.windows(2).all(|pair| pair[0] < pair[1]),
-        "the Agents tab must list agents in launch order, not uuid order:\n{rows:?}"
+        "the picker must list agents in launch order, not uuid order:\n{rows:?}"
     );
 }
 
 #[test]
-fn down_in_an_empty_composer_without_children_does_not_open_the_agents_tab() {
+fn empty_agents_picker_does_not_open() {
     let mut model = Model::new_test(
         ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
             screen_height: Some(24),
@@ -2320,69 +2347,13 @@ fn down_in_an_empty_composer_without_children_does_not_open_the_agents_tab() {
     model.publish(Session::default());
     let before = frame_text(&mut model);
 
-    model.update(UiMsg::HistoryNewer {
-        agents_shortcut: true,
-    });
+    model.update(UiMsg::OpenPicker(PickerKind::Agents));
 
-    assert!(!model.config_open());
     assert_eq!(
         frame_text(&mut model),
         before,
-        "Down with no children must be a no-op"
+        "opening the agent picker with no children must be a no-op"
     );
-}
-
-#[test]
-fn slash_agents_opens_the_panel_on_the_agents_tab() {
-    use crate::ui::realm::components::config::ConfigTab;
-    let mut harness = harness_with_a_child();
-
-    harness.open_config_with("/agents", ConfigTab::Agents);
-
-    assert_eq!(harness.focus(), Some(Id::Config));
-    let frame = harness.frame();
-    assert!(
-        frame.contains("Reviewer") && frame.contains("running ·"),
-        "{frame}"
-    );
-}
-
-#[test]
-fn enter_inspects_the_selected_agent_and_esc_returns_to_the_agents_tab() {
-    use tuirealm::event::Key;
-    let mut harness = harness_with_a_child();
-    harness.open_agents_tab();
-
-    harness.key(Key::Enter);
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
-
-    harness.key(Key::Esc);
-    assert_eq!(harness.focus(), Some(Id::Config));
-    assert!(harness.frame().contains("running ·"));
-}
-
-#[test]
-fn space_on_the_agents_tab_hides_and_shows_the_selected_agent() {
-    use tuirealm::event::Key;
-    let mut harness = harness_with_a_child();
-    harness.open_agents_tab();
-    assert!(harness.frame().contains("running · visible"));
-
-    harness.key(Key::Char(' '));
-    assert!(harness.frame().contains("running · hidden"));
-
-    harness.key(Key::Char(' '));
-    assert!(harness.frame().contains("running · visible"));
-}
-
-#[test]
-fn the_agents_tab_without_children_shows_a_no_agents_row() {
-    let mut harness = UiHarness::new();
-    harness.root(Session::default());
-
-    harness.open_agents_tab();
-
-    assert!(harness.frame().contains("No agents"));
 }
 
 #[test]
@@ -2704,7 +2675,7 @@ fn the_poll_takes_one_event_per_tick_whether_or_not_a_prompt_is_on_screen() {
 }
 
 #[test]
-fn an_inspector_whose_child_is_gone_derives_to_the_config_panel() {
+fn an_inspector_whose_child_is_gone_derives_to_the_root() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::new());
     let child = harness.child(root, viewport_child(&Session::new(), "Reviewer"));
@@ -2720,12 +2691,11 @@ fn an_inspector_whose_child_is_gone_derives_to_the_config_panel() {
         .model
         .update_published(|session| session.live_mut().reset_for_new_session());
 
-    // The Agents tab it was opened from is still mounted underneath.
     assert_eq!(
         harness.model.screen().base,
-        crate::ui::store::screen::Base::Config
+        crate::ui::store::screen::Base::Root
     );
-    assert_eq!(harness.focus(), Some(Id::Config));
+    assert_eq!(harness.focus(), Some(Id::Composer));
     assert!(
         !harness.frame().contains("Ctrl-C stop viewed agent"),
         "the inspector is not drawn"
@@ -2733,16 +2703,16 @@ fn an_inspector_whose_child_is_gone_derives_to_the_config_panel() {
 }
 
 #[test]
-fn a_question_over_an_open_config_panel_is_one_screen() {
+fn a_question_over_an_open_permissions_panel_is_one_screen() {
     use crate::ui::store::screen::{Base, Keys, PromptKind};
     let mut harness = UiHarness::new();
     harness.root(session_with_rules(&["make *"]));
-    harness.open_config();
+    harness.open_permissions();
 
     present_question(&mut harness.model);
 
     let screen = harness.model.screen();
-    assert_eq!(screen.base, Base::Config);
+    assert_eq!(screen.base, Base::Permissions);
     assert_eq!(
         screen.prompt.map(|band| band.kind),
         Some(PromptKind::Question)
@@ -2753,20 +2723,97 @@ fn a_question_over_an_open_config_panel_is_one_screen() {
     assert!(frame.contains("── Question "), "{frame}");
 }
 
+/// Publishes a root Session whose Agent has loaded the default config.
+fn root_with_config(harness: &mut UiHarness) {
+    harness.root(Session::default());
+    harness.model.update_published(|root| {
+        root.live_mut()
+            .set_config(std::sync::Arc::new(crate::config::ConfigState::for_test(
+                Default::default(),
+                std::path::Path::new("/cfg/miso.toml"),
+            )));
+    });
+}
+
+#[test]
+fn config_opens_the_config_prompt_in_the_band() {
+    use crate::ui::store::screen::{Base, Keys, PromptKind};
+    let mut harness = UiHarness::new();
+    root_with_config(&mut harness);
+
+    harness.open_config();
+
+    let screen = harness.model.screen();
+    assert_eq!(screen.base, Base::Root);
+    assert_eq!(
+        screen.prompt.map(|band| band.kind),
+        Some(PromptKind::Config)
+    );
+    assert_eq!(screen.keys, Keys::Prompt(PromptKind::Config));
+    assert_eq!(harness.focus(), Some(Id::Config));
+    let frame = harness.frame();
+    assert!(frame.contains("── Config "), "{frame}");
+    assert!(frame.contains("theme: default"), "{frame}");
+}
+
+#[test]
+fn a_question_pre_empts_the_config_prompt_and_it_returns_with_its_state() {
+    use crate::ui::store::screen::{Keys, PromptKind};
+    let mut harness = UiHarness::new();
+    root_with_config(&mut harness);
+    harness.open_config();
+    // Move to the Model tab so the state to keep is visible.
+    harness.key(tuirealm::event::Key::Right);
+
+    present_question(&mut harness.model);
+
+    assert_eq!(
+        harness.model.screen().keys,
+        Keys::Prompt(PromptKind::Question)
+    );
+    assert_eq!(harness.focus(), Some(Id::Question));
+    assert!(harness.frame().contains("── Question "));
+
+    harness.model.dispatch_prompts(PromptAction::Cleared);
+    harness.model.show_prompt(None);
+
+    assert_eq!(
+        harness.model.screen().keys,
+        Keys::Prompt(PromptKind::Config)
+    );
+    assert_eq!(harness.focus(), Some(Id::Config));
+    let frame = harness.frame();
+    assert!(frame.contains("provider: openai"), "{frame}");
+}
+
+#[test]
+fn escape_on_the_config_form_closes_the_prompt() {
+    let mut harness = UiHarness::new();
+    root_with_config(&mut harness);
+    harness.open_config();
+    harness.frame();
+
+    harness.key(tuirealm::event::Key::Esc);
+
+    assert!(harness.model.screen().prompt.is_none());
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert!(!harness.frame().contains("── Config "));
+}
+
 #[test]
 fn keys_batched_behind_a_closing_permissions_key_follow_it_into_the_composer() {
     use tuirealm::event::{Key, KeyModifiers};
     let mut harness = UiHarness::new();
     harness.root(session_with_rules(&["make *"]));
-    harness.open_config();
-    assert_eq!(harness.focus(), Some(Id::Config));
+    harness.open_permissions();
+    assert_eq!(harness.focus(), Some(Id::Permissions));
 
     // One event per tick: the Esc closes the panel and the keys behind it follow the keyboard.
     for code in [Key::Esc, Key::Char('d'), Key::Char('x')] {
         harness.key_with_modifiers(code, KeyModifiers::NONE);
     }
 
-    assert!(!harness.model.config_open());
+    assert!(!harness.model.permissions_open());
     assert_eq!(harness.model.composer_text(), "dx");
     assert_eq!(
         harness.commands(),
@@ -2780,7 +2827,7 @@ fn a_permissions_key_that_sends_no_message_still_shows_on_screen() {
     use tuirealm::event::Key;
     let mut harness = UiHarness::new();
     harness.root(session_with_rules(&["make *", "cargo *"]));
-    harness.open_config();
+    harness.open_permissions();
     harness.model.draw();
     let before = harness.last_frame();
 
@@ -2798,13 +2845,13 @@ fn a_permissions_key_that_sends_no_message_still_shows_on_screen() {
 fn a_permissions_message_after_the_panel_closed_is_dropped() {
     let mut harness = UiHarness::new();
     harness.root(session_with_rules(&["make *"]));
-    harness.open_config();
+    harness.open_permissions();
     harness.key(tuirealm::event::Key::Esc);
-    assert!(!harness.model.config_open());
+    assert!(!harness.model.permissions_open());
 
     harness
         .model
-        .process_realm_messages(vec![UiMsg::ConfigClose]);
+        .process_realm_messages(vec![UiMsg::PermissionsClose]);
 
     assert_eq!(harness.model.composer_text(), "");
     assert_eq!(harness.focus(), Some(Id::Composer));
@@ -2817,7 +2864,7 @@ fn permissions_at_the_last_of_thirty_rules() -> UiHarness {
     let rules: Vec<_> = (0..30).map(|n| format!("rule{n:02}")).collect();
     let rules: Vec<_> = rules.iter().map(String::as_str).collect();
     harness.root(session_with_rules(&rules));
-    harness.open_config();
+    harness.open_permissions();
     for _ in 0..29 {
         harness.key(tuirealm::event::Key::Down);
     }
@@ -3048,10 +3095,10 @@ fn permissions_command_opens_the_panel_with_startup_sources() {
     let mut harness = harness_with_startup_rules();
     harness.root(session_with_rules(&["make *"]));
 
-    harness.open_config();
+    harness.open_permissions();
 
-    assert!(harness.model.config_open());
-    assert_eq!(harness.focus(), Some(Id::Config));
+    assert!(harness.model.permissions_open());
+    assert_eq!(harness.focus(), Some(Id::Permissions));
     let frame = harness.frame();
     for shown in [
         "Session rules (editable)",
@@ -3074,7 +3121,7 @@ fn permissions_command_opens_the_panel_with_startup_sources() {
 fn panel_refreshes_on_root_snapshot() {
     let mut harness = harness_with_startup_rules();
     let root = harness.root(session_with_rules(&["make *"]));
-    harness.open_config();
+    harness.open_permissions();
     assert!(harness.frame().contains("make *"));
 
     // The agent applies a change and reports the root Session again.
@@ -3095,7 +3142,7 @@ fn panel_refreshes_on_root_snapshot() {
 fn panel_add_and_remove_send_unscoped_root_commands() {
     let mut harness = harness_with_startup_rules();
     harness.root(session_with_rules(&["make *", "just build"]));
-    harness.open_config();
+    harness.open_permissions();
 
     // Remove the second Session rule with real key presses.
     harness.key(tuirealm::event::Key::Down);
@@ -3125,13 +3172,13 @@ fn panel_add_and_remove_send_unscoped_root_commands() {
 fn escape_closes_the_panel_and_returns_focus_to_the_composer() {
     let mut harness = harness_with_startup_rules();
     harness.root(Session::default());
-    harness.open_config();
-    assert_eq!(harness.focus(), Some(Id::Config));
+    harness.open_permissions();
+    assert_eq!(harness.focus(), Some(Id::Permissions));
 
     harness.key(tuirealm::event::Key::Esc);
 
-    assert!(!harness.model.config_open());
-    assert!(!harness.model.app.mounted(&Id::Config));
+    assert!(!harness.model.permissions_open());
+    assert!(!harness.model.app.mounted(&Id::Permissions));
     assert_eq!(harness.focus(), Some(Id::Composer));
     let frame = harness.frame();
     assert!(!frame.contains("Session rules (editable)"), "{frame}");
@@ -3141,7 +3188,7 @@ fn escape_closes_the_panel_and_returns_focus_to_the_composer() {
 fn an_approval_shows_over_the_permissions_panel_and_takes_its_keyboard() {
     let mut harness = harness_with_startup_rules();
     let root = harness.root(Session::default());
-    harness.open_config();
+    harness.open_permissions();
 
     harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
     assert_eq!(harness.focus(), Some(Id::Approval));
@@ -3151,7 +3198,7 @@ fn an_approval_shows_over_the_permissions_panel_and_takes_its_keyboard() {
     assert!(!frame.contains("Ctrl-O"), "{frame}");
 
     harness.clear_waiting(root);
-    assert_eq!(harness.focus(), Some(Id::Config));
+    assert_eq!(harness.focus(), Some(Id::Permissions));
     assert!(harness.frame().contains("Session rules (editable)"));
 }
 
@@ -3159,14 +3206,14 @@ fn an_approval_shows_over_the_permissions_panel_and_takes_its_keyboard() {
 fn a_prompt_arriving_mid_rule_entry_takes_the_keys_and_the_entry_survives() {
     let mut harness = harness_with_startup_rules();
     let root = harness.root(Session::default());
-    harness.open_config();
+    harness.open_permissions();
     harness.key(tuirealm::event::Key::Char('a'));
     harness.key(tuirealm::event::Key::Char('x'));
     harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
     assert_eq!(harness.focus(), Some(Id::Approval));
     harness.key(tuirealm::event::Key::Char('z'));
     harness.clear_waiting(root);
-    assert_eq!(harness.focus(), Some(Id::Config));
+    assert_eq!(harness.focus(), Some(Id::Permissions));
 
     // The entry is as it was left: "x" plus what is typed now.
     harness.key(tuirealm::event::Key::Char('y'));
@@ -3181,7 +3228,7 @@ fn a_prompt_arriving_mid_rule_entry_takes_the_keys_and_the_entry_survives() {
 fn a_key_typed_through_over_the_permissions_page_is_dropped_not_given_to_the_rules() {
     let mut harness = harness_with_startup_rules();
     let root = harness.root(session_with_rules(&["make *"]));
-    harness.open_config();
+    harness.open_permissions();
     harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
     harness.key_with_modifiers(
         tuirealm::event::Key::Char('o'),
@@ -3215,8 +3262,8 @@ fn permissions_panel_is_available_while_streaming() {
     let mut harness = harness_with_startup_rules();
     harness.root(Session::default());
     harness.model.write_turn(TurnSummary::Streaming);
-    harness.open_config();
-    assert!(harness.model.config_open());
+    harness.open_permissions();
+    assert!(harness.model.permissions_open());
 }
 
 #[test]
@@ -6086,7 +6133,6 @@ fn startup_selection_metadata_is_stored_in_ui_model_state() {
             current_model: "moonshotai/kimi-k2.6".to_string(),
             current_theme: "default".to_string(),
             current_working_directory: ".".to_string(),
-            auth_source: String::new(),
             modes: vec![
                 ModeCatalogEntry::new("code", "Code"),
                 ModeCatalogEntry::new("plan", "Plan"),
@@ -6155,7 +6201,6 @@ fn model_catalog_includes_the_current_configured_model() {
             current_model: "custom/model".to_string(),
             current_theme: "default".to_string(),
             current_working_directory: ".".to_string(),
-            auth_source: String::new(),
             modes: vec![
                 ModeCatalogEntry::new("code", "Code"),
                 ModeCatalogEntry::new("plan", "Plan"),
@@ -7118,7 +7163,7 @@ fn mode_picker_includes_modes_and_starts_on_current_mode() {
         .map(|label| {
             rows.iter()
                 .position(|row| row.contains(label))
-                .unwrap_or_else(|| panic!("{label} row visible in the picker:\n{rows:?}"))
+                .unwrap_or_else(|| panic!("{label} row visible in picker:\n{rows:?}"))
         })
         .collect();
     assert!(
@@ -7630,7 +7675,6 @@ fn model_selection_sends_set_model() {
             current_model: "custom/model".to_string(),
             current_theme: "default".to_string(),
             current_working_directory: ".".to_string(),
-            auth_source: String::new(),
             modes: vec![
                 ModeCatalogEntry::new("code", "Code"),
                 ModeCatalogEntry::new("plan", "Plan"),
@@ -7779,7 +7823,6 @@ fn model_picker_select_preserves_current_selection_by_default() {
             current_model: "custom/model".to_string(),
             current_theme: "default".to_string(),
             current_working_directory: ".".to_string(),
-            auth_source: String::new(),
             modes: vec![
                 ModeCatalogEntry::new("code", "Code"),
                 ModeCatalogEntry::new("plan", "Plan"),
@@ -7829,7 +7872,6 @@ fn reopening_model_picker_before_snapshot_uses_pending_selection() {
             current_model: "custom/model".to_string(),
             current_theme: "default".to_string(),
             current_working_directory: ".".to_string(),
-            auth_source: String::new(),
             modes: vec![
                 ModeCatalogEntry::new("code", "Code"),
                 ModeCatalogEntry::new("plan", "Plan"),
@@ -7879,7 +7921,6 @@ fn failed_model_send_does_not_set_pending_selection() {
             current_model: "custom/model".to_string(),
             current_theme: "default".to_string(),
             current_working_directory: ".".to_string(),
-            auth_source: String::new(),
             modes: vec![
                 ModeCatalogEntry::new("code", "Code"),
                 ModeCatalogEntry::new("plan", "Plan"),
@@ -8269,7 +8310,7 @@ fn root_question_is_visible_during_child_inspection_and_restores_focus() {
     let root_id = harness.root(root.clone());
     let child = viewport_child(&root, "Reviewer");
     harness.child(root_id, child);
-    harness.open_agents_tab();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
 
@@ -8768,7 +8809,7 @@ fn scrollback_receives_each_stable_line_once_across_resize_theme_change_and_the_
     harness.model.apply_theme("catppuccin");
     harness.frame();
     check(&harness);
-    harness.open_agents_tab();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     harness.model.terminal.as_mut().unwrap().width = 40;
@@ -9425,10 +9466,10 @@ fn editing_a_recalled_entry_makes_it_an_ordinary_draft() {
     );
 }
 
-/// The frame text the Agents tab draws, so a test can tell whether it is open.
-const AGENTS_TAB_MARKER: &str = "Space hide/show";
+/// The frame text the Agents picker draws, so a test can tell whether it is open.
+const AGENTS_PICKER_MARKER: &str = "Space toggle";
 
-/// A harness whose root has one child, so the Agents tab can open.
+/// A harness whose root has one child, so the Agents picker can open.
 fn harness_with_a_child() -> UiHarness {
     let mut harness = UiHarness::new();
     let root = Session::new();
@@ -9445,23 +9486,23 @@ fn down_on_a_non_empty_draft_outside_history_does_nothing() {
     harness.key(tuirealm::event::Key::Down);
 
     assert_eq!(harness.model.composer_text(), "abc");
-    assert!(!harness.frame().contains(AGENTS_TAB_MARKER));
+    assert!(!harness.frame().contains(AGENTS_PICKER_MARKER));
 }
 
 #[test]
-fn ctrl_n_on_an_empty_composer_does_not_open_the_agents_tab() {
+fn ctrl_n_on_an_empty_composer_does_not_open_the_agents_picker() {
     let mut harness = harness_with_a_child();
 
     harness.key_with_modifiers(
         tuirealm::event::Key::Char('n'),
         tuirealm::event::KeyModifiers::CONTROL,
     );
-    assert!(!harness.frame().contains(AGENTS_TAB_MARKER));
+    assert!(!harness.frame().contains(AGENTS_PICKER_MARKER));
 
     harness.key(tuirealm::event::Key::Down);
     let frame = harness.frame();
     assert!(
-        frame.contains(AGENTS_TAB_MARKER),
+        frame.contains(AGENTS_PICKER_MARKER),
         "plain Down still opens it, so the check above can fail:\n{frame}"
     );
 }
@@ -9525,8 +9566,8 @@ fn down_after_clearing_a_recalled_entry_does_not_restore_the_old_draft() {
 
     assert_eq!(harness.model.composer_text(), "");
     assert!(
-        harness.frame().contains(AGENTS_TAB_MARKER),
-        "Down on an empty Composer opens the Agents tab again"
+        harness.frame().contains(AGENTS_PICKER_MARKER),
+        "Down on an empty Composer opens Agents again"
     );
 }
 
@@ -9884,7 +9925,7 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
 
 #[test]
 fn an_outcome_published_just_before_the_agent_closes_still_settles_the_submission() {
-    use crate::agent::protocol::AcceptedSubmission;
+    use crate::agent::protocol::{AcceptedSubmission, Builtin};
     let (mut model, mut rx) = sink_model();
     model.publish(Session::default());
     let id = submit_pasted(&mut model, &mut rx, "/permissions");
@@ -9892,9 +9933,7 @@ fn an_outcome_published_just_before_the_agent_closes_still_settles_the_submissio
     model.update_published_unsynced(|session| {
         session.live_mut().set_submission(
             id,
-            Ok(AcceptedSubmission::Builtin(builtin_for_tab(
-                ConfigTab::Permissions,
-            ))),
+            Ok(AcceptedSubmission::Builtin(Builtin::OpenPermissions)),
         )
     });
     let publisher = model.publisher.take().unwrap();
@@ -9902,7 +9941,10 @@ fn an_outcome_published_just_before_the_agent_closes_still_settles_the_submissio
 
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
-    assert!(model.config_open(), "the accepted built-in took effect");
+    assert!(
+        model.permissions_open(),
+        "the accepted built-in took effect"
+    );
     assert_eq!(model.composer_text(), "");
     assert!(crate::ui::store::agent::agent_gone(
         model.agent.borrow().state()
@@ -11277,26 +11319,9 @@ fn a_call_waiting_behind_an_open_picker_does_not_take_its_keys() {
     use tuirealm::event::Key;
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
-    harness.child(root, viewport_child(&Session::default(), "Reviewer"));
-    harness.send(UiMsg::OpenPicker(PickerKind::Commands));
-    assert!(harness.frame().contains("/help"));
-
-    harness.waiting_child(proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]));
-    harness.key(Key::Down);
-    harness.key(Key::Enter);
-    harness.key(Key::Esc);
-
-    assert_eq!(harness.commands(), vec![], "{}", harness.frame());
-}
-
-#[test]
-fn a_call_waiting_behind_the_agents_tab_does_not_take_its_keys() {
-    use tuirealm::event::Key;
-    let mut harness = UiHarness::new();
-    let root = harness.root(Session::default());
     let child = viewport_child(&Session::default(), "Reviewer");
     harness.child(root, child);
-    harness.open_agents_tab();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
 
     harness.waiting_child(proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]));
     harness.key(Key::Down);
@@ -11307,19 +11332,19 @@ fn a_call_waiting_behind_the_agents_tab_does_not_take_its_keys() {
 }
 
 #[test]
-fn a_question_arriving_over_the_agents_tab_takes_the_keys() {
+fn a_question_arriving_over_an_open_picker_closes_it_and_takes_the_keys() {
     use tuirealm::event::Key;
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.child(root, viewport_child(&Session::default(), "Reviewer"));
-    harness.open_agents_tab();
-    assert!(harness.model.config_open());
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    assert!(harness.model.picker().is_some());
 
     present_question(&mut harness.model);
+    assert!(harness.model.picker().is_none());
     harness.key(Key::Esc);
 
-    // The Esc went to the question, not to the panel underneath.
-    assert!(harness.model.config_open());
+    // The Esc went to the question, not to a picker.
     assert_eq!(harness.focus(), Some(Id::Question));
     let frame = harness.frame();
     assert!(frame.contains("Question"), "{frame}");
@@ -11945,14 +11970,11 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
     // The permissions panel opens once.
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/permissions");
-    model.accept_published(
-        id,
-        AcceptedSubmission::Builtin(builtin_for_tab(ConfigTab::Permissions)),
-    );
-    assert!(model.config_open());
-    model.close_config();
+    model.accept_published(id, AcceptedSubmission::Builtin(Builtin::OpenPermissions));
+    assert!(model.permissions_open());
+    model.close_permissions();
     republish_unrelated(&mut model, 3);
-    assert!(!model.config_open());
+    assert!(!model.permissions_open());
 
     // /exit quits once.
     let (mut model, mut rx) = sink_model();
@@ -12720,25 +12742,26 @@ fn each_footer_row_rebuilds_only_for_its_own_change() {
     );
 }
 
-/// The Reviewer rows the open Agents tab draws, with the badge and marker trimmed off.
-fn agents_tab_rows(model: &mut Model<FakeTerminal>) -> Vec<String> {
-    frame_text(model)
-        .lines()
-        .filter(|row| row.contains("Reviewer"))
-        .map(|row| row.trim().to_string())
+fn agent_picker_descriptions(model: &Model<FakeTerminal>) -> Vec<String> {
+    model
+        .picker()
+        .unwrap()
+        .visible_items()
+        .iter()
+        .map(|item| item.description.clone())
         .collect()
 }
 
 #[test]
-fn an_open_agents_tab_refreshes_when_the_root_delivers_a_childs_result() {
+fn an_open_agents_picker_refreshes_when_the_root_delivers_a_childs_result() {
     use crate::agent::types::RunOutcome;
     let mut model = test_model();
     let root = Session::new();
     model.publish(root.clone());
     let mut child = viewport_child(&root, "Reviewer");
     model.publish_child(child.clone());
-    model.open_config(ConfigTab::Agents);
-    assert!(agents_tab_rows(&mut model)[0].contains("running"));
+    model.open_picker(PickerKind::Agents);
+    assert!(agent_picker_descriptions(&model)[0].starts_with("running"));
 
     // The root shows the result before the child's own settled Session arrives.
     child
@@ -12750,21 +12773,21 @@ fn an_open_agents_tab_refreshes_when_the_root_delivers_a_childs_result() {
         assert!(root.import_child_result(&child));
     });
 
-    assert!(agents_tab_rows(&mut model)[0].contains("completed"));
+    assert!(agent_picker_descriptions(&model)[0].starts_with("completed"));
 }
 
 #[test]
-fn an_open_agents_tab_empties_when_a_new_session_clears_the_children() {
+fn an_open_agents_picker_empties_when_a_new_session_clears_the_children() {
     let mut model = test_model();
     let root = Session::new();
     model.publish(root.clone());
     model.publish_child(viewport_child(&root, "Reviewer"));
-    model.open_config(ConfigTab::Agents);
-    assert_eq!(agents_tab_rows(&mut model).len(), 1);
+    model.open_picker(PickerKind::Agents);
+    assert_eq!(agent_picker_descriptions(&model).len(), 1);
 
     model.publish(Session::new());
 
-    assert!(agents_tab_rows(&mut model).is_empty());
+    assert!(agent_picker_descriptions(&model).is_empty());
 }
 
 #[test]
@@ -13300,160 +13323,4 @@ fn the_layout_sizes_the_prompt_from_the_rows_published_for_the_frame() {
         harness.model.todo_layout_metrics(80, 40, 0).prompt_height,
         wanted
     );
-}
-
-#[test]
-fn config_opens_on_settings_and_permissions_opens_on_permissions() {
-    use crate::ui::realm::components::config::ConfigTab;
-    let mut harness = UiHarness::new();
-    harness.root(Session::default());
-    harness.open_config_with("/config", ConfigTab::Settings);
-    assert!(harness.model.config_open());
-    let frame = harness.frame();
-    assert!(
-        frame.contains("Settings")
-            && frame.contains("Permissions")
-            && frame.contains("type to filter"),
-        "{frame}"
-    );
-
-    // Opening another tab while the panel is open switches it instead of mounting twice.
-    harness.open_config_with("/permissions", ConfigTab::Permissions);
-    assert!(harness.frame().contains("Session rules (editable)"));
-
-    harness.key(tuirealm::event::Key::Esc);
-    assert!(!harness.model.config_open());
-    harness.open_config();
-    assert!(harness.frame().contains("Session rules (editable)"));
-}
-
-#[test]
-fn choosing_a_theme_on_the_settings_tab_applies_it_and_saves_it() {
-    use crate::ui::realm::components::config::ConfigTab;
-    use tuirealm::event::Key;
-    let mut harness = UiHarness::new();
-    harness.root(Session::default());
-    harness.model.update_published(|session| {
-        session
-            .live_mut()
-            .set_config(Arc::new(crate::config::ConfigState::for_test(
-                Default::default(),
-                Path::new("/cfg/miso.toml"),
-            )));
-    });
-    harness.open_config_with("/config", ConfigTab::Settings);
-    harness.key(Key::Enter);
-    harness.key(Key::Down);
-    harness.key(Key::Down);
-    harness.key(Key::Enter);
-    assert_eq!(harness.model.current_theme_name(), "dracula");
-    assert_eq!(
-        harness.commands(),
-        vec![Command::SetSetting(crate::config::Setting::Theme(
-            "dracula".into()
-        ))]
-    );
-}
-
-#[test]
-fn the_status_tab_draws_every_fact_from_the_session_and_metadata() {
-    use crate::ui::realm::components::config::ConfigTab;
-    let mut harness = UiHarness::new();
-    harness.model.selection_metadata.auth_source = "OPENAI_API_KEY (env)".into();
-    harness.model.selection_metadata.current_working_directory = "/work/tree".into();
-    let session = Session::default();
-    let id = session.id().to_string();
-    harness.root(session);
-    harness.model.update_published(|session| {
-        session.live_mut().set_mode("plan");
-        session
-            .live_mut()
-            .set_config(Arc::new(crate::config::ConfigState::for_test(
-                Default::default(),
-                Path::new("/cfg/miso.toml"),
-            )));
-    });
-    harness.open_config_with("/config", ConfigTab::Status);
-    let frame = harness.frame();
-    for fact in [
-        env!("CARGO_PKG_VERSION"),
-        "/cfg/miso.toml",
-        "plan",
-        "OPENAI_API_KEY (env)",
-        "/work/tree",
-        id.as_str(),
-        "Startup auth",
-        "Reasoning effort",
-    ] {
-        assert!(frame.contains(fact), "{fact} missing from\n{frame}");
-    }
-    let root = harness.model.root().unwrap();
-    let settings = root.settings();
-    let (provider, model) = (
-        settings.model.provider().to_string(),
-        settings.model.model().to_string(),
-    );
-    assert!(
-        frame.contains(&provider) && frame.contains(&model),
-        "{frame}"
-    );
-    let effort_row = frame
-        .lines()
-        .find(|row| row.contains("Reasoning effort"))
-        .unwrap();
-    assert!(effort_row.contains("default"), "{effort_row}");
-
-    // Up on the only row moves the keys to the tab row, Esc then closes.
-    harness.key(tuirealm::event::Key::Up);
-    harness.key(tuirealm::event::Key::Esc);
-    assert!(!harness.model.config_open());
-}
-
-#[test]
-fn a_theme_change_with_the_config_panel_open_re_themes_it_in_place() {
-    use crate::ui::realm::components::config::ConfigTab;
-    use tuirealm::ratatui::style::Color;
-    let mut harness = UiHarness::new();
-    harness.root(Session::default());
-    harness.open_config_with("/config", ConfigTab::Settings);
-    harness.frame();
-
-    // The foreground of the active tab's label, read from the drawn buffer.
-    fn active_tab_fg(harness: &UiHarness) -> Color {
-        let buffer = harness
-            .model
-            .terminal
-            .as_ref()
-            .unwrap()
-            .buffer
-            .as_ref()
-            .unwrap();
-        let row = buffer_row_string(buffer, 0);
-        let x = row.find("Settings").expect(&row);
-        let x = row[..x].chars().count() as u16;
-        buffer[(x, 0)].fg
-    }
-    let before = active_tab_fg(&harness);
-    assert_eq!(before, UiTheme::default().accent_bold.fg.unwrap());
-
-    harness.model.apply_theme("dracula");
-    harness.frame();
-
-    assert!(harness.model.config_open());
-    let after = active_tab_fg(&harness);
-    assert_eq!(
-        after,
-        crate::ui::theme::resolve("dracula").accent_bold.fg.unwrap()
-    );
-    assert_ne!(before, after);
-}
-
-/// The built-in the Agent answers for the slash command that opens `tab`.
-fn builtin_for_tab(tab: ConfigTab) -> crate::agent::protocol::Builtin {
-    use crate::agent::protocol::{Builtin, UiPicker};
-    match tab {
-        ConfigTab::Permissions => Builtin::OpenPermissions,
-        ConfigTab::Agents => Builtin::OpenPicker(UiPicker::Agents),
-        ConfigTab::Settings | ConfigTab::Status => Builtin::OpenConfig(Vec::new()),
-    }
 }

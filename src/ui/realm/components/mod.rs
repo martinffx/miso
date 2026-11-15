@@ -1,7 +1,7 @@
 pub mod activity;
 pub mod agent_blocks;
 pub mod composer;
-pub mod config;
+pub mod config_prompt;
 pub mod global_events;
 pub mod inspector;
 pub mod mode_line;
@@ -17,5 +17,6 @@ pub use composer::{
 pub use global_events::GlobalEvents;
 
 pub mod permission_prompt;
+pub mod permissions;
 pub mod prompt;
 pub mod question_prompt;

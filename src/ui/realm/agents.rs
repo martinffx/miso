@@ -9,7 +9,7 @@
 //! turns a keypress into an [`InspectAction`] without sending anything;
 //! [`AgentViews::inspector_props`] and [`AgentViews::blocks_facts`] compute
 //! what to draw. `Model` (`model.rs`) keeps every side effect that follows:
-//! moving focus, sending commands, and opening the inspector.
+//! moving focus, sending commands, and refreshing the agent picker.
 //!
 //! Every child known to the UI lives in a single `HashMap<Uuid, ChildView>`
 //! ([`AgentViews::children`]). Whether a child's result has been delivered is
@@ -22,28 +22,12 @@ use std::collections::HashMap;
 
 use uuid::Uuid;
 
-use crate::agent::types::{AgentColor, RunOutcome, Session, SessionKind, Turn};
+use super::slash::PickerItem;
+use crate::agent::types::{RunOutcome, Session, SessionKind, Turn};
 use crate::identity::Same;
 use crate::ui::theme::UiTheme;
 use crate::ui::views::InspectorProps;
 use crate::ui::views::agent_header::{OutcomeKind, status};
-
-/// A child as the Agents tab lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ChildRow {
-    pub id: Uuid,
-    pub label: String,
-    pub definition: String,
-    pub color: Option<AgentColor>,
-    pub state: ChildState,
-}
-
-/// Only a still-running child can be hidden; a settled one shows its outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ChildState {
-    Running { hidden: bool },
-    Settled(&'static str),
-}
 
 #[derive(Debug)]
 struct Inspector {
@@ -191,7 +175,7 @@ pub(super) struct AgentViews {
     /// Running children the user hid from the agent blocks.
     hidden: imbl::HashSet<uuid::Uuid>,
     /// Children whose result the root has delivered, or that were first seen already settled.
-    /// A delivered child drops out of the agent blocks but stays known (Agents tab, inspector).
+    /// A delivered child drops out of the agent blocks but stays known (picker, inspector).
     /// Only ever grows until [`AgentViews::clear`].
     delivered: imbl::HashSet<uuid::Uuid>,
 }
@@ -303,7 +287,7 @@ impl AgentViews {
     }
 
     /// Shows or hides child `id` in the viewport; reports whether it did
-    /// (a settled child cannot be toggled). A no-op for a child
+    /// (and so whether the picker needs refreshing). A no-op for a child
     /// that doesn't exist or has already settled — matches production: only
     /// a still-running agent can be hidden.
     pub(super) fn toggle_hidden(&mut self, id: uuid::Uuid) -> bool {
@@ -345,15 +329,17 @@ impl AgentViews {
                 return InspectAction::Cancel(session_id);
             }
             Key::Left | Key::Right => {
-                let rows = self.child_rows();
-                if let Some(index) = rows.iter().position(|row| row.id == session_id) {
+                let items = self.picker_items();
+                if let Some(index) = items.iter().position(|i| i.value == session_id.to_string()) {
                     let next = if key.code == Key::Right {
-                        (index + 1) % rows.len()
+                        (index + 1) % items.len()
                     } else {
-                        (index + rows.len() - 1) % rows.len()
+                        (index + items.len() - 1) % items.len()
                     };
-                    if let Some(view) = self.inspector.as_mut() {
-                        view.session_id = rows[next].id;
+                    if let Ok(id) = items[next].value.parse()
+                        && let Some(view) = self.inspector.as_mut()
+                    {
+                        view.session_id = id;
                     }
                 }
             }
@@ -391,27 +377,34 @@ impl AgentViews {
         })
     }
 
-    /// One row per child for the Agents tab, in launch order.
-    pub(super) fn child_rows(&self) -> Vec<ChildRow> {
+    /// Items for the `/agents` picker: one per child, in launch order.
+    pub(super) fn picker_items(&self) -> Vec<PickerItem> {
         self.in_launch_order()
             .into_iter()
-            .filter_map(|view| {
-                let SessionKind::Delegated(metadata) = view.session.kind() else {
-                    return None;
+            .filter(|view| matches!(view.session.kind(), SessionKind::Delegated(_)))
+            .map(|view| {
+                let d = match view.session.kind() {
+                    SessionKind::Delegated(metadata) => metadata,
+                    SessionKind::Root { .. } => {
+                        unreachable!("filtered to delegated sessions above")
+                    }
                 };
-                let state = match view.outcome() {
-                    None => ChildState::Running {
-                        hidden: self.hidden.contains(&view.session.id()),
-                    },
-                    Some(_) => ChildState::Settled(status(view.outcome())),
+                let description = if view.outcome().is_none() {
+                    format!(
+                        "running · {} · Space toggle · Enter inspect",
+                        if self.hidden.contains(&view.session.id()) {
+                            "hidden"
+                        } else {
+                            "visible"
+                        }
+                    )
+                } else {
+                    format!("{} · Enter inspect", status(view.outcome()))
                 };
-                Some(ChildRow {
-                    id: view.session.id(),
-                    label: metadata.label.clone(),
-                    definition: metadata.definition.clone(),
-                    color: metadata.color,
-                    state,
-                })
+                let mut item =
+                    PickerItem::new(view.session.id().to_string(), &d.label, description);
+                item.agent_badge = Some((d.definition.clone(), d.color));
+                item
             })
             .collect()
     }
@@ -691,7 +684,7 @@ mod tests {
 
     #[test]
     fn sync_with_no_children_listed_tracks_none() {
-        // An error for a child the root never listed has nowhere to show: neither the Agents tab nor
+        // An error for a child the root never listed has nowhere to show: neither the picker nor
         // the inspector can reach a child with no known session.
         let mut views = AgentViews::default();
 
@@ -699,7 +692,7 @@ mod tests {
 
         assert!(!change);
         assert!(!views.has_children());
-        assert!(views.child_rows().is_empty());
+        assert!(views.picker_items().is_empty());
     }
 
     #[test]
@@ -780,11 +773,11 @@ mod tests {
             "a delivered child must drop out of the live viewport"
         );
 
-        // The child is still fully known: the Agents tab keeps it, with its
+        // The child is still fully known: the picker keeps it, with its
         // settled status, even once delivered.
-        let rows = views.child_rows();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].state, ChildState::Settled("completed"));
+        let items = views.picker_items();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].description.contains("completed"));
     }
 
     #[test]
@@ -941,34 +934,37 @@ mod tests {
         );
     }
 
-    // -- child_rows -----------------------------------------------------
+    // -- picker_items -----------------------------------------------------
 
     #[test]
-    fn child_rows_order_by_launch_and_report_hidden_visible_status() {
+    fn picker_items_orders_by_launch_and_reports_hidden_visible_status() {
         let mut root = Session::new();
         let first = child_with_outcome(&root, "first-agent", None);
         let second = child_with_outcome(&root, "second-agent", None);
         let mut views = AgentViews::default();
-        // Apply out of launch order to prove `child_rows` sorts by
+        // Apply out of launch order to prove `picker_items` sorts by
         // assignment order rather than by insertion/iteration order.
         publish(&mut views, &mut root, second.clone());
         publish(&mut views, &mut root, first.clone());
 
-        let rows = views.child_rows();
+        let items = views.picker_items();
 
         assert_eq!(
-            rows.iter().map(|row| row.id).collect::<Vec<_>>(),
-            vec![second.id(), first.id()],
+            items
+                .iter()
+                .map(|item| item.value.clone())
+                .collect::<Vec<_>>(),
+            vec![second.id().to_string(), first.id().to_string()],
         );
-        assert_eq!(rows[0].state, ChildState::Running { hidden: false });
+        assert!(items[0].description.contains("visible"));
 
         assert!(views.toggle_hidden(second.id()));
-        let rows = views.child_rows();
-        assert_eq!(rows[0].state, ChildState::Running { hidden: true });
+        let items = views.picker_items();
+        assert!(items[0].description.contains("hidden"));
     }
 
     #[test]
-    fn child_rows_report_outcome_status_once_settled() {
+    fn picker_items_report_outcome_status_once_settled() {
         let mut root = Session::new();
         let child = child_with_outcome(&root, "general", None);
         let mut views = AgentViews::default();
@@ -982,10 +978,11 @@ mod tests {
         );
         publish(&mut views, &mut root, settled);
 
-        let rows = views.child_rows();
+        let items = views.picker_items();
 
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].state, ChildState::Settled("failed · incomplete"));
+        assert_eq!(items.len(), 1);
+        assert!(items[0].description.contains("failed"));
+        assert!(!items[0].description.contains("Space toggle"));
     }
 
     // -- launch order -------------------------------------------------------
@@ -1003,10 +1000,13 @@ mod tests {
         // reassign its launch order to a later sequence number.
         publish(&mut views, &mut root, first.clone());
 
-        let rows = views.child_rows();
+        let items = views.picker_items();
         assert_eq!(
-            rows.iter().map(|row| row.id).collect::<Vec<_>>(),
-            vec![first.id(), second.id()],
+            items
+                .iter()
+                .map(|item| item.value.clone())
+                .collect::<Vec<_>>(),
+            vec![first.id().to_string(), second.id().to_string()],
         );
     }
 
@@ -1156,9 +1156,9 @@ mod tests {
             !text.contains("general"),
             "a first-seen-settled child has no running or awaiting-delivery block:\n{text}"
         );
-        let rows = views.child_rows();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].id, settled.id());
+        let items = views.picker_items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].value, settled.id().to_string());
     }
 
     #[test]
@@ -1202,7 +1202,7 @@ mod tests {
 
         assert!(!views.is_inspecting());
         assert!(!views.has_children());
-        assert!(views.child_rows().is_empty());
+        assert!(views.picker_items().is_empty());
     }
 
     #[test]

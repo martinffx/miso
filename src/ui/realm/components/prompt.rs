@@ -296,16 +296,12 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     }
 
     /// A commit keeps the selected tab instead of moving to the next open one.
-    // Unused until the /config panel adopts it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn staying_on_commit(mut self) -> Self {
         self.stay_on_commit = true;
         self
     }
 
     /// Labels the open editor (`{label}: `, `note` by default) and hangs `error` under it.
-    // Unused until the /config panel adopts it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_editor(&mut self, label: Option<String>, error: Option<String>) {
         self.editor_label = label;
         self.editor_error = error;
@@ -313,8 +309,6 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     }
 
     /// Replaces the footer text. With a footer set, Tab no longer opens the note editor.
-    // Unused until the /config panel adopts it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_footer(&mut self, text: impl Into<String>) {
         self.footer_text = Some(text.into());
     }
@@ -324,8 +318,6 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     /// The editor takes typing at once, but a commit disarms the panel and Enter commits only
     /// once a draw has re-armed it and the dwell has passed (`without_dwell` in tests makes the
     /// draw alone enough). Until then Enter on the editor is inert.
-    // Unused until the /config panel adopts it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn open_editor(&mut self, key: K, highlight: usize, text: String) {
         self.set_draft(key, highlight, text);
         if self.selected == Some(key) {
@@ -333,12 +325,19 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         }
     }
 
+    /// Closes the editor without a commit and forgets its label and error.
+    pub(crate) fn close_editor(&mut self) {
+        self.editor_label = None;
+        self.editor_error = None;
+        self.set_editing(false);
+    }
+
     #[cfg(test)]
     pub(crate) fn set_dwell(&mut self, dwell: Duration) {
         self.dwell = dwell;
     }
 
-    #[cfg(test)]
+    /// Enter acts as soon as a draw has shown the tab (the Config Prompt, and tests).
     pub(crate) fn without_dwell(mut self) -> Self {
         self.dwell = Duration::ZERO;
         self
