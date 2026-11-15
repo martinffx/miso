@@ -1,0 +1,308 @@
+use super::*;
+
+/// Drives a `Model<FakeTerminal>` the way the real terminal and agent loop
+/// would — through `UiMsg` and the published Session, key events routed by whichever
+/// component has focus, and a live command channel — and observes it only
+/// through what a viewer or the agent loop could observe: the rendered
+/// frame, which component has focus, and commands sent. Setup that is not
+/// itself under test (building a `Session`, resizing the terminal) still
+/// reaches `model` directly, the same private-but-visible-to-tests surface
+/// every other test in this file already uses; only the assertions this
+/// harness exists to replace stop reading `Model`'s internal
+/// `inspector`/`approval_*`/`child_*` bookkeeping fields.
+pub(super) struct UiHarness {
+    pub(super) model: Model<FakeTerminal>,
+    pub(super) commands_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    // The most recently applied root session id, so `approval()` can decide
+    // whether a batch is the root's own (sent unscoped, matching
+    // `send_approval_batch` in `loop_task.rs`) or a child's (sent scoped via
+    // nested in the root's live state) without the caller having
+    // to repeat it on every call.
+    pub(super) root: Option<uuid::Uuid>,
+    /// The latest snapshot sent for each session, and the snapshot as it was before waiting
+    /// calls were added to it.
+    pub(super) sessions: std::collections::HashMap<uuid::Uuid, Session>,
+    pub(super) bases: std::collections::HashMap<uuid::Uuid, Session>,
+    /// The clock of a harness built by `new` or `with_terminal`, which the test moves by hand.
+    pub(super) fake_clock: Option<FakeClock>,
+}
+
+impl UiHarness {
+    /// An 80x24 terminal with a live command channel, matching how the real
+    /// UI is wired.
+    pub(super) fn new() -> Self {
+        Self::with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn with_terminal(terminal: FakeTerminal) -> Self {
+        let fake = FakeClock::new();
+        let mut harness = Self::build(terminal, fake.clock());
+        harness.fake_clock = Some(fake);
+        harness
+    }
+
+    /// An 80x24 terminal whose every draw moves the harness clock by `cost`.
+    pub(super) fn with_draw_cost(cost: Duration) -> Self {
+        let fake = FakeClock::new();
+        let mut harness = Self::build(
+            FakeTerminal {
+                screen_height: Some(24),
+                draw_cost: Some((fake.clone(), cost)),
+                ..Default::default()
+            },
+            fake.clock(),
+        );
+        harness.fake_clock = Some(fake);
+        harness
+    }
+
+    /// Moves the harness clock, which stands still otherwise.
+    pub(super) fn advance(&mut self, by: Duration) {
+        self.fake_clock
+            .as_ref()
+            .expect("a harness built with its own clock moves that clock")
+            .advance(by);
+    }
+
+    /// An 80x24 terminal whose time, and so the prompt's dwell, the test moves by hand.
+    pub(super) fn with_clock(clock: Clock) -> Self {
+        Self::build(
+            FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            },
+            clock,
+        )
+    }
+
+    pub(super) fn build(terminal: FakeTerminal, clock: Clock) -> Self {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let model = Model::new_test(
+            ModelOpts::test(UiTheme::default())
+                .with_terminal(terminal)
+                .with_command_sink(tx)
+                .with_clock(clock),
+        )
+        .unwrap();
+        Self {
+            model,
+            commands_rx: rx,
+            root: None,
+            sessions: Default::default(),
+            bases: Default::default(),
+            fake_clock: None,
+        }
+    }
+
+    pub(super) fn send(&mut self, msg: UiMsg) {
+        self.model.update(msg);
+    }
+
+    /// A key event delivered to whichever component currently has focus, the
+    /// same routing the real crossterm input listener performs.
+    pub(super) fn key(&mut self, code: tuirealm::event::Key) {
+        self.key_with_modifiers(code, tuirealm::event::KeyModifiers::NONE);
+    }
+
+    pub(super) fn key_with_modifiers(
+        &mut self,
+        code: tuirealm::event::Key,
+        modifiers: tuirealm::event::KeyModifiers,
+    ) {
+        let id = *self.model.app.focus().unwrap();
+        let msg =
+            self.model
+                .app
+                .get_component_mut(&id)
+                .unwrap()
+                .on(&tuirealm::event::Event::Keyboard(
+                    tuirealm::event::KeyEvent { code, modifiers },
+                ));
+        self.model.process_realm_messages(msg.into_iter().collect());
+    }
+
+    /// Publishes the root session, the way the real agent loop publishes its own.
+    pub(super) fn root(&mut self, session: Session) -> uuid::Uuid {
+        let id = session.id();
+        self.root = Some(id);
+        self.sessions.insert(id, session.clone());
+        self.model.publish(session);
+        id
+    }
+
+    /// Opens the Agents picker and picks its first agent, the way a user opens the inspector.
+    pub(super) fn inspect_first_agent(&mut self) {
+        self.send(UiMsg::OpenPicker(PickerKind::Agents));
+        self.key(tuirealm::event::Key::Enter);
+    }
+
+    /// A child session as the root lists it in its published live state.
+    pub(super) fn child(&mut self, _root: uuid::Uuid, session: Session) -> uuid::Uuid {
+        let id = session.id();
+        self.sessions.insert(id, session.clone());
+        self.model.publish_child(session);
+        id
+    }
+
+    /// The child publishes a new version of its Session, changed by `f`.
+    pub(super) fn update_child(&mut self, id: uuid::Uuid, f: impl FnOnce(&mut Session)) {
+        let mut session = self.sessions[&id].clone();
+        f(&mut session);
+        let root = self.root.unwrap();
+        self.child(root, session);
+    }
+
+    /// Re-sends the snapshot of session `id` with a completed response whose `items` wait for
+    /// approval, the way the owning loop would. The root is published, a child's Session is
+    /// listed in the root's live state.
+    pub(super) fn waiting(&mut self, id: uuid::Uuid, items: Vec<Item>) {
+        let base = self
+            .bases
+            .entry(id)
+            .or_insert_with(|| self.sessions[&id].clone())
+            .clone();
+        let session = session_awaiting(base, items);
+        match self.root {
+            Some(root) if id != root => {
+                self.child(root, session);
+            }
+            _ => {
+                self.root(session);
+            }
+        }
+    }
+
+    /// A new child session of the current root whose response waits on `items`.
+    pub(super) fn waiting_child(&mut self, items: Vec<Item>) -> uuid::Uuid {
+        let root = self.root.unwrap();
+        let root_session = self.sessions[&root].clone();
+        let child = self.child(root, viewport_child(&root_session, "Reviewer"));
+        self.waiting(child, items);
+        child
+    }
+
+    /// Re-sends session `id` as it was before `waiting`, so nothing waits any more.
+    pub(super) fn clear_waiting(&mut self, id: uuid::Uuid) {
+        let base = self.bases.remove(&id).unwrap();
+        match self.root {
+            Some(root) if id != root => {
+                self.child(root, base);
+            }
+            _ => {
+                self.root(base);
+            }
+        }
+    }
+
+    /// The Agent publishes that it did not apply the decision or reply on `owner`'s `item`.
+    pub fn fail_prompt(&mut self, owner: uuid::Uuid, item: uuid::Uuid, failure: PromptFailure) {
+        self.model.update_published(|session| {
+            session.live_mut().fail_prompt(
+                crate::agent::types::PromptKey {
+                    session_id: owner,
+                    tool_item_id: item,
+                },
+                failure,
+            );
+        });
+    }
+
+    pub fn reject(&mut self, owner: uuid::Uuid, item: uuid::Uuid, reason: DecisionRejection) {
+        self.fail_prompt(owner, item, PromptFailure::Decision(reason));
+    }
+
+    /// Commands sent to the agent loop since the last call, in order.
+    pub(super) fn commands(&mut self) -> Vec<Command> {
+        std::iter::from_fn(|| self.commands_rx.try_recv().ok()).collect()
+    }
+
+    /// Types `/permissions` and delivers the Agent's acceptance, the round trip that opens the
+    /// panel. The submission itself is the only command sent.
+    pub(super) fn open_permissions(&mut self) {
+        self.send(UiMsg::SubmitComposer("/permissions".into()));
+        let sent = self.commands();
+        let [
+            Command::SubmitComposer {
+                submission_id,
+                text,
+            },
+        ] = sent.as_slice()
+        else {
+            panic!("expected one SubmitComposer, got {sent:?}");
+        };
+        assert_eq!(text, "/permissions");
+        let submission_id = *submission_id;
+        self.model.accept_published(
+            submission_id,
+            crate::agent::protocol::AcceptedSubmission::Builtin(
+                crate::agent::protocol::Builtin::OpenPermissions,
+            ),
+        );
+    }
+
+    /// Types `/config` and delivers the Agent's acceptance with two providers, the round trip
+    /// that opens the Config Prompt.
+    pub(super) fn open_config(&mut self) {
+        self.send(UiMsg::SubmitComposer("/config".into()));
+        let sent = self.commands();
+        let [
+            Command::SubmitComposer {
+                submission_id,
+                text,
+            },
+        ] = sent.as_slice()
+        else {
+            panic!("expected one SubmitComposer, got {sent:?}");
+        };
+        assert_eq!(text, "/config");
+        let submission_id = *submission_id;
+        self.model.accept_published(
+            submission_id,
+            crate::agent::protocol::AcceptedSubmission::Builtin(
+                crate::agent::protocol::Builtin::OpenConfig(vec![
+                    crate::agent::protocol::ProviderEntry {
+                        provider: crate::config::ProviderKind::OpenAi,
+                        status: CredentialStatus::Available,
+                        current: true,
+                    },
+                ]),
+            ),
+        );
+    }
+
+    /// Renders one frame and returns it as plain text, one row per line.
+    pub(super) fn frame(&mut self) -> String {
+        self.model.draw();
+        self.last_frame()
+    }
+
+    /// The text of the frame already on the fake terminal, without drawing.
+    pub(super) fn last_frame(&self) -> String {
+        let buffer = self
+            .model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap();
+        (0..buffer.area.height)
+            .map(|row| buffer_row_string(buffer, row))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The picker's status-area rows, reusing `rendered_picker`'s layout
+    /// math. See `rendered_picker` for how a picker's kind and selection
+    /// are identified from this text.
+    pub(super) fn picker(&mut self) -> Vec<String> {
+        rendered_picker(&mut self.model)
+    }
+
+    pub(super) fn focus(&self) -> Option<Id> {
+        self.model.app.focus().copied()
+    }
+}

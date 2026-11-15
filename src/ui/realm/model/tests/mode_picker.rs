@@ -1,0 +1,120 @@
+use super::*;
+
+#[test]
+fn mode_picker_includes_modes_and_starts_on_current_mode() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    model
+        .selection_metadata
+        .modes
+        .push(ModeCatalogEntry::new("review", "Review"));
+    model.selection_metadata.current_mode = "plan".to_string();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Modes));
+
+    let rows = rendered_picker(&mut model);
+    let positions: Vec<_> = ["Code", "Plan", "Review"]
+        .iter()
+        .map(|label| {
+            rows.iter()
+                .position(|row| row.contains(label))
+                .unwrap_or_else(|| panic!("{label} row visible in picker:\n{rows:?}"))
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "modes must list in catalog order:\n{rows:?}"
+    );
+    assert!(
+        rows[positions[1]].starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL),
+        "the current mode (plan) must start selected:\n{rows:?}"
+    );
+}
+
+#[test]
+fn mode_selection_sends_set_mode_and_waits_for_acknowledgement() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(tx)
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    model.update(UiMsg::OpenPicker(PickerKind::Modes));
+    model.update(UiMsg::PickerMoveNext);
+
+    model.update(UiMsg::PickerSelect);
+
+    assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".to_string()));
+    assert!(
+        !frame_text(&mut model).contains("prompt mode"),
+        "PickerSelect must close the mode picker"
+    );
+    assert_eq!(model.current_mode(), "code");
+
+    model.update_published(|session| session.live_mut().set_mode("plan"));
+
+    assert_eq!(model.current_mode(), "plan");
+}
+
+#[test]
+fn cycle_mode_sends_next_mode_without_submitting_composer_text() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+
+    model.update(UiMsg::CycleMode);
+
+    assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".to_string()));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(model.current_mode(), "code");
+}
+
+#[test]
+fn cycle_mode_wraps_around_to_first_mode() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    model.selection_metadata.current_mode = "plan".to_string();
+
+    model.update(UiMsg::CycleMode);
+
+    assert_eq!(rx.try_recv().unwrap(), Command::SetMode("code".to_string()));
+}
+
+#[test]
+fn cycle_mode_is_ignored_while_picker_is_open() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(tx)
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    model.update(UiMsg::OpenPicker(PickerKind::Modes));
+    let before = frame_text(&mut model);
+
+    model.update(UiMsg::CycleMode);
+
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        frame_text(&mut model),
+        before,
+        "CycleMode must be a no-op while the mode picker is open"
+    );
+}
