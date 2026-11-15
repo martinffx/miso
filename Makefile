@@ -7,8 +7,9 @@ test: ## Run all tests, with and without optional features
 	cargo test --locked
 	cargo test --locked --all-features
 
-lint: ## Check formatting and run strict Clippy
+lint: ## Check formatting, file sizes and run strict Clippy
 	cargo fmt --check
+	./scripts/check-file-size.sh
 	cargo clippy --all-targets --locked -- -D warnings
 	cargo clippy --all-targets --all-features --locked -- -D warnings
 
