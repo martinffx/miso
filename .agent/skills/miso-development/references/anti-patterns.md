@@ -25,7 +25,7 @@ Each item names the rule it breaks. Fuller explanations: `docs/ui-architecture.m
 - **Re-validating input downstream** instead of parsing once at the boundary (`RawSession` to `Session::try_from`).
 - **Correlated `Option` or `bool` fields** where an enum would carry the rule.
 - **Asserting on private fields or `cfg(test)`-only counters.** Assert on frames, events, records and commands.
-- **Splitting a file only because it is long.** About 800 production lines is a prompt to look for an unencoded state machine.
+- **Splitting a file only because it is long.** Over 500 lines is a prompt to look for an unencoded state machine; 1000 is the hard limit `make lint` enforces.
 
 ## Process
 
