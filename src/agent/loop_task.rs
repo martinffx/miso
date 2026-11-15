@@ -7,8 +7,11 @@ use crate::agent::protocol::{
     AcceptedSubmission, AgentError, Builtin, Command, Decision, DecisionRejection, ProviderEntry,
     QuestionResponse, SubmissionId, UiPicker,
 };
+mod call_state;
 mod root_subagents;
+mod rule_watch;
 mod scheduler_reducer;
+mod tool_call_assembly;
 use crate::agent::live_session::LiveSession;
 use crate::agent::shell_permissions::{
     LoopRules, PermissionRule, SessionRuleWriter, ShellPermissions, Verdict,
@@ -31,22 +34,28 @@ use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
 #[cfg(test)]
 use crate::tool::SchedulerEvent;
-use crate::tool::{Scheduler, ToolInvocation, ToolRegistry};
+#[cfg(test)]
+use crate::tool::ToolInvocation;
+use crate::tool::{Scheduler, ToolRegistry};
+use call_state::{CallPhase, CallState};
 use futures::StreamExt;
 use root_subagents::{
     ChildSignal, RootSubagents, drain_children, forward_child_event, route_command,
     signal_child_cancellation,
 };
+use rule_watch::RuleWatch;
 use scheduler_reducer::{
     apply_materialization_outcome, cancel_and_drain_provider_tools, cancel_and_drain_scheduler,
     handle_scheduler_event,
 };
-use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinSet};
+use tool_call_assembly::ToolCallAssembly;
 
 /// What the user reads when a provider switch, or `/provider`, arrives during a turn.
 const TURN_ACTIVE_REFUSAL: &str = "finish or stop the current turn first";
@@ -565,113 +574,6 @@ impl WorkState {
             materialization: None,
             allow_startup_call,
             saves: SaveQueue::default(),
-        }
-    }
-}
-
-/// The provider-call phase of a loop. Which of stream and tool-call assembly
-/// exist is encoded in the variant, so a live stream can never lack an
-/// assembly to feed its tool-call events into, and the "interrupt once the
-/// tools settle" flag only exists while tools are draining.
-enum CallPhase {
-    /// No stream, and no tool calls left over from a previous one.
-    Idle,
-    /// A provider stream is being consumed; `tools` assembles its tool calls.
-    Streaming {
-        stream: Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
-        tools: ToolCallAssembly,
-    },
-    /// The stream ended (or was cancelled) but its tool calls may still await
-    /// approval or execution.
-    DrainingTools {
-        tools: ToolCallAssembly,
-        interrupt_after_tools_settle: bool,
-    },
-}
-
-struct CallState {
-    phase: CallPhase,
-    /// Tool calls seen so far in the current turn, carried across the
-    /// continuation streams of a turn to enforce the per-turn call limit.
-    calls_this_turn: usize,
-}
-
-impl CallState {
-    fn new() -> Self {
-        Self {
-            phase: CallPhase::Idle,
-            calls_this_turn: 0,
-        }
-    }
-
-    fn is_streaming(&self) -> bool {
-        matches!(self.phase, CallPhase::Streaming { .. })
-    }
-
-    fn tools(&self) -> Option<&ToolCallAssembly> {
-        match &self.phase {
-            CallPhase::Idle => None,
-            CallPhase::Streaming { tools, .. } | CallPhase::DrainingTools { tools, .. } => {
-                Some(tools)
-            }
-        }
-    }
-
-    fn start_stream(
-        &mut self,
-        stream: Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
-        tools: ToolCallAssembly,
-    ) {
-        self.phase = CallPhase::Streaming { stream, tools };
-    }
-
-    /// The stream finished: keep its assembly for tools still settling and
-    /// remember how many calls the turn has seen.
-    fn end_stream(&mut self, interrupt_after_tools_settle: bool) {
-        self.stop_stream(interrupt_after_tools_settle);
-        if let CallPhase::DrainingTools { tools, .. } = &self.phase {
-            self.calls_this_turn = tools.calls_seen();
-        }
-    }
-
-    /// The stream was cancelled: it is dropped but its assembly stays for
-    /// whatever tools are still open.
-    fn cancel_stream(&mut self) {
-        self.stop_stream(false);
-    }
-
-    fn stop_stream(&mut self, interrupt_after_tools_settle: bool) {
-        self.phase = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
-            CallPhase::Streaming { tools, .. } => CallPhase::DrainingTools {
-                tools,
-                interrupt_after_tools_settle,
-            },
-            other => other,
-        };
-    }
-
-    /// Drop the stream, the assembly and any pending interrupt.
-    fn drop_all(&mut self) {
-        self.phase = CallPhase::Idle;
-    }
-
-    fn interrupt_pending(&self) -> bool {
-        matches!(
-            self.phase,
-            CallPhase::DrainingTools {
-                interrupt_after_tools_settle: true,
-                ..
-            }
-        )
-    }
-
-    fn clear_interrupt(&mut self) {
-        if let CallPhase::DrainingTools {
-            interrupt_after_tools_settle,
-            ..
-        } = &mut self.phase
-        {
-            *interrupt_after_tools_settle = false;
         }
     }
 }
@@ -1633,44 +1535,6 @@ fn after_settle(session: &mut Session, work: &mut WorkState, call: &mut CallStat
         return;
     }
     work.allow_startup_call |= settle_turn(session).allows_startup_call();
-}
-
-/// Wakes when the shell rules this loop reads change. A closed `watch` channel (the writer is
-/// gone) makes `changed()` return immediately forever, which would spin a biased `select!`, so
-/// the watch disables itself after the first such error.
-struct RuleWatch {
-    receiver:
-        Option<tokio::sync::watch::Receiver<Arc<crate::agent::shell_permissions::ShellRules>>>,
-}
-
-impl RuleWatch {
-    fn new(reader: Option<&ShellPermissions>) -> Self {
-        let receiver = reader.map(|reader| {
-            let mut receiver = reader.subscribe();
-            // Changes before this loop started are already reflected in what it reads.
-            receiver.borrow_and_update();
-            receiver
-        });
-        Self { receiver }
-    }
-
-    fn is_active(&self) -> bool {
-        self.receiver.is_some()
-    }
-
-    /// True when the rules changed; false when the writer is gone, after which this watch is
-    /// inactive and pends forever.
-    async fn changed(&mut self) -> bool {
-        let Some(receiver) = self.receiver.as_mut() else {
-            return std::future::pending().await;
-        };
-        if receiver.changed().await.is_ok() {
-            true
-        } else {
-            self.receiver = None;
-            false
-        }
-    }
 }
 
 /// Approves this loop's own waiting shell calls that the current rules now permit, which also
@@ -2853,229 +2717,6 @@ async fn handle_stream_event(
             Ok(StreamEventAction::DropStream {
                 interrupt_after_tools_settle: false,
             })
-        }
-    }
-}
-
-struct ToolCallAssembly {
-    registry: Arc<ToolRegistry>,
-    allowed_tool_names: HashSet<String>,
-    limits: ToolLimits,
-    calls_seen: usize,
-    item_ids: HashMap<String, ItemId>,
-    call_ids: HashMap<String, ItemId>,
-    arguments: HashMap<String, String>,
-    completed: HashSet<String>,
-    sequences: HashMap<String, usize>,
-    ready: Vec<ToolInvocation>,
-    overflowed: bool,
-}
-
-impl ToolCallAssembly {
-    fn new(
-        registry: Arc<ToolRegistry>,
-        allowed_tool_names: Vec<String>,
-        limits: ToolLimits,
-        calls_seen: usize,
-    ) -> Self {
-        Self {
-            registry,
-            allowed_tool_names: allowed_tool_names.into_iter().collect(),
-            limits,
-            calls_seen,
-            item_ids: HashMap::new(),
-            call_ids: HashMap::new(),
-            arguments: HashMap::new(),
-            completed: HashSet::new(),
-            sequences: HashMap::new(),
-            ready: Vec::new(),
-            overflowed: false,
-        }
-    }
-    fn has_calls(&self) -> bool {
-        !self.item_ids.is_empty()
-    }
-    fn calls_seen(&self) -> usize {
-        self.calls_seen
-    }
-    fn overflowed(&self) -> bool {
-        self.overflowed
-    }
-    fn fail(&mut self, session: &mut Session, id: ItemId, code: &str, message: &str) {
-        let result = crate::tool::ToolResult::from_execution(
-            Err(crate::tool::ToolError::failure(code, message)),
-            false,
-        );
-        let _ = session.settle_provider_tool(id, result);
-    }
-    fn start(
-        &mut self,
-        session: &mut Session,
-        item_id: String,
-        call_id: String,
-        name: String,
-    ) -> Result<(), String> {
-        if let Some(id) = self
-            .item_ids
-            .get(&item_id)
-            .or_else(|| self.call_ids.get(&call_id))
-            .copied()
-        {
-            let provider_id = self
-                .item_ids
-                .iter()
-                .find(|(_, existing)| **existing == id)
-                .unwrap()
-                .0
-                .clone();
-            if self.completed.insert(provider_id) {
-                self.fail(
-                    session,
-                    id,
-                    "invalid_arguments",
-                    "duplicate provider tool correlation",
-                );
-            }
-            return Err("provider protocol error: duplicate provider tool correlation".into());
-        }
-        if self.calls_seen >= self.limits.calls_per_turn.get() {
-            self.overflowed = true;
-            return Err(TOOL_CALL_LIMIT_ERROR.into());
-        }
-        let id = session
-            .append_provider_tool_call(&item_id, &call_id, name, "")
-            .map_err(|_| "provider protocol error: invalid tool correlation".to_string())?;
-        self.sequences.insert(item_id.clone(), self.item_ids.len());
-        self.item_ids.insert(item_id, id);
-        self.call_ids.insert(call_id, id);
-        self.calls_seen = self.calls_seen.saturating_add(1);
-        Ok(())
-    }
-    fn append_delta(
-        &mut self,
-        session: &mut Session,
-        item_id: &str,
-        delta: String,
-    ) -> Result<(), String> {
-        let id = *self.item_ids.get(item_id).ok_or_else(|| {
-            format!("provider protocol error: orphan tool arguments delta '{item_id}'")
-        })?;
-        if self.completed.contains(item_id) {
-            return Ok(());
-        }
-        let arguments = self.arguments.entry(item_id.into()).or_default();
-        if arguments.len().saturating_add(delta.len()) > self.limits.arguments_bytes.get() {
-            self.completed.insert(item_id.into());
-            self.arguments.insert(item_id.into(), "{}".into());
-            let _ = session.set_provider_tool_item_input_by_provider_item_id(item_id, "{}");
-            self.fail(
-                session,
-                id,
-                "invalid_arguments",
-                "provider tool arguments exceed configured limit",
-            );
-        } else {
-            arguments.push_str(&delta);
-        }
-        Ok(())
-    }
-    fn complete(
-        &mut self,
-        session: &mut Session,
-        item_id: &str,
-        arguments: String,
-    ) -> Result<(), String> {
-        let id = *self.item_ids.get(item_id).ok_or_else(|| {
-            format!("provider protocol error: orphan tool arguments completion '{item_id}'")
-        })?;
-        if !self.completed.insert(item_id.into()) {
-            if self.arguments.get(item_id) == Some(&arguments) {
-                tracing::debug!(provider_item_id = item_id, tool_item_id = %id, "ignored duplicate tool arguments completion");
-            } else {
-                tracing::warn!(provider_item_id = item_id, tool_item_id = %id, "ignored conflicting tool arguments completion; first completion retained");
-            }
-            return Ok(());
-        }
-        if arguments.len() > self.limits.arguments_bytes.get() {
-            self.arguments.insert(item_id.into(), "{}".into());
-            let _ = session.set_provider_tool_item_input_by_provider_item_id(item_id, "{}");
-            self.fail(
-                session,
-                id,
-                "invalid_arguments",
-                "provider tool arguments exceed configured limit",
-            );
-            return Ok(());
-        }
-        self.arguments.insert(item_id.into(), arguments.clone());
-        session
-            .set_provider_tool_item_input_by_provider_item_id(item_id, arguments.clone())
-            .map_err(|_| {
-                format!("provider protocol error: invalid tool arguments completion '{item_id}'")
-            })?;
-        let name = session.provider_tool_item(id).unwrap().name().to_string();
-        if !self.allowed_tool_names.contains(&name) {
-            self.fail(session, id, "unknown_tool", "tool is unknown or ineligible");
-            return Ok(());
-        }
-        if session
-            .provider_tool_item(id)
-            .is_some_and(|tool| tool.kind() == crate::agent::types::ToolKind::Question)
-        {
-            // A question never runs: a valid request waits in the session for the user's
-            // answer, an invalid one fails the call.
-            // A call that cannot be recorded would never be offered or scheduled and would hang
-            // the turn, so the failure is a protocol error rather than silence.
-            let recorded = match crate::agent::question::parse_request(&arguments) {
-                Ok(_) => session.ask_provider_question(id),
-                Err(error) => session.settle_provider_tool(
-                    id,
-                    crate::tool::ToolResult::from_execution(Err(error), false),
-                ),
-            };
-            recorded.map_err(|_| {
-                format!("provider protocol error: invalid question call '{item_id}'")
-            })?;
-            return Ok(());
-        }
-        let result = serde_json::from_str(&arguments)
-            .map_err(|_| {
-                crate::tool::ToolError::failure("invalid_arguments", "invalid tool arguments")
-            })
-            .and_then(|arguments| {
-                self.registry
-                    .lookup(&name, &arguments, "code")
-                    .map(|tool| (tool, arguments))
-            });
-        match result {
-            Ok((tool, arguments)) => self.ready.push(ToolInvocation::registered(
-                self.sequences[item_id],
-                id,
-                tool,
-                arguments,
-            )),
-            Err(error) => {
-                let _ = session.settle_provider_tool(
-                    id,
-                    crate::tool::ToolResult::from_execution(Err(error), false),
-                );
-            }
-        }
-        Ok(())
-    }
-    fn take_admissible(&mut self) -> Vec<ToolInvocation> {
-        std::mem::take(&mut self.ready)
-    }
-    fn fail_incomplete(&mut self, session: &mut Session) {
-        for (provider_id, id) in self.item_ids.clone() {
-            if self.completed.insert(provider_id) {
-                self.fail(
-                    session,
-                    id,
-                    "invalid_arguments",
-                    "incomplete provider tool call",
-                );
-            }
         }
     }
 }
