@@ -369,6 +369,19 @@ pub enum Effort {
     High,
 }
 
+impl Effort {
+    pub const ALL: [Effort; 3] = [Effort::Low, Effort::Medium, Effort::High];
+
+    /// The lowercase name used in `miso.toml` and `MISO_REASONING_EFFORT`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+        }
+    }
+}
+
 impl Default for Session {
     fn default() -> Self {
         Self {

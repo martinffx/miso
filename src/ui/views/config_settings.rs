@@ -34,12 +34,7 @@ pub(crate) fn visible_keys(filter: &str) -> Vec<SettingKey> {
 }
 
 pub(crate) fn effort_name(effort: Option<Effort>) -> &'static str {
-    match effort {
-        None => "default",
-        Some(Effort::Low) => "low",
-        Some(Effort::Medium) => "medium",
-        Some(Effort::High) => "high",
-    }
+    effort.map_or("default", Effort::as_str)
 }
 
 /// The Saved Default of `key` as text.

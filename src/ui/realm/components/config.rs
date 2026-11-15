@@ -5,12 +5,11 @@
 //! knowing the body's rows.
 
 mod agents;
+mod permissions;
 mod settings;
 
 use crate::agent::protocol::ConfigTab;
-use crate::agent::shell_permissions::ShellRules;
 use crate::ui::realm::agents::AgentViews;
-use crate::ui::realm::components::permissions::PermissionsPanel;
 use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::{AgentStore, Shared};
@@ -18,6 +17,7 @@ use crate::ui::theme::UiTheme;
 use crate::ui::views::config_settings::effort_name;
 use crate::ui::views::{ConfigStatusProps, PermissionsSources, StatusStartup};
 use agents::AgentsBody;
+use permissions::PermissionsBody;
 use settings::SettingsBody;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
@@ -39,7 +39,7 @@ const TABS: [ConfigTab; 4] = [
 ];
 
 /// What a tab body did with a key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum BodyOutcome {
     /// The body used the key, or ignored it.
     Handled,
@@ -47,11 +47,7 @@ pub(crate) enum BodyOutcome {
     Close,
     /// Up was pressed on the body's first row: the keys move to the tab row.
     AboveFirstRow,
-}
-
-/// What a body made of a key: an outcome for the panel, or a message for the Model.
-pub(super) enum BodyKey {
-    Body(BodyOutcome),
+    /// The body asks the Model to act.
     Msg(UiMsg),
 }
 
@@ -100,7 +96,7 @@ pub(crate) struct ConfigPanel {
     theme: UiTheme,
     agent: Shared<AgentStore>,
     startup: StatusStartup,
-    permissions: PermissionsPanel,
+    permissions: PermissionsBody,
     agents: AgentsBody,
     settings: SettingsBody,
 }
@@ -118,7 +114,7 @@ impl ConfigPanel {
         Self {
             tab,
             on_tab_row: false,
-            permissions: PermissionsPanel::new(agent.clone(), sources, theme.clone()),
+            permissions: PermissionsBody::new(agent.clone(), sources, theme.clone()),
             agents: AgentsBody::new(children),
             settings: SettingsBody::new(agent.clone(), modes),
             agent,
@@ -156,8 +152,7 @@ impl ConfigPanel {
         }
     }
 
-    /// Handle a key, with the Permissions body given the Session rules now in force.
-    pub(crate) fn on_key(&mut self, key: &KeyEvent, session: &ShellRules) -> Option<UiMsg> {
+    pub(crate) fn on_key(&mut self, key: &KeyEvent) -> Option<UiMsg> {
         let plain = !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
@@ -185,15 +180,9 @@ impl ConfigPanel {
             return None;
         }
         let outcome = match self.tab {
-            ConfigTab::Permissions => self.permissions.on_key(key, session),
-            ConfigTab::Agents => match self.agents.on_key(key) {
-                BodyKey::Body(outcome) => outcome,
-                BodyKey::Msg(msg) => return Some(msg),
-            },
-            ConfigTab::Settings => match self.settings.on_key(key) {
-                BodyKey::Body(outcome) => outcome,
-                BodyKey::Msg(msg) => return Some(msg),
-            },
+            ConfigTab::Permissions => self.permissions.on_key(key),
+            ConfigTab::Agents => self.agents.on_key(key),
+            ConfigTab::Settings => self.settings.on_key(key),
             ConfigTab::Status => match key.code {
                 Key::Esc => BodyOutcome::Close,
                 Key::Up => BodyOutcome::AboveFirstRow,
@@ -203,6 +192,7 @@ impl ConfigPanel {
         match outcome {
             BodyOutcome::Handled => None,
             BodyOutcome::Close => Some(UiMsg::ConfigClose),
+            BodyOutcome::Msg(msg) => Some(msg),
             BodyOutcome::AboveFirstRow => {
                 self.on_tab_row = true;
                 None
@@ -265,8 +255,7 @@ impl Component for ConfigPanel {
 impl AppComponent<UiMsg, NoUserEvent> for ConfigPanel {
     fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
         let key = event.as_keyboard()?;
-        let session = self.permissions.session_rules();
-        self.on_key(key, &session)
+        self.on_key(key)
     }
 }
 
@@ -325,7 +314,7 @@ mod tests {
     }
 
     fn press(panel: &mut ConfigPanel, code: Key) -> Option<UiMsg> {
-        panel.on_key(&key(code), &ShellRules::default())
+        panel.on_key(&key(code))
     }
 
     /// Draws the panel and returns its rows as text, plus the text of the row-0 cells that are
@@ -395,7 +384,7 @@ mod tests {
             code: Key::Tab,
             modifiers: KeyModifiers::SHIFT,
         };
-        panel.on_key(&shifted, &ShellRules::default());
+        panel.on_key(&shifted);
         assert_shows(&mut panel, ConfigTab::Permissions);
     }
 
@@ -465,5 +454,13 @@ mod tests {
         panel.select_tab(ConfigTab::Permissions);
         assert_shows(&mut panel, ConfigTab::Permissions);
         assert_eq!(draw(&mut panel).1, "");
+    }
+
+    #[test]
+    fn drawing_twice_gives_the_same_buffer_on_every_tab() {
+        for tab in TABS {
+            let (mut panel, _fixture) = panel_with_config(tab);
+            assert_eq!(draw(&mut panel), draw(&mut panel), "{tab:?}");
+        }
     }
 }

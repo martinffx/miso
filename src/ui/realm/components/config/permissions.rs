@@ -2,14 +2,14 @@
 //! from. Session rules are editable; Config and Default rules are read-only, with the Config
 //! rules annotated by the file they came from.
 //!
-//! [`PermissionsPanel`] is the body the Config Panel draws and gives keys to: it selects the Session
+//! [`PermissionsBody`] is the body the Config Panel draws and gives keys to: it selects the Session
 //! rules from the Agent Store each time it draws or reads a key, so a rule the Agent adds shows
 //! without reopening the panel. It keeps the selection, the rule being typed, the error and its
 //! scroll as local state; its draw clamps the selection and follows it with the scroll.
 
+use super::BodyOutcome;
 use crate::agent::protocol::Command;
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
-use crate::ui::realm::components::config::BodyOutcome;
 use crate::ui::store::{AgentStore, Shared};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{PermissionsData, PermissionsProps, PermissionsSources, PermissionsView};
@@ -18,7 +18,7 @@ use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 
-pub(crate) struct PermissionsPanel {
+pub(crate) struct PermissionsBody {
     agent: Shared<AgentStore>,
     /// The startup Default and Config rules and paths, formatted once when the panel opens.
     sources: Arc<PermissionsSources>,
@@ -34,7 +34,7 @@ pub(crate) struct PermissionsPanel {
     rows: PermissionsView,
 }
 
-impl PermissionsPanel {
+impl PermissionsBody {
     pub(crate) fn new(
         agent: Shared<AgentStore>,
         sources: Arc<PermissionsSources>,
@@ -68,7 +68,7 @@ impl PermissionsPanel {
     }
 
     /// The Session rules of the root session as last published.
-    pub(crate) fn session_rules(&self) -> ShellRules {
+    fn session_rules(&self) -> ShellRules {
         self.agent
             .borrow()
             .select(|session| session.shell_rules().clone())
@@ -92,9 +92,15 @@ impl PermissionsPanel {
         }
     }
 
+    /// Handle a key against the Session rules now in the Agent Store.
+    pub(crate) fn on_key(&mut self, key: &KeyEvent) -> BodyOutcome {
+        let session = self.session_rules();
+        self.on_key_with(key, &session)
+    }
+
     /// Handle a key given the Session rules now in force: adding and removing a rule send the
     /// Command straight to the Agent Store; closing and moving above the first row are answered to the Config Panel.
-    pub(crate) fn on_key(&mut self, key: &KeyEvent, session: &ShellRules) -> BodyOutcome {
+    fn on_key_with(&mut self, key: &KeyEvent, session: &ShellRules) -> BodyOutcome {
         let last = session.iter().count().saturating_sub(1);
         self.selected = self.selected.min(last);
 
@@ -185,7 +191,7 @@ mod tests {
 
     /// A panel together with the Session rules the Agent Store would give it.
     struct Fixture {
-        panel: PermissionsPanel,
+        panel: PermissionsBody,
         session: ShellRules,
         commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
     }
@@ -193,7 +199,7 @@ mod tests {
     impl Fixture {
         fn on(&mut self, event: &Event<NoUserEvent>) -> BodyOutcome {
             let key = event.as_keyboard().unwrap();
-            self.panel.on_key(key, &self.session)
+            self.panel.on_key_with(key, &self.session)
         }
 
         fn set_session(&mut self, session: &[&str]) {
@@ -220,7 +226,7 @@ mod tests {
         });
         let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
         let mut fixture = Fixture {
-            panel: PermissionsPanel::new(
+            panel: PermissionsBody::new(
                 Shared::new(AgentStore::detached().with_sink(tx)),
                 sources,
                 UiTheme::default(),

@@ -1145,8 +1145,7 @@ fn config_file_save_round_trips_every_setting_through_load() {
     for (setting, _) in all_settings() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("miso.toml");
-        let file = ConfigFile::new(path.clone());
-        file.save(&setting).unwrap();
+        edit::save(&path, &setting).unwrap();
         let saved = Config::load_with_state_from(&path).unwrap().saved;
         match setting {
             Setting::Theme(v) => assert_eq!(saved.theme, v),
@@ -1165,9 +1164,7 @@ fn config_file_save_model_over_legacy_provider_round_trips() {
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, "provider = \"openrouter\"\nmodel = \"gpt-5.5\"\n").unwrap();
     let target = model("openai/gpt-6.1-sol");
-    ConfigFile::new(path.clone())
-        .save(&Setting::Model(target.clone()))
-        .unwrap();
+    edit::save(&path, &Setting::Model(target.clone())).unwrap();
     assert_eq!(
         Config::load_with_state_from(&path).unwrap().saved.model,
         target
@@ -1179,9 +1176,7 @@ fn config_file_save_returns_parse_error_and_leaves_file_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, "mode = = broken\n").unwrap();
-    let err = ConfigFile::new(path.clone())
-        .save(&Setting::Mode("plan".into()))
-        .unwrap_err();
+    let err = edit::save(&path, &Setting::Mode("plan".into())).unwrap_err();
     assert!(
         matches!(err, ConfigError::ParseError(ref p, _) if *p == path),
         "{err}"
@@ -1197,7 +1192,7 @@ fn config_file_save_fails_in_a_read_only_directory() {
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, "mode = \"code\"\n").unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-    let result = ConfigFile::new(path.clone()).save(&Setting::Mode("plan".into()));
+    let result = edit::save(&path, &Setting::Mode("plan".into()));
     let writable = std::fs::write(dir.path().join("probe"), "").is_ok();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     if writable {
@@ -1215,9 +1210,7 @@ fn config_file_save_through_symlink_keeps_link_and_edits_target() {
     let link = dir.path().join("miso.toml");
     std::fs::write(&target, "# keep\nmode = \"code\"\n").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    ConfigFile::new(link.clone())
-        .save(&Setting::Mode("plan".into()))
-        .unwrap();
+    edit::save(&link, &Setting::Mode("plan".into())).unwrap();
     assert!(
         std::fs::symlink_metadata(&link)
             .unwrap()
@@ -1231,5 +1224,129 @@ fn config_file_save_through_symlink_keeps_link_and_edits_target() {
     assert_eq!(
         Config::load_with_state_from(&link).unwrap().saved.mode,
         "plan"
+    );
+}
+
+#[test]
+fn edit_save_returns_the_saved_defaults_read_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    let saved = edit::save(&path, &Setting::Mode("plan".into())).unwrap();
+    assert_eq!(saved, Config::load_with_state_from(&path).unwrap().saved);
+}
+
+#[test]
+fn edit_set_reports_a_parse_error_for_broken_toml() {
+    let err = edit::set("mode = = broken\n", &Setting::Mode("plan".into())).unwrap_err();
+    assert!(matches!(err, ConfigError::ParseError(..)), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_save_through_dangling_symlink_keeps_link_and_creates_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("miso.toml");
+    std::os::unix::fs::symlink("real.toml", &link).unwrap();
+    edit::save(&link, &Setting::Mode("plan".into())).unwrap();
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    let written = std::fs::read_to_string(dir.path().join("real.toml")).unwrap();
+    assert!(written.contains("mode = \"plan\""), "{written}");
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_save_new_file_gets_umask_permissions_not_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    edit::save(&path, &Setting::Mode("plan".into())).unwrap();
+    let plain = dir.path().join("plain");
+    std::fs::write(&plain, "").unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), mode(&plain));
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_save_fails_on_a_read_only_file_and_leaves_it_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "mode = \"code\"\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let err = edit::save(&path, &Setting::Mode("plan".into())).unwrap_err();
+    assert!(
+        matches!(err, ConfigError::WriteError(_, ref e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mode = \"code\"\n");
+}
+
+#[test]
+fn edit_set_model_keeps_the_comment_above_the_removed_provider() {
+    let out = edit::set(
+        "# which backend\nprovider = \"openrouter\"\nmodel = \"gpt-5.5\"\n",
+        &Setting::Model(model("openai/gpt-6.1-sol")),
+    )
+    .unwrap();
+    assert!(out.contains("# which backend\nmodel = "), "{out}");
+    assert!(!out.contains("provider"), "{out}");
+}
+
+#[test]
+fn edit_set_default_effort_keeps_the_comment_above_the_removed_key() {
+    let out = edit::set(
+        "mode = \"code\"\n# how hard to think\nreasoning_effort = \"high\"\n",
+        &Setting::ReasoningEffort(None),
+    )
+    .unwrap();
+    assert!(out.contains("# how hard to think"), "{out}");
+    assert!(!out.contains("reasoning_effort"), "{out}");
+}
+
+#[test]
+fn edit_set_default_effort_keeps_the_comment_above_a_following_table() {
+    let out = edit::set(
+        "# effort\nreasoning_effort = \"high\"\n\n[agents]\nmax_concurrent = 2\n",
+        &Setting::ReasoningEffort(None),
+    )
+    .unwrap();
+    assert!(out.starts_with("# effort\n"), "{out}");
+    assert!(out.contains("[agents]"), "{out}");
+}
+
+#[test]
+fn edit_set_rejects_a_max_concurrent_that_does_not_fit_i64() {
+    let err = edit::set("", &Setting::MaxConcurrentAgents(NonZeroUsize::MAX)).unwrap_err();
+    assert!(matches!(err, ConfigError::Validation(_)), "{err}");
+}
+
+#[test]
+fn effective_log_filter_prefers_rust_log_then_miso_log_level_then_file() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        }
+    };
+    let both = &[("MISO_LOG_LEVEL", "debug"), ("RUST_LOG", "warn")];
+    assert_eq!(
+        effective_log_filter("info", env(both)),
+        ("warn".to_owned(), Some("RUST_LOG"))
+    );
+    assert_eq!(
+        effective_log_filter("info", env(&both[..1])),
+        ("debug".to_owned(), Some("MISO_LOG_LEVEL"))
+    );
+    assert_eq!(
+        effective_log_filter("info", env(&[])),
+        ("info".to_owned(), None)
     );
 }

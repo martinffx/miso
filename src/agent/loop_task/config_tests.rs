@@ -1,8 +1,8 @@
 //! `SetSetting` against the real root loop: it saves to `miso.toml` and publishes the result.
 use super::harness::{ChannelProvider, HoldTool, LoopHarness};
 use super::provider_switch_tests::{
-    Behaviour, FINISH_FIRST, Resolution, Switching, build_switching, calls, error_text,
-    inert_child, model, resolution_started, run_turn, submit, switching_with_config,
+    Behaviour, FINISH_FIRST, Resolution, calls, error_text, inert_child, model, resolution_started,
+    run_turn, submit, switching, switching_with_tools,
 };
 use super::submission_tests::pending_approval;
 use super::*;
@@ -177,18 +177,14 @@ async fn reasoning_effort_applies_and_the_next_provider_call_carries_it() {
     assert!(file_text(&harness).contains("reasoning_effort"));
 }
 
-fn switching() -> Switching {
-    switching_with_config(
-        Behaviour::Answer,
-        Resolution::Succeeds(Behaviour::Answer),
-        inert_child(),
-    )
-}
-
 #[tokio::test]
 async fn an_idle_model_switch_applies_and_is_saved() {
     let picked = model("openrouter/moonshotai/kimi-k3");
-    let mut s = switching();
+    let mut s = switching(
+        Behaviour::Answer,
+        Resolution::Succeeds(Behaviour::Answer),
+        inert_child(),
+    );
 
     s.harness
         .send(Command::SetSetting(Setting::Model(picked.clone())));
@@ -203,7 +199,7 @@ async fn an_idle_model_switch_applies_and_is_saved() {
 // The provider hangs on the turn's first call, so the loop is in the startup stream wait, not idle.
 #[tokio::test]
 async fn a_cross_provider_model_mid_turn_is_refused_and_nothing_is_saved() {
-    let mut s = switching_with_config(
+    let mut s = switching(
         Behaviour::Hang,
         Resolution::Succeeds(Behaviour::Answer),
         inert_child(),
@@ -232,12 +228,11 @@ async fn a_cross_provider_model_mid_turn_is_refused_and_nothing_is_saved() {
 #[tokio::test]
 async fn a_cross_provider_model_with_an_approval_pending_is_refused_and_nothing_is_saved() {
     let shell = Arc::new(HoldTool::new("shell").approval(pending_approval()));
-    let mut s = build_switching(
+    let mut s = switching_with_tools(
         Behaviour::CallShell,
         Resolution::Succeeds(Behaviour::Answer),
         inert_child(),
         vec![shell as Arc<dyn Tool>],
-        true,
     );
     let before = saved(&s.harness.view().observe()).model.clone();
     submit(&s.harness, "run it");
@@ -259,7 +254,7 @@ async fn a_cross_provider_model_with_an_approval_pending_is_refused_and_nothing_
 #[tokio::test]
 async fn reasoning_effort_while_streaming_applies_and_is_saved() {
     use crate::agent::types::Effort;
-    let mut s = switching_with_config(
+    let mut s = switching(
         Behaviour::TextThenHang,
         Resolution::Succeeds(Behaviour::Answer),
         inert_child(),
@@ -286,8 +281,32 @@ async fn reasoning_effort_while_streaming_applies_and_is_saved() {
 }
 
 #[tokio::test]
+async fn a_cancel_right_after_a_setting_mid_stream_takes_effect_and_the_save_still_publishes() {
+    let mut s = switching(
+        Behaviour::TextThenHang,
+        Resolution::Succeeds(Behaviour::Answer),
+        inert_child(),
+    );
+    submit(&s.harness, "hello");
+    s.harness
+        .session_until(|session| session.has_active_assistant_turn())
+        .await;
+
+    s.harness
+        .send(Command::SetSetting(Setting::Theme("dracula".into())));
+    s.harness.send(Command::Cancel);
+    let session = s
+        .harness
+        .session_until(|x| saved(x).theme == "dracula" && !x.has_active_assistant_turn())
+        .await;
+
+    assert!(save_error(&session).is_none());
+    assert!(file_text(&s.harness).contains("theme = \"dracula\""));
+}
+
+#[tokio::test]
 async fn a_cancel_during_a_provider_switch_saves_nothing() {
-    let mut s = switching_with_config(Behaviour::Answer, Resolution::Stalls, inert_child());
+    let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     let before = saved(&s.harness.view().observe()).model.clone();
 
     s.harness.send(Command::SetSetting(Setting::Model(model(
@@ -304,7 +323,7 @@ async fn a_cancel_during_a_provider_switch_saves_nothing() {
 
 #[tokio::test]
 async fn a_failed_provider_resolution_saves_nothing() {
-    let mut s = switching_with_config(Behaviour::Answer, Resolution::Fails, inert_child());
+    let mut s = switching(Behaviour::Answer, Resolution::Fails, inert_child());
     let before = saved(&s.harness.view().observe()).model.clone();
 
     s.harness.send(Command::SetSetting(Setting::Model(model(

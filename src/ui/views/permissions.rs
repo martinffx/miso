@@ -3,7 +3,7 @@
 //! rules annotated by the file they came from.
 //!
 //! [`PermissionsProps`] carries the rules, the panel's entry state and the theme; the panel in
-//! `components::permissions` owns the entry state and the keys that change it.
+//! `components::config::permissions` owns the entry state and the keys that change it.
 
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::identity::{Same, same_by_eq};

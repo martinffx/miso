@@ -127,30 +127,11 @@ pub(super) fn switching(
     switching_with_tools(initial, resolution, child, Vec::new())
 }
 
-fn switching_with_tools(
+pub(super) fn switching_with_tools(
     initial: Behaviour,
     resolution: Resolution,
     child: Arc<impl Provider + Send + Sync + 'static>,
     tools: Vec<Arc<dyn Tool>>,
-) -> Switching {
-    build_switching(initial, resolution, child, tools, false)
-}
-
-/// As `switching`, and the root also holds a loaded config.
-pub(super) fn switching_with_config(
-    initial: Behaviour,
-    resolution: Resolution,
-    child: Arc<impl Provider + Send + Sync + 'static>,
-) -> Switching {
-    build_switching(initial, resolution, child, Vec::new(), true)
-}
-
-pub(super) fn build_switching(
-    initial: Behaviour,
-    resolution: Resolution,
-    child: Arc<impl Provider + Send + Sync + 'static>,
-    tools: Vec<Arc<dyn Tool>>,
-    with_config: bool,
 ) -> Switching {
     let log = CallLog::default();
     let resolutions = Arc::new(AtomicUsize::new(0));
@@ -174,11 +155,7 @@ pub(super) fn build_switching(
         statuses,
     );
     let provider = Tagged::new("initial", &log, initial);
-    let harness = if with_config {
-        LoopHarness::root_with_switch_and_config(switch, provider, child, tools)
-    } else {
-        LoopHarness::root_with_switch(switch, provider, child, tools)
-    };
+    let harness = LoopHarness::root_with_switch(switch, provider, child, tools);
     Switching {
         harness,
         log,

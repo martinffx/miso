@@ -197,46 +197,11 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
-        Self::root_with_switch_in(false, switch, provider, child_provider, tools)
-    }
-
-    /// As `root_with_switch`, and the loop also holds a loaded config in `<dir>/miso.toml`.
-    pub(super) fn root_with_switch_and_config<P, C>(
-        switch: ProviderSwitch<P>,
-        provider: P,
-        child_provider: Arc<C>,
-        tools: Vec<Arc<dyn Tool>>,
-    ) -> Self
-    where
-        P: Provider + Send + Sync + 'static,
-        C: Provider + Send + Sync + 'static,
-    {
-        Self::root_with_switch_in(true, switch, provider, child_provider, tools)
-    }
-
-    fn root_with_switch_in<P, C>(
-        with_config: bool,
-        switch: ProviderSwitch<P>,
-        provider: P,
-        child_provider: Arc<C>,
-        tools: Vec<Arc<dyn Tool>>,
-    ) -> Self
-    where
-        P: Provider + Send + Sync + 'static,
-        C: Provider + Send + Sync + 'static,
-    {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut runtime, session_view) =
+        let (runtime, session_view) =
             LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        if with_config {
-            let state = crate::config::ConfigState::for_test(
-                Default::default(),
-                &dir.path().join("miso.toml"),
-            );
-            runtime.update(|session| session.live_mut().set_config(Arc::new(state)));
-        }
         Self::spawn_root(
             dir,
             store,
@@ -379,7 +344,7 @@ impl LoopHarness {
     fn spawn_root<P, C>(
         dir: tempfile::TempDir,
         store: SessionStore,
-        runtime: LiveSession,
+        mut runtime: LiveSession,
         view: SessionView,
         provider: P,
         child_provider: Arc<C>,
@@ -393,6 +358,14 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
+        // Like production, every root holds a loaded config, unless the caller published one.
+        if runtime.session().live().config().is_none() {
+            let state = crate::config::ConfigState::for_test(
+                Default::default(),
+                &dir.path().join("miso.toml"),
+            );
+            runtime.update(|session| session.live_mut().set_config(Arc::new(state)));
+        }
         let flush = runtime.flush_handle();
         let session = view.observe();
         let root = session.id();

@@ -1,7 +1,7 @@
 //! The Agents tab body: the root Session's children with their status. Enter inspects a child,
 //! Space hides or shows a running one.
 
-use super::{BodyKey, BodyOutcome};
+use super::BodyOutcome;
 use crate::ui::realm::agents::{AgentViews, ChildRow, ChildState};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::Shared;
@@ -32,32 +32,32 @@ impl AgentsBody {
             .cloned()
     }
 
-    pub(super) fn on_key(&mut self, key: &KeyEvent) -> BodyKey {
+    pub(super) fn on_key(&mut self, key: &KeyEvent) -> BodyOutcome {
         let rows = self.agents.borrow().child_rows();
         // Clamp first: the list can shrink between draws.
         self.selected = self.selected.min(rows.len().saturating_sub(1));
         match key.code {
-            Key::Esc => BodyKey::Body(BodyOutcome::Close),
-            Key::Up if self.selected == 0 => BodyKey::Body(BodyOutcome::AboveFirstRow),
+            Key::Esc => BodyOutcome::Close,
+            Key::Up if self.selected == 0 => BodyOutcome::AboveFirstRow,
             Key::Up => {
                 self.selected -= 1;
-                BodyKey::Body(BodyOutcome::Handled)
+                BodyOutcome::Handled
             }
             Key::Down => {
                 self.selected = (self.selected + 1).min(rows.len().saturating_sub(1));
-                BodyKey::Body(BodyOutcome::Handled)
+                BodyOutcome::Handled
             }
             Key::Enter => match self.selected_row(&rows) {
-                Some(row) => BodyKey::Msg(UiMsg::InspectAgent(row.id)),
-                None => BodyKey::Body(BodyOutcome::Handled),
+                Some(row) => BodyOutcome::Msg(UiMsg::InspectAgent(row.id)),
+                None => BodyOutcome::Handled,
             },
             Key::Char(' ') => match self.selected_row(&rows) {
                 Some(row) if matches!(row.state, ChildState::Running { .. }) => {
-                    BodyKey::Msg(UiMsg::ToggleAgentHidden(row.id))
+                    BodyOutcome::Msg(UiMsg::ToggleAgentHidden(row.id))
                 }
-                _ => BodyKey::Body(BodyOutcome::Handled),
+                _ => BodyOutcome::Handled,
             },
-            _ => BodyKey::Body(BodyOutcome::Handled),
+            _ => BodyOutcome::Handled,
         }
     }
 
@@ -100,9 +100,12 @@ impl AgentsBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::types::{
+        AssignmentProvenance, DelegatedAssignment, DelegationMetadata, Session,
+    };
     use tuirealm::event::KeyModifiers;
 
-    fn press(body: &mut AgentsBody, code: Key) -> BodyKey {
+    fn press(body: &mut AgentsBody, code: Key) -> BodyOutcome {
         body.on_key(&KeyEvent {
             code,
             modifiers: KeyModifiers::NONE,
@@ -114,19 +117,81 @@ mod tests {
         let mut body = AgentsBody::new(Shared::default());
         assert!(matches!(
             press(&mut body, Key::Up),
-            BodyKey::Body(BodyOutcome::AboveFirstRow)
+            BodyOutcome::AboveFirstRow
         ));
-        assert!(matches!(
-            press(&mut body, Key::Enter),
-            BodyKey::Body(BodyOutcome::Handled)
-        ));
+        assert!(matches!(press(&mut body, Key::Enter), BodyOutcome::Handled));
         assert!(matches!(
             press(&mut body, Key::Char(' ')),
-            BodyKey::Body(BodyOutcome::Handled)
+            BodyOutcome::Handled
         ));
-        assert!(matches!(
-            press(&mut body, Key::Esc),
-            BodyKey::Body(BodyOutcome::Close)
-        ));
+        assert!(matches!(press(&mut body, Key::Esc), BodyOutcome::Close));
+    }
+
+    fn child(root: &Session, definition: &str) -> Session {
+        Session::delegated(
+            Default::default(),
+            DelegationMetadata::new(
+                root.id(),
+                "spawn".into(),
+                definition.into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "assignment".into(),
+                },
+                format!("{definition} label"),
+            ),
+        )
+    }
+
+    fn drawn(body: &mut AgentsBody) -> String {
+        use tuirealm::ratatui::Terminal;
+        use tuirealm::ratatui::backend::TestBackend;
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        terminal
+            .draw(|frame| body.draw(frame, frame.area(), &UiTheme::default()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn removing_the_selected_child_moves_the_selection_to_the_remaining_one() {
+        let mut root = Session::new();
+        let first = child(&root, "first-agent");
+        let second = child(&root, "second-agent");
+        root.live_mut().put_child(first.clone());
+        root.live_mut().put_child(second);
+        let views = Shared::new(AgentViews::default());
+        views.borrow_mut().sync(root.live().children());
+        let mut body = AgentsBody::new(views.clone());
+        press(&mut body, Key::Down);
+        assert!(drawn(&mut body).contains("> "));
+
+        // The second child goes away; only the first is listed again.
+        let mut rest = Session::new();
+        rest.live_mut().put_child(first.clone());
+        views.borrow_mut().clear();
+        views.borrow_mut().sync(rest.live().children());
+
+        let text = drawn(&mut body);
+        let marked = text.lines().filter(|line| line.contains("> ")).count();
+        assert_eq!(marked, 1, "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("> ") && line.contains("first-agent label")),
+            "{text}"
+        );
+        assert_eq!(
+            press(&mut body, Key::Enter),
+            BodyOutcome::Msg(UiMsg::InspectAgent(first.id()))
+        );
     }
 }

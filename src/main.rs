@@ -6,17 +6,35 @@ static TRACING_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
 
 #[derive(Debug, PartialEq)]
 struct StartupConfig {
-    config: miso::config::Config,
     prompt_modes: miso::prompt::PromptModeRegistry,
-    deferred_error: Option<String>,
-    /// The Saved Defaults and Env Locks of a successful load; none when the load was deferred.
-    state: Option<LoadedState>,
+    load: ConfigLoad,
 }
 
-type LoadedState = (
-    miso::config::SavedDefaults,
-    std::collections::BTreeMap<miso::config::SettingKey, miso::config::EnvLock>,
-);
+/// How the config load went: fully loaded, or failed in a way only auth commands survive.
+#[derive(Debug, PartialEq)]
+enum ConfigLoad {
+    Loaded(miso::config::LoadedConfig),
+    Deferred {
+        config: miso::config::Config,
+        error: String,
+    },
+}
+
+impl StartupConfig {
+    fn config(&self) -> &miso::config::Config {
+        match &self.load {
+            ConfigLoad::Loaded(loaded) => &loaded.config,
+            ConfigLoad::Deferred { config, .. } => config,
+        }
+    }
+
+    fn deferred_error(&self) -> Option<&str> {
+        match &self.load {
+            ConfigLoad::Loaded(_) => None,
+            ConfigLoad::Deferred { error, .. } => Some(error),
+        }
+    }
+}
 
 fn startup_error(kind: std::io::ErrorKind, err: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::new(kind, err.to_string())
@@ -75,20 +93,20 @@ fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
 
 fn resolve_startup_config(
     command: &miso::cli::Command,
-    config_result: Result<miso::config::Config, miso::config::ConfigError>,
+    config_result: Result<miso::config::LoadedConfig, miso::config::ConfigError>,
 ) -> Result<StartupConfig, miso::config::ConfigError> {
+    let prompt_modes = miso::prompt::PromptModeRegistry::built_in();
     match config_result {
-        Ok(config) => Ok(StartupConfig {
-            config,
-            prompt_modes: miso::prompt::PromptModeRegistry::built_in(),
-            deferred_error: None,
-            state: None,
+        Ok(loaded) => Ok(StartupConfig {
+            prompt_modes,
+            load: ConfigLoad::Loaded(loaded),
         }),
         Err(err) if command_defers_config_errors(command) => Ok(StartupConfig {
-            config: miso::config::Config::default(),
-            prompt_modes: miso::prompt::PromptModeRegistry::built_in(),
-            deferred_error: Some(err.to_string()),
-            state: None,
+            prompt_modes,
+            load: ConfigLoad::Deferred {
+                config: miso::config::Config::default(),
+                error: err.to_string(),
+            },
         }),
         Err(err) => Err(err),
     }
@@ -98,21 +116,24 @@ fn load_startup_config(
     command: &miso::cli::Command,
     config_path: &std::path::Path,
 ) -> Result<StartupConfig, miso::config::ConfigError> {
-    let (config_result, state) = match miso::config::Config::load_with_state_from(config_path) {
-        Ok(loaded) => (Ok(loaded.config), Some((loaded.saved, loaded.env_locks))),
-        Err(err) => (Err(err), None),
-    };
-    let mut startup = resolve_startup_config(command, config_result)?;
-    startup.state = state;
-    if startup.deferred_error.is_none() {
-        match startup.config.load_prompt_mode_registry(config_path) {
-            Ok(prompt_modes) => startup.prompt_modes = prompt_modes,
-            Err(err) if command_defers_config_errors(command) => {
-                startup.deferred_error = Some(err.to_string());
+    let mut startup = resolve_startup_config(
+        command,
+        miso::config::Config::load_with_state_from(config_path),
+    )?;
+    startup.load = match startup.load {
+        ConfigLoad::Loaded(loaded) => match loaded.config.load_prompt_mode_registry(config_path) {
+            Ok(prompt_modes) => {
+                startup.prompt_modes = prompt_modes;
+                ConfigLoad::Loaded(loaded)
             }
+            Err(err) if command_defers_config_errors(command) => ConfigLoad::Deferred {
+                config: loaded.config,
+                error: err.to_string(),
+            },
             Err(err) => return Err(err),
-        }
-    }
+        },
+        deferred => deferred,
+    };
     Ok(startup)
 }
 
@@ -147,7 +168,8 @@ async fn resolve_startup_state(
 }
 
 fn init_tracing(config: &miso::config::Config) {
-    let log_level = std::env::var("RUST_LOG").unwrap_or_else(|_| config.log_level.clone());
+    let (log_level, _) =
+        miso::config::effective_log_filter(&config.log_level, |key| std::env::var(key).ok());
 
     let env_filter = EnvFilter::new(&log_level);
 
@@ -210,8 +232,8 @@ fn run() -> std::io::Result<()> {
             return Err(startup_error(std::io::ErrorKind::InvalidData, err));
         }
     };
-    init_tracing(&startup_config.config);
-    if let Some(err) = startup_config.deferred_error.as_deref() {
+    init_tracing(startup_config.config());
+    if let Some(err) = startup_config.deferred_error() {
         tracing::warn!(
             config_path = %config_path.display(),
             command = ?command,
@@ -257,11 +279,14 @@ fn run() -> std::io::Result<()> {
     }
 
     let prompt_modes = startup_config.prompt_modes;
-    let config = startup_config.config;
-    let (saved, env_locks) = startup_config
-        .state
-        .expect("only auth commands defer config errors, and they returned above");
-    let config_state = miso::config::ConfigState::new(saved, env_locks, &config_path);
+    let loaded = match startup_config.load {
+        ConfigLoad::Loaded(loaded) => loaded,
+        ConfigLoad::Deferred { error, .. } => {
+            return Err(startup_error(std::io::ErrorKind::InvalidData, error));
+        }
+    };
+    let config = loaded.config;
+    let config_state = miso::config::ConfigState::new(loaded.saved, loaded.env_locks, &config_path);
     let auth_path = miso::auth::auth_store_path().map_err(|e| {
         tracing::error!(error = %e, "failed to resolve auth store path");
         startup_error(std::io::ErrorKind::InvalidData, e)
@@ -395,8 +420,8 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(startup.config, Config::default());
-        assert_eq!(startup.deferred_error.as_deref(), Some("bad config"));
+        assert_eq!(startup.config(), &Config::default());
+        assert_eq!(startup.deferred_error(), Some("bad config"));
     }
 
     #[test]
@@ -612,10 +637,10 @@ mod tests {
 
         let startup = load_startup_config(&miso::cli::Command::AuthOpenAi, &config_path).unwrap();
 
-        assert_eq!(startup.config.mode, "review");
+        assert_eq!(startup.config().mode, "review");
         assert!(
             startup
-                .deferred_error
+                .deferred_error()
                 .unwrap()
                 .contains("unsupported mode 'review'")
         );

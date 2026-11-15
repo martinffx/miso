@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 mod edit;
 mod settings;
-pub use edit::ConfigFile;
+pub use edit::save;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey};
 
 pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
@@ -531,13 +531,18 @@ impl Config {
             .map_err(|e| ConfigError::ReadError(path.to_path_buf(), e))?;
         let mut table = contents
             .parse::<toml::Table>()
-            .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e))?;
+            .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
         reject_removed_keys(&table)?;
         let saved = SavedDefaults::from_file(&table);
         let mut config = Self::parse_table(path, &contents, &mut table, &mut get_env)?;
         config.apply_env_overrides_from(&mut get_env)?;
         config.validate()?;
-        let env_locks = settings::env_locks(&config.model, get_env);
+        let env_locks = settings::env_locks(
+            &config.model,
+            config.reasoning_effort,
+            &config.log_level,
+            get_env,
+        );
         Ok(LoadedConfig {
             config,
             saved,
@@ -560,7 +565,8 @@ impl Config {
     where
         F: FnMut(&str) -> Option<String>,
     {
-        let parse_error = |e| ConfigError::ParseError(path.to_path_buf(), e);
+        let parse_error =
+            |e: toml::de::Error| ConfigError::ParseError(path.to_path_buf(), e.into());
         let env_provider = get_env("MISO_PROVIDER");
         let env_model = get_env("MISO_MODEL");
         // No override: parse the original text so errors keep their
@@ -748,15 +754,27 @@ fn reject_removed_keys(table: &toml::Table) -> Result<(), ConfigError> {
 }
 
 fn parse_effort(value: &str) -> Result<Effort, ConfigError> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "low" => Ok(Effort::Low),
-        "medium" => Ok(Effort::Medium),
-        "high" => Ok(Effort::High),
-        _ => Err(ConfigError::Validation(format!(
-            "unsupported reasoning effort '{}'; supported values: low, medium, high",
-            value
-        ))),
-    }
+    let name = value.trim().to_ascii_lowercase();
+    Effort::ALL
+        .into_iter()
+        .find(|effort| effort.as_str() == name)
+        .ok_or_else(|| {
+            ConfigError::Validation(format!(
+                "unsupported reasoning effort '{value}'; supported values: low, medium, high"
+            ))
+        })
+}
+
+/// The tracing filter in force and the environment variable that set it, if any: `RUST_LOG`
+/// over `MISO_LOG_LEVEL` over the file's `log_level`.
+pub fn effective_log_filter(
+    file_level: &str,
+    mut get_env: impl FnMut(&str) -> Option<String>,
+) -> (String, Option<&'static str>) {
+    ["RUST_LOG", "MISO_LOG_LEVEL"]
+        .into_iter()
+        .find_map(|var| get_env(var).map(|value| (value, Some(var))))
+        .unwrap_or_else(|| (file_level.to_owned(), None))
 }
 
 fn write_default_config(path: &Path) -> Result<(), ConfigError> {
@@ -842,7 +860,7 @@ pub enum ConfigError {
     ReadError(std::path::PathBuf, std::io::Error),
     WriteError(std::path::PathBuf, std::io::Error),
     PromptReadError(std::path::PathBuf, std::io::Error),
-    ParseError(std::path::PathBuf, toml::de::Error),
+    ParseError(std::path::PathBuf, Box<dyn std::error::Error + Send + Sync>),
     Validation(String),
 }
 

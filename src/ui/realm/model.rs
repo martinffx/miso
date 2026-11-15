@@ -2134,7 +2134,7 @@ impl<T: MisoTerminal> Model<T> {
             app.view(&Id::AgentInspector, frame, area);
             if area.height > 1 {
                 frame.render_widget(
-                    Paragraph::new("↑↓ scroll · ←→ siblings · Esc root · Ctrl-C stop viewed agent"),
+                    Paragraph::new("↑↓ scroll · ←→ siblings · Esc back · Ctrl-C stop viewed agent"),
                     Rect::new(area.x, area.bottom() - 1, area.width, 1),
                 );
             }

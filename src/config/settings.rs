@@ -1,7 +1,10 @@
 //! The six settings the Config Panel edits: their Saved Defaults (the file's values, apart from
 //! environment overrides) and the Env Locks that record which overrides are in force.
 
-use super::{DEFAULT_MODEL, ModelId, ProviderKind, default_log_level, default_mode, resolve_model};
+use super::{
+    AgentsConfig, DEFAULT_MODEL, ModelId, ProviderKind, default_log_level, default_mode,
+    effective_log_filter, resolve_model,
+};
 use crate::agent::types::Effort;
 use crate::identity::Same;
 use std::collections::BTreeMap;
@@ -65,8 +68,6 @@ impl Setting {
     }
 }
 
-const DEFAULT_MAX_CONCURRENT: NonZeroUsize = NonZeroUsize::new(4).unwrap();
-
 /// The Saved Defaults: what `miso.toml` holds, before any environment override.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedDefaults {
@@ -105,9 +106,13 @@ impl SavedDefaults {
                 .get("reasoning_effort")
                 .and_then(|value| value.clone().try_into().ok()),
             log_level: text("log_level").map_or_else(default_log_level, str::to_owned),
-            max_concurrent_agents: max_concurrent.unwrap_or(DEFAULT_MAX_CONCURRENT),
+            max_concurrent_agents: max_concurrent.unwrap_or_else(default_max_concurrent),
         }
     }
+}
+
+fn default_max_concurrent() -> NonZeroUsize {
+    NonZeroUsize::new(AgentsConfig::default().max_concurrent).unwrap_or(NonZeroUsize::MIN)
 }
 
 /// An environment variable overriding a setting, with the effective value it sets.
@@ -152,7 +157,7 @@ impl ConfigState {
             mode: "code".into(),
             reasoning_effort: None,
             log_level: "info".into(),
-            max_concurrent_agents: NonZeroUsize::new(4).unwrap(),
+            max_concurrent_agents: default_max_concurrent(),
         };
         Self::new(saved, env_locks, path)
     }
@@ -171,6 +176,8 @@ impl Same for ConfigState {
 /// does when tracing starts; `MISO_MODEL` is shown ahead of `MISO_PROVIDER`.
 pub(super) fn env_locks(
     effective_model: &ModelId,
+    effective_effort: Option<Effort>,
+    log_level: &str,
     mut get_env: impl FnMut(&str) -> Option<String>,
 ) -> BTreeMap<SettingKey, EnvLock> {
     let mut locks = BTreeMap::new();
@@ -184,14 +191,15 @@ pub(super) fn env_locks(
         let value = get_env(var).map(|_| effective_model.to_string());
         lock(SettingKey::Model, var, value);
     }
-    for var in ["MISO_LOG_LEVEL", "RUST_LOG"] {
-        lock(SettingKey::LogLevel, var, get_env(var));
+    let (filter, set_by) = effective_log_filter(log_level, &mut get_env);
+    if let Some(var) = set_by {
+        lock(SettingKey::LogLevel, var, Some(filter));
     }
-    // The config already accepted this text as an effort; lock the effective lowercase name.
+    let effort = get_env("MISO_REASONING_EFFORT").and(effective_effort);
     lock(
         SettingKey::ReasoningEffort,
         "MISO_REASONING_EFFORT",
-        get_env("MISO_REASONING_EFFORT").map(|raw| raw.trim().to_ascii_lowercase()),
+        effort.map(|effort| effort.as_str().to_owned()),
     );
     locks
 }

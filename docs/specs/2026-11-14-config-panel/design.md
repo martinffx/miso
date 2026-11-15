@@ -94,7 +94,7 @@
 | Open via slash command | Registry → `Builtin` → `finish_accepted_submission` | modify (`config`, `Builtin::OpenConfig`) | US-1 |
 | Full-screen Panel + focus | `Base`/`Keys` in `store/screen.rs` | modify (`Base::Config(ConfigTab)` replaces `Permissions`) | US-1 |
 | Tab row | none | new | US-1 |
-| Permissions tab | `PermissionsPanel` | reuse as tab body | US-6 |
+| Permissions tab | `PermissionsPanel` (now `PermissionsBody`) | reuse as tab body | US-6 |
 | Agents tab | Agents picker → Inspector | modify (list in tab; picker removed) | US-7 |
 | Theme apply | `apply_theme` | reuse (the Settings tab applies it, then saves) | US-3 |
 | Model apply | `set_model_*` rules | reuse | US-3 |
@@ -120,12 +120,12 @@ Approach B: the Agent owns config. It publishes `ConfigState` in the Session's l
    - Typed `Setting`/`SettingKey`, `SavedDefaults` and `ConfigState`.
    - `load_from_env` also returns the Env Locks. `RUST_LOG` locks LogLevel.
    - Pure `edit::set(doc, &Setting) -> Result<String>` with `toml_edit`. It keeps comments and creates `[agents]` if it's missing.
-   - `ConfigFile::save` re-reads the file, edits it, writes a temp file and renames it into place. A missing file is first created from `default_config_toml()`.
+   - `edit::save(path, &Setting)` re-reads the file, edits it, writes and syncs a temp file and renames it into place, then returns the Saved Defaults read back from what it wrote. It writes through a symlink (even a dangling one), refuses a read-only file, and keeps the comments above any key it removes. A missing file is first created from `default_config_toml()`.
 2. **Agent**: `Command::SetSetting(Setting)`.
    1. An Env-Locked key is refused through `send_error`.
    2. It applies the change live: Model through the existing `set_model_*` rules, Mode through `apply_set_mode`, ReasoningEffort through `ModeState.settings` plus `Session::set_reasoning_effort`. Theme, LogLevel and MaxConcurrentAgents get no live action.
    3. A refusal or failure stops here, and nothing is saved.
-   4. Otherwise it runs `ConfigFile::save` on `spawn_blocking`, then publishes `live.set_config(...)` with `saved` updated, or `save_error` set.
+   4. Otherwise it queues `edit::save` on `spawn_blocking` and returns at once; saves run one at a time, so the loop never waits on disk. When a save finishes, a loop arm publishes `live.set_config(...)` with the returned `saved`, or with `save_error` set.
    - Slash resolution:
      - `/config` returns `OpenConfig(Settings)`.
      - `/permissions` returns `OpenConfig(Permissions)`, replacing `OpenPermissions`.
@@ -135,16 +135,16 @@ Approach B: the Agent owns config. It publishes `ConfigState` in the Session's l
    - The `ConfigPanel` component owns the active Tab and the tab row, and delegates keys to the active body:
      - **Settings tab**: local state is `Browsing{filter, selected} | Choosing{key, options, selected} | EnteringNumber{text, error}`. It reads `live.config()` and sends `SetSetting` through the Agent Store. Locked rows are dimmed and inert. Restart-only rows are marked. A `save_error` shows on its row.
      - **Status tab**: a pure view over the Session, `live.config().path` and `StartupSelectionMetadata.auth_source`.
-     - **Permissions tab**: the existing `PermissionsPanel` body. Its Esc closes the Config Panel.
+     - **Permissions tab**: the existing permissions panel, as `PermissionsBody` in `components/config/permissions.rs`. Its Esc closes the Config Panel.
      - **Agents tab**: a list from `live.children`. Enter opens the Inspector, and leaving the Inspector returns to `Base::Config(Agents)`.
    - A theme choice is applied by the Settings tab through `apply_theme` (`UiMsg::ApplyTheme`), and `SetSetting(Theme)` only saves it. There is no theme frame step: one would override `MISO_THEME` at startup and undo a `/theme` pick after `/clear`. The `/theme` picker stays session-only.
-4. **Wiring**: `main.rs` and `app.rs` build `ConfigState` from the load and pass it to `MisoAgent::new`, which publishes it on the root. The Agent builds `ConfigFile` from the published `ConfigState.path` when it saves. They also pass the auth source label into `StartupSelectionMetadata`.
+4. **Wiring**: `main.rs` and `app.rs` build `ConfigState` from the load and pass it to `MisoAgent::new`, which publishes it on the root. The Agent saves to the published `ConfigState.path`. They also pass the auth source label into `StartupSelectionMetadata`.
 
 **External seams (where untrusted input is parsed):** `miso.toml` at load (existing) and again at save, where a parse failure becomes `save_error`. Number entry is parsed to `NonZeroUsize` in the Settings tab.
 
 **Test seams**
 - `edit::set`: string in, string out. Covers comment preservation, table creation and removing the effort key.
-- `ConfigFile::save`: against a temp dir.
+- `edit::save`: against a temp dir.
 - Agent: send `SetSetting` through the command channel against a temp file, and assert on the published `live.config()`, `live.error` and the file contents. Covers locked keys, a mid-turn cross-provider refusal, and save failure.
 - `ConfigPanel`: keys in, sent Commands and drawn lines out, using the permissions-panel test pattern.
 - `UiHarness`: `/config`, `/permissions` and `/agents` open the right Tab. Covers a prompt over the Panel and a theme choice applying live.
@@ -171,8 +171,7 @@ pub struct ConfigState {
     pub path: Arc<Path>,
     pub save_error: Option<Arc<(SettingKey, String)>>, // cleared on next successful save
 }
-pub struct ConfigFile { path: PathBuf }
-impl ConfigFile { pub fn save(&self, s: &Setting) -> Result<(), ConfigError> }
+pub fn save(path: &Path, s: &Setting) -> Result<SavedDefaults, ConfigError> // config::edit
 mod edit { pub fn set(doc: &str, s: &Setting) -> Result<String, ConfigError> }
 
 // src/agent/types
@@ -203,7 +202,7 @@ StartupSelectionMetadata.auth_source: String; Id::Config; Base::Config(ConfigTab
 
 ## Trade-offs
 - **Agent-owned config over a UI Config Store.**
-  - All file IO stays below the UI, and it suits ADR-0015, where daemon Clients share no memory.
+  - All file IO stays below the UI, and it suits the daemon epic (miso-qk46), where Clients share no memory. A process hosting several root Sessions would need one process-wide config owner (miso-qk46.28).
   - The cost is that the Agent carries Theme and LogLevel, which it never uses, and the protocol grows by one Command and one Builtin variant.
   - Amend ADR-0014's "no config store until a second `miso.toml` field needs one" to say that config is published by the Agent.
 - **The Settings tab shows Saved Defaults, not session values.** After a session-only `/model` pick, the Settings tab and the Status tab differ. That's honest, though it may surprise; mirroring session values would conflate two different things.

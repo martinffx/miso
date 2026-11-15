@@ -21,7 +21,9 @@ use crate::agent::types::{
 };
 use crate::agent::workspace_scope::ReadRoot;
 use crate::auth::{CredentialStatus, credential_status};
-use crate::config::{ConfigFile, ConfigState, ModelId, ProviderKind, Setting, ToolLimits};
+use crate::config::{
+    self, ConfigState, ModelId, ProviderKind, SavedDefaults, Setting, SettingKey, ToolLimits,
+};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
@@ -44,6 +46,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
+use tokio::task::{JoinError, JoinSet};
 
 /// What the user reads when a provider switch, or `/provider`, arrives during a turn.
 const TURN_ACTIVE_REFUSAL: &str = "finish or stop the current turn first";
@@ -509,6 +512,50 @@ struct WorkState {
     scheduler: Scheduler,
     materialization: Option<MaterializationCoordinator>,
     allow_startup_call: bool,
+    /// Config saves running off the loop.
+    saves: SaveQueue,
+}
+
+/// What a finished config save reports: the key it saved and the new Saved Defaults or the failure.
+type SaveOutcome = (SettingKey, Result<SavedDefaults, String>);
+
+/// Config saves run off the loop, one at a time and in the order asked, so each re-reads the file
+/// the previous one wrote and completions publish in order.
+#[derive(Default)]
+struct SaveQueue {
+    running: JoinSet<SaveOutcome>,
+    waiting: std::collections::VecDeque<(Setting, PathBuf)>,
+}
+
+impl SaveQueue {
+    fn push(&mut self, setting: Setting, path: PathBuf) {
+        if self.running.is_empty() {
+            self.spawn(setting, path);
+        } else {
+            self.waiting.push_back((setting, path));
+        }
+    }
+
+    fn spawn(&mut self, setting: Setting, path: PathBuf) {
+        let key = setting.key();
+        self.running.spawn_blocking(move || {
+            let outcome = config::save(&path, &setting).map_err(|error| error.to_string());
+            (key, outcome)
+        });
+    }
+
+    fn is_empty(&self) -> bool {
+        self.running.is_empty()
+    }
+
+    /// The next finished save, which starts the one queued behind it.
+    async fn next(&mut self) -> Option<Result<SaveOutcome, JoinError>> {
+        let done = self.running.join_next().await;
+        if let Some((setting, path)) = self.waiting.pop_front() {
+            self.spawn(setting, path);
+        }
+        done
+    }
 }
 
 impl WorkState {
@@ -517,6 +564,7 @@ impl WorkState {
             scheduler,
             materialization: None,
             allow_startup_call,
+            saves: SaveQueue::default(),
         }
     }
 }
@@ -913,6 +961,11 @@ async fn run_agent_loop<P: Provider>(
                             );
                         }
                     }
+                    saved = state.work.saves.next(), if !state.work.saves.is_empty() => {
+                        if let Some(joined) = saved {
+                            publish_save(&mut live, joined);
+                        }
+                    }
                     scheduler_event = state.work.scheduler.next_event() => {
                         handle_scheduler_event(&mut live, &mut state.work, scheduler_event)?;
                         // Keyed to the scheduler being idle, not to `has_open_tool_item`: the
@@ -940,6 +993,12 @@ async fn run_agent_loop<P: Provider>(
                 }
                 continue;
             }
+                saved = state.work.saves.next(), if !state.work.saves.is_empty() => {
+                    if let Some(joined) = saved {
+                        publish_save(&mut live, joined);
+                    }
+                    continue;
+                }
                 cmd = command_rx.recv() => cmd,
             };
             let cmd = match cmd {
@@ -1046,6 +1105,11 @@ async fn run_agent_loop<P: Provider>(
 
             scheduler_event = state.work.scheduler.next_event(), if !state.work.scheduler.is_idle() => {
                 handle_scheduler_event(&mut live, &mut state.work, scheduler_event)?;
+            }
+            saved = state.work.saves.next(), if !state.work.saves.is_empty() => {
+                if let Some(joined) = saved {
+                    publish_save(&mut live, joined);
+                }
             }
         }
     }
@@ -1645,14 +1709,12 @@ fn apply_set_model(model: ModelId, mode: &mut ModeState, live: &mut LiveSession)
 }
 
 /// `SetModel` in a phase that holds the provider (startup or stream): a model of the current
-/// provider applies, another provider is refused. Returns whether the model changed.
-fn set_model_while_running(model: ModelId, mode: &mut ModeState, live: &mut LiveSession) -> bool {
+/// provider applies, another provider is refused.
+fn set_model_while_running(model: ModelId, mode: &mut ModeState, live: &mut LiveSession) {
     if model.provider() == mode.settings.model.provider() {
         apply_set_model(model, mode, live);
-        true
     } else {
         send_error(live, AgentError::Other(TURN_ACTIVE_REFUSAL.into()));
-        false
     }
 }
 
@@ -1683,14 +1745,14 @@ async fn set_model_when_idle<P>(
     slot: ProviderSlot<'_, P>,
     mode: &mut ModeState,
     live: &mut LiveSession,
-) -> (IdleAction, bool) {
+) -> IdleAction {
     if model.provider() == mode.settings.model.provider() {
         apply_set_model(model, mode, live);
-        return (IdleAction::Continue, true);
+        return IdleAction::Continue;
     }
     if wait.activity == TurnActivity::Running {
         send_error(live, AgentError::Other(TURN_ACTIVE_REFUSAL.into()));
-        return (IdleAction::Continue, false);
+        return IdleAction::Continue;
     }
     let kind = model.provider();
     let Some(switch) = slot.switch else {
@@ -1698,15 +1760,15 @@ async fn set_model_when_idle<P>(
             live,
             AgentError::Other("provider switching is unavailable".into()),
         );
-        return (IdleAction::Continue, false);
+        return IdleAction::Continue;
     };
     let mut resolving = (switch.resolve)(kind);
     let resolved = loop {
         tokio::select! {
             biased;
-            _ = live.closed() => return (IdleAction::Shutdown, false),
+            _ = live.closed() => return IdleAction::Shutdown,
             cmd = slot.command_rx.recv() => {
-                let Some(cmd) = cmd else { return (IdleAction::Shutdown, false) };
+                let Some(cmd) = cmd else { return IdleAction::Shutdown };
                 let Some(cmd) = route_command(
                     wait.children.as_deref_mut(),
                     live.session().id(),
@@ -1718,21 +1780,19 @@ async fn set_model_when_idle<P>(
                     continue;
                 };
                 match cmd {
-                    Command::Shutdown => return (IdleAction::Shutdown, false),
-                    Command::Cancel => return (IdleAction::Continue, false),
+                    Command::Shutdown => return IdleAction::Shutdown,
+                    Command::Cancel => return IdleAction::Continue,
                     other => answer_while_switching(other, wait.skills, live),
                 }
             }
             resolved = &mut resolving => break resolved,
         }
     };
-    let mut applied = false;
     match resolved {
         Ok(new_provider) => {
             tracing::info!(from = %mode.settings.model, to = %model, "switched provider");
             *slot.provider = new_provider;
             apply_set_model(model, mode, live);
-            applied = true;
         }
         Err(error) => {
             tracing::warn!(provider = kind.as_str(), %error, "provider switch failed");
@@ -1743,7 +1803,7 @@ async fn set_model_when_idle<P>(
             send_error(live, AgentError::Other(message));
         }
     }
-    (IdleAction::Continue, applied)
+    IdleAction::Continue
 }
 
 /// Answers a root command that arrived while a provider switch resolves: `/quit` is accepted
@@ -1778,22 +1838,15 @@ fn answer_while_switching(
 }
 
 /// Switches the prompt mode for future provider calls; an unknown mode is reported as an error.
-/// Returns whether the mode changed.
 fn apply_set_mode(
     mode_id: String,
     mode: &mut ModeState,
     prompt_modes: &PromptModeRegistry,
     live: &mut LiveSession,
-) -> bool {
+) {
     match set_active_mode(prompt_modes, &mut mode.active_id, mode_id) {
-        Ok(mode_id) => {
-            publish_mode(live, mode_id);
-            true
-        }
-        Err(err) => {
-            send_error(live, err);
-            false
-        }
+        Ok(mode_id) => publish_mode(live, mode_id),
+        Err(err) => send_error(live, err),
     }
 }
 
@@ -2194,7 +2247,7 @@ async fn wait_for_stream_start<P: Provider>(
                         apply_set_mode(mode_id, mode, prompt_modes, live);
                     }
                     Some(Command::SetSetting(setting)) => {
-                        apply_setting_while_running(setting, mode, prompt_modes, live).await;
+                        apply_setting_while_running(setting, mode, prompt_modes, live, &mut work.saves);
                     }
                     None => return Ok(StartupAction::Shutdown),
                 }
@@ -2216,6 +2269,11 @@ async fn wait_for_stream_start<P: Provider>(
             }
             scheduler_event = work.scheduler.next_event(), if !work.scheduler.is_idle() => {
                 handle_scheduler_event(live, work, scheduler_event)?;
+            }
+            saved = work.saves.next(), if !work.saves.is_empty() => {
+                if let Some(joined) = saved {
+                    publish_save(live, joined);
+                }
             }
         }
     }
@@ -2387,7 +2445,7 @@ async fn process_idle_command<P>(
                 children: role.root_subagents_mut(),
                 skills: env.skills,
             };
-            Ok(set_model_when_idle(model, wait, slot, mode, live).await.0)
+            Ok(set_model_when_idle(model, wait, slot, mode, live).await)
         }
         Command::SetMode(mode_id) => {
             apply_set_mode(mode_id, mode, prompt_modes, live);
@@ -2399,7 +2457,15 @@ async fn process_idle_command<P>(
                 children: role.root_subagents_mut(),
                 skills: env.skills,
             };
-            Ok(apply_setting_when_idle(setting, wait, slot, mode, prompt_modes, live).await)
+            Ok(apply_setting_when_idle(
+                setting,
+                wait,
+                slot,
+                (mode, prompt_modes),
+                live,
+                &mut work.saves,
+            )
+            .await)
         }
     }
 }
@@ -2518,7 +2584,7 @@ async fn process_stream_command(
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::SetSetting(setting)) => {
-            apply_setting_while_running(setting, mode, prompt_modes, live).await;
+            apply_setting_while_running(setting, mode, prompt_modes, live, &mut work.saves);
             Ok(StreamCommandAction::Continue)
         }
     }
@@ -3089,49 +3155,65 @@ fn publish_mode(live: &mut LiveSession, mode_id: String) {
 }
 
 /// `SetSetting` in a phase that holds the provider (startup or stream): applies the change live,
-/// then saves it only if it applied.
-async fn apply_setting_while_running(
+/// then, only if it applied, starts the save off the loop.
+fn apply_setting_while_running(
     setting: Setting,
     mode: &mut ModeState,
     prompt_modes: &PromptModeRegistry,
     live: &mut LiveSession,
+    saves: &mut SaveQueue,
 ) {
     let Some(state) = unlocked_config(&setting, live) else {
         return;
     };
-    let applied = match &setting {
+    match &setting {
         Setting::Model(model) => set_model_while_running(model.clone(), mode, live),
         other => apply_live_setting(other, mode, prompt_modes, live),
-    };
-    if applied {
-        save_setting(setting, state, live).await;
+    }
+    if setting_applied(&setting, mode) {
+        start_save(setting, &state, saves);
     }
 }
 
 /// `SetSetting` in the idle phase: as `apply_setting_while_running`, but a Model may switch
-/// provider like `SetModel` does.
+/// provider like `SetModel` does. A Cancel or Shutdown during the switch saves nothing.
 async fn apply_setting_when_idle<P>(
     setting: Setting,
     wait: SwitchWait<'_>,
     slot: ProviderSlot<'_, P>,
-    mode: &mut ModeState,
-    prompt_modes: &PromptModeRegistry,
+    (mode, prompt_modes): (&mut ModeState, &PromptModeRegistry),
     live: &mut LiveSession,
+    saves: &mut SaveQueue,
 ) -> IdleAction {
     let Some(state) = unlocked_config(&setting, live) else {
         return IdleAction::Continue;
     };
-    let (action, applied) = match &setting {
-        Setting::Model(model) => set_model_when_idle(model.clone(), wait, slot, mode, live).await,
-        other => (
-            IdleAction::Continue,
-            apply_live_setting(other, mode, prompt_modes, live),
-        ),
-    };
-    if applied {
-        save_setting(setting, state, live).await;
+    match &setting {
+        Setting::Model(model) => {
+            if let IdleAction::Shutdown =
+                set_model_when_idle(model.clone(), wait, slot, mode, live).await
+            {
+                return IdleAction::Shutdown;
+            }
+        }
+        other => apply_live_setting(other, mode, prompt_modes, live),
     }
-    action
+    if setting_applied(&setting, mode) {
+        start_save(setting, &state, saves);
+    }
+    IdleAction::Continue
+}
+
+/// Whether the live change a `SetSetting` asked for took effect, read back from the mode state.
+fn setting_applied(setting: &Setting, mode: &ModeState) -> bool {
+    match setting {
+        Setting::Model(model) => mode.settings.model == *model,
+        Setting::Mode(mode_id) => mode.active_id == *mode_id,
+        Setting::ReasoningEffort(_)
+        | Setting::Theme(_)
+        | Setting::LogLevel(_)
+        | Setting::MaxConcurrentAgents(_) => true,
+    }
 }
 
 /// Applies the settings that take effect without the provider: the mode and the reasoning
@@ -3141,16 +3223,17 @@ fn apply_live_setting(
     mode: &mut ModeState,
     prompt_modes: &PromptModeRegistry,
     live: &mut LiveSession,
-) -> bool {
+) {
     match setting {
         Setting::Mode(mode_id) => apply_set_mode(mode_id.clone(), mode, prompt_modes, live),
         Setting::ReasoningEffort(effort) => {
             mode.settings.reasoning_effort = *effort;
             live.update(|session| session.set_reasoning_effort(*effort));
-            true
         }
-        Setting::Theme(_) | Setting::LogLevel(_) | Setting::MaxConcurrentAgents(_) => true,
-        Setting::Model(_) => false,
+        Setting::Theme(_)
+        | Setting::LogLevel(_)
+        | Setting::MaxConcurrentAgents(_)
+        | Setting::Model(_) => {}
     }
 }
 
@@ -3173,27 +3256,28 @@ fn unlocked_config(setting: &Setting, live: &mut LiveSession) -> Option<Arc<Conf
     Some(state)
 }
 
-/// Saves one applied setting to `miso.toml` and publishes the new Saved Defaults, or the failure
-/// as `save_error`. Saving the model also drops the legacy top-level provider key.
-async fn save_setting(setting: Setting, state: Arc<ConfigState>, live: &mut LiveSession) {
-    let key = setting.key();
-    let mut saved = (*state.saved).clone();
-    match &setting {
-        Setting::Theme(theme) => saved.theme = theme.clone(),
-        Setting::LogLevel(level) => saved.log_level = level.clone(),
-        Setting::MaxConcurrentAgents(n) => saved.max_concurrent_agents = *n,
-        Setting::Model(model) => saved.model = model.clone(),
-        Setting::Mode(mode_id) => saved.mode = mode_id.clone(),
-        Setting::ReasoningEffort(effort) => saved.reasoning_effort = *effort,
-    }
-    let file = ConfigFile::new(state.path.to_path_buf());
-    let outcome = tokio::task::spawn_blocking(move || file.save(&setting))
-        .await
-        .map_err(|error| error.to_string())
-        .and_then(|result| result.map_err(|error| error.to_string()));
+/// Queues the save of one applied setting to `miso.toml` off the loop; `publish_save` reports the
+/// outcome when the write finishes. Saving the model also drops the legacy top-level provider key.
+fn start_save(setting: Setting, state: &ConfigState, saves: &mut SaveQueue) {
+    saves.push(setting, state.path.to_path_buf());
+}
+
+/// Publishes a finished save: the new Saved Defaults with `save_error` cleared, or the failure as
+/// `save_error`. Applied to the config published now, since other settings may have moved it.
+fn publish_save(live: &mut LiveSession, joined: Result<SaveOutcome, JoinError>) {
+    let (key, outcome) = match joined {
+        Ok(done) => done,
+        Err(error) => {
+            tracing::warn!(%error, "config save task failed");
+            return;
+        }
+    };
+    let Some(state) = live.session().live().config().cloned() else {
+        return;
+    };
     let mut next = (*state).clone();
     match outcome {
-        Ok(()) => {
+        Ok(saved) => {
             next.saved = Arc::new(saved);
             next.save_error = None;
         }

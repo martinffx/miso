@@ -4,7 +4,7 @@
 //! A theme choice also returns [`UiMsg::ApplyTheme`], so the Model shows it at once; the saved
 //! setting only affects the next start.
 
-use super::{BodyKey, BodyOutcome};
+use super::BodyOutcome;
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::types::Effort;
 use crate::config::{ConfigState, ProviderKind, Setting, SettingKey, models_for_provider};
@@ -23,6 +23,9 @@ use tuirealm::ratatui::layout::Rect;
 use tuirealm::ratatui::style::Style;
 use tuirealm::ratatui::text::Line;
 use tuirealm::ratatui::widgets::Paragraph;
+
+/// The most agents the entry accepts.
+const MAX_CONCURRENT_AGENTS: usize = 64;
 
 const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 
@@ -131,18 +134,13 @@ impl SettingsBody {
                     setting: Setting::Mode(mode.id.clone()),
                 })
                 .collect(),
-            SettingKey::ReasoningEffort => [
-                None,
-                Some(Effort::Low),
-                Some(Effort::Medium),
-                Some(Effort::High),
-            ]
-            .into_iter()
-            .map(|effort| Choice {
-                label: effort_name(effort).to_owned(),
-                setting: Setting::ReasoningEffort(effort),
-            })
-            .collect(),
+            SettingKey::ReasoningEffort => std::iter::once(None)
+                .chain(Effort::ALL.into_iter().map(Some))
+                .map(|effort| Choice {
+                    label: effort_name(effort).to_owned(),
+                    setting: Setting::ReasoningEffort(effort),
+                })
+                .collect(),
             SettingKey::LogLevel => LOG_LEVELS
                 .iter()
                 .map(|name| Choice {
@@ -178,7 +176,7 @@ impl SettingsBody {
     }
 
     /// Send the setting to the Agent. A theme also asks the Model to show it.
-    fn save(&mut self, setting: Setting) -> BodyKey {
+    fn save(&mut self, setting: Setting) -> BodyOutcome {
         let msg = match &setting {
             Setting::Theme(name) => Some(UiMsg::ApplyTheme(name.clone())),
             _ => None,
@@ -188,12 +186,12 @@ impl SettingsBody {
             .borrow_mut()
             .dispatch(Command::SetSetting(setting));
         match msg {
-            Some(msg) => BodyKey::Msg(msg),
-            None => BodyKey::Body(BodyOutcome::Handled),
+            Some(msg) => BodyOutcome::Msg(msg),
+            None => BodyOutcome::Handled,
         }
     }
 
-    pub(super) fn on_key(&mut self, key: &KeyEvent) -> BodyKey {
+    pub(super) fn on_key(&mut self, key: &KeyEvent) -> BodyOutcome {
         let typing = !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
@@ -205,12 +203,12 @@ impl SettingsBody {
                 browse.selected = browse.selected.min(visible.len().saturating_sub(1));
                 match key.code {
                     Key::Esc if browse.filter.is_empty() => {
-                        return BodyKey::Body(BodyOutcome::Close);
+                        return BodyOutcome::Close;
                     }
                     Key::Esc => browse = Browse::default(),
                     Key::Up if browse.selected == 0 => {
                         self.state = State::Browsing(browse);
-                        return BodyKey::Body(BodyOutcome::AboveFirstRow);
+                        return BodyOutcome::AboveFirstRow;
                     }
                     Key::Up => browse.selected -= 1,
                     Key::Down => {
@@ -231,7 +229,7 @@ impl SettingsBody {
                             && !config.env_locks.contains_key(&setting)
                         {
                             self.open(browse, setting, &config);
-                            return BodyKey::Body(BodyOutcome::Handled);
+                            return BodyOutcome::Handled;
                         }
                     }
                     _ => {}
@@ -273,7 +271,7 @@ impl SettingsBody {
                 match key.code {
                     Key::Esc => {
                         self.state = State::Browsing(browse);
-                        return BodyKey::Body(BodyOutcome::Handled);
+                        return BodyOutcome::Handled;
                     }
                     Key::Backspace => {
                         text.pop();
@@ -284,11 +282,15 @@ impl SettingsBody {
                         error = None;
                     }
                     Key::Enter => match text.trim().parse::<NonZeroUsize>() {
-                        Ok(count) => {
+                        Ok(count) if count.get() <= MAX_CONCURRENT_AGENTS => {
                             self.state = State::Browsing(browse);
                             return self.save(Setting::MaxConcurrentAgents(count));
                         }
-                        Err(_) => error = Some("enter a whole number above zero".to_owned()),
+                        _ => {
+                            error = Some(format!(
+                                "enter a whole number from 1 to {MAX_CONCURRENT_AGENTS}"
+                            ));
+                        }
                     },
                     _ => {}
                 }
@@ -299,7 +301,7 @@ impl SettingsBody {
                 };
             }
         }
-        BodyKey::Body(BodyOutcome::Handled)
+        BodyOutcome::Handled
     }
 
     pub(super) fn draw(&mut self, frame: &mut Frame, area: Rect, theme: &UiTheme) {
@@ -367,7 +369,10 @@ impl SettingsBody {
             }
         };
         if let Some(error) = live_error {
-            lines.push(Line::styled(format!("Error: {error}"), theme.error_accent));
+            lines.push(Line::styled(
+                format!("Agent error: {error}"),
+                theme.error_accent,
+            ));
         }
         lines.push(Line::raw(""));
         lines.push(Line::styled(hint, theme.secondary));
@@ -424,7 +429,7 @@ mod tests {
             }
         }
 
-        fn press(&mut self, code: Key) -> BodyKey {
+        fn press(&mut self, code: Key) -> BodyOutcome {
             self.body.on_key(&KeyEvent {
                 code,
                 modifiers: KeyModifiers::NONE,
@@ -480,8 +485,8 @@ mod tests {
         }
     }
 
-    fn handled(key: BodyKey) -> bool {
-        matches!(key, BodyKey::Body(BodyOutcome::Handled))
+    fn handled(key: BodyOutcome) -> bool {
+        matches!(key, BodyOutcome::Handled)
     }
 
     #[test]
@@ -562,7 +567,7 @@ mod tests {
         let key = rig.press(Key::Enter);
         assert!(matches!(
             key,
-            BodyKey::Msg(UiMsg::ApplyTheme(ref name)) if name == "dracula"
+            BodyOutcome::Msg(UiMsg::ApplyTheme(ref name)) if name == "dracula"
         ));
         assert_eq!(
             rig.commands(),
@@ -594,13 +599,13 @@ mod tests {
         rig.press(Key::Backspace);
         rig.type_text("abc");
         rig.press(Key::Enter);
-        assert!(rig.draw().contains("enter a whole number above zero"));
+        assert!(rig.draw().contains("enter a whole number from 1 to 64"));
         for _ in 0..3 {
             rig.press(Key::Backspace);
         }
         rig.type_text("0");
         rig.press(Key::Enter);
-        assert!(rig.draw().contains("enter a whole number above zero"));
+        assert!(rig.draw().contains("enter a whole number from 1 to 64"));
         assert!(rig.commands().is_empty());
 
         // Typing clears the error; a valid number saves.
@@ -678,10 +683,7 @@ mod tests {
         // Then the filter clears, then the panel closes.
         assert!(handled(rig.press(Key::Esc)));
         assert!(!rig.draw().contains("Filter:"));
-        assert!(matches!(
-            rig.press(Key::Esc),
-            BodyKey::Body(BodyOutcome::Close)
-        ));
+        assert!(matches!(rig.press(Key::Esc), BodyOutcome::Close));
     }
 
     #[test]
@@ -698,10 +700,7 @@ mod tests {
     #[test]
     fn up_on_the_first_row_leaves_for_the_tab_row() {
         let mut rig = Rig::new(config(Default::default()));
-        assert!(matches!(
-            rig.press(Key::Up),
-            BodyKey::Body(BodyOutcome::AboveFirstRow)
-        ));
+        assert!(matches!(rig.press(Key::Up), BodyOutcome::AboveFirstRow));
     }
 
     #[test]
