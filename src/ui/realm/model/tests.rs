@@ -5270,7 +5270,7 @@ fn composer_height_uses_available_layout_space() {
             false,
             Model::<RealmTerminal>::footer_rows(24, false, None)
         ),
-        19
+        20
     );
 }
 
@@ -5296,8 +5296,8 @@ fn layout_metrics_use_full_terminal_height_cap() {
     assert_eq!(metrics.stream_composer_gap_height, 1);
     assert_eq!(metrics.activity_height, 0);
     assert_eq!(metrics.status_height, 1);
-    assert_eq!(metrics.mode_line_height, 2);
-    assert_eq!(metrics.composer_height, 5);
+    assert_eq!(metrics.mode_line_height, 1);
+    assert_eq!(metrics.composer_height, 6);
 }
 
 #[test]
@@ -5312,8 +5312,7 @@ fn layout_areas_order_stream_composer_status_mode_line() {
     assert_eq!(areas.activity.height, 0);
     assert_eq!(areas.composer.y, areas.stream.bottom() + 1);
     assert_eq!(areas.status.y, areas.composer.bottom());
-    // One blank row separates the Status Bar from the Mode Line.
-    assert_eq!(areas.mode_line.y, areas.status.bottom() + 1);
+    assert_eq!(areas.mode_line.y, areas.status.bottom());
     assert_eq!(areas.mode_line.height, 1);
     assert_eq!(areas.mode_line.bottom(), metrics.viewport_height);
 }
@@ -5598,8 +5597,8 @@ fn view_calls_draw_with_height_for_exact_height() {
     model.draw();
 
     let terminal = model.terminal.as_ref().unwrap();
-    // Height = 1 (stream) + 1 (gap) + 3 (composer minimum) + 1 (status) + 1 (gap) + 1 (mode line) = 8
-    assert_eq!(terminal.last_height, 8);
+    // Height = 1 (stream) + 1 (gap) + 3 (composer minimum) + 1 (status) + 1 (mode line) = 7
+    assert_eq!(terminal.last_height, 7);
 }
 
 #[test]
@@ -5630,8 +5629,8 @@ fn view_height_grows_with_composer_lines() {
     model.draw();
 
     let terminal = model.terminal.as_ref().unwrap();
-    // Height = 1 (stream) + 1 (gap) + 6 (composer: 4 lines + separators) + 1 (status) + 1 (gap) + 1 (mode line) = 11
-    assert_eq!(terminal.last_height, 11);
+    // Height = 1 (stream) + 1 (gap) + 6 (composer: 4 lines + separators) + 1 (status) + 1 (mode line) = 10
+    assert_eq!(terminal.last_height, 10);
 }
 
 #[test]
@@ -5809,9 +5808,8 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
         before_projection
     );
     let terminal = model.terminal.as_ref().unwrap();
-    // One row per builtin command (9 with /provider), the picker chrome and the Mode Line
-    // with its gap row.
-    assert_eq!(terminal.last_height, 16);
+    // One row per builtin command (9 with /provider), the picker chrome and the Mode Line.
+    assert_eq!(terminal.last_height, 15);
     let buffer = &terminal.terminal.backend().buffer();
     let rendered = buffer
         .content()
@@ -5834,7 +5832,7 @@ fn theme_picker_renders_inline_list_rows() {
 
     // The Modal replaces the 3-row Composer with a 1-row title.
     let terminal = model.terminal.as_ref().unwrap();
-    assert_eq!(terminal.last_height, 10);
+    assert_eq!(terminal.last_height, 9);
     let rendered = terminal
         .terminal
         .backend()
@@ -5860,9 +5858,8 @@ fn picker_view_grows_status_area_height() {
     model.draw();
 
     let terminal = model.terminal.as_ref().unwrap();
-    // One row per builtin command (9 with /provider), the picker chrome and the Mode Line
-    // with its gap row.
-    assert_eq!(terminal.last_height, 16);
+    // One row per builtin command (9 with /provider), the picker chrome and the Mode Line.
+    assert_eq!(terminal.last_height, 15);
 }
 
 #[test]
@@ -5968,8 +5965,7 @@ fn mode_line_stays_visible_with_a_picker_open() {
 fn composer_height_cap_reserves_the_mode_line() {
     let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None, 0, false);
 
-    // The Mode Line's slot is its row plus the blank row above it.
-    assert_eq!(metrics.mode_line_height, 2);
+    assert_eq!(metrics.mode_line_height, 1);
     assert_eq!(
         metrics.stream_height
             + metrics.stream_composer_gap_height
@@ -5987,7 +5983,7 @@ fn picker_height_leaves_room_for_the_composer_gap_and_mode_line() {
         .collect::<Vec<_>>();
     let picker = PickerState::new(PickerKind::Commands, items);
 
-    // 8 rows: stream 1 + gap 1 + Composer 3 + Mode Line 2 (gap + line) leaves 1 for the picker.
+    // 8 rows: stream 1 + gap 1 + Composer 3 + Mode Line 1 leaves 2 for the picker.
     assert_eq!(
         Model::<RealmTerminal>::footer_rows(
             8,
@@ -5995,7 +5991,7 @@ fn picker_height_leaves_room_for_the_composer_gap_and_mode_line() {
             Some(&ActivePicker::References(picker.clone()))
         )
         .status,
-        1
+        2
     );
     // 6 rows: too short for the Mode Line, which gives way; stream + gap + Composer leave 1.
     assert_eq!(
@@ -10317,14 +10313,12 @@ fn footer_heights(height: u16, activity: bool) -> (u16, u16) {
 #[test]
 fn short_terminals_give_up_the_mode_line_then_the_status_bar() {
     // Fixed rows: stream 1 + gap 1 + Composer 3 = 5 (+1 with the Activity Row).
-    // The Mode Line needs two rows: its own and the blank row above it.
     assert_eq!(footer_heights(5, false), (0, 0));
     assert_eq!(footer_heights(6, false), (1, 0));
-    assert_eq!(footer_heights(7, false), (1, 0));
-    assert_eq!(footer_heights(8, false), (1, 2));
+    assert_eq!(footer_heights(7, false), (1, 1));
     assert_eq!(footer_heights(6, true), (0, 0));
     assert_eq!(footer_heights(7, true), (1, 0));
-    assert_eq!(footer_heights(9, true), (1, 2));
+    assert_eq!(footer_heights(8, true), (1, 1));
 }
 
 #[test]
@@ -10411,8 +10405,8 @@ fn an_open_picker_keeps_a_composer_text_row_while_streaming() {
 fn a_tall_enough_terminal_shows_the_whole_picker() {
     let picker = picker_with(5);
 
-    // 10 rows: 1 + 1 + 3 + Mode Line 2 (gap + line) leave 3 rows, so a 5-item picker is capped
-    // at 3 and the rows still add up to the terminal height.
+    // 10 rows: 1 + 1 + 3 + Mode Line 1 leave 4 rows, so a 5-item picker is capped at 4 and
+    // the rows still add up to the terminal height.
     let metrics = Model::<RealmTerminal>::layout_metrics(
         1,
         0,
@@ -10423,7 +10417,7 @@ fn a_tall_enough_terminal_shows_the_whole_picker() {
         false,
     );
 
-    assert_eq!(metrics.status_height, 3);
+    assert_eq!(metrics.status_height, 4);
     assert_eq!(
         metrics.stream_height
             + metrics.stream_composer_gap_height

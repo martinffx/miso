@@ -98,8 +98,6 @@ const STREAM_COMPOSER_GAP_HEIGHT: u16 = 1;
 const ACTIVITY_HEIGHT: u16 = 1;
 const STATUS_HEIGHT: u16 = 1;
 const MODE_LINE_HEIGHT: u16 = 1;
-/// The blank row between the Status Bar and the Mode Line; it goes with the Mode Line.
-const MODE_LINE_GAP: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
 const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
 const MAX_PICKER_STATUS_HEIGHT: u16 = 10;
@@ -3415,13 +3413,11 @@ impl<T: MisoTerminal> Model<T> {
             MIN_COMPOSER_HEIGHT
         };
         let fixed = Self::rows_above_composer(activity_visible) + composer_reserve;
-        // The Mode Line's rows include the blank row above it, so they give way together.
-        let mode_line =
-            if terminal_height >= fixed + STATUS_HEIGHT + MODE_LINE_GAP + MODE_LINE_HEIGHT {
-                MODE_LINE_GAP + MODE_LINE_HEIGHT
-            } else {
-                0
-            };
+        let mode_line = if terminal_height >= fixed + STATUS_HEIGHT + MODE_LINE_HEIGHT {
+            MODE_LINE_HEIGHT
+        } else {
+            0
+        };
         let status = match picker {
             None if terminal_height >= fixed + STATUS_HEIGHT => STATUS_HEIGHT,
             None => 0,
@@ -3543,12 +3539,7 @@ impl<T: MisoTerminal> Model<T> {
             prompt: chunks[5],
             composer: chunks[6],
             status: chunks[7],
-            // The Mode Line is the last row of its slot; the rows above it are the gap.
-            mode_line: ratatui::layout::Rect {
-                y: chunks[8].y + chunks[8].height.saturating_sub(MODE_LINE_HEIGHT),
-                height: chunks[8].height.min(MODE_LINE_HEIGHT),
-                ..chunks[8]
-            },
+            mode_line: chunks[8],
         }
     }
 }

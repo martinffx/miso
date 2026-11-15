@@ -10,7 +10,6 @@ import { Column } from '../tui/column';
 import { isArmed } from '../views/footer';
 import { ActivityRow } from './activity';
 import { Composer } from './composer';
-import { Line } from '../tui/text';
 import { ModeLine } from './mode_line';
 import { PermissionPrompt } from './permission_prompt';
 import { StatusBar } from './status_bar';
@@ -100,8 +99,6 @@ export function Root({ initialNote }: { initialNote?: { option: number; text: st
         <PermissionPrompt calls={waiting} initialNote={initialNote} active={typeof current.keys === 'object' && 'Prompt' in current.keys} onMsg={update} />
       )}
       <StatusBar />
-      {/* MODE_LINE_GAP: a blank row between the Status Bar and the Mode Line. */}
-      <Line />
       <ModeLine />
     </Column>
   );

@@ -145,7 +145,7 @@ The one-line footer under the Composer that shows metadata only: the active Mode
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
-The bottom row of the Viewport, one blank row below the Status Bar. It shows the active Mode by id with the Shift+Tab hint, for example `⏵⏵ plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, with its blank row, so the Composer keeps its text row.
+The bottom row of the Viewport, directly below the Status Bar. It shows the active Mode by id with the Shift+Tab hint, for example `⏵⏵ plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
 _Avoid_: Status Bar, mode label.
 
 **Git Snapshot**:
