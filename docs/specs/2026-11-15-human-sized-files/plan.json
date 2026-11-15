@@ -443,7 +443,7 @@
       },
       {
        "name": "prompt::render",
-       "requirement": "pure render of PromptPanel state into lines",
+       "requirement": "the rendering impl block, including the draw entry points that arm the panel (locality, not privacy)",
        "consumers": [
         "PromptPanel draw callers"
        ]

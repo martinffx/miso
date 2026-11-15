@@ -23,9 +23,9 @@ use uuid::Uuid;
 mod cancellation;
 #[path = "steering/pending_steering.rs"]
 mod pending_steering;
+#[path = "steering/reasoning_items.rs"]
+mod reasoning_items;
 #[path = "steering/stream_termination.rs"]
 mod stream_termination;
-#[path = "steering/thinking_items.rs"]
-mod thinking_items;
 #[path = "steering/tool_responses.rs"]
 mod tool_responses;

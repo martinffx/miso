@@ -1,5 +1,36 @@
-use super::wrap::{hanging_lines, wrap_to_width, wrapped_lines};
-use super::*;
+use super::super::composer::Composer;
+use super::wrap::{wrap_to_width, wrapped_lines};
+use super::{Arming, DETAIL_INDENT, PromptPanel, TabState, Tone};
+use crate::ui::views::text::sanitize_terminal_text;
+use ratatui::style::Style;
+use ratatui::{
+    Frame,
+    layout::Rect,
+    text::{Line, Span},
+    widgets::{Block, Borders, Padding, Paragraph},
+};
+use std::hash::Hash;
+use tuirealm::component::Component;
+
+/// Starts every body row, so the call reads as quoted text.
+const BAR: &str = " │ ";
+const BAR_WIDTH: usize = 3;
+
+/// Blank cells inside the panel on its left and right; the rules stay full width.
+const PANEL_PADDING: u16 = 2;
+/// The most rows an open note takes; a longer note scrolls inside them.
+const MAX_NOTE_ROWS: u16 = 3;
+
+/// Like [`wrapped_lines`], but every row, the first included, starts with [`DETAIL_INDENT`], so a
+/// description or note hangs under its option's label.
+fn hanging_lines(text: &str, width: u16, style: ratatui::style::Style) -> Vec<Line<'static>> {
+    let text_width = usize::from(width).saturating_sub(DETAIL_INDENT.len());
+    sanitize_terminal_text(text)
+        .split('\n')
+        .flat_map(|logical| wrap_to_width(logical, text_width))
+        .map(|row| Line::styled(format!("{DETAIL_INDENT}{row}"), style))
+        .collect()
+}
 
 impl<K: Copy + Eq + Hash> PromptPanel<K> {
     /// One cell per call, the selected one filled. Arrows show there is more than one call.

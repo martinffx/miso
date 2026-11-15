@@ -1,9 +1,11 @@
-use super::TOOL_CALL_LIMIT_ERROR;
 use crate::agent::types::{ItemId, Session};
 use crate::config::ToolLimits;
 use crate::tool::{ToolInvocation, ToolRegistry};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+pub(super) const TOOL_CALL_LIMIT_ERROR: &str =
+    "provider protocol error: provider tool call limit exceeded";
 
 pub(super) struct ToolCallAssembly {
     registry: Arc<ToolRegistry>,

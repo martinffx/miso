@@ -13,14 +13,6 @@ use tuirealm::event::NoUserEvent;
 
 use super::composer::{COMPOSER_TEXT_ATTR, Composer};
 use crate::ui::theme::UiTheme;
-use crate::ui::views::text::sanitize_terminal_text;
-use ratatui::style::Style;
-use ratatui::{
-    Frame,
-    layout::Rect,
-    text::{Line, Span},
-    widgets::{Block, Borders, Padding, Paragraph},
-};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute};
@@ -40,16 +32,8 @@ pub(crate) fn system_clock() -> Clock {
 /// on its way when the selection moved cannot land on a call nobody has had time to read.
 const DWELL: Duration = Duration::from_millis(300);
 
-/// Starts every body row, so the call reads as quoted text.
-const BAR: &str = " │ ";
-const BAR_WIDTH: usize = 3;
-
 /// Indents an option's description and note under its label.
 const DETAIL_INDENT: &str = "     ";
-/// Blank cells inside the panel on its left and right; the rules stay full width.
-const PANEL_PADDING: u16 = 2;
-/// The most rows an open note takes; a longer note scrolls inside them.
-const MAX_NOTE_ROWS: u16 = 3;
 
 /// One numbered choice on a tab.
 #[derive(Debug, Clone, PartialEq, Eq)]

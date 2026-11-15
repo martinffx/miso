@@ -4,7 +4,11 @@ use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::*;
+use super::{
+    Accumulation, AssistantTurn, AssistantTurnStatus, CallSettings, Item, LiveState,
+    RestoredUserTurn, Session, SessionKind, ToolItemOrigin, Turn, TurnStatus, UserTurnStatus,
+};
+use crate::identity::{Same, same_vec};
 
 /// The input struct for a stored `Session`: mirrors its persisted shape
 /// exactly (same field names, order and defaults; `settings`/`accumulation`
@@ -17,7 +21,7 @@ pub(crate) struct RawSession {
     kind: SessionKind,
     id: Uuid,
     #[serde(default)]
-    todos: imbl::Vector<super::todo::TodoItem>,
+    todos: imbl::Vector<crate::agent::todo::TodoItem>,
     turns: imbl::Vector<Arc<Turn>>,
     #[serde(default)]
     pending_restorations: imbl::Vector<RestoredUserTurn>,
@@ -54,7 +58,7 @@ impl TryFrom<RawSession> for Session {
 struct DurableParts<'a> {
     kind: &'a SessionKind,
     id: Uuid,
-    todos: &'a imbl::Vector<super::todo::TodoItem>,
+    todos: &'a imbl::Vector<crate::agent::todo::TodoItem>,
     turns: &'a imbl::Vector<Arc<Turn>>,
     pending_restorations: &'a imbl::Vector<RestoredUserTurn>,
     streaming: Option<(usize, &'a AssistantTurn)>,
@@ -228,7 +232,7 @@ impl Session {
     /// The cross-turn rules a `Session` must satisfy. Production callers are
     /// `TryFrom<RawSession>` and `debug_assert_valid`; `types` tests also call it.
     pub(super) fn validate(&self) -> Result<(), SessionValidationError> {
-        super::todo::validate_todos(self.todos.iter())
+        crate::agent::todo::validate_todos(self.todos.iter())
             .map_err(SessionValidationError::InvalidTodos)?;
         let mut pending_user_turns = 0;
         let mut active_assistant_turns = 0;

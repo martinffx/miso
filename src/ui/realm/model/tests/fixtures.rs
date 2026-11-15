@@ -258,7 +258,11 @@ pub(super) fn assistant_turn_with_items(status: TurnStatus, items: Vec<Item>) ->
     Turn::Assistant(AssistantTurn::for_test(status, timestamp(), items))
 }
 
-pub fn assistant_turn_with_thinking(thinking: &str, response: &str, status: TurnStatus) -> Turn {
+pub(super) fn assistant_turn_with_thinking(
+    thinking: &str,
+    response: &str,
+    status: TurnStatus,
+) -> Turn {
     assistant_turn_with_items(
         status,
         vec![
