@@ -4087,7 +4087,7 @@ fn streaming_snapshot_renders_thinking_items_in_live_projection() {
 
     model.publish(session);
 
-    assert_eq!(live_text(&model), "⠋ Thought: I think\n\n⏺ answer");
+    assert_eq!(live_text(&model), "⏺ Thought: I think\n\n⏺ answer");
 }
 
 #[test]

@@ -942,7 +942,7 @@ fn running_thinking_items_use_spinner_prefix() {
         projected.blocks,
         vec![RenderBlock::ItemCard(ItemCard {
             kind: ItemKind::Thinking,
-            title: "⠋ Thought: inspect the live turn".to_string(),
+            title: "⏺ Thought: inspect the live turn".to_string(),
             summary: None,
             badge: None,
             body: Vec::new(),
@@ -964,7 +964,7 @@ fn running_empty_thinking_items_use_status_placeholder() {
         projected.blocks,
         vec![RenderBlock::ItemCard(ItemCard {
             kind: ItemKind::Thinking,
-            title: "⠋ thinking...".to_string(),
+            title: "⏺ thinking...".to_string(),
             summary: None,
             badge: None,
             body: Vec::new(),

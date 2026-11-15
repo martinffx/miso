@@ -1,22 +1,30 @@
 use std::time::{Duration, SystemTime};
 
-pub(crate) const THINKING_SPINNER_FRAMES: [&str; 10] =
+/// The Activity Row's braille spinner while the turn works.
+pub(crate) const ACTIVITY_SPINNER_FRAMES: [&str; 10] =
     ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-pub(crate) fn thinking_spinner_frame(tick: usize) -> &'static str {
-    THINKING_SPINNER_FRAMES[tick % THINKING_SPINNER_FRAMES.len()]
+/// A dot that pulses on and off while the model thinks, so thinking reads apart from working.
+pub(crate) const THINKING_PULSE_FRAMES: [&str; 4] = ["⏺", "⏺", " ", " "];
+
+pub(crate) fn activity_spinner_frame(tick: usize) -> &'static str {
+    ACTIVITY_SPINNER_FRAMES[tick % ACTIVITY_SPINNER_FRAMES.len()]
+}
+
+pub(crate) fn thinking_pulse_frame(tick: usize) -> &'static str {
+    THINKING_PULSE_FRAMES[tick % THINKING_PULSE_FRAMES.len()]
 }
 
 pub(crate) fn live_activity_status(tick: usize) -> String {
-    format!("{} working...", thinking_spinner_frame(tick))
+    format!("{} working...", activity_spinner_frame(tick))
 }
 
 pub(crate) fn running_thinking_title(text: &str, tick: usize) -> String {
-    format!("{} Thought: {}", thinking_spinner_frame(tick), text)
+    format!("{} Thought: {}", thinking_pulse_frame(tick), text)
 }
 
 pub(crate) fn running_thinking_placeholder_title(tick: usize) -> String {
-    format!("{} thinking...", thinking_spinner_frame(tick))
+    format!("{} thinking...", thinking_pulse_frame(tick))
 }
 
 pub(crate) fn completed_thinking_title(
@@ -43,11 +51,19 @@ mod tests {
     use std::time::SystemTime;
 
     #[test]
-    fn spinner_frame_cycles_through_braille_frames() {
-        assert_eq!(thinking_spinner_frame(0), "⠋");
-        assert_eq!(thinking_spinner_frame(9), "⠏");
-        assert_eq!(thinking_spinner_frame(10), "⠋");
-        assert_eq!(thinking_spinner_frame(25), "⠴");
+    fn activity_spinner_cycles_through_braille_frames() {
+        assert_eq!(activity_spinner_frame(0), "⠋");
+        assert_eq!(activity_spinner_frame(9), "⠏");
+        assert_eq!(activity_spinner_frame(10), "⠋");
+        assert_eq!(activity_spinner_frame(25), "⠴");
+    }
+
+    #[test]
+    fn thinking_pulse_turns_the_dot_on_then_off() {
+        assert_eq!(thinking_pulse_frame(0), "⏺");
+        assert_eq!(thinking_pulse_frame(1), "⏺");
+        assert_eq!(thinking_pulse_frame(2), " ");
+        assert_eq!(thinking_pulse_frame(4), "⏺");
     }
 
     #[test]
@@ -57,21 +73,21 @@ mod tests {
     }
 
     #[test]
-    fn running_thinking_title_uses_braille_spinner_and_thought_label() {
+    fn running_thinking_title_pulses_a_dot_with_the_thought_label() {
         assert_eq!(
             running_thinking_title("Determining the next steps", 0),
-            "⠋ Thought: Determining the next steps"
+            "⏺ Thought: Determining the next steps"
         );
         assert_eq!(
-            running_thinking_title("Determining the next steps", 5),
-            "⠴ Thought: Determining the next steps"
+            running_thinking_title("Determining the next steps", 2),
+            "  Thought: Determining the next steps"
         );
     }
 
     #[test]
-    fn running_thinking_placeholder_title_uses_braille_spinner_and_lowercase_label() {
-        assert_eq!(running_thinking_placeholder_title(0), "⠋ thinking...");
-        assert_eq!(running_thinking_placeholder_title(5), "⠴ thinking...");
+    fn running_thinking_placeholder_title_pulses_a_dot_with_a_lowercase_label() {
+        assert_eq!(running_thinking_placeholder_title(0), "⏺ thinking...");
+        assert_eq!(running_thinking_placeholder_title(2), "  thinking...");
     }
 
     #[test]

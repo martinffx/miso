@@ -1,7 +1,11 @@
 // src/ui/views/thinking_indicator.rs
-export const THINKING_SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+export const ACTIVITY_SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+export const THINKING_PULSE_FRAMES = ['⏺', '⏺', ' ', ' '];
 
-export const thinkingSpinnerFrame = (tick: number): string =>
-  THINKING_SPINNER_FRAMES[tick % THINKING_SPINNER_FRAMES.length];
+export const activitySpinnerFrame = (tick: number): string =>
+  ACTIVITY_SPINNER_FRAMES[tick % ACTIVITY_SPINNER_FRAMES.length];
 
-export const liveActivityStatus = (tick: number): string => `${thinkingSpinnerFrame(tick)} working...`;
+export const thinkingPulseFrame = (tick: number): string =>
+  THINKING_PULSE_FRAMES[tick % THINKING_PULSE_FRAMES.length];
+
+export const liveActivityStatus = (tick: number): string => `${activitySpinnerFrame(tick)} working...`;
