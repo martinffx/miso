@@ -1,0 +1,158 @@
+use super::*;
+
+#[test]
+fn locked_composer_preserves_text_and_only_allows_interrupt() {
+    let mut composer = Composer::new();
+    composer.on(&Event::Paste("submitted".into()));
+    composer.attr(
+        Attribute::Custom(COMPOSER_LOCKED_ATTR),
+        AttrValue::Flag(true),
+    );
+    assert_eq!(composer.on(&Event::Paste("more".into())), None);
+    assert_eq!(
+        composer.on(&Event::Keyboard(KeyEvent {
+            code: Key::Enter,
+            modifiers: KeyModifiers::NONE
+        })),
+        None
+    );
+    assert_eq!(
+        composer.on(&Event::Keyboard(KeyEvent {
+            code: Key::Char('x'),
+            modifiers: KeyModifiers::NONE
+        })),
+        None
+    );
+    assert_eq!(
+        composer.on(&Event::Keyboard(KeyEvent {
+            code: Key::Char('c'),
+            modifiers: KeyModifiers::CONTROL
+        })),
+        Some(UiMsg::Interrupt(InterruptSource::CtrlC))
+    );
+    composer.attr(
+        Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR),
+        AttrValue::String("changed".into()),
+    );
+    assert_eq!(composer.current_text(), "submitted");
+}
+
+#[test]
+fn key_to_action_maps_all_bindings() {
+    assert_eq!(
+        key_to_action(&key_event(Key::Enter, KeyModifiers::SHIFT)),
+        Some(ComposerAction::Newline)
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Enter, KeyModifiers::NONE)),
+        Some(ComposerAction::Submit)
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('c'), KeyModifiers::CONTROL)),
+        Some(ComposerAction::Interrupt(InterruptSource::CtrlC))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('b'), KeyModifiers::CONTROL)),
+        Some(ComposerAction::Move(Direction::Left))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('f'), KeyModifiers::CONTROL)),
+        Some(ComposerAction::Move(Direction::Right))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('a'), KeyModifiers::CONTROL)),
+        Some(ComposerAction::GoTo(Position::Begin))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('e'), KeyModifiers::CONTROL)),
+        Some(ComposerAction::GoTo(Position::End))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('k'), KeyModifiers::CONTROL)),
+        Some(ComposerAction::DelLineByEnd)
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('u'), KeyModifiers::CONTROL)),
+        Some(ComposerAction::DelLineByHead)
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('w'), KeyModifiers::CONTROL)),
+        Some(ComposerAction::DelWord)
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('b'), KeyModifiers::ALT)),
+        Some(ComposerAction::MoveWordBack)
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('f'), KeyModifiers::ALT)),
+        Some(ComposerAction::MoveWordForward)
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('d'), KeyModifiers::ALT)),
+        Some(ComposerAction::DelNextWord)
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Backspace, KeyModifiers::ALT)),
+        Some(ComposerAction::DelWord)
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Esc, KeyModifiers::NONE)),
+        Some(ComposerAction::Interrupt(InterruptSource::Esc))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Backspace, KeyModifiers::NONE)),
+        Some(ComposerAction::Delete)
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Delete, KeyModifiers::NONE)),
+        Some(ComposerAction::Cancel)
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Left, KeyModifiers::NONE)),
+        Some(ComposerAction::Move(Direction::Left))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Right, KeyModifiers::NONE)),
+        Some(ComposerAction::Move(Direction::Right))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Up, KeyModifiers::NONE)),
+        Some(ComposerAction::Move(Direction::Up))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Down, KeyModifiers::NONE)),
+        Some(ComposerAction::Move(Direction::Down))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Home, KeyModifiers::NONE)),
+        Some(ComposerAction::GoTo(Position::Begin))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::End, KeyModifiers::NONE)),
+        Some(ComposerAction::GoTo(Position::End))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Tab, KeyModifiers::NONE)),
+        Some(ComposerAction::Type('\t'))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::BackTab, KeyModifiers::SHIFT)),
+        Some(ComposerAction::CycleMode)
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('a'), KeyModifiers::NONE)),
+        Some(ComposerAction::Type('a'))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('A'), KeyModifiers::SHIFT)),
+        Some(ComposerAction::Type('A'))
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('1'), KeyModifiers::CONTROL)),
+        None
+    );
+    assert_eq!(
+        key_to_action(&key_event(Key::Char('x'), KeyModifiers::ALT)),
+        None
+    );
+}

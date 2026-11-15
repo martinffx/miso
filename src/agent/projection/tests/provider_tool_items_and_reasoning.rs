@@ -1,0 +1,109 @@
+use super::*;
+
+#[test]
+fn provider_tool_items_project_native_call_and_output_in_item_order() {
+    let session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::Finalized,
+        vec![
+            response_item("before"),
+            Item::Tool(
+                ToolItem::fixture(
+                    "read",
+                    "{\"path\":\"src/lib.rs\"}",
+                    ToolItemStatus::Completed,
+                    Some(crate::agent::types::fixture_tool_result(
+                        ToolItemStatus::Completed,
+                        "Read lines 1-1 from src/lib.rs.".to_string(),
+                    )),
+                )
+                .with_origin(ToolItemOrigin::provider(
+                    "fc_1".to_string(),
+                    "call_1".to_string(),
+                )),
+            ),
+            response_item("after"),
+            Item::Tool(
+                ToolItem::fixture(
+                    "write",
+                    "{\"path\":\"src/lib.rs\",\"content\":\"x\"}",
+                    ToolItemStatus::Failed,
+                    Some(crate::tool::ToolResult::from_execution(
+                        Err(crate::tool::ToolError::failure("io", "failed")),
+                        true,
+                    )),
+                )
+                .with_origin(ToolItemOrigin::provider(
+                    "fc_2".to_string(),
+                    "call_2".to_string(),
+                )),
+            ),
+        ],
+    )]);
+
+    assert_eq!(
+        prompt_turns_for_pending_call(&session),
+        vec![
+            PromptTurn::Assistant {
+                content: "before".to_string()
+            },
+            PromptTurn::ToolCall {
+                call_id: "call_1".to_string(),
+                name: "read".to_string(),
+                arguments: "{\"path\":\"src/lib.rs\"}".to_string(),
+            },
+            PromptTurn::ToolOutput {
+                call_id: "call_1".to_string(),
+                output: "Read lines 1-1 from src/lib.rs.".to_string(),
+            },
+            PromptTurn::Assistant {
+                content: "after".to_string()
+            },
+            PromptTurn::ToolCall {
+                call_id: "call_2".to_string(),
+                name: "write".to_string(),
+                arguments: "{\"path\":\"src/lib.rs\",\"content\":\"x\"}".to_string(),
+            },
+            PromptTurn::ToolOutput {
+                call_id: "call_2".to_string(),
+                output: "Error [io]: failed".to_string(),
+            },
+        ]
+    );
+}
+
+fn tagged_reasoning_item(summary: &str, provider: Option<ProviderKind>) -> Item {
+    let item = ReasoningItem::new(summary, ReasoningItemStatus::Completed)
+        .with_encrypted_content(Some("encrypted"));
+    Item::Reasoning(match provider {
+        Some(provider) => item.with_provider(provider),
+        None => item,
+    })
+}
+
+#[test]
+fn reasoning_replays_only_to_the_provider_that_produced_it() {
+    let mut session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::Finalized,
+        vec![
+            tagged_reasoning_item("openai", Some(ProviderKind::OpenAi)),
+            tagged_reasoning_item("openrouter", Some(ProviderKind::OpenRouter)),
+            tagged_reasoning_item("untagged", None),
+        ],
+    )]);
+    let summaries = |session: &Session| -> Vec<String> {
+        prompt_turns_for_pending_call(session)
+            .into_iter()
+            .filter_map(|turn| match turn {
+                PromptTurn::Reasoning { summaries, .. } => Some(summaries.concat()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    assert_eq!(summaries(&session), ["openai", "untagged"]);
+
+    session.replace_settings(crate::agent::types::CallSettings::with_model(
+        "openrouter/moonshotai/kimi-k3".parse().unwrap(),
+    ));
+    assert_eq!(summaries(&session), ["openrouter", "untagged"]);
+}
