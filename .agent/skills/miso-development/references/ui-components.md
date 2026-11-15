@@ -9,7 +9,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | `Memo`, `ScrollList` (miso-free kit) | `src/ui/component/memo.rs`, `src/ui/component/scroll_list.rs` |
 | `AgentStore` (pinned root, `dispatch(Command)`, Agent-gone error) | `src/ui/store/agent.rs` |
 | `UiStore` (reducer: `UiState`, `UiAction`, selectors) | `src/ui/store/ui.rs` |
-| `Shared<S>` handle | `src/ui/store/mod.rs` |
+| `Shared<S>` handle | `src/ui/store.rs` |
 | `Screen { base, prompt, keys }` | `src/ui/store/screen.rs` |
 | Derived turn summary (`shown_turn`, `TurnState`) | `src/ui/store/turn.rs` |
 | Frame-step predicates (`steps`) | `src/ui/realm/steps.rs` |

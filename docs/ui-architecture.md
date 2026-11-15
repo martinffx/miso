@@ -91,5 +91,5 @@ Test at the edges (ADR-0003):
 
 - **Components:** inline tests in `src/ui/realm/components/*.rs` build the component with injected stores (`AgentStore::detached`, `Shared<UiStore>`) and a frozen clock, draw it into a ratatui test buffer and assert on text; keys in, store state and commands out.
 - **Memo and stores:** `Memo` recomputes on changed deps and not on `Same` deps (`src/ui/component/memo.rs`); `AgentStore` tests cover `pin_root`, `select` and `dispatch` reaching, or failing to reach, the sink (`src/ui/store/agent.rs`).
-- **Frame steps and flows:** `UiHarness` in `src/ui/realm/model/tests.rs`, with `FakeTerminal` and `frozen_clock`. Publish a Session with `Model::update_published`, run a frame, and assert on scrollback, the Composer, focus and commands sent. Never assert on private fields.
+- **Frame steps and flows:** `UiHarness` in `src/ui/realm/model/tests/harness.rs`, with `FakeTerminal` and `frozen_clock`. Publish a Session with `Model::update_published`, run a frame, and assert on scrollback, the Composer, focus and commands sent. Never assert on private fields.
 - **Idempotence:** a frame with no publish changes nothing; an unrelated publish leaves armed state (prompt dwell, Interrupted) untouched.
