@@ -198,7 +198,12 @@ impl UiHarness {
     }
 
     /// The Agent publishes that it did not apply the decision or reply on `owner`'s `item`.
-    pub fn fail_prompt(&mut self, owner: uuid::Uuid, item: uuid::Uuid, failure: PromptFailure) {
+    pub(super) fn fail_prompt(
+        &mut self,
+        owner: uuid::Uuid,
+        item: uuid::Uuid,
+        failure: PromptFailure,
+    ) {
         self.model.update_published(|session| {
             session.live_mut().fail_prompt(
                 crate::agent::types::PromptKey {
@@ -210,7 +215,12 @@ impl UiHarness {
         });
     }
 
-    pub fn reject(&mut self, owner: uuid::Uuid, item: uuid::Uuid, reason: DecisionRejection) {
+    pub(super) fn reject(
+        &mut self,
+        owner: uuid::Uuid,
+        item: uuid::Uuid,
+        reason: DecisionRejection,
+    ) {
         self.fail_prompt(owner, item, PromptFailure::Decision(reason));
     }
 

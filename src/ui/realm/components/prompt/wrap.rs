@@ -1,4 +1,3 @@
-use super::DETAIL_INDENT;
 use crate::ui::views::text::{sanitize_terminal_text, wrap_words};
 use ratatui::buffer::CellWidth;
 use ratatui::style::Style;
@@ -70,20 +69,5 @@ pub(super) fn wrapped_lines(
         .split('\n')
         .flat_map(|logical| wrap_to_width(logical, usize::from(width)))
         .map(|line| Line::styled(line, style))
-        .collect()
-}
-
-/// Like [`wrapped_lines`], but every row, the first included, starts with [`DETAIL_INDENT`], so a
-/// description or note hangs under its option's label.
-pub(super) fn hanging_lines(
-    text: &str,
-    width: u16,
-    style: ratatui::style::Style,
-) -> Vec<Line<'static>> {
-    let text_width = usize::from(width).saturating_sub(DETAIL_INDENT.len());
-    sanitize_terminal_text(text)
-        .split('\n')
-        .flat_map(|logical| wrap_to_width(logical, text_width))
-        .map(|row| Line::styled(format!("{DETAIL_INDENT}{row}"), style))
         .collect()
 }

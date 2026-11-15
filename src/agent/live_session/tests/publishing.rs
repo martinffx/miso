@@ -11,8 +11,6 @@ fn observe_returns_the_latest_published_session_after_a_burst() {
     assert_eq!(observed, *live.session());
 }
 
-/// Whether a subscriber registered now would be woken by a publish.
-
 #[test]
 fn a_real_change_publishes_exactly_once() {
     let (_dir, mut live, view) = new_live();

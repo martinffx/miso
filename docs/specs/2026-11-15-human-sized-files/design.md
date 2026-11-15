@@ -17,7 +17,7 @@ Epic: bd `miso-7zfa`. Follows PR #57 (`chore/file-size-guard`), which made 1000 
 - Extracting production modules that are already deep: types with a small interface whose fields can become private.
 
 **Out of scope**
-- Redesigning `Session` (97 `pub` methods), the Agent loop (`run_agent_loop` is a single 437-line function) and `Model` (`Pickers`). Each gets its own design spec, done with the user before any code, because finding their deep modules changes interfaces. `src/ui/realm/model.rs`, `src/agent/loop_task.rs` and `src/agent/types.rs` stay on the allowlist, at lower recorded sizes.
+- Redesigning `Session` (97 `pub` methods), the Agent loop (`run_agent_loop` is a single 437-line function) and `Model` (`Pickers`). Each gets its own design spec, done with the user before any code, because finding their deep modules changes interfaces. `src/ui/realm/model.rs`, `src/agent/loop_task.rs` and `src/agent/types.rs` stay on the allowlist: `loop_task.rs` and `types.rs` at lower recorded sizes, `model.rs` unchanged until its own spec.
 - Files of 500–1000 lines (the check warns; splitting them is optional).
 
 ## Why not split the production files by moving impl blocks
@@ -40,10 +40,10 @@ A Rust child module sees its ancestors' private items, including private struct 
 | From | New module | Moves | Interface |
 |---|---|---|---|
 | `src/agent/loop_task.rs` | `loop_task/tool_call_assembly.rs` | `ToolCallAssembly` | `new`, `start`, `append_delta`, `complete`, `take_admissible`, `fail_incomplete`, `has_calls`, `calls_seen`, `overflowed`, `fail`: whatever the loop calls today |
-| `src/agent/loop_task.rs` | `loop_task/call_state.rs` | `CallState`, `CallPhase`, `WorkState` | The stream methods the loop calls (`start_stream`, `end_stream`, `cancel_stream`, `stop_stream`, `drop_all`, `interrupt_pending`, `clear_interrupt`, `is_streaming`, `tools`); fields private where callers allow |
+| `src/agent/loop_task.rs` | `loop_task/call_state.rs` | `CallState`, `CallPhase` (`WorkState` stays in `loop_task.rs`: it is unrelated to the call state) | The stream methods the loop calls (`start_stream`, `end_stream`, `cancel_stream`, `stop_stream`, `drop_all`, `interrupt_pending`, `clear_interrupt`, `is_streaming`, `tools`); fields private where callers allow |
 | `src/agent/loop_task.rs` | `loop_task/rule_watch.rs` | `RuleWatch` | `new`, `is_active`, `changed` |
 | `src/ui/realm/components/prompt.rs` | `prompt/wrap.rs` | `wrap_to_width`, `split_graphemes`, `wrapped_lines`, `hanging_lines` | The functions `prompt.rs` calls |
-| `src/ui/realm/components/prompt.rs` | `prompt/render.rs` | The second `impl PromptPanel` block (rendering: `tab_strip`, `body_lines`, `banner_height`, `option_lines`, `footer`, `note_rows` and the draw entry points) | Unchanged public methods |
+| `src/ui/realm/components/prompt.rs` | `prompt/render.rs` | The second `impl PromptPanel` block (rendering: `tab_strip`, `body_lines`, `banner_height`, `option_lines`, `footer`, `note_rows` and the draw entry points) | Unchanged public methods. **Exception to rule 6 and the impl-block rationale above:** this is a locality split along the existing render block, not a privacy seam. `view` still writes the panel's Arming state (`Disarmed`, `ShownAt`, `drawn`), while the rest of the arming rule stays in `prompt.rs`. It does hide the line builders from key handling. |
 | `src/agent/types.rs` | `types/durable.rs` | `TryFrom<RawSession> for Session`, `DurableParts`, `DurableTurn`, `validate`, `SessionValidationError` and its helpers | `TryFrom`, `SessionValidationError` (re-exported at its current path) |
 
 A field that a caller still reads directly stays as visible as it is. Record it in the task's notes for the follow-up design spec rather than redesigning the caller.
@@ -57,4 +57,4 @@ A field that a caller still reads directly stays as visible as it is. Record it 
 ## Validation
 
 - After each task: `make lint` (fmt, Clippy for both feature sets including `mod_module_files`, and the size check) and `make test` pass, and the test counts are unchanged.
-- At the end: the allowlist holds only `src/ui/realm/model.rs`, `src/agent/loop_task.rs` and `src/agent/types.rs`, each at a lower recorded size than today, and no new errors.
+- At the end: the allowlist holds only `src/ui/realm/model.rs`, `src/agent/loop_task.rs` and `src/agent/types.rs`, with `loop_task.rs` and `types.rs` at lower recorded sizes and `model.rs` unchanged, and no new errors.

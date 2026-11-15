@@ -55,12 +55,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinSet};
-use tool_call_assembly::ToolCallAssembly;
+use tool_call_assembly::{TOOL_CALL_LIMIT_ERROR, ToolCallAssembly};
 
 /// What the user reads when a provider switch, or `/provider`, arrives during a turn.
 const TURN_ACTIVE_REFUSAL: &str = "finish or stop the current turn first";
-
-const TOOL_CALL_LIMIT_ERROR: &str = "provider protocol error: provider tool call limit exceeded";
 
 /// The agent loop: a long-lived async task that owns one session.
 ///

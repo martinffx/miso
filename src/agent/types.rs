@@ -6,7 +6,6 @@ use std::time::SystemTime;
 use uuid::Uuid;
 
 use super::shell_permissions::{PermissionRule, ShellRules};
-use super::todo;
 use crate::config::{Config, ModelId};
 use crate::identity::{Same, same_vec, same_vec_by};
 
