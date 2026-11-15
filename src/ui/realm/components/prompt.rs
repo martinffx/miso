@@ -44,8 +44,6 @@ const BAR_WIDTH: usize = 3;
 
 /// Indents an option's description and note under its label.
 const DETAIL_INDENT: &str = "     ";
-/// The label in front of an open note, after [`DETAIL_INDENT`].
-const NOTE_LABEL: &str = "note: ";
 /// Blank cells inside the panel on its left and right; the rules stay full width.
 const PANEL_PADDING: u16 = 2;
 /// The most rows an open note takes; a longer note scrolls inside them.
@@ -264,6 +262,14 @@ pub(crate) struct PromptPanel<K> {
     /// The tab the last frame drew, so keys that arrive before a tab was ever drawn can be told
     /// from keys meant for it.
     drawn: Option<K>,
+    /// The open editor's label; `None` reads `note`.
+    editor_label: Option<String>,
+    /// A message hanging under the open editor.
+    editor_error: Option<String>,
+    /// Replaces the footer keys; a panel with one has no notes, so Tab does not open the editor.
+    footer_text: Option<String>,
+    /// A commit keeps the selected tab instead of moving to the next open one.
+    stay_on_commit: bool,
 }
 
 impl<K: Copy + Eq + Hash> PromptPanel<K> {
@@ -282,6 +288,48 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             editing: false,
             arming: Arming::Disarmed,
             drawn: None,
+            editor_label: None,
+            editor_error: None,
+            footer_text: None,
+            stay_on_commit: false,
+        }
+    }
+
+    /// A commit keeps the selected tab instead of moving to the next open one.
+    // Unused until the /config panel adopts it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn staying_on_commit(mut self) -> Self {
+        self.stay_on_commit = true;
+        self
+    }
+
+    /// Labels the open editor (`{label}: `, `note` by default) and hangs `error` under it.
+    // Unused until the /config panel adopts it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_editor(&mut self, label: Option<String>, error: Option<String>) {
+        self.editor_label = label;
+        self.editor_error = error;
+        self.option_list.invalidate();
+    }
+
+    /// Replaces the footer text. With a footer set, Tab no longer opens the note editor.
+    // Unused until the /config panel adopts it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_footer(&mut self, text: impl Into<String>) {
+        self.footer_text = Some(text.into());
+    }
+
+    /// Sets the draft of tab `key` and opens the editor on that option, as Tab would.
+    ///
+    /// The editor takes typing at once, but a commit disarms the panel and Enter commits only
+    /// once a draw has re-armed it and the dwell has passed (`without_dwell` in tests makes the
+    /// draw alone enough). Until then Enter on the editor is inert.
+    // Unused until the /config panel adopts it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn open_editor(&mut self, key: K, highlight: usize, text: String) {
+        self.set_draft(key, highlight, text);
+        if self.selected == Some(key) {
+            self.set_editing(true);
         }
     }
 
@@ -542,14 +590,17 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let draft = self.draft_mut()?.clone();
         // The tab is still `Open` in this panel until the adapter marks it sent, so the next
         // open tab is the first one after it.
-        let next = self.selected_index().and_then(|at| {
-            self.tabs
-                .iter()
-                .enumerate()
-                .skip(at + 1)
-                .find(|(_, tab)| tab.state == TabState::Open)
-                .map(|(index, _)| index)
-        });
+        let next = self
+            .selected_index()
+            .filter(|_| !self.stay_on_commit)
+            .and_then(|at| {
+                self.tabs
+                    .iter()
+                    .enumerate()
+                    .skip(at + 1)
+                    .find(|(_, tab)| tab.state == TabState::Open)
+                    .map(|(index, _)| index)
+            });
         self.arming = Arming::Disarmed;
         if let Some(next) = next {
             self.select_tab(next);
@@ -585,7 +636,10 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             }
             Key::Esc => Some(PanelOutcome::Interrupt),
             Key::Tab
-                if plain && self.selected.is_some() && !matches!(self.arming, Arming::Disarmed) =>
+                if plain
+                    && self.footer_text.is_none()
+                    && self.selected.is_some()
+                    && !matches!(self.arming, Arming::Disarmed) =>
             {
                 self.set_editing(!self.editing);
                 None
@@ -818,6 +872,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             return "Ctrl-↓: read the rest of the call before answering, or enlarge the terminal."
                 .to_owned();
         }
+        if let Some(text) = &self.footer_text {
+            return text.clone();
+        }
         let call = if self.tabs.len() > 1 {
             "←/→ call · "
         } else {
@@ -840,6 +897,14 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         u16::try_from(lines.clamp(1, usize::from(MAX_NOTE_ROWS))).unwrap_or(MAX_NOTE_ROWS)
     }
 
+    /// The error hung under the open editor, wrapped like a description.
+    fn error_lines(&self, width: u16) -> Vec<Line<'static>> {
+        match (&self.editor_error, self.editing) {
+            (Some(error), true) => hanging_lines(error, width, self.theme.accent_bold),
+            _ => Vec::new(),
+        }
+    }
+
     pub(crate) fn desired_height(&self, width: u16) -> u16 {
         let inner = width.saturating_sub(2 * PANEL_PADDING).max(1);
         let rows = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
@@ -849,6 +914,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             .saturating_add(rows(self.body_lines(inner).0.len()))
             .saturating_add(rows(self.option_lines(inner).0.len()))
             .saturating_add(editor)
+            .saturating_add(rows(self.error_lines(inner).len()))
     }
 
     /// Draws the panel in `area`, then arms it: the selected tab has been shown, so Enter
@@ -888,8 +954,14 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let footer_height = take(1);
         let banner_height = take(self.banner_height());
         let editor_height = take(self.note_rows());
-        let content_height = left;
         let rows = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
+        let error_lines = self.error_lines(inner.width);
+        let error_height = if editor_height > 0 {
+            take(rows(error_lines.len()))
+        } else {
+            0
+        };
+        let content_height = left;
         // The lists are taken out of `self` while they rebuild, since building reads the rest.
         let mut option_list = std::mem::take(&mut self.option_list);
         let option_total = option_list.fit(inner.width, |width| {
@@ -946,10 +1018,14 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             frame.render_widget(Paragraph::new(lines[..head].to_vec()), row(rows(head)));
             let editor = row(editor_height);
             let indent = DETAIL_INDENT.len() as u16;
-            let label = NOTE_LABEL.len() as u16;
+            let label_text = format!(
+                "{}: ",
+                sanitize_terminal_text(self.editor_label.as_deref().unwrap_or("note"))
+            );
+            let label = label_text.chars().count() as u16;
             if editor.width > indent + label {
                 frame.render_widget(
-                    Paragraph::new(NOTE_LABEL).style(self.theme.secondary),
+                    Paragraph::new(label_text).style(self.theme.secondary),
                     Rect::new(editor.x + indent, editor.y, label, 1),
                 );
                 self.editor.view(
@@ -962,6 +1038,10 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                     ),
                 );
             }
+            frame.render_widget(
+                Paragraph::new(error_lines[..usize::from(error_height)].to_vec()),
+                row(error_height),
+            );
             frame.render_widget(
                 Paragraph::new(lines[end..end + tail].to_vec()),
                 row(rows(tail)),
@@ -1354,6 +1434,71 @@ mod tests {
         tap(&mut panel, Key::Tab);
         let rows = screen(&mut panel, 80, 24);
         assert!(shows(&rows, "note: why"), "{rows:#?}");
+    }
+
+    #[test]
+    fn set_editor_labels_the_open_editor_and_hangs_the_error_under_it() {
+        let mut panel = armed(&["a"]);
+        screen(&mut panel, 80, 24);
+        tap(&mut panel, Key::Tab);
+        let before = panel.desired_height(80);
+        panel.set_editor(Some("max agents".into()), Some("not a number".into()));
+        assert_eq!(panel.desired_height(80), before + 1);
+        let rows = screen(&mut panel, 80, 24);
+        assert!(shows(&rows, "       max agents:"), "{rows:#?}");
+        assert!(shows(&rows, "       not a number"), "{rows:#?}");
+        assert!(!shows(&rows, "note: "), "{rows:#?}");
+
+        // Saved notes keep their own label once the editor closes.
+        for ch in "5".chars() {
+            tap(&mut panel, Key::Char(ch));
+        }
+        tap(&mut panel, Key::Esc);
+        let rows = screen(&mut panel, 80, 24);
+        assert!(shows(&rows, "note: 5"), "{rows:#?}");
+        assert!(!shows(&rows, "not a number"), "{rows:#?}");
+    }
+
+    #[test]
+    fn open_editor_after_a_commit_commits_the_typed_text_once_drawn() {
+        let mut panel = armed(&["a"]).staying_on_commit();
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+        panel.open_editor("a", 1, "4".into());
+        assert!(panel.is_editing());
+        // Disarmed: typing lands in the editor but Enter is inert until a draw re-arms.
+        tap(&mut panel, Key::Char('2'));
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+        screen(&mut panel, 80, 24);
+        assert_eq!(
+            tap(&mut panel, Key::Enter),
+            Some(PanelOutcome::Commit {
+                key: "a",
+                option: 1,
+                note: "42".into()
+            })
+        );
+    }
+
+    #[test]
+    fn staying_on_commit_keeps_the_selected_tab() {
+        let mut panel = PromptPanel::new(default_theme(), system_clock())
+            .without_dwell()
+            .staying_on_commit();
+        panel.set_tabs("chip", open(&["a", "b"]));
+        panel.arm();
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+        assert_eq!(panel.selected(), Some("a"));
+    }
+
+    #[test]
+    fn a_custom_footer_replaces_the_keys_and_tab_no_longer_opens_the_editor() {
+        let mut panel = armed(&["a"]);
+        panel.set_footer("Enter save · Esc close");
+        let rows = screen(&mut panel, 80, 24);
+        assert!(shows(&rows, "Enter save · Esc close"), "{rows:#?}");
+        assert!(!shows(&rows, "Tab note"), "{rows:#?}");
+        tap(&mut panel, Key::Tab);
+        assert!(!panel.is_editing());
     }
 
     #[test]
