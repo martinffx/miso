@@ -1,0 +1,611 @@
+{
+  "feature": "session-log",
+  "spec": "docs/specs/2026-11-15-session-log/design.md",
+  "goal": "Event-source the Session through pure deciders and Session::update, and save it as an append-only JSONL Session Log with request ids and an attach API behind the daemon feature",
+  "preserved_behavior": [
+    "The TUI is unchanged: it reads the published Session and LiveState slots, and a no-op change publishes nothing",
+    "--continue and --resume semantics, including the Workspace Root filter and OnlyUnsupportedSessions",
+    "v4 and v5 Sessions still open (imported on first open)",
+    "Startup recovery outcomes: Submitting user turns go back to Ready, open tool turns become Interrupted with tools Cancelled or Interrupted, a Streaming turn with no tool items vanishes, unsettled children are settled Interrupted and imported",
+    "A child's first log is written before the parent gets its receipt, and its outcome is on disk before the root imports it",
+    "A root with no turns and no Pending Restorations leaves no file",
+    "0700/0600 permissions, no symlinks, and the sessions/<project-key>/ layout"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Foundation: events, update and the log edge",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "A Session changes only by folding Session Events through update",
+          "depends_on": [],
+          "inputs": [
+            "design.md: Functional core, What gets logged, API Design (SessionEvent, LiveDelta)",
+            "Session invariants in validate() (src/agent/types/durable.rs ~234-353) and check_persistable (src/session_store.rs)",
+            "Same/ptr_eq change detection (src/identity.rs, ADR-0012)"
+          ],
+          "description": "Create the pure event core. SessionEvent: Created{id, kind, origin, branch, created_at, session}, TurnUpserted, ItemUpserted{turn_id, after, item}, TurnRemoved, SessionSet(SessionField), Rejected{reason}. LiveDelta: AssistantTurnStarted, TextChunk (creates the response item if new), ReasoningChunk, ToolProgress. Session::update and Session::stream copy on write, insert or replace by id (never by position), place new items after `after`, keep an assistant or user turn's items when its header is upserted, and reject unknown ids or broken invariants with ApplyError. SessionDraft holds the Session, the events applied so far in order, and in-memory-only changes (accumulation, settings, LiveState); a draft applies one decider result at a time. Add a durable-value helper (serde_json value of durable_snapshot) for comparing Sessions by value. No mutators change yet.",
+          "files": {
+            "reuse": [
+              "src/agent/types/durable.rs (validate, durable_snapshot, RawSession)",
+              "src/agent/types.rs (Turn)",
+              "src/agent/types/assistant_turn.rs (Item)",
+              "src/agent/types/tool_item.rs (ToolItem)",
+              "src/identity.rs"
+            ],
+            "create": [
+              "src/agent/types/event.rs",
+              "src/agent/types/event_tests.rs"
+            ],
+            "modify": [
+              "src/agent/types.rs (module wiring, Deserialize where events need it)"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "SessionEvent / Session::update",
+              "requirement": "Replay must reproduce the live Session (US-1) and events are the stored form (US-2)",
+              "consumers": ["deciders (T5-T9)", "SessionLog replay (T2)", "LiveSession::commit (T10)"]
+            },
+            {
+              "name": "LiveDelta / Session::stream",
+              "requirement": "Streaming changes are published but never logged",
+              "consumers": ["assistant streaming in the loop (T6)", "attach updates (T13)"]
+            },
+            {
+              "name": "SessionDraft",
+              "requirement": "Chained steps and in-memory-only changes publish once per request",
+              "consumers": ["loop call sites (T5-T9)", "LiveSession::commit (T10)"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "update: TurnUpserted inserts a new turn at the end and replaces an existing one by id",
+              "update: an assistant or user turn header upsert keeps the items already held",
+              "update: ItemUpserted places a new item after `after`, or first when after is None",
+              "update: TurnRemoved then TurnUpserted moves a turn to the end",
+              "update: unknown turn or item id is rejected",
+              "update: an event breaking an invariant (two active assistant turns) is rejected",
+              "update: untouched turns keep their Arc (ptr_eq)",
+              "stream: AssistantTurnStarted, TextChunk creating then extending a response item, ToolProgress",
+              "serde round trip for every SessionEvent and LiveDelta variant"
+            ],
+            "acceptance": [
+              "Nothing in event.rs performs IO, reads a clock or mints an id",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "A Session Log opens, replays, appends and locks",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md: IO edge SessionLog, Errors, Data Model",
+            "Today's write safety in SessionStore::write (src/session_store.rs ~195-224): 0600/0700, symlink refusal, fsync seam"
+          ],
+          "description": "Create SessionLog. LogLine {seq, at, request_id?, event}. open_writer: exclusive libc::flock on <id>.jsonl (Locked if held by any other open file), read lines, truncate a torn last line with a warning, Corrupt for any other bad line, Gap for a seq break, fold through Session::update, validate once. read_log: no lock, ignores an incomplete last line. Writer: a dedicated OS thread that appends committed batches in order (one line per event), flushes, fsyncs (coalesced) when a batch carries a terminal turn status or a settled tool call, answers flush requests with an ack after everything earlier is written and synced, and on a write error truncates to the last good offset and poisons the log. Deleting a log under its lock. Permissions and symlink refusal as today; a counting fsync seam for tests. Not wired into LiveSession yet.",
+          "files": {
+            "reuse": [
+              "src/session_store.rs (permission and symlink helpers, fsync seam pattern)",
+              "libc (already a dependency)"
+            ],
+            "create": [
+              "src/session_store/log.rs",
+              "src/session_store/log_tests.rs"
+            ],
+            "modify": [
+              "src/session_store.rs (module wiring, LogError)"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "SessionLog (open_writer, read_log, writer thread)",
+              "requirement": "Append-only storage with one writer per Session (US-2, US-4)",
+              "consumers": ["LiveSession (T10)", "latest/children (T4)", "replay check (T11)", "attach backlog (T13)"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a new log written by the writer replays to the same Session by value",
+              "a torn last line is truncated and the log opens",
+              "a corrupt middle line is Corrupt; a seq gap is Gap",
+              "a second open_writer on the same log is Locked; read_log succeeds while it is held",
+              "fsync happens for a batch with a terminal turn status or settled tool and not for others (fsync seam)",
+              "flush returns only after earlier batches are written",
+              "a simulated write error truncates to the last good line and later appends fail Poisoned",
+              "files are 0600 in 0700 directories and a symlinked log is refused"
+            ],
+            "acceptance": [
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "v4 and v5 Sessions import into a log, and tests seed logs",
+          "depends_on": ["T2"],
+          "inputs": [
+            "design.md: Migration, Created",
+            "RawV4Record / RawV5Record and parse_record (src/session_store.rs)",
+            "Golden fixtures in src/session_store/fixtures/ and golden_tests.rs"
+          ],
+          "description": "On open_writer, when no <id>.jsonl exists but a v4/v5 <id>.json does (root or child), parse it with the existing import parsers, write a log whose only line is Created carrying that Session (origin from the record, or the handle's for v4), fsync, then remove the .json. Add a test-only seed_log(store, &Session) that writes a Created log, and move the store.write test seeds (harness.rs seed, live_session/tests/, session_store/tests/, loop tests) to it.",
+          "files": {
+            "reuse": [
+              "src/session_store.rs (RawV4Record, RawV5Record, parse_record)",
+              "src/session_store/fixtures/*.json"
+            ],
+            "create": [],
+            "modify": [
+              "src/session_store/log.rs",
+              "src/session_store/golden_tests.rs",
+              "src/session_store/tests/*.rs",
+              "src/agent/loop_task/harness.rs",
+              "src/agent/live_session/tests/*.rs",
+              "src/agent/types/baseline_tests.rs",
+              "tests/agent_loop/common/builders.rs",
+              "tests/agent_loop/persistence.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "seed_log (test only)",
+              "requirement": "Tests must create stored Sessions without the deleted record write path",
+              "consumers": ["LoopHarness::seed", "live_session tests", "session_store tests", "integration tests"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "each v4 and v5 golden fixture imports into a one-line Created log that replays equal by value to today's parse",
+              "after import the .json is gone and reopening reads only the .jsonl",
+              "a v4 import takes the handle's origin; a v5 import keeps its own",
+              "an unparseable .json fails with Import and leaves the file in place"
+            ],
+            "acceptance": [
+              "No test seeds through SessionStore::write",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "--continue and child listing read logs",
+          "depends_on": ["T2"],
+          "inputs": [
+            "SessionStore::latest, children, read, read_child (src/session_store.rs)",
+            "design.md: Finding Sessions"
+          ],
+          "description": "latest() and listing read each root log's first line (Created: id, kind, origin, created) and last line (at) through read_log, filter by Workspace Root, skip logs whose first line fails to parse, and keep OnlyUnsupportedSessions when only unsupported files exist. children() and read_child replay child logs fully through read_log. read() of a root replays through read_log.",
+          "files": {
+            "reuse": [
+              "src/session_store/log.rs (read_log)"
+            ],
+            "create": [],
+            "modify": [
+              "src/session_store.rs",
+              "src/session_store/tests/record_lookup.rs",
+              "src/session_store/tests/children_and_validation.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "latest picks the log with the newest last-line at for this Workspace Root",
+              "latest ignores logs of other roots and reports OnlyUnsupportedSessions when only v3 files exist",
+              "a log with an unparseable first line is skipped",
+              "children replays each child log; read_child returns a child Session",
+              "reading works while another handle holds the writer lock"
+            ],
+            "acceptance": [
+              "make lint && make test pass"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Pure deciders replace the mutators (one parallel worktree per task)",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "User turns and submission are decided, not mutated",
+          "depends_on": ["T1"],
+          "inputs": [
+            "Mutators in src/agent/types.rs ~702, 860-1020 (create_pending_user_turn through revert_submitting_user_turns_to_ready, reopen_accumulation)",
+            "Enqueue clone-then-swap site loop_task.rs ~1864 (enqueue_user_message)",
+            "design.md: What gets logged (user turns)"
+          ],
+          "description": "Turn each user-turn mutator into a pure decider returning (result, events): ids and timestamps minted in the decider; a user turn upserted without its snapshot tool items, which are upserted once each; rejection as TurnRemoved plus SessionSet(Restorations). Accumulation changes go to the SessionDraft's in-memory side. Delete the &mut methods. Migrate every call site: loop sites fold the decider's events inside live.update until T10; the enqueue swap folds on a draft; tests use decide then update. Edit only this group's functions in shared files.",
+          "files": {
+            "reuse": ["src/agent/types/event.rs"],
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/types/user_turn.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/types/tests/*.rs (user_turn_batches.rs and others)",
+              "test files calling these methods (grep the method names)"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "each decider's events folded by update equal today's mutator result by value (one test per decider)",
+              "a rejected pending turn emits TurnRemoved and a Restorations set",
+              "a user turn status change re-logs only the header"
+            ],
+            "acceptance": [
+              "No &mut self user-turn mutator remains on Session",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Assistant turns stream live and log when they leave Streaming",
+          "depends_on": ["T1"],
+          "inputs": [
+            "Mutators in src/agent/types.rs ~1061-1222, 1488-1503, 1544-1565 (start_assistant_turn, append_response_text, append_reasoning_summary_delta, start/complete_reasoning_item, await_tool_response, resume_assistant_continuation, finalize_assistant_turn, interrupt_assistant_turn)",
+            "Stream handling in loop_task.rs ~2541-2720 (handle_stream_event)",
+            "design.md: What gets logged (Streaming turns, leaving Streaming)"
+          ],
+          "description": "start_assistant_turn, response text and reasoning appends become LiveDeltas built with minted ids and times. await_tool_response, resume, finalize and interrupt become deciders that upsert the turn header and each not-yet-logged non-tool item with `after`. complete_reasoning_item carries the model and end time in its values. Delete the &mut methods and migrate call sites (loop streaming via live.update + stream until T10; tests via decide/stream then update).",
+          "files": {
+            "reuse": ["src/agent/types/event.rs"],
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/types/assistant_turn.rs",
+              "src/agent/loop_task.rs",
+              "test files calling these methods"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a [reasoning, response, tool, response, tool] turn through await, resume and finalize replays in the same order",
+              "a text-only Streaming turn produces no SessionEvent until it finalizes",
+              "interrupt logs the partial non-tool items with after",
+              "each decider folded by update equals today's mutator result by value"
+            ],
+            "acceptance": [
+              "No &mut self assistant-turn mutator remains on Session",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Tool calls, approvals and questions are decided, not mutated",
+          "depends_on": ["T1"],
+          "inputs": [
+            "Mutators in src/agent/types.rs ~801-832, 1224-1519 (append_provider_tool_call, set_provider_tool_item_input_by_provider_item_id, start/prepare/approve/settle/complete, cancel_running_tool_items, interrupt_open_tool_items, ask_provider_question, withdraw_asked_questions)",
+            "Clone-then-swap sites: decide loop_task.rs ~1351-1399 (decide_tool_calls), answer ~1463-1471 (answer_question)",
+            "Tool call assembly in src/agent/loop_task/tool_call_assembly.rs (append_provider_tool_call, set_provider_tool_item_input_by_provider_item_id, ask_provider_question, settle_provider_tool)",
+            "design.md: What gets logged (first tool call logs the turn header)"
+          ],
+          "description": "Each becomes a decider returning ItemUpserted for the tool item (plus the turn header TurnUpserted when it is the Streaming turn's first tool item). Delete the &mut methods, including the test-only append_tool_call and the unused interrupt_open_tool_items alias. Convert the decide and answer swap sites to fold on a draft; prompt-failure pruning goes to the draft's LiveState side so one publish remains. Migrate tests.",
+          "files": {
+            "reuse": ["src/agent/types/event.rs"],
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/types/tool_item.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/loop_task/tool_call_assembly.rs",
+              "test files calling these methods"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "the first tool call of a Streaming turn emits the turn header and the tool item",
+              "approve, settle, deny and cancel each emit one ItemUpserted with the new lifecycle",
+              "a duplicate decision is rejected without events",
+              "each decider folded by update equals today's mutator result by value"
+            ],
+            "acceptance": [
+              "No &mut self tool or question mutator remains on Session",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Delegation, settings, rules, todos and restorations are decided, not mutated",
+          "depends_on": ["T1"],
+          "inputs": [
+            "Mutators in src/agent/types.rs ~408-547, 565-591, 619-693 (settle_delegation, import_child_result, select/accept/revert_child_results, replace_settings, set_model, set_reasoning_effort, replace_todos, add/remove_shell_rule(s), acknowledge_restorations)",
+            "Swap sites: shell rules loop_task.rs ~1758, todo settle in scheduler_reducer.rs ~149, root_subagents.rs ~296",
+            "/config SetSetting sites in loop_task.rs ~2810-2952 (apply_live_setting, publish_save)",
+            "design.md: SessionSet fields, moves as TurnRemoved plus TurnUpserted"
+          ],
+          "description": "Deciders emit SessionSet(Todos|ShellRules|Model|Restorations|DelegationOutcome), TurnUpserted for delegated results, and TurnRemoved plus TurnUpserted for select_child_results' move to the end. replace_settings' runtime settings go to the draft's in-memory side; the durable model goes through SessionSet(Model). The shell-rule bound and Delegated refusal stay in the deciders. set_reasoning_effort (from Command::SetSetting) is runtime settings, so it goes to the draft's in-memory side; SetSetting's Model goes through set_model. ConfigState (LiveState set_config, publish_save) stays live-only. Delete the &mut methods, convert the swap sites to drafts (put_child plus import stays one publish), migrate tests.",
+          "files": {
+            "reuse": ["src/agent/types/event.rs"],
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/types/delegation.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/loop_task/scheduler_reducer.rs",
+              "src/agent/loop_task/root_subagents.rs",
+              "src/agent/subagents.rs",
+              "test files calling these methods"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "selecting child results moves them to the end on replay",
+              "adding shell rules past the bound is rejected; a Delegated Session refuses rules",
+              "set_model emits SessionSet(Model) and the runtime settings stay out of the log",
+              "each decider folded by update equals today's mutator result by value"
+            ],
+            "acceptance": [
+              "No &mut self mutator of this group remains on Session",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Startup recovery is decided as events",
+          "depends_on": ["T1"],
+          "inputs": [
+            "recover_submitting_user_turns, recover_materializing_user_turns, recover_open_tool_response_turns (src/agent/types.rs ~1021-1060, 1566-1591)",
+            "recover_startup_session and recover_children_in (src/agent/live_session.rs ~349-426)",
+            "Preserved recovery outcomes in this plan"
+          ],
+          "description": "Each recovery step becomes a decider. A dropped Materializing turn is TurnRemoved; open tool turns upsert Interrupted headers and Cancelled/Interrupted tool items; a Streaming turn with no logged tool items emits nothing (it is not in the log). recover_startup_session composes them on a draft in today's order. recover_children_in produces each child's settle events (for that child's log) and the root's import events, children first. Delete the &mut methods and migrate tests. Storage writes stay as today until T10.",
+          "files": {
+            "reuse": ["src/agent/types/event.rs"],
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/live_session.rs",
+              "test files calling these methods"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "recovering a Session with a Submitting turn, an AwaitingToolResponse turn and a Materializing turn gives today's outcome by value",
+              "an unsettled child yields child settle events and root import events in that order"
+            ],
+            "acceptance": [
+              "No &mut self recover_* method remains on Session",
+              "make lint && make test pass"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Switch LiveSession onto the log",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "LiveSession commits drafts to the Session Log and the saver is gone",
+          "depends_on": ["T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9"],
+          "inputs": [
+            "design.md: Single writer LiveSession, IO edge SessionLog, Data Model (Creation)",
+            "LiveSession (src/agent/live_session.rs), src/agent/live_session/saver.rs, app.rs ~213-221 (MisoAgent::new), loop_task.rs ~646-676 (run_agent_loop start), subagents.rs ~446-555 (launch)"
+          ],
+          "description": "Replace LiveSession::update and publish with draft(), commit(request_id, draft) and stream(delta). commit sends the draft's events to the writer with the next seqs, applies its in-memory changes, and publishes once. Start the loop from the real initial Session (model set before Created), removing the startup publish. The ConfigState that app.rs sets before the loop starts goes on that initial Session's LiveState, with no separate publish; publish_save and send_error commit in-memory-only drafts. Open with open_writer; recovery commits children first, then the root batch. begin_new_session fsyncs and releases the old log. A child's first write is its Created log before the receipt; Drop and child completion flush and wait for the ack. acknowledge_restorations on an earlier Session is a one-shot open_writer/append/close, kept queued on Locked. Delete a root's log when a commit leaves no turns and no Pending Restorations; a Rejected-only commit on a root without a log is indexed but not written. Map Locked to a startup error naming the Session id. Delete saver.rs, SessionStore::write/checkpoint_recovery and the record write path.",
+          "files": {
+            "reuse": [
+              "src/session_store/log.rs",
+              "src/agent/types/event.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/live_session.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/subagents.rs",
+              "src/app.rs",
+              "src/main.rs",
+              "src/startup.rs",
+              "src/session_store.rs",
+              "src/agent/loop_task/harness.rs",
+              "src/agent/live_session/tests/saver_writes.rs",
+              "src/session_store/tests/writing.rs",
+              "src/session_store/tests/first_write_sync.rs",
+              "tests/agent_loop/common/builders.rs"
+            ],
+            "delete": [
+              "src/agent/live_session/saver.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a turn's settled changes appear as lines in order and a reopen replays them",
+              "one request with chained steps publishes once",
+              "a second LiveSession on the same Session fails Locked; startup reports the Session id",
+              "a rejected first submission, once acknowledged, leaves no .jsonl",
+              "a child's log exists before the parent's receipt and its outcome is on disk before import",
+              "/new releases the old log's lock and starts a new log",
+              "kill -9 simulation (drop the writer without flush) then reopen: settled items present, turn recovered as Interrupted"
+            ],
+            "acceptance": [
+              "LiveSession::update, publish, saver.rs and SessionStore::write no longer exist",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Every Live Session proves its log replays to what it published",
+          "depends_on": ["T10"],
+          "inputs": [
+            "design.md: Test seams (replay check)",
+            "durable-value helper from T1, read_log from T2"
+          ],
+          "description": "In LiveSession's Drop, under debug_assertions and skipped while panicking, after the final flush, read the log with read_log and assert the replayed Session's durable value equals the final published Session's. This runs under every LoopHarness test and the 125 integration tests.",
+          "files": {
+            "reuse": [
+              "src/session_store/log.rs (read_log)",
+              "src/agent/types/event.rs (durable-value helper)"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/live_session.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a deliberately divergent in-memory change (test-only) makes the check fail",
+              "the full suite passes with the check active"
+            ],
+            "acceptance": [
+              "The check is compiled only with debug_assertions",
+              "make lint && make test pass"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Requests and attach",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Retried requests get their original reply",
+          "depends_on": ["T10"],
+          "inputs": [
+            "design.md: Requests and attach, API Design (Reply, RequestId)",
+            "Command and SessionCommand (src/agent/protocol.rs ~53-97), DecisionRejection, SubmissionError"
+          ],
+          "description": "Add Command::Request{request_id, reply, command} beside SessionCommand. The loop commits a Session-changing command with its request id and replies after the writer acks the batch. Rejections become Rejected events. LiveSession keeps a request index built on open from logged request ids and Rejected events, and answers a known id from the index without touching the Session. UI construction sites stay unchanged.",
+          "files": {
+            "reuse": [
+              "src/agent/protocol.rs (SessionCommand pattern)"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/live_session.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Command::Request envelope and request index",
+              "requirement": "Retries are safe, also after a restart (US-6)",
+              "consumers": ["loop command handling", "spec 3 daemon (tests stand in for it now)"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a submit retried with the same id returns the original reply and adds no turn",
+              "a rejected approval retried returns the same rejection",
+              "after reopening the log a retry still returns the original reply",
+              "commands without an envelope behave as today"
+            ],
+            "acceptance": [
+              "No UI file changes",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "A client can attach and follow a Session (daemon feature)",
+          "depends_on": ["T10"],
+          "inputs": [
+            "design.md: Requests and attach, API Design (Attachment, SessionUpdate)"
+          ],
+          "description": "Behind the daemon feature, LiveSession::attach(since) subscribes to a broadcast first, then returns Snapshot{seq, session} when since is None or beyond the current seq, or Events with the lines after since read via read_log, dropping duplicate seqs from the overlap. Commits broadcast Committed(lines); stream broadcasts Delta{after_seq, delta}. A lagged receiver is reported so the client attaches again.",
+          "files": {
+            "reuse": [
+              "src/session_store/log.rs (read_log)"
+            ],
+            "create": [
+              "src/agent/live_session/attach.rs"
+            ],
+            "modify": [
+              "src/agent/live_session.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Attachment / SessionUpdate",
+              "requirement": "A client can attach and follow a Session (US-5)",
+              "consumers": ["in-process tests now", "spec 3 daemon"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "attach(None) returns a snapshot and then receives committed lines and deltas",
+              "attach(Some(n)) returns exactly the lines after n with no gap or duplicate under a concurrent commit",
+              "attach with a future seq returns a snapshot",
+              "a lagged receiver is detected and re-attach recovers"
+            ],
+            "acceptance": [
+              "The default build compiles no attach code",
+              "make lint && make test pass (both builds)"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Docs",
+      "tasks": [
+        {
+          "id": "T14",
+          "name": "ADR, glossary and guides describe the Session Log",
+          "depends_on": ["T10"],
+          "inputs": [
+            "design.md: Terminology, Trade-offs",
+            "docs/adr/0011-session-as-persistent-shared-state.md, CONTEXT.md, src/agent/CONTEXT.md, docs/usage.md, .agent/skills/miso-development/references/session-store-and-config.md",
+            "Stale passages in docs/specs/2026-11-13-per-session-context/design.md (StartupTarget origin, RawSessionRecord, start taking StartupTarget and three equal origins)"
+          ],
+          "description": "Amend ADR-0011 (a Session changes only by Session Events; the log replaces the record and the saver; the published Session and ADR-0012 stay). Add Session Event, Live Delta, Session Log, Request Id and Decider to the owning CONTEXT.md and retire Session Record. Update usage.md (log files, one Miso per Session, import of old files) and the skill reference. Fix spec 1's three stale passages.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "docs/adr/0011-session-as-persistent-shared-state.md",
+              "CONTEXT.md",
+              "src/agent/CONTEXT.md",
+              "docs/usage.md",
+              ".agent/skills/miso-development/references/session-store-and-config.md",
+              "docs/specs/2026-11-13-per-session-context/design.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "grep finds no 'Session Record' as a current term outside history",
+              "Each new term is defined once, in its owning CONTEXT.md",
+              "make lint passes"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
