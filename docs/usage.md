@@ -36,9 +36,9 @@ Enter runs it. Esc restores your draft.
 | `/provider` | Choose the active provider, then a model for it |
 | `/theme` | Choose the theme for this run |
 | `/mode` | Choose the prompt Mode |
-| `/config` | Open the Config Panel: settings, status, permissions and agents |
-| `/agents` | Open the Config Panel on the Agents tab |
-| `/permissions` | Open the Config Panel on the Permissions tab |
+| `/config` | Open the Config Prompt: view and save settings |
+| `/agents` | Inspect child agents |
+| `/permissions` | View and edit shell permission rules |
 
 Built-ins take no arguments (`/clear x` is an error and keeps your text). Unknown
 `/something` text is sent to the assistant as an ordinary message. Skills also
@@ -93,29 +93,37 @@ counts hide on a detached `HEAD` or outside a repository. Git state refreshes at
 startup and when a turn ends, within `file_reference_git_timeout_ms`. The bottom
 row shows the active Mode (`code mode (shift+tab to cycle)`).
 
-## The Config Panel
+## The Config Prompt
 
-`/config` opens a full-screen panel with four tabs: Settings, Status, Permissions
-and Agents. `/permissions` and `/agents` open it on their tab. Press Down in an
-empty Composer to open the Agents tab when child agents exist.
+`/config` opens the Config Prompt in the prompt band, in place of the Composer, with
+four tabs. Each tab is a form of `field: value` rows over `miso.toml`.
+
+| Tab | Fields |
+| --- | --- |
+| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms` |
+| Model | provider (with its credential status), `model`, `reasoning_effort`, `mode` |
+| Permissions | `[permissions]` `shell` rules and `read_roots`, each with `+ Add` and `Remove` |
+| Tools | the 24 `[tools.limits]` values |
 
 | Keys | Action |
 | --- | --- |
-| Tab / Shift+Tab | Next / previous tab |
-| Up on the first row, then Left/Right | Move to the tab row and change tab; Down returns to the body |
-| Type (Settings tab) | Filter the setting rows by name |
-| Enter | Settings: open a list or number entry on a row, and save from the list. Agents: open the Inspector |
-| Space (Agents tab) | Hide or show a running child |
-| Esc | Close an open list or entry, then clear the filter, then close the panel; on the tab row it closes the panel |
+| Left / Right, Tab / Shift+Tab | Previous / next tab |
+| Up / Down, Enter | Choose a row. On a list field Enter shows its values; on a number field or `+ Add` it opens an inline editor |
+| Esc | Back one step (editor, then values, then the form), then close the prompt |
 
-The Settings tab edits `theme`, `model`, `mode`, `reasoning_effort`, `log_level` and
-`agents.max_concurrent`. It shows the saved defaults in `miso.toml`, which can differ
-from this run after `/model`, `/provider`, `/theme` or `/mode`, and from a resumed
-session. Theme, model, mode and reasoning effort apply at once and are saved;
-`log_level` and `agents.max_concurrent` are saved and marked "applies on restart".
-A row whose environment variable is set (for example `MISO_THEME`, or `RUST_LOG` for
-`log_level`) is locked and read-only. Saving keeps the file's comments and layout.
+Invalid input in the editor shows an error under it and saves nothing. A choice is
+saved at once, keeping the file's comments and layout, and the form returns. If the
+save fails, the tab shows a `Not saved: ...` banner.
+
+The form shows the saved defaults in `miso.toml`, which can differ from this run
+after `/model`, `/provider`, `/theme` or `/mode`, and from a resumed session. Theme,
+model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
+the permission lists and the tool limits apply on restart. A field whose environment
+variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
+and read-only: its row says `set by VAR` and the tab shows a banner.
 `/theme`, `/model`, `/provider` and `/mode` stay session-only and save nothing.
+`/permissions` and `/agents` are separate: `/permissions` opens the permissions page
+and `/agents` the child agents picker.
 
 ## Configuration
 
@@ -151,7 +159,7 @@ logged there as warnings.
 
 **Removed keys.** `api_key`, `endpoint`, and `modes` are rejected with a message
 saying what replaced them. Miso rewrites your config file only when you save a
-setting in [`/config`](#the-config-panel), and then keeps its comments and layout.
+setting in [`/config`](#the-config-prompt), and then keeps its comments and layout.
 
 ### Tool limits
 
@@ -355,7 +363,7 @@ clipped; `V` unfolds it.
 
 While the panel is shown it has the keyboard and the Composer is hidden; any open
 picker closes. Your draft is kept and comes back when the panel goes. The panel also
-appears over the Config Panel and an agent inspector. A key the panel does not
+appears over the `/permissions` page and an agent inspector. A key the panel does not
 use is ignored, so typing can never answer a prompt by accident. Enter acts only once the command as
 shown (the first 12 lines of a longer one, plus the rules that Run and always allow
 would store) has been drawn and 300 ms have passed since the last early Enter, digit
@@ -465,7 +473,7 @@ the Composer. Open `/agents`, or press Down in an empty Composer, to choose one.
 | Up/Down, Enter | Select, open its transcript |
 | Space | Show or hide the running child in the viewport |
 | Left/Right | Switch siblings |
-| Esc | Back to the root, or to the Agents tab if you inspected from it |
+| Esc | Back to the root |
 | Ctrl+C (in a child view) | Stop that child |
 
 Child views have no Composer and do not change the active Session. Root output

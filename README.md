@@ -61,7 +61,7 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
 
 - [Keys and commands](docs/usage.md#keys-and-commands): slash commands, Emacs-style
   editing, steering while the agent works, history recall
-- [Config Panel](docs/usage.md#the-config-panel): `/config` to view and save settings
+- [Config Prompt](docs/usage.md#the-config-prompt): `/config` to view and save settings
 - [Configuration](docs/usage.md#configuration): every `miso.toml` key, environment
   overrides, logs
 - [Modes](docs/usage.md#modes) and

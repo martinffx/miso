@@ -1,4 +1,5 @@
 {
+  "revision": "2026-11-15: the full-screen Config Panel was replaced by the prompt-band Config Prompt (General, Model, Permissions, Tools tabs; src/ui/realm/components/config_prompt.rs). /permissions and /agents are restored to their main behaviour. T5a, T5b, T6, T7 and T8 are superseded. See the Revision section of design.md.",
   "feature": "config-panel",
   "spec": "docs/specs/2026-11-14-config-panel/design.md",
   "goal": "Add a tabbed /config Config Panel (Settings, Status, Permissions, Agents) where the Agent applies settings live and saves them to miso.toml, keeping comments.",
@@ -195,6 +196,7 @@
       "tasks": [
         {
           "id": "T5a",
+          "status": "superseded by the Config Prompt (see design.md revision)",
           "name": "Rename the Permissions panel's routing to Config",
           "depends_on": [],
           "inputs": [
@@ -219,6 +221,7 @@
         },
         {
           "id": "T5b",
+          "status": "superseded by the Config Prompt (see design.md revision)",
           "name": "Config Panel shell with tab row and /config",
           "depends_on": ["T5a"],
           "inputs": [
@@ -252,6 +255,7 @@
         },
         {
           "id": "T6",
+          "status": "superseded by the Config Prompt (see design.md revision)",
           "name": "Settings tab: browse, filter, choose and save",
           "depends_on": ["T4b", "T5b"],
           "inputs": [
@@ -286,6 +290,7 @@
         },
         {
           "id": "T7",
+          "status": "superseded by the Config Prompt (see design.md revision)",
           "name": "Status tab",
           "depends_on": ["T3", "T5b"],
           "inputs": [
@@ -307,6 +312,7 @@
         },
         {
           "id": "T8",
+          "status": "superseded by the Config Prompt (see design.md revision)",
           "name": "Agents tab, and remove the Agents picker",
           "depends_on": ["T5b"],
           "inputs": [

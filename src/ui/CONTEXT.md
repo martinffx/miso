@@ -44,7 +44,7 @@ One named part of a Frame that applies one slice of the published Session to the
 _Avoid_: Effect, reconcile, sync.
 
 **Screen**:
-What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the Config Panel) with at most one prompt band. A prompt band has the keys and replaces the Composer while shown, over any base.
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. A prompt band has the keys and replaces the Composer while shown, over any base.
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
@@ -212,24 +212,24 @@ _Avoid_: Config editor, provider discovery.
 The Modal opened by `/provider` that lists each Provider Profile, marks the current one, and says whether it has a Credential. Choosing one with a Credential opens the Model Picker for it; choosing one without closes the picker and shows the error in the Activity Row. It only filters the Model Picker: no provider changes until a model is chosen.
 _Avoid_: Config editor, credential manager.
 
-**Config Panel**:
-The full-screen tabbed Panel opened by `/config`, `/permissions` and `/agents` (and by Down in an empty Composer when child agents exist). It replaces the Composer and owns the keys while shown; Esc closes it and the draft returns untouched.
-_Avoid_: Overlay, page, preferences, settings screen.
+**Config Prompt**:
+The prompt in the prompt band opened by `/config`, on the shared Prompt Panel like a question or permission prompt. Its Tabs (General, Model, Permissions, Tools) are forms of `field: value` rows over `miso.toml`. It replaces the Composer and has the keys while shown; Esc goes back a step, then closes it, and the draft returns untouched.
+_Avoid_: Config Panel, overlay, page, preferences, settings screen.
 
 **Tab**:
-One body of the Config Panel: Settings, Status, Permissions or Agents. It is not a Screen and not a Modal.
+One form of the Config Prompt. It is not a Screen and not a Modal.
 _Avoid_: Page.
 
 **Theme Picker**:
-The Modal that lets the user choose the live UI Theme. A session-only choice; saving a theme belongs to the Config Panel's Settings tab.
+The Modal that lets the user choose the live UI Theme. A session-only choice; saving a theme belongs to the Config Prompt's General tab.
 _Avoid_: Persistent settings screen, Agent control.
 
 ## Operational Rules
 
 - Once the Agent has disconnected nothing can answer a submission, so `/quit` and `/exit` exit locally. While it is connected, `/quit` exits the UI as soon as the Agent acknowledges it; the parent process then shuts the Agent down.
 
-- Running Agent Blocks appear above the Composer by default. The Config Panel's Agents tab Space toggles the selected running child's visibility. Identity colors remain consistent across blocks, Agents tab, inspector, and scrollback.
-- Child inspection reuses transcript rendering without a Composer. `/agents` or plain Down from an empty unlocked Composer that is not browsing Composer History opens the Agents tab (Ctrl+N never does), and Enter on a child inspects it; Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.
+- Running Agent Blocks appear above the Composer by default. `/agents` Space toggles the selected running child's visibility. Identity colors remain consistent across blocks, picker, inspector, and scrollback.
+- Child inspection reuses transcript rendering without a Composer. `/agents` or plain Down from an empty unlocked Composer that is not browsing Composer History opens the picker (Ctrl+N never does); Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
 - Prompts keep immutable Session ownership. A prompt replaces the Composer and has the keyboard while shown; the Composer keeps its draft and gets the keyboard back when the prompt goes. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. A key the prompt does not bind is dropped, never typed into the Composer.
 

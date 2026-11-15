@@ -14,7 +14,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | Derived turn summary (`shown_turn`, `TurnState`) | `src/ui/store/turn.rs` |
 | Frame-step predicates (`steps`) | `src/ui/realm/steps.rs` |
 | Props and row-building over the Session, and the pure helpers they use (`projection/`, `text.rs`, `footer.rs`, `agent_header.rs`, `thinking_indicator.rs`); `views` imports nothing from `realm` | `src/ui/views/` (`checklist.rs` has the `Memo` example) |
-| Components and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_blocks_props`) | `src/ui/realm/components/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_blocks.rs`, `inspector.rs`, `config.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`) |
+| Components and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_blocks_props`) | `src/ui/realm/components/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_blocks.rs`, `inspector.rs`, `config_prompt.rs`, `permissions.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`) |
 | Model: frame loop, steps, layout | `src/ui/realm/model.rs` (`begin_frame`, `observe_agent`, `observe_session`, `prepare_frame`, `sync_focus`, `view`) |
 | `UiMsg`, `Id`, `RealmApp` (`NoUserEvent`: no custom user event) | `src/ui/realm/types.rs` |
 | Prompt queue and ownership | `src/ui/realm/prompts.rs` |
@@ -48,7 +48,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 
 UI prompt (a question or approval panel):
 
-1. Panels are components in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted as `ApprovalMount` and `QuestionMount`; `config.rs` is the Config Panel, with its tab bodies in `config/settings.rs`, `config/agents.rs` and `config/permissions.rs` (`PermissionsBody`, the Permissions tab)). Every body answers a key with one `BodyOutcome`. Ownership is in `src/ui/realm/prompts.rs` (`Owner`, `PromptQueue`).
+1. Panels are components in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted as `ApprovalMount` and `QuestionMount`; `config_prompt.rs` is the Config Prompt (`ConfigPrompt`, mounted as `ConfigMount`): four `PromptTab`s of forms that send `Command::SetSetting`; `permissions.rs` is the `/permissions` panel). Ownership is in `src/ui/realm/prompts.rs` (`Owner`, `PromptQueue`).
 2. The prompt's arming and dwell are the prompt's own state, against the `Clock`.
 3. Who has the keys is `Screen::keys`, derived in `src/ui/store/screen.rs` (a prompt band, once shown, has the keys and replaces the Composer; there is no Ctrl-O handoff).
 4. Outcomes leave as `Command`s; test through `UiHarness` with a scripted Session.

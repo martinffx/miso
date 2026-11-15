@@ -1,5 +1,17 @@
 # Config Panel
 
+## Revision (2026-11-15): Config Prompt replaces the Config Panel
+
+> This revision supersedes the full-screen Config Panel described below. The sections below are kept as history; where they disagree, this section wins.
+
+- **Surface.** `/config` opens the **Config Prompt** in the prompt band on the shared `PromptPanel` (`src/ui/realm/components/config_prompt.rs`), like question and permission prompts. It replaces the Composer, not the frame. There is no Config base on the Screen.
+- **Tabs.** Four: **General** (theme, max agents, log level, git timeout), **Model** (provider with credential status, model, effort, mode), **Permissions** (`miso.toml` shell rules and read roots, with + Add / Remove) and **Tools** (the 24 tool limits). The Status and Agents tabs are dropped.
+- **Interaction.** Each tab is a form of `field: value` rows. Enter on a list field shows its values; on a number field or + Add it opens the inline editor, and invalid input shows an error under it. Esc goes back one step, then closes. No filter.
+- **Locks and failures.** Env-locked fields read "set by VAR" with a tab banner. A failed save shows a "Not saved: ..." banner.
+- **New keys saved.** Tool limits, permission lists (`shell`, `read_roots`) and `file_reference_git_timeout_ms`, in addition to the original six. Restart-only: max agents, log level, git timeout, permission lists, tool limits.
+- **`/permissions` and `/agents` restored.** They behave as on `main` again: `/permissions` opens the permissions page, `/agents` the child agents picker; Down in an empty Composer opens the picker. They no longer open Config tabs.
+- **Unchanged.** Agent-owned config, `Command::SetSetting`, Saved Defaults, Env Locks, and `/theme /model /provider /mode` staying session-only. Approved screens: `design/storybook/src/components/config_prompt.stories.tsx`.
+
 ## Problem
 - Miso's settings live in `miso.toml`, which is read once at startup. To change a default, the user has to find and hand-edit the file, then restart.
 - The `/theme`, `/model`, `/provider` and `/mode` pickers change only the running session. Nothing persists.
