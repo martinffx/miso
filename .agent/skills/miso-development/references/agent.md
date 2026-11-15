@@ -4,7 +4,7 @@ Decisions: ADR-0011 (Session as shared state), ADR-0012 (`Same`), ADR-0008 (laye
 
 ## Shape
 
-- The Session is an immutable value (`src/agent/types/mod.rs`). Every change is copy-on-write through `LiveSession::update` (`src/agent/live_session.rs`), which publishes on a `watch` channel only when `!before.same(&after)` and wakes the background saver (`live_session/saver.rs`).
+- The Session is an immutable value (`src/agent/types.rs`). Every change is copy-on-write through `LiveSession::update` (`src/agent/live_session.rs`), which publishes on a `watch` channel only when `!before.same(&after)` and wakes the background saver (`live_session/saver.rs`).
 - The UI reads it through `SessionView` (`observe`, `wait_for`, `is_closed`), wrapped by the Agent Store. Only the Agent holds a `LiveSession`.
 - The loop is `run_agent_loop` in `src/agent/loop_task.rs`. Entry points: `agent_task_with_modes` and its `_and_shell`, `agent_task_with_skills`, `_and_tools` variants for tests; `agent_task_with_subagents` and `child_task` for the real root and children. `runtime_tools` builds the Tool Registry.
 - Loop state is typed: `WorkState` (scheduler, materialization, startup-call permission), `CallState` with `CallPhase::{Idle, Streaming, DrainingTools}`, `ModeState`, `LoopEnv`.
@@ -19,7 +19,7 @@ Each loop phase matches `Command` exhaustively: `process_idle_command` and `proc
 
 - `Cancel` while streaming drops the stream, runs `cancel_and_drain_scheduler` (`loop_task/scheduler_reducer.rs`: cancel the scheduler, await every settle event, mark running tool items cancelled), then `interrupt_assistant_turn`. A stream that ends with tools open parks in `CallPhase::DrainingTools`; `interrupt_pending` and `interrupt_deferred` run the interrupt once the last call settles.
 - Steering is only a Ready User Turn. `work.allow_startup_call = session.has_ready_user_turn()` after an interrupt starts the next provider call. Tests: `tests/agent_loop/steering.rs`, `submitting_gap.rs`.
-- Several `update` calls can land before the UI wakes, so one published Session may hold a Cancel, the interrupted turn and a new steering turn together. The UI therefore reads the latest Session once per frame (`AgentStore::pin_root`). UI code must derive state from the Session it observes, never from the sequence of publishes. Regression: `a_steering_turn_coalesced_with_the_cancel_shows_the_spinner` in `src/ui/realm/model/tests.rs`. See `effects-and-session.md`.
+- Several `update` calls can land before the UI wakes, so one published Session may hold a Cancel, the interrupted turn and a new steering turn together. The UI therefore reads the latest Session once per frame (`AgentStore::pin_root`). UI code must derive state from the Session it observes, never from the sequence of publishes. Regression: `a_steering_turn_coalesced_with_the_cancel_shows_the_spinner` in `src/ui/realm/model/tests/interrupt_hold.rs`. See `effects-and-session.md`.
 
 ## Neighbours
 
