@@ -84,7 +84,21 @@ const OPTION_INDENT = 5;
  * option_lines: `❯ N. label` on the highlighted option, accent_bold; the rest plain, in consecutive rows.
  * A saved note shows under its option; the editor, when open, replaces it on its own option.
  */
-function Options({ options, highlight, editingAt, notes = {} }: { options: PromptOption[]; highlight: number; editingAt?: number; notes?: Record<number, string> }) {
+function Options({
+  options,
+  highlight,
+  editingAt,
+  notes = {},
+  editLabel = 'note',
+  editError,
+}: {
+  options: PromptOption[];
+  highlight: number;
+  editingAt?: number;
+  notes?: Record<number, string>;
+  editLabel?: string;
+  editError?: string;
+}) {
   return (
     <>
       {options.map((option, i) => {
@@ -96,11 +110,14 @@ function Options({ options, highlight, editingAt, notes = {} }: { options: Promp
             </Line>
             {option.description && <Indented text={option.description} indent={OPTION_INDENT} style="secondary" />}
             {editingAt === i ? (
-              <Line>
-                <Span style="secondary">{' '.repeat(OPTION_INDENT) + 'note: '}</Span>
-                <Span style="primary">{notes[i] ?? ''}</Span>
-                <Span style="accent_reversed">{' '}</Span>
-              </Line>
+              <>
+                <Line>
+                  <Span style="secondary">{' '.repeat(OPTION_INDENT) + `${editLabel}: `}</Span>
+                  <Span style="primary">{notes[i] ?? ''}</Span>
+                  <Span style="accent_reversed">{' '}</Span>
+                </Line>
+                {editError && <Indented text={editError} indent={OPTION_INDENT} style="accent_bold" />}
+              </>
             ) : (
               notes[i] !== undefined && (
                 <Line>
@@ -123,6 +140,8 @@ export function PromptPanel<K>({
   highlight,
   editingAt,
   notes,
+  editLabel,
+  editError,
 }: {
   chip: string;
   tabs: PromptTab<K>[];
@@ -132,6 +151,10 @@ export function PromptPanel<K>({
   editingAt?: number;
   /** Saved notes by option index. */
   notes?: Record<number, string>;
+  /** The open editor's label; `note` by default (a config field names itself, e.g. `max agents`). */
+  editLabel?: string;
+  /** An error shown under the open editor, such as an invalid number. */
+  editError?: string;
 }): ReactNode {
   const { width } = useArea();
   const tab = tabs[selected];
@@ -167,7 +190,14 @@ export function PromptPanel<K>({
             )),
           )}
           <Line />
-          <Options options={tab.options} highlight={highlight} editingAt={editingAt} notes={notes} />
+          <Options
+            options={tab.options}
+            highlight={highlight}
+            editingAt={editingAt}
+            notes={notes}
+            editLabel={editLabel}
+            editError={editError}
+          />
           <Line />
         </>
       )}
