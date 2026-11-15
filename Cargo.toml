@@ -60,6 +60,9 @@ imbl = { version = "7", features = ["serde"] }
 [dev-dependencies]
 wiremock = "0.6"
 
+[lints.clippy]
+mod_module_files = "warn"
+
 [profile.release]
 codegen-units = 1
 lto = "thin"

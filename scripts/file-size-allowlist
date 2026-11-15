@@ -1,12 +1,9 @@
-2023 src/agent/live_session/tests.rs
 3338 src/agent/loop_task.rs
 1639 src/agent/loop_task/root_subagent_tests.rs
 1781 src/agent/loop_task/rule_tests.rs
-1976 src/agent/loop_task/tests.rs
 1235 src/agent/projection/tests.rs
 1040 src/agent/shell_permissions.rs
-2175 src/agent/types/mod.rs
-2599 src/agent/types/tests.rs
+2175 src/agent/types.rs
 1109 src/agent/types/tool_item.rs
 1149 src/provider/responses_client/tests.rs
 1301 src/session_store/tests.rs
@@ -15,7 +12,6 @@
 1268 src/ui/realm/components/composer/tests.rs
 2360 src/ui/realm/components/prompt.rs
 3681 src/ui/realm/model.rs
-13326 src/ui/realm/model/tests.rs
 2053 src/ui/views/projection/tests.rs
 1068 tests/agent_loop/common.rs
 1146 tests/agent_loop/settings.rs
