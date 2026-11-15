@@ -1,0 +1,106 @@
+use super::*;
+
+/// A user turn is waiting for the model: ready, or already picked for the next provider call.
+/// The loop moves a ready turn on at once, so the view may show either.
+pub(crate) fn has_unanswered_user_turn(session: &Session) -> bool {
+    session.has_ready_user_turn() || session.submitting_user_turn_id().is_some()
+}
+
+pub(crate) fn user_turn_text(turn: &Turn) -> Option<String> {
+    turn.as_user().map(|user| user.text())
+}
+
+pub(crate) fn assistant_turn_text(turn: &Turn) -> Option<String> {
+    turn.as_assistant()
+        .map(|assistant| assistant.response_text())
+}
+
+pub(crate) fn assistant_reasoning_text(turn: &Turn) -> Option<String> {
+    turn.as_assistant().map(|assistant| {
+        assistant
+            .items()
+            .iter()
+            .filter_map(|item| match &**item {
+                miso::agent::types::Item::Reasoning(reasoning) => Some(reasoning.text()),
+                miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
+            })
+            .collect()
+    })
+}
+
+pub(crate) fn assistant_reasoning_encrypted_content(turn: &Turn) -> Option<&str> {
+    turn.as_assistant()?
+        .items()
+        .iter()
+        .find_map(|item| match &**item {
+            miso::agent::types::Item::Reasoning(reasoning) => reasoning.encrypted_content(),
+            miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
+        })
+}
+
+pub(crate) fn assistant_turn_status(turn: &Turn) -> Option<TurnStatus> {
+    turn.as_assistant().map(|assistant| assistant.status())
+}
+
+pub(crate) fn assistant_turn_ended_at(turn: &Turn) -> Option<Option<chrono::DateTime<Utc>>> {
+    turn.as_assistant().map(|assistant| assistant.ended_at())
+}
+
+pub(crate) fn provider_tool_items(turn: &Turn) -> Vec<&miso::agent::types::ToolItem> {
+    turn.as_assistant()
+        .map(|assistant| {
+            assistant
+                .items()
+                .iter()
+                .filter_map(|item| match &**item {
+                    miso::agent::types::Item::Tool(tool) => Some(tool),
+                    miso::agent::types::Item::Response(_)
+                    | miso::agent::types::Item::Reasoning(_) => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn hanging_write_events(count: usize) -> Vec<ProviderEvent> {
+    let mut events = Vec::with_capacity(count * 2);
+    for index in 0..count {
+        events.push(ProviderEvent::ToolCallStarted {
+            item_id: format!("write_{index}"),
+            call_id: format!("call_write_{index}"),
+            name: "write".to_string(),
+        });
+        events.push(ProviderEvent::ToolCallArgumentsDone {
+            item_id: format!("write_{index}"),
+            arguments: format!(
+                r#"{{"path":"shared.txt","content":"{index}:{}"}}"#,
+                "x".repeat(32 * 1024)
+            ),
+        });
+    }
+    events
+}
+
+pub(crate) fn provider_tools_are_terminal(
+    session: &Session,
+    turn_index: usize,
+    count: usize,
+) -> bool {
+    session.turns().get(turn_index).is_some_and(|turn| {
+        let tools = provider_tool_items(turn);
+        tools.len() == count
+            && tools.iter().all(|tool| {
+                matches!(
+                    tool.status(),
+                    ToolItemStatus::Completed
+                        | ToolItemStatus::Failed
+                        | ToolItemStatus::Cancelled
+                        | ToolItemStatus::Interrupted
+                )
+            })
+    })
+}
+
+pub(crate) fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
+    turn.as_user().map(|user| user.status())
+}
