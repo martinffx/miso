@@ -1,0 +1,575 @@
+{
+ "feature": "human-sized-files",
+ "spec": "docs/specs/2026-11-15-human-sized-files/design.md",
+ "goal": "Every .rs file is at most 1000 lines (target 500) without shallow splits: one module file style, test files split by behaviour, and only already-deep production types extracted; Session, the Agent loop and Model keep their allowlist entries for their own design specs.",
+ "preserved_behavior": [
+  "All tests pass with identical counts in both feature sets",
+  "Public module paths unchanged",
+  "No change to Session format, config, CLI or UI"
+ ],
+ "phases": [
+  {
+   "id": "P1",
+   "name": "Module style",
+   "tasks": [
+    {
+     "id": "T1",
+     "name": "Use foo.rs beside foo/ everywhere and enforce it",
+     "depends_on": [],
+     "bd": "miso-7zfa",
+     "inputs": [
+      "design.md Design rule 1",
+      "git ls-files 'src/**/mod.rs' lists 16 files"
+     ],
+     "description": "git mv every src/**/mod.rs to its parent-named file (src/agent/mod.rs -> src/agent.rs, src/agent/types/mod.rs -> src/agent/types.rs, ...), no content change. Add [lints.clippy] mod_module_files = \"warn\" to Cargo.toml. Rename the src/agent/types/mod.rs entry in scripts/file-size-allowlist to src/agent/types.rs.",
+     "files": {
+      "reuse": [],
+      "create": [],
+      "modify": [
+       "Cargo.toml",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [],
+     "validation": {
+      "tests": [
+       "existing tests only"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "git ls-files 'src/**/mod.rs' is empty",
+       "git diff -M shows pure renames for the moved files"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "P2",
+   "name": "Test files",
+   "tasks": [
+    {
+     "id": "T2",
+     "name": "Split src/ui/realm/model/tests.rs by behaviour",
+     "depends_on": [
+      "T1"
+     ],
+     "bd": "miso-7zfa.2",
+     "inputs": [
+      "design.md Design rules 2, 3, 7, 8",
+      "13,211 lines, 424 tests; section comments at e.g. 9501 (Status Bar, git refresh, Mode Line, Exit Confirmation) and 11883 (Provider Picker)"
+     ],
+     "description": "Split each listed test file by behaviour per design rule 3: the original file keeps shared fixtures/helpers (or a support module if > 500 lines) and declares topic modules in a sibling directory; tests move verbatim in contiguous runs and keep their `// ---` sections; each topic file starts with `use super::*;`. Fixtures include FakeTerminal, UiHarness, FakeClock, TestBackendTerminal; expect roughly 15-25 topic files under src/ui/realm/model/tests/.",
+     "files": {
+      "reuse": [],
+      "create": [],
+      "modify": [
+       "src/ui/realm/model/tests.rs",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [],
+     "validation": {
+      "tests": [
+       "existing tests only; none added, removed, skipped or weakened"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "every file in files.modify and any new file is <= 1000 lines, aiming for <= 500",
+       "allowlist entries for split files removed"
+      ]
+     }
+    },
+    {
+     "id": "T3",
+     "name": "Split src/agent/types/tests.rs by behaviour",
+     "depends_on": [
+      "T1"
+     ],
+     "bd": "miso-7zfa.3",
+     "inputs": [
+      "design.md Design rules 2, 3, 7, 8"
+     ],
+     "description": "Split each listed test file by behaviour per design rule 3: the original file keeps shared fixtures/helpers (or a support module if > 500 lines) and declares topic modules in a sibling directory; tests move verbatim in contiguous runs and keep their `// ---` sections; each topic file starts with `use super::*;`.",
+     "files": {
+      "reuse": [],
+      "create": [],
+      "modify": [
+       "src/agent/types/tests.rs",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [],
+     "validation": {
+      "tests": [
+       "existing tests only; none added, removed, skipped or weakened"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "every file in files.modify and any new file is <= 1000 lines, aiming for <= 500",
+       "allowlist entries for split files removed"
+      ]
+     }
+    },
+    {
+     "id": "T4",
+     "name": "Split src/agent/live_session/tests.rs by behaviour",
+     "depends_on": [
+      "T1"
+     ],
+     "bd": "miso-7zfa.3",
+     "inputs": [
+      "design.md Design rules 2, 3, 7, 8"
+     ],
+     "description": "Split each listed test file by behaviour per design rule 3: the original file keeps shared fixtures/helpers (or a support module if > 500 lines) and declares topic modules in a sibling directory; tests move verbatim in contiguous runs and keep their `// ---` sections; each topic file starts with `use super::*;`.",
+     "files": {
+      "reuse": [],
+      "create": [],
+      "modify": [
+       "src/agent/live_session/tests.rs",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [],
+     "validation": {
+      "tests": [
+       "existing tests only; none added, removed, skipped or weakened"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "every file in files.modify and any new file is <= 1000 lines, aiming for <= 500",
+       "allowlist entries for split files removed"
+      ]
+     }
+    },
+    {
+     "id": "T5",
+     "name": "Split src/agent/loop_task/tests.rs by behaviour",
+     "depends_on": [
+      "T1"
+     ],
+     "bd": "miso-7zfa.3",
+     "inputs": [
+      "design.md Design rules 2, 3, 7, 8"
+     ],
+     "description": "Split each listed test file by behaviour per design rule 3: the original file keeps shared fixtures/helpers (or a support module if > 500 lines) and declares topic modules in a sibling directory; tests move verbatim in contiguous runs and keep their `// ---` sections; each topic file starts with `use super::*;`. Shared helpers already in loop_task/harness.rs stay there.",
+     "files": {
+      "reuse": [],
+      "create": [],
+      "modify": [
+       "src/agent/loop_task/tests.rs",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [],
+     "validation": {
+      "tests": [
+       "existing tests only; none added, removed, skipped or weakened"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "every file in files.modify and any new file is <= 1000 lines, aiming for <= 500",
+       "allowlist entries for split files removed"
+      ]
+     }
+    },
+    {
+     "id": "T6",
+     "name": "Split loop_task rule_tests.rs and root_subagent_tests.rs",
+     "depends_on": [
+      "T1"
+     ],
+     "bd": "miso-7zfa.3",
+     "inputs": [
+      "design.md Design rules 2, 3, 7, 8"
+     ],
+     "description": "Split each listed test file by behaviour per design rule 3: the original file keeps shared fixtures/helpers (or a support module if > 500 lines) and declares topic modules in a sibling directory; tests move verbatim in contiguous runs and keep their `// ---` sections; each topic file starts with `use super::*;`.",
+     "files": {
+      "reuse": [],
+      "create": [],
+      "modify": [
+       "src/agent/loop_task/rule_tests.rs",
+       "src/agent/loop_task/root_subagent_tests.rs",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [],
+     "validation": {
+      "tests": [
+       "existing tests only; none added, removed, skipped or weakened"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "every file in files.modify and any new file is <= 1000 lines, aiming for <= 500",
+       "allowlist entries for split files removed"
+      ]
+     }
+    },
+    {
+     "id": "T7",
+     "name": "Split agent and UI projection tests",
+     "depends_on": [
+      "T1"
+     ],
+     "bd": "miso-7zfa.4",
+     "inputs": [
+      "design.md Design rules 2, 3, 7, 8"
+     ],
+     "description": "Split each listed test file by behaviour per design rule 3: the original file keeps shared fixtures/helpers (or a support module if > 500 lines) and declares topic modules in a sibling directory; tests move verbatim in contiguous runs and keep their `// ---` sections; each topic file starts with `use super::*;`.",
+     "files": {
+      "reuse": [],
+      "create": [],
+      "modify": [
+       "src/agent/projection/tests.rs",
+       "src/ui/views/projection/tests.rs",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [],
+     "validation": {
+      "tests": [
+       "existing tests only; none added, removed, skipped or weakened"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "every file in files.modify and any new file is <= 1000 lines, aiming for <= 500",
+       "allowlist entries for split files removed"
+      ]
+     }
+    },
+    {
+     "id": "T8",
+     "name": "Split composer and session store tests",
+     "depends_on": [
+      "T1"
+     ],
+     "bd": "miso-7zfa.4",
+     "inputs": [
+      "design.md Design rules 2, 3, 7, 8"
+     ],
+     "description": "Split each listed test file by behaviour per design rule 3: the original file keeps shared fixtures/helpers (or a support module if > 500 lines) and declares topic modules in a sibling directory; tests move verbatim in contiguous runs and keep their `// ---` sections; each topic file starts with `use super::*;`.",
+     "files": {
+      "reuse": [],
+      "create": [],
+      "modify": [
+       "src/ui/realm/components/composer/tests.rs",
+       "src/session_store/tests.rs",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [],
+     "validation": {
+      "tests": [
+       "existing tests only; none added, removed, skipped or weakened"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "every file in files.modify and any new file is <= 1000 lines, aiming for <= 500",
+       "allowlist entries for split files removed"
+      ]
+     }
+    },
+    {
+     "id": "T9",
+     "name": "Split responses client and scheduler registered tests",
+     "depends_on": [
+      "T1"
+     ],
+     "bd": "miso-7zfa.4",
+     "inputs": [
+      "design.md Design rules 2, 3, 7, 8"
+     ],
+     "description": "Split each listed test file by behaviour per design rule 3: the original file keeps shared fixtures/helpers (or a support module if > 500 lines) and declares topic modules in a sibling directory; tests move verbatim in contiguous runs and keep their `// ---` sections; each topic file starts with `use super::*;`.",
+     "files": {
+      "reuse": [],
+      "create": [],
+      "modify": [
+       "src/provider/responses_client/tests.rs",
+       "src/tool/scheduler/registered_tests.rs",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [],
+     "validation": {
+      "tests": [
+       "existing tests only; none added, removed, skipped or weakened"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "every file in files.modify and any new file is <= 1000 lines, aiming for <= 500",
+       "allowlist entries for split files removed"
+      ]
+     }
+    },
+    {
+     "id": "T10",
+     "name": "Move inline tests out of agents.rs, tool_item.rs, shell_permissions.rs",
+     "depends_on": [
+      "T1"
+     ],
+     "bd": "miso-7zfa.5",
+     "inputs": [
+      "design.md Design rules 2, 3, 7, 8"
+     ],
+     "description": "Per design rule 5: move each inline `mod tests { ... }` verbatim to a sibling tests.rs (plus tests/ directory if > 1000 lines); keep `#[cfg(test)] mod tests;`.",
+     "files": {
+      "reuse": [],
+      "create": [],
+      "modify": [
+       "src/ui/realm/agents.rs",
+       "src/agent/types/tool_item.rs",
+       "src/agent/shell_permissions.rs",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [],
+     "validation": {
+      "tests": [
+       "existing tests only; none added, removed, skipped or weakened"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "every file in files.modify and any new file is <= 1000 lines, aiming for <= 500",
+       "allowlist entries for split files removed"
+      ]
+     }
+    },
+    {
+     "id": "T11",
+     "name": "Split tests/agent_loop integration files",
+     "depends_on": [
+      "T1"
+     ],
+     "bd": "miso-7zfa.6",
+     "inputs": [
+      "design.md Design rules 2, 3, 7, 8"
+     ],
+     "description": "Per design rules 3 and 4: split steering, tool_lifecycle and settings by scenario; split common into submodules (e.g. fakes, builders) re-exported so `use crate::common::*` still works. Declare new files with explicit #[path] attributes.",
+     "files": {
+      "reuse": [],
+      "create": [],
+      "modify": [
+       "tests/agent_loop.rs",
+       "tests/agent_loop/steering.rs",
+       "tests/agent_loop/tool_lifecycle.rs",
+       "tests/agent_loop/settings.rs",
+       "tests/agent_loop/common.rs",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [],
+     "validation": {
+      "tests": [
+       "existing tests only; none added, removed, skipped or weakened"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "every file in files.modify and any new file is <= 1000 lines, aiming for <= 500",
+       "allowlist entries for split files removed"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "P3",
+   "name": "Already-deep production extractions",
+   "tasks": [
+    {
+     "id": "T12",
+     "name": "Extract prompt wrap and render modules; move prompt tests out",
+     "depends_on": [
+      "T1"
+     ],
+     "bd": "miso-7zfa.10",
+     "inputs": [
+      "design.md Extractions rows for prompt.rs",
+      "prompt.rs: wrap helpers ~143-213, second impl PromptPanel (render) ~658-998, inline tests from ~1024"
+     ],
+     "description": "Move inline tests to prompt/tests.rs (+ prompt/tests/ topics, rule 5/3). Move wrap helpers to prompt/wrap.rs and the rendering impl block to prompt/render.rs per rule 6. prompt.rs keeps PromptPanel state and key handling.",
+     "files": {
+      "reuse": [],
+      "create": [
+       "src/ui/realm/components/prompt/wrap.rs",
+       "src/ui/realm/components/prompt/render.rs",
+       "src/ui/realm/components/prompt/tests.rs"
+      ],
+      "modify": [
+       "src/ui/realm/components/prompt.rs",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [
+      {
+       "name": "prompt::wrap",
+       "requirement": "general-purpose grapheme wrapping separate from the panel",
+       "consumers": [
+        "prompt::render"
+       ]
+      },
+      {
+       "name": "prompt::render",
+       "requirement": "pure render of PromptPanel state into lines",
+       "consumers": [
+        "PromptPanel draw callers"
+       ]
+      }
+     ],
+     "validation": {
+      "tests": [
+       "existing prompt tests"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "prompt.rs < 1000 lines and its allowlist entry removed"
+      ]
+     }
+    },
+    {
+     "id": "T13",
+     "name": "Extract ToolCallAssembly, CallState and RuleWatch from loop_task.rs",
+     "depends_on": [
+      "T5",
+      "T6"
+     ],
+     "bd": "miso-7zfa.9",
+     "inputs": [
+      "design.md Extractions rows for loop_task.rs",
+      "loop_task.rs: WorkState/CallPhase/CallState ~508-635, RuleWatch ~1563-1600, ToolCallAssembly ~2752-2975"
+     ],
+     "description": "Create loop_task/tool_call_assembly.rs, loop_task/call_state.rs, loop_task/rule_watch.rs per rule 6: each owns its type with private fields and exposes only the methods loop_task.rs uses. Do not move free functions that take LoopState. Lower loop_task.rs's recorded allowlist size; note in the task any field callers still read directly.",
+     "files": {
+      "reuse": [],
+      "create": [
+       "src/agent/loop_task/tool_call_assembly.rs",
+       "src/agent/loop_task/call_state.rs",
+       "src/agent/loop_task/rule_watch.rs"
+      ],
+      "modify": [
+       "src/agent/loop_task.rs",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [
+      {
+       "name": "ToolCallAssembly module",
+       "requirement": "assembling streamed tool calls behind a small interface",
+       "consumers": [
+        "handle_stream_event"
+       ]
+      },
+      {
+       "name": "CallState module",
+       "requirement": "provider call stream state machine",
+       "consumers": [
+        "run_agent_loop"
+       ]
+      },
+      {
+       "name": "RuleWatch module",
+       "requirement": "watching Session Permission Rules",
+       "consumers": [
+        "run_agent_loop"
+       ]
+      }
+     ],
+     "validation": {
+      "tests": [
+       "existing loop_task tests"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "extracted types have private fields unless a caller reads them",
+       "loop_task.rs recorded size lowered"
+      ]
+     }
+    },
+    {
+     "id": "T14",
+     "name": "Extract durable Session parsing into types/durable.rs",
+     "depends_on": [
+      "T3",
+      "T10"
+     ],
+     "bd": "miso-7zfa.8",
+     "inputs": [
+      "design.md Extractions row for types",
+      "types.rs: TryFrom<RawSession> ~62-140, durable_* ~668-765, validate ~1965-2100, SessionValidationError ~2103"
+     ],
+     "description": "Move the RawSession -> Session parse (TryFrom, DurableParts, DurableTurn, durable snapshot/eq helpers, validate and its helpers, SessionValidationError) to types/durable.rs per rule 6, re-exporting SessionValidationError at its current path. Lower types.rs's recorded allowlist size.",
+     "files": {
+      "reuse": [],
+      "create": [
+       "src/agent/types/durable.rs"
+      ],
+      "modify": [
+       "src/agent/types.rs",
+       "scripts/file-size-allowlist"
+      ],
+      "delete": []
+     },
+     "new_abstractions": [
+      {
+       "name": "types::durable",
+       "requirement": "parse-don't-validate seam for stored Sessions",
+       "consumers": [
+        "session_store"
+       ]
+      }
+     ],
+     "validation": {
+      "tests": [
+       "existing types and session_store tests"
+      ],
+      "acceptance": [
+       "make lint passes (fmt, clippy both feature sets incl. mod_module_files, file-size check)",
+       "make test passes",
+       "cargo test --locked -- --list and --all-features -- --list counts unchanged (2168 each at start)",
+       "types.rs recorded size lowered",
+       "public paths unchanged"
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}
