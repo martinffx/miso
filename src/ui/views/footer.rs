@@ -86,10 +86,13 @@ impl ExitConfirmation {
 }
 
 pub fn status_bar_line(model: &str, git: Option<&GitSnapshot>, theme: &UiTheme) -> Line<'static> {
-    let mut spans = vec![Span::styled(safe(model), theme.secondary)];
+    let mut spans = vec![
+        Span::styled("  Model: ", theme.secondary),
+        Span::styled(safe(model), theme.accent_bold),
+    ];
     if let Some(GitSnapshot::Branch { name, diff }) = git {
         spans.push(Span::styled(
-            format!("  ⎇ {}", safe(name)),
+            format!("   ⎇ {}", safe(name)),
             theme.git_accent,
         ));
         if let Some(diff) = diff {
@@ -125,12 +128,16 @@ pub fn mode_line(
 
 /// The Mode Line when the caller already knows whether the exit window is open.
 pub fn mode_line_armed(mode_id: &str, armed: bool, theme: &UiTheme) -> Line<'static> {
-    let text = if armed {
-        "Press Ctrl-C again to exit".to_string()
-    } else {
-        format!("{} mode (shift+tab to cycle)", safe(mode_id))
-    };
-    Line::from(Span::styled(text, theme.secondary))
+    if armed {
+        return Line::from(Span::styled(
+            "  Press Ctrl-C again to exit",
+            theme.error_accent,
+        ));
+    }
+    Line::from(vec![
+        Span::styled(format!("  ⏵⏵ {} mode", safe(mode_id)), theme.accent_bold),
+        Span::styled(" (shift+tab to cycle)", theme.secondary),
+    ])
 }
 
 #[cfg(test)]
@@ -196,42 +203,42 @@ mod tests {
     #[test]
     fn status_bar_shows_model_only_without_a_snapshot() {
         let line = status_bar_line("gpt-5", None, &UiTheme::default());
-        assert_eq!(text(&line), "gpt-5");
+        assert_eq!(text(&line), "  Model: gpt-5");
     }
 
     #[test]
     fn status_bar_shows_branch_and_diff() {
         let git = GitSnapshot::branch("main", Some((3, 1)));
         let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
-        assert_eq!(text(&line), "gpt-5  ⎇ main  (+3,-1)");
+        assert_eq!(text(&line), "  Model: gpt-5   ⎇ main  (+3,-1)");
     }
 
     #[test]
     fn status_bar_clean_tree_shows_zero_diff() {
         let git = GitSnapshot::branch("main", Some((0, 0)));
         let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
-        assert_eq!(text(&line), "gpt-5  ⎇ main  (+0,-0)");
+        assert_eq!(text(&line), "  Model: gpt-5   ⎇ main  (+0,-0)");
     }
 
     #[test]
     fn status_bar_hides_git_segments_without_a_branch() {
         let git = GitSnapshot::NoBranch;
         let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
-        assert_eq!(text(&line), "gpt-5");
+        assert_eq!(text(&line), "  Model: gpt-5");
     }
 
     #[test]
     fn status_bar_unborn_branch_shows_branch_only() {
         let git = GitSnapshot::branch("main", None);
         let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
-        assert_eq!(text(&line), "gpt-5  ⎇ main");
+        assert_eq!(text(&line), "  Model: gpt-5   ⎇ main");
     }
 
     #[test]
     fn status_bar_sanitizes_untrusted_text() {
         let git = GitSnapshot::branch("ma\u{1b}[31min", None);
         let line = status_bar_line("gp\u{1b}[0mt", Some(&git), &UiTheme::default());
-        assert_eq!(text(&line), "gpt  ⎇ main");
+        assert_eq!(text(&line), "  Model: gpt   ⎇ main");
     }
 
     #[test]
@@ -246,7 +253,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("no span containing {needle}"))
                 .style
         };
-        assert_eq!(style_of("gpt-5"), theme.secondary);
+        assert_eq!(style_of("Model: "), theme.secondary);
+        assert_eq!(style_of("gpt-5"), theme.accent_bold);
         assert_eq!(style_of("main"), theme.git_accent);
         assert_eq!(style_of("+3"), theme.diff_add);
         assert_eq!(style_of("-1"), theme.diff_delete);
@@ -260,7 +268,7 @@ mod tests {
             Instant::now(),
             &UiTheme::default(),
         );
-        assert_eq!(text(&line), "plan mode (shift+tab to cycle)");
+        assert_eq!(text(&line), "  ⏵⏵ plan mode (shift+tab to cycle)");
     }
 
     #[test]
@@ -268,8 +276,10 @@ mod tests {
         let now = Instant::now();
         let mut exit = ExitConfirmation::default();
         exit.arm(now);
-        let line = mode_line("code", &exit, now, &UiTheme::default());
-        assert_eq!(text(&line), "Press Ctrl-C again to exit");
+        let theme = UiTheme::default();
+        let line = mode_line("code", &exit, now, &theme);
+        assert_eq!(text(&line), "  Press Ctrl-C again to exit");
+        assert!(line.spans.iter().all(|s| s.style == theme.error_accent));
     }
 
     #[test]
@@ -283,13 +293,16 @@ mod tests {
             now + EXIT_CONFIRMATION_WINDOW,
             &UiTheme::default(),
         );
-        assert_eq!(text(&line), "code mode (shift+tab to cycle)");
+        assert_eq!(text(&line), "  ⏵⏵ code mode (shift+tab to cycle)");
     }
 
     #[test]
-    fn mode_line_uses_the_secondary_style() {
+    fn mode_line_styles_mode_in_accent_and_hint_muted() {
         let theme = UiTheme::default();
         let line = mode_line("code", &ExitConfirmation::Disarmed, Instant::now(), &theme);
-        assert!(line.spans.iter().all(|s| s.style == theme.secondary));
+        assert_eq!(line.spans[0].content, "  ⏵⏵ code mode");
+        assert_eq!(line.spans[0].style, theme.accent_bold);
+        assert_eq!(line.spans[1].content, " (shift+tab to cycle)");
+        assert_eq!(line.spans[1].style, theme.secondary);
     }
 }

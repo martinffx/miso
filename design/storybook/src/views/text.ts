@@ -38,3 +38,31 @@ export function sanitizeTerminalText(input: string): string {
   }
   return out;
 }
+
+/**
+ * `wrap_words`: rows of at most `width` cells, broken after a run of spaces so words stay whole.
+ * Every character is kept (joining the rows gives back `text`): spaces at a break stay at the end
+ * of the row they follow, and a word wider than a row is split.
+ */
+export function wrapWords(text: string, width: number): string[] {
+  const max = Math.max(1, width);
+  const rows: string[] = [];
+  let row: string[] = [];
+  for (const token of text.match(/\S*\s*/g)?.filter((t) => t !== '') ?? []) {
+    const chars = [...token];
+    const word = [...token.trimEnd()];
+    if (row.length > 0 && row.length + word.length > max) {
+      rows.push(row.join(''));
+      row = [];
+    }
+    let rest = word;
+    while (row.length + rest.length > max) {
+      rows.push([...row, ...rest.slice(0, max - row.length)].join(''));
+      rest = rest.slice(max - row.length);
+      row = [];
+    }
+    row.push(...rest, ...chars.slice(word.length));
+  }
+  rows.push(row.join(''));
+  return rows;
+}

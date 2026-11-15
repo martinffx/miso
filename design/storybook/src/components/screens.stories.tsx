@@ -15,14 +15,18 @@ const meta: Meta<Args> = {
 export default meta;
 
 /** A full interactive Root in a fixed-size terminal, seeded with a session and UI state. */
-const story = (session: Session, ui?: Partial<UiState>): StoryObj<Args> => ({
+const story = (
+  session: Session,
+  ui?: Partial<UiState>,
+  initialNote?: { option: number; text: string },
+): StoryObj<Args> => ({
   render: ({ width, height }) => (
     <AgentStoreProvider session={session}>
       <UiStoreProvider
         initial={{ ...initialUiState, git: { Branch: { name: 'main', diff: { insertions: 3, deletions: 1 } } }, ...ui }}
       >
         <Viewport width={width} height={height}>
-          <Root />
+          <Root initialNote={initialNote} />
         </Viewport>
       </UiStoreProvider>
     </AgentStoreProvider>
@@ -48,6 +52,8 @@ export const Approval = story(sessions.oneWaitingNoRules);
 export const ApprovalOfferingRules = story(sessions.oneWaiting);
 /** Prompts: three waiting calls shown as tabs. */
 export const ThreeTabs = story(sessions.threeWaiting);
+/** Approval: Tab opened a note on "Run and always allow"; it sits under that option. */
+export const ApprovalWithNote = story(sessions.oneWaiting, undefined, { option: 1, text: 'only in this repo' });
 /** Prompts: a 16-line command that clips in the prompt. */
 export const LongCommand = story(sessions.longCommand);
 

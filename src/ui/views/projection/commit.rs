@@ -3,9 +3,7 @@ use super::block::{
     RenderedBlocks, RenderedLine, RenderedSession, UserBlock,
 };
 use super::item::{project_assistant_blocks_with_live_shell_output, project_user_blocks};
-use super::render::{
-    content_width, display_width, prepend_blank_lines, render_blocks_to_lines, split_and_wrap_lines,
-};
+use super::render::{content_width, display_width, prepend_blank_lines, render_blocks_to_lines};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{Item, ReasoningItemStatus, Session, Turn, TurnStatus};
 use crate::ui::theme::UiTheme;
@@ -594,17 +592,13 @@ fn wrapped_answer_prefix_line_count(text: &str, logical_lines: usize, width: u16
         return 0;
     }
 
-    let sanitized = sanitize_terminal_text(text);
-    let stable_prefix = sanitized
+    // Answers are paragraphs, so count rows with the same word wrap the renderer uses.
+    let width = content_width(usize::from(width), display_width(" "));
+    sanitize_terminal_text(text)
         .split('\n')
         .take(logical_lines)
-        .collect::<Vec<_>>()
-        .join("\n");
-    split_and_wrap_lines(
-        &stable_prefix,
-        content_width(usize::from(width), display_width(" ")),
-    )
-    .len()
+        .map(|line| crate::ui::views::text::wrap_words(line, width).len())
+        .sum()
 }
 
 /// Appends `lines`; when they are stable, the stable prefix now ends at

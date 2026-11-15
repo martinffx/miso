@@ -1960,15 +1960,20 @@ impl<T: MisoTerminal> Model<T> {
                 if !self.approval_active() {
                     self.collapse_checklist();
                 }
-                let (Owner::Root(id) | Owner::Child(id)) = owner;
-                let label = format!(
-                    "{} ({id})",
-                    self.agents.borrow().session_label(id).unwrap_or("Session")
-                );
+                let label = match owner {
+                    Owner::Root(_) => None,
+                    Owner::Child(id) => Some(
+                        self.agents
+                            .borrow()
+                            .session_label(id)
+                            .unwrap_or("Subagent")
+                            .to_owned(),
+                    ),
+                };
                 let waiting = self.ui.borrow().select(|ui| ui.prompts.sessions_waiting());
                 self.permission_prompt
                     .borrow_mut()
-                    .set_calls(&label, waiting, &calls);
+                    .set_calls(label.as_deref(), waiting, &calls);
                 self.question_shown = None;
                 self.prompt_calls = Some((owner, calls));
             }

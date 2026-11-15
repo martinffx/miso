@@ -13,14 +13,14 @@ use tuirealm::event::NoUserEvent;
 
 use super::composer::{COMPOSER_TEXT_ATTR, Composer};
 use crate::ui::theme::UiTheme;
-use crate::ui::views::text::sanitize_terminal_text;
+use crate::ui::views::text::{sanitize_terminal_text, wrap_words};
 use ratatui::buffer::CellWidth;
 use ratatui::style::Style;
 use ratatui::{
     Frame,
     layout::Rect,
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::{Block, Borders, Padding, Paragraph},
 };
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
@@ -37,6 +37,19 @@ pub(crate) fn system_clock() -> Clock {
 /// How long Enter stays off after a tab is shown or a key moved the choice, so a keystroke already
 /// on its way when the selection moved cannot land on a call nobody has had time to read.
 const DWELL: Duration = Duration::from_millis(300);
+
+/// Starts every body row, so the call reads as quoted text.
+const BAR: &str = " │ ";
+const BAR_WIDTH: usize = 3;
+
+/// Indents an option's description and note under its label.
+const DETAIL_INDENT: &str = "     ";
+/// The label in front of an open note, after [`DETAIL_INDENT`].
+const NOTE_LABEL: &str = "note: ";
+/// Blank cells inside the panel on its left and right; the rules stay full width.
+const PANEL_PADDING: u16 = 2;
+/// The most rows an open note takes; a longer note scrolls inside them.
+const MAX_NOTE_ROWS: u16 = 3;
 
 /// One numbered choice on a tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,18 +83,48 @@ pub(crate) struct PromptTab<K> {
     pub label: String,
     /// One line pinned under the tab strip that scrolling cannot hide, such as a warning.
     pub banner: Option<String>,
-    pub body: String,
-    /// How many leading lines of `body` identify the call. The tab does not accept Enter
+    pub body: Vec<BodyLine>,
+    /// How many leading logical lines of `body` (after splitting each on `\n`) identify the call. The tab does not accept Enter
     /// until the user has had them on screen, scrolling to them if need be.
     pub required_lines: usize,
     pub options: Vec<PromptOption>,
     pub state: TabState,
 }
 
+/// How loud a body line is: Strong identifies the call, Muted explains it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tone {
+    Strong,
+    Muted,
+}
+
+/// One line of a tab's body and how loud it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BodyLine {
+    pub tone: Tone,
+    pub text: String,
+}
+
+impl BodyLine {
+    pub(crate) fn strong(text: impl Into<String>) -> Self {
+        Self {
+            tone: Tone::Strong,
+            text: text.into(),
+        }
+    }
+
+    pub(crate) fn muted(text: impl Into<String>) -> Self {
+        Self {
+            tone: Tone::Muted,
+            text: text.into(),
+        }
+    }
+}
+
 /// What a key press asks of the adapter. Nothing else leaves the panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PanelOutcome<K> {
-    /// The user chose option `option` on tab `key`, with the note typed for that tab.
+    /// The user chose option `option` on tab `key`, with the note written on that option.
     Commit {
         key: K,
         option: usize,
@@ -90,14 +133,31 @@ pub(crate) enum PanelOutcome<K> {
     Interrupt,
 }
 
-/// Splits `line` into rows that are no wider than `width` as the terminal draws them. The
-/// measure is the one ratatui draws with: graphemes, each with its own cell width. A row measured
-/// any other way can be wider than it looks (a base character plus U+FE0F, Lam+Alef, halfwidth
-/// katakana with a sound mark), and ratatui then cuts it off at the edge, hiding its tail from a
-/// prompt that counts the row as read. A grapheme wider than a whole row is never drawn by
-/// ratatui, so it is shown as escapes instead.
+/// Splits `line` into rows that break at words and are no wider than `width` as the terminal
+/// draws them. [`wrap_words`] picks the breaks; each row is then re-measured the way ratatui
+/// draws it: graphemes, each with its own cell width. A row measured any other way can be wider
+/// than it looks (a base character plus U+FE0F, Lam+Alef, halfwidth katakana with a sound mark),
+/// and ratatui then cuts it off at the edge, hiding its tail from a prompt that counts the row as
+/// read. A grapheme wider than a whole row is never drawn by ratatui, so it is shown as escapes
+/// instead. Spaces at a break stay on the row end and are not measured.
 fn wrap_to_width(line: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
+    wrap_words(line, width)
+        .into_iter()
+        .flat_map(|row| {
+            let text = row.trim_end_matches(' ');
+            let spaces = &row[text.len()..];
+            let mut parts = split_graphemes(text, width);
+            if let Some(last) = parts.last_mut() {
+                last.push_str(spaces);
+            }
+            parts
+        })
+        .collect()
+}
+
+/// Cuts `line` into rows of at most `width` cells, grapheme by grapheme.
+fn split_graphemes(line: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     let mut row = String::new();
     let mut row_width = 0;
@@ -138,6 +198,17 @@ fn wrapped_lines(text: &str, width: u16, style: ratatui::style::Style) -> Vec<Li
         .collect()
 }
 
+/// Like [`wrapped_lines`], but every row, the first included, starts with [`DETAIL_INDENT`], so a
+/// description or note hangs under its option's label.
+fn hanging_lines(text: &str, width: u16, style: ratatui::style::Style) -> Vec<Line<'static>> {
+    let text_width = usize::from(width).saturating_sub(DETAIL_INDENT.len());
+    sanitize_terminal_text(text)
+        .split('\n')
+        .flat_map(|logical| wrap_to_width(logical, text_width))
+        .map(|row| Line::styled(format!("{DETAIL_INDENT}{row}"), style))
+        .collect()
+}
+
 /// The message for one key press a mounted prompt took.
 pub(crate) fn prompt_msg(
     key: &KeyEvent,
@@ -157,7 +228,15 @@ pub(crate) enum PromptEvent {
 #[derive(Debug, Default, Clone)]
 struct Draft {
     highlight: usize,
-    note: String,
+    /// Notes by option index: a note stays on the option it was written on.
+    notes: HashMap<usize, String>,
+}
+
+impl Draft {
+    /// The note on the highlighted option, empty if it has none.
+    fn note(&self) -> &str {
+        self.notes.get(&self.highlight).map_or("", String::as_str)
+    }
 }
 
 /// Whether Enter acts. The panel is disarmed whenever the selected tab changes. It is shown once a draw has had the tab's required rows on screen,
@@ -267,13 +346,13 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             .iter()
             .find(|tab| tab.key == key)
             .map(|tab| tab.options.len().saturating_sub(1));
-        self.drafts.insert(
-            key,
-            Draft {
-                highlight: last.map_or(highlight, |last| highlight.min(last)),
-                note,
-            },
-        );
+        let highlight = last.map_or(highlight, |last| highlight.min(last));
+        let notes = if note.is_empty() {
+            HashMap::new()
+        } else {
+            HashMap::from([(highlight, note)])
+        };
+        self.drafts.insert(key, Draft { highlight, notes });
         self.load_note();
         self.option_list.invalidate();
     }
@@ -352,7 +431,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let note = self
             .selected
             .and_then(|key| self.drafts.get(&key))
-            .map(|draft| draft.note.clone())
+            .map(|draft| draft.note().to_owned())
             .unwrap_or_default();
         self.editor.attr(
             Attribute::Custom(COMPOSER_TEXT_ATTR),
@@ -364,6 +443,10 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
 
     fn set_editing(&mut self, editing: bool) {
         self.editing = editing;
+        if editing {
+            // The editor opens on the highlighted option's own note.
+            self.load_note();
+        }
         self.option_list.invalidate();
         self.editor.attr(Attribute::Focus, AttrValue::Flag(editing));
     }
@@ -412,15 +495,14 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.restart_dwell_if_early();
     }
 
-    fn digit(&mut self, digit: usize) {
-        let Some(tab) = self.selected_tab() else {
-            return;
-        };
-        let count = tab.options.len();
+    /// A digit picks that option. On an armed tab it also answers with it, as Enter would; too
+    /// early, it only moves the highlight and restarts the wait.
+    fn digit(&mut self, digit: usize) -> Option<PanelOutcome<K>> {
+        let count = self.selected_tab()?.options.len();
         // A tab nobody has seen drawn yet takes no choice: a digit that arrives before the first
         // frame was typed for something else.
         if matches!(self.arming, Arming::Disarmed) {
-            return;
+            return None;
         }
         if (1..=count).contains(&digit)
             && let Some(draft) = self.draft_mut()
@@ -428,8 +510,12 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             draft.highlight = digit - 1;
             self.option_list.invalidate();
             self.option_list.follow_selection();
+            if self.is_armed() {
+                return self.commit();
+            }
         }
         self.restart_dwell_if_early();
+        None
     }
 
     /// A key that moves the choice or needs an armed tab arrived too soon. Starting the wait over means a burst of
@@ -471,7 +557,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         Some(PanelOutcome::Commit {
             key,
             option: draft.highlight,
-            note: draft.note,
+            note: draft.note().to_owned(),
         })
     }
 
@@ -479,9 +565,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.editor.on(&Event::<NoUserEvent>::Keyboard(*key));
         let note = Composer::text_from_state(self.editor.state()).unwrap_or_default();
         if let Some(draft) = self.draft_mut()
-            && draft.note != note
+            && draft.note() != note
         {
-            draft.note = note;
+            draft.notes.insert(draft.highlight, note);
             self.option_list.invalidate();
         }
     }
@@ -559,9 +645,10 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             }
             Key::Char(ch @ '1'..='9') => {
                 if plain {
-                    self.digit(usize::from(ch as u8 - b'0'));
+                    self.digit(usize::from(ch as u8 - b'0'))
+                } else {
+                    None
                 }
-                None
             }
             _ => None,
         }
@@ -569,81 +656,107 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
 }
 
 impl<K: Copy + Eq + Hash> PromptPanel<K> {
+    /// One cell per call, the selected one filled. Arrows show there is more than one call.
     fn tab_strip(&self, width: u16) -> Line<'static> {
-        let width = usize::from(width);
+        let many = self.tabs.len() > 1;
+        // The arrows and their padding take 4 cells.
+        let width = usize::from(width).saturating_sub(if many { 4 } else { 0 });
         let selected = self.selected_index().unwrap_or(0);
-        let cells: Vec<(String, bool)> = self
+        let cells: Vec<String> = self
             .tabs
             .iter()
-            .enumerate()
-            .map(|(index, tab)| {
+            .map(|tab| {
                 let marker = match tab.state {
-                    TabState::Open => "○",
-                    TabState::Sent => "…",
-                    TabState::Answered => "✓",
-                    TabState::Rejected(_) => "!",
+                    TabState::Open => '□',
+                    TabState::Sent => '…',
+                    TabState::Answered => '✔',
+                    TabState::Rejected(_) => '!',
                 };
-                (
-                    sanitize_terminal_text(&format!("{marker} {}", tab.label)),
-                    index == selected,
-                )
+                sanitize_terminal_text(&format!(" {marker} {} ", tab.label))
             })
             .collect();
         // Drop leading tabs until the selected one fits, so it is never scrolled off.
-        let cell_width = |text: &String| unicode_width::UnicodeWidthStr::width(text.as_str()) + 2;
+        let cell_width = |text: &String| unicode_width::UnicodeWidthStr::width(text.as_str());
         let mut start = 0;
         while start < selected
             && cells[start..=selected]
                 .iter()
-                .map(|(text, _)| cell_width(text))
+                .map(cell_width)
                 .sum::<usize>()
+                + (selected - start)
                 > width
         {
             start += 1;
         }
-        let spans = cells[start..].iter().flat_map(|(text, is_selected)| {
-            let style = if *is_selected {
-                self.theme.accent_bold
+        let mut spans = Vec::new();
+        if many {
+            spans.push(Span::styled("← ", self.theme.secondary));
+        }
+        for (index, text) in cells.iter().enumerate().skip(start) {
+            if index > start {
+                spans.push(Span::raw(" "));
+            }
+            let style = if index == selected {
+                self.theme.accent_reversed
             } else {
-                self.theme.secondary
+                self.theme.primary
             };
-            [Span::styled(text.clone(), style), Span::raw("  ")]
-        });
-        Line::from(spans.collect::<Vec<_>>())
+            spans.push(Span::styled(text.clone(), style));
+        }
+        if many {
+            spans.push(Span::styled(" →", self.theme.secondary));
+        }
+        Line::from(spans)
     }
 
     /// The body's lines, the row to keep in view (always the top), and how many rows from the
-    /// top identify the call and must be seen before the tab arms.
+    /// top identify the call and must be seen before the tab arms. Each row starts with the bar.
     fn body_lines(&self, width: u16) -> (Vec<Line<'static>>, usize, usize) {
         let Some(tab) = self.selected_tab() else {
             return (Vec::new(), 0, 0);
         };
+        let text_width = usize::from(width).saturating_sub(BAR_WIDTH).max(1);
+        let barred = |rows: Vec<String>, style: Style| -> Vec<Line<'static>> {
+            rows.into_iter()
+                .map(|row| {
+                    Line::from(vec![
+                        Span::styled(BAR, self.theme.secondary),
+                        Span::styled(row, style),
+                    ])
+                })
+                .collect()
+        };
+        let status = match &tab.state {
+            TabState::Open => None,
+            TabState::Sent => Some("Sent; waiting for the agent."),
+            TabState::Answered => Some("Answered."),
+            TabState::Rejected(reason) => Some(reason.as_str()),
+        };
         let mut lines = Vec::new();
-        match &tab.state {
-            TabState::Open => {}
-            TabState::Sent => lines.extend(wrapped_lines(
-                "Sent; waiting for the agent.",
-                width,
-                self.theme.secondary,
-            )),
-            TabState::Answered => {
-                lines.extend(wrapped_lines("Answered.", width, self.theme.secondary));
-            }
-            TabState::Rejected(reason) => {
-                lines.extend(wrapped_lines(reason, width, self.theme.secondary));
-            }
+        if let Some(status) = status {
+            let rows = sanitize_terminal_text(status)
+                .split('\n')
+                .flat_map(|logical| wrap_to_width(logical, text_width))
+                .collect();
+            lines.extend(barred(rows, self.theme.secondary));
         }
         let mut required = lines.len();
-        for (index, logical) in sanitize_terminal_text(&tab.body).split('\n').enumerate() {
-            let wrapped = wrap_to_width(logical, usize::from(width));
+        let logical_lines = tab.body.iter().flat_map(|line| {
+            let style = match line.tone {
+                Tone::Strong => self.theme.primary_bold,
+                Tone::Muted => self.theme.secondary,
+            };
+            sanitize_terminal_text(&line.text)
+                .split('\n')
+                .map(|logical| (style, logical.to_owned()))
+                .collect::<Vec<_>>()
+        });
+        for (index, (style, logical)) in logical_lines.enumerate() {
+            let wrapped = wrap_to_width(&logical, text_width);
             if index < tab.required_lines {
                 required += wrapped.len();
             }
-            lines.extend(
-                wrapped
-                    .into_iter()
-                    .map(|line| Line::styled(line, self.theme.primary_bold)),
-            );
+            lines.extend(barred(wrapped, style));
         }
         (lines, 0, required)
     }
@@ -652,58 +765,90 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         u16::from(self.selected_tab().is_some_and(|tab| tab.banner.is_some()))
     }
 
-    fn option_lines(&self, width: u16) -> (Vec<Line<'static>>, usize) {
+    /// The option rows, the row of the highlighted label, and the row just past the highlighted
+    /// option's label and description (where the note editor opens).
+    fn option_lines(&self, width: u16) -> (Vec<Line<'static>>, usize, usize) {
         let Some(tab) = self.selected_tab() else {
-            return (Vec::new(), 0);
+            return (Vec::new(), 0, 0);
         };
         let draft = self.selected.and_then(|key| self.drafts.get(&key));
         let highlight = draft.map_or(0, |draft| draft.highlight);
         let mut lines = Vec::new();
         let mut selected_row = 0;
+        let mut selected_end = 0;
         for (index, option) in tab.options.iter().enumerate() {
             let selected = index == highlight;
             if selected {
                 selected_row = lines.len();
             }
-            let style = if selected {
-                self.theme.accent_bold
+            let (style, marker) = if selected {
+                (self.theme.accent_bold, "❯")
             } else {
-                self.theme.primary_bold
+                (self.theme.primary, " ")
             };
-            let marker = if selected { ">" } else { " " };
             lines.extend(wrapped_lines(
                 &format!("{marker} {}. {}", index + 1, option.label),
                 width,
                 style,
             ));
             if let Some(description) = &option.description {
-                lines.extend(wrapped_lines(&format!("    {description}"), width, style));
+                lines.extend(hanging_lines(description, width, self.theme.secondary));
             }
-            if selected
-                && !self.editing
+            if selected {
+                selected_end = lines.len();
+            }
+            if !(selected && self.editing)
                 && let Some(note) = draft
-                    .map(|draft| draft.note.as_str())
+                    .and_then(|draft| draft.notes.get(&index))
                     .filter(|n| !n.is_empty())
             {
-                lines.extend(wrapped_lines(&format!("    note: {note}"), width, style));
+                lines.extend(hanging_lines(
+                    &format!("note: {note}"),
+                    width,
+                    self.theme.secondary,
+                ));
             }
         }
-        (lines, selected_row)
+        (lines, selected_row, selected_end)
     }
 
-    /// Rows the panel needs at `width` to show its tab strip, the whole body, every option, the
-    /// note editor if open, and the footer. The caller caps it to the room it has.
+    /// The one-line footer: the keys, or why Enter is off while the call is not fully on screen.
+    fn footer(&self, shown: bool) -> String {
+        if !shown {
+            return "Ctrl-↓: read the rest of the call before answering, or enlarge the terminal."
+                .to_owned();
+        }
+        let call = if self.tabs.len() > 1 {
+            "←/→ call · "
+        } else {
+            ""
+        };
+        format!("{call}Tab note · Esc cancel")
+    }
+
+    /// Rows the panel needs at `width` to show its borders (the top one carries the chip), tab
+    /// strip, spacers, the whole body, every option with its gaps, the note editor if open, and
+    /// the footer. The caller caps it to
+    /// the room it has.
+    /// Rows the open note editor takes: one per line of the note, at least one, at most
+    /// [`MAX_NOTE_ROWS`]; none when it is closed.
+    fn note_rows(&self) -> u16 {
+        if !self.editing {
+            return 0;
+        }
+        let lines = Composer::line_count_from_state(self.editor.state()).unwrap_or(1);
+        u16::try_from(lines.clamp(1, usize::from(MAX_NOTE_ROWS))).unwrap_or(MAX_NOTE_ROWS)
+    }
+
     pub(crate) fn desired_height(&self, width: u16) -> u16 {
-        let inner = width.saturating_sub(2).max(1);
+        let inner = width.saturating_sub(2 * PANEL_PADDING).max(1);
         let rows = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
-        let strip = u16::from(self.tabs.len() > 1);
-        let editor = if self.editing { 3 } else { 0 };
-        2u16.saturating_add(strip)
-            .saturating_add(self.banner_height())
+        let editor = self.note_rows();
+        // Two borders, strip, three spacers and the footer.
+        7u16.saturating_add(self.banner_height())
             .saturating_add(rows(self.body_lines(inner).0.len()))
             .saturating_add(rows(self.option_lines(inner).0.len()))
             .saturating_add(editor)
-            .saturating_add(2)
     }
 
     /// Draws the panel in `area`, then arms it: the selected tab has been shown, so Enter
@@ -714,10 +859,17 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             self.arming = Arming::Disarmed;
             return;
         }
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(self.theme.accent_bold)
-            .title(sanitize_terminal_text(&format!(" {} ", self.chip)));
+        // The top rule carries the chip: `── chip ────`.
+        let mut block = Block::default()
+            .borders(Borders::TOP | Borders::BOTTOM)
+            .padding(Padding::horizontal(PANEL_PADDING))
+            .border_style(self.theme.accent_bold);
+        if !self.chip.is_empty() {
+            block = block.title(Line::styled(
+                format!("── {} ", sanitize_terminal_text(&self.chip)),
+                self.theme.accent_bold,
+            ));
+        }
         let inner = block.inner(area);
         frame.render_widget(block, area);
         if inner.is_empty() {
@@ -725,64 +877,100 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             return;
         }
 
-        let strip_height = u16::from(self.tabs.len() > 1);
-        let footer_height = inner.height.saturating_sub(strip_height).min(2);
-        let banner_height = self
-            .banner_height()
-            .min(inner.height.saturating_sub(strip_height + footer_height));
-        let editor_height = if self.editing {
-            inner
-                .height
-                .saturating_sub(strip_height + banner_height + footer_height)
-                .min(3)
-        } else {
-            0
+        // Rows are handed out in priority order; whatever is left over is the content.
+        let mut left = inner.height;
+        let mut take = |want: u16| {
+            let got = want.min(left);
+            left -= got;
+            got
         };
-        let content_height =
-            inner.height - strip_height - banner_height - footer_height - editor_height;
+        let strip_height = take(1);
+        let footer_height = take(1);
+        let banner_height = take(self.banner_height());
+        let editor_height = take(self.note_rows());
+        let content_height = left;
+        let rows = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
         // The lists are taken out of `self` while they rebuild, since building reads the rest.
         let mut option_list = std::mem::take(&mut self.option_list);
         let option_total = option_list.fit(inner.width, |width| {
-            let (lines, selected_row) = self.option_lines(width);
+            let (lines, selected_row, _) = self.option_lines(width);
             (lines, selected_row, 0)
         });
         self.option_list = option_list;
-        let option_height = u16::try_from(option_total)
-            .unwrap_or(u16::MAX)
-            .min(content_height.saturating_sub(1));
-        let body_height = content_height - option_height;
         let mut body_list = std::mem::take(&mut self.body_list);
-        body_list.fit(inner.width, |width| self.body_lines(width));
+        let body_total = body_list.fit(inner.width, |width| self.body_lines(width));
         self.body_list = body_list;
 
+        // Spare rows go, in order, to the gap between body and options, the gap before the
+        // footer and the gap after the strip. They only take rows the options and the whole body
+        // do not need, so they never hide a row that identifies the call.
+        let spare = content_height.saturating_sub(rows(option_total + body_total));
+        let gap_after_body = u16::from(spare >= 1);
+        let gap_before_footer = u16::from(spare >= 2);
+        let gap_after_strip = u16::from(spare >= 3);
+        let content_height = content_height - gap_after_body - gap_before_footer - gap_after_strip;
+        let option_height = rows(option_total).min(content_height.saturating_sub(1));
+        // Rows nobody needs sit under the options, not between the call and its options.
+        let body_height = (content_height - option_height).min(rows(body_total));
+        let unused = content_height - option_height - body_height;
+
         let mut y = inner.y;
+        let mut row = |height: u16| {
+            let rect = Rect::new(inner.x, y, inner.width, height);
+            y += height;
+            rect
+        };
         if strip_height > 0 {
             frame.render_widget(
                 Paragraph::new(self.tab_strip(inner.width)),
-                Rect::new(inner.x, y, inner.width, 1),
+                row(strip_height),
             );
-            y += 1;
         }
+        row(gap_after_strip);
         if banner_height > 0
             && let Some(banner) = self.selected_tab().and_then(|tab| tab.banner.as_deref())
         {
             frame.render_widget(
                 Paragraph::new(sanitize_terminal_text(banner)).style(self.theme.accent_bold),
-                Rect::new(inner.x, y, inner.width, 1),
+                row(banner_height),
             );
-            y += 1;
         }
-        self.body_list
-            .render(frame, Rect::new(inner.x, y, inner.width, body_height));
-        y += body_height;
-        self.option_list
-            .render(frame, Rect::new(inner.x, y, inner.width, option_height));
-        y += option_height;
+        self.body_list.render(frame, row(body_height));
+        row(gap_after_body);
         if editor_height > 0 {
-            self.editor
-                .view(frame, Rect::new(inner.x, y, inner.width, editor_height));
-            y += editor_height;
+            // The note opens under its option, indented to line up with the descriptions. The
+            // options are not scrolled while it is open.
+            let (lines, _, end) = self.option_lines(inner.width);
+            let head = end.min(usize::from(option_height));
+            let tail = (lines.len() - end).min(usize::from(option_height) - head);
+            frame.render_widget(Paragraph::new(lines[..head].to_vec()), row(rows(head)));
+            let editor = row(editor_height);
+            let indent = DETAIL_INDENT.len() as u16;
+            let label = NOTE_LABEL.len() as u16;
+            if editor.width > indent + label {
+                frame.render_widget(
+                    Paragraph::new(NOTE_LABEL).style(self.theme.secondary),
+                    Rect::new(editor.x + indent, editor.y, label, 1),
+                );
+                self.editor.view(
+                    frame,
+                    Rect::new(
+                        editor.x + indent + label,
+                        editor.y,
+                        editor.width - indent - label,
+                        editor.height,
+                    ),
+                );
+            }
+            frame.render_widget(
+                Paragraph::new(lines[end..end + tail].to_vec()),
+                row(rows(tail)),
+            );
+        } else {
+            self.option_list.render(frame, row(option_height));
         }
+        row(unused);
+        row(gap_before_footer);
 
         // The tab arms once the options and the rows that identify the call have been on screen.
         let options_shown =
@@ -795,14 +983,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let shown = matches!(self.arming, Arming::ShownAt(_))
             || (options_shown && self.body_list.has_seen_required());
         if footer_height > 0 {
-            let footer = if !shown {
-                "Ctrl-↓: read the rest of the call before answering,\nor enlarge the terminal."
-            } else {
-                "Enter: confirm • 1-9: choose • ↑/↓: option • Tab: note • Esc: cancel\n←/→: tab • Home/End, Ctrl-↑/↓: scroll"
-            };
             frame.render_widget(
-                Paragraph::new(footer).style(self.theme.secondary),
-                Rect::new(inner.x, y, inner.width, footer_height),
+                Paragraph::new(self.footer(shown)).style(self.theme.secondary),
+                row(footer_height),
             );
         }
         if self.selected.is_some() && shown && matches!(self.arming, Arming::Disarmed) {
@@ -851,7 +1034,7 @@ mod tests {
             label: key.to_owned(),
             required_lines: 0,
             banner: None,
-            body: format!("body of {key}"),
+            body: vec![BodyLine::strong(format!("body of {key}"))],
             options: ["one", "two", "three"]
                 .map(|label| PromptOption {
                     label: label.to_owned(),
@@ -904,8 +1087,7 @@ mod tests {
         assert_eq!(tap(&mut panel, Key::Char('2')), None);
 
         panel.arm();
-        assert_eq!(tap(&mut panel, Key::Char('2')), None);
-        assert_eq!(tap(&mut panel, Key::Enter), commit("b", 1));
+        assert_eq!(tap(&mut panel, Key::Char('2')), commit("b", 1));
     }
 
     #[test]
@@ -918,18 +1100,77 @@ mod tests {
     }
 
     #[test]
-    fn digits_select_without_committing() {
+    fn an_armed_digit_commits_that_option() {
         let mut panel = armed(&["a"]);
+        assert_eq!(tap(&mut panel, Key::Char('3')), commit("a", 2));
+    }
+
+    #[test]
+    fn an_early_digit_only_highlights_and_enter_after_arming_commits_it() {
+        let (clock, now) = test_clock();
+        let mut panel = PromptPanel::new(default_theme(), clock);
+        panel.set_tabs("chip", open(&["a"]));
+        screen(&mut panel, 80, 24);
+
         assert_eq!(tap(&mut panel, Key::Char('3')), None);
+        advance(&now, DWELL);
         assert_eq!(tap(&mut panel, Key::Enter), commit("a", 2));
+    }
+
+    #[test]
+    fn a_digit_in_the_note_editor_goes_to_the_note() {
+        let mut panel = armed(&["a"]);
+        tap(&mut panel, Key::Tab);
+        assert_eq!(tap(&mut panel, Key::Char('2')), None);
+        assert_eq!(
+            tap(&mut panel, Key::Enter),
+            Some(PanelOutcome::Commit {
+                key: "a",
+                option: 0,
+                note: "2".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_note_stays_on_the_option_it_was_written_on() {
+        let mut panel = armed(&["a"]);
+        tap(&mut panel, Key::Tab);
+        tap(&mut panel, Key::Char('x'));
+        tap(&mut panel, Key::Tab);
+        tap(&mut panel, Key::Down);
+        let rows = screen(&mut panel, 60, 24);
+        let one = rows.iter().position(|r| r.contains("1. one")).unwrap();
+        assert_eq!(rows[one + 1], "       note: x", "{rows:#?}");
+        assert!(rows[one + 2].contains("❯ 2. two"), "{rows:#?}");
+        // Option 2 has no note of its own, so none goes with it.
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 1));
+    }
+
+    #[test]
+    fn moving_back_to_a_noted_option_sends_its_note() {
+        let mut panel = armed(&["a"]);
+        tap(&mut panel, Key::Tab);
+        tap(&mut panel, Key::Char('x'));
+        tap(&mut panel, Key::Tab);
+        tap(&mut panel, Key::Down);
+        tap(&mut panel, Key::Up);
+        assert_eq!(
+            tap(&mut panel, Key::Enter),
+            Some(PanelOutcome::Commit {
+                key: "a",
+                option: 0,
+                note: "x".into()
+            })
+        );
     }
 
     #[test]
     fn a_digit_past_the_last_option_changes_nothing() {
         let mut panel = armed(&["a"]);
-        assert_eq!(tap(&mut panel, Key::Char('2')), None);
+        assert_eq!(tap(&mut panel, Key::Char('4')), None);
         assert_eq!(tap(&mut panel, Key::Char('9')), None);
-        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 1));
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
     }
 
     #[test]
@@ -1081,7 +1322,8 @@ mod tests {
     #[test]
     fn drafts_and_notes_survive_a_reconcile_for_surviving_keys() {
         let mut panel = armed(&["a", "b"]);
-        tap(&mut panel, Key::Char('3'));
+        tap(&mut panel, Key::Down);
+        tap(&mut panel, Key::Down);
         tap(&mut panel, Key::Tab);
         for ch in "why".chars() {
             tap(&mut panel, Key::Char(ch));
@@ -1117,10 +1359,11 @@ mod tests {
     #[test]
     fn each_tab_keeps_its_own_highlight_and_note() {
         let mut panel = armed(&["a", "b"]);
-        tap(&mut panel, Key::Char('2'));
+        tap(&mut panel, Key::Down);
         tap(&mut panel, Key::Right);
         panel.arm();
-        tap(&mut panel, Key::Char('3'));
+        tap(&mut panel, Key::Down);
+        tap(&mut panel, Key::Down);
         tap(&mut panel, Key::Left);
         panel.arm();
         assert_eq!(tap(&mut panel, Key::Enter), commit("a", 1));
@@ -1173,10 +1416,12 @@ mod tests {
 
     fn long_body(key: &'static str, lines: usize) -> PromptTab<&'static str> {
         let mut tab = tab(key, TabState::Open);
-        tab.body = (0..lines)
-            .map(|line| format!("command line {line}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        tab.body = vec![BodyLine::strong(
+            (0..lines)
+                .map(|line| format!("command line {line}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )];
         tab
     }
 
@@ -1194,7 +1439,7 @@ mod tests {
             "1. one",
             "2. two",
             "3. three",
-            "Enter",
+            "Esc cancel",
             "command line 0",
         ] {
             assert!(shows(&screen, text), "{text} missing from {screen:#?}");
@@ -1222,7 +1467,7 @@ mod tests {
         let scrolled = screen(&mut panel, 40, 14);
         assert!(shows(&scrolled, "8. choice 8"), "{scrolled:#?}");
         assert!(!shows(&scrolled, "1. choice 1"));
-        assert!(shows(&scrolled, "Enter"));
+        assert!(shows(&scrolled, "Esc cancel"));
     }
 
     #[test]
@@ -1237,16 +1482,251 @@ mod tests {
             ],
         );
         let screen = screen(&mut panel, 80, 24);
-        assert!(shows(&screen, "✓ first"), "{screen:#?}");
-        assert!(shows(&screen, "○ second"));
+        assert!(shows(&screen, "✔ first"), "{screen:#?}");
+        assert!(shows(&screen, "□ second"));
         assert!(shows(&screen, "… third"));
     }
 
     #[test]
-    fn a_single_tab_has_no_tab_strip() {
+    fn a_single_tab_shows_its_cell_without_arrows_or_the_call_key() {
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", open(&["only"]));
-        assert!(!shows(&screen(&mut panel, 80, 24), "○ only"));
+        let screen = screen(&mut panel, 80, 24);
+        assert!(shows(&screen, " □ only"), "{screen:#?}");
+        assert!(!shows(&screen, "←"), "{screen:#?}");
+        assert!(!shows(&screen, "→"), "{screen:#?}");
+        assert!(!shows(&screen, "←/→"), "{screen:#?}");
+    }
+
+    fn cell_at(buf: &ratatui::buffer::Buffer, text: &str) -> ratatui::buffer::Cell {
+        let width = buf.area.width;
+        for y in 0..buf.area.height {
+            let row: String = (0..width)
+                .map(|x| buf[(x, y)].symbol().to_owned())
+                .collect();
+            if let Some(byte) = row.find(text) {
+                let x = u16::try_from(row[..byte].chars().count()).unwrap();
+                return buf[(x, y)].clone();
+            }
+        }
+        panic!("{text:?} not drawn");
+    }
+
+    fn buffer(
+        panel: &mut PromptPanel<&'static str>,
+        width: u16,
+        height: u16,
+    ) -> ratatui::buffer::Buffer {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| panel.view(frame, frame.area()))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn only_the_selected_tab_cell_is_reversed() {
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", open(&["first", "second"]));
+        let buf = buffer(&mut panel, 80, 24);
+        assert!(
+            cell_at(&buf, "first")
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        );
+        assert!(
+            !cell_at(&buf, "second")
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        );
+    }
+
+    #[test]
+    fn many_tabs_show_arrows_and_the_call_key_and_the_footer_is_one_line() {
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", open(&["a", "b"]));
+        let screen = screen(&mut panel, 80, 24);
+        assert!(shows(&screen, "← "), "{screen:#?}");
+        assert!(shows(&screen, " →"), "{screen:#?}");
+        let footer: Vec<_> = screen
+            .iter()
+            .filter(|row| row.contains("Esc cancel"))
+            .collect();
+        assert_eq!(footer.len(), 1, "{screen:#?}");
+        assert!(footer[0].contains("←/→ call · Tab note · Esc cancel"));
+    }
+
+    #[test]
+    fn the_chip_is_the_title_of_the_top_rule_and_has_no_row_of_its_own() {
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("Approve · reviewer", open(&["a"]));
+        let screen = screen(&mut panel, 40, 24);
+        assert_eq!(
+            screen[0],
+            format!("── Approve · reviewer {}", "─".repeat(18)),
+            "{screen:#?}"
+        );
+        assert!(screen[1].contains("□ a"), "{screen:#?}");
+        assert_eq!(
+            screen.iter().filter(|row| row.contains("Approve")).count(),
+            1,
+            "{screen:#?}"
+        );
+        assert_eq!(screen[23], "─".repeat(40), "{screen:#?}");
+    }
+
+    fn described(key: &'static str) -> PromptTab<&'static str> {
+        let mut tab = tab(key, TabState::Open);
+        tab.options[1].description = Some("explains the second choice at some length".into());
+        tab
+    }
+
+    #[test]
+    fn a_long_prose_body_wraps_at_words() {
+        let mut tab = tab("a", TabState::Open);
+        tab.body = vec![BodyLine::strong(
+            "alpha bravo charlie delta echo foxtrot golf hotel",
+        )];
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", vec![tab]);
+        let screen = screen(&mut panel, 27, 24);
+        let body: Vec<_> = screen
+            .iter()
+            .filter(|row| row.starts_with("   │ "))
+            .collect();
+        assert_eq!(
+            body,
+            [
+                "   │ alpha bravo charlie",
+                "   │ delta echo foxtrot",
+                "   │ golf hotel"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_description_wraps_at_words_with_the_indent_on_every_row() {
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", vec![described("a")]);
+        let screen = screen(&mut panel, 34, 24);
+        let at = screen
+            .iter()
+            .position(|row| row.contains("2. two"))
+            .expect("option drawn");
+        assert_eq!(screen[at + 1], "       explains the second", "{screen:#?}");
+        assert_eq!(
+            screen[at + 2],
+            "       choice at some length",
+            "{screen:#?}"
+        );
+    }
+
+    #[test]
+    fn options_sit_on_consecutive_rows_with_their_descriptions() {
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", vec![described("a")]);
+        let rows = screen(&mut panel, 80, 24);
+        let one = rows.iter().position(|r| r.contains("1. one")).unwrap();
+        assert!(rows[one + 1].contains("2. two"), "{rows:#?}");
+        assert!(rows[one + 2].contains("explains"), "{rows:#?}");
+        assert!(rows[one + 3].contains("3. three"), "{rows:#?}");
+    }
+
+    #[test]
+    fn the_note_editor_sits_between_the_selected_option_and_the_next() {
+        let mut panel = armed(&["a"]);
+        tap(&mut panel, Key::Tab);
+        for ch in "why".chars() {
+            tap(&mut panel, Key::Char(ch));
+        }
+        let screen = screen(&mut panel, 60, 24);
+        let one = screen.iter().position(|r| r.contains("1. one")).unwrap();
+        // A one-line note takes one labelled row, and the next option follows at once.
+        assert_eq!(screen[one + 1], "       note: why", "{screen:#?}");
+        assert!(screen[one + 2].contains("2. two"), "{screen:#?}");
+    }
+
+    #[test]
+    fn a_note_under_a_described_option_is_followed_by_the_next_option() {
+        let mut tab = open(&["a"]).remove(0);
+        for option in &mut tab.options {
+            option.description = Some(format!("about {}", option.label));
+        }
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", vec![tab]);
+        panel.arm();
+        let closed = panel.desired_height(60);
+        tap(&mut panel, Key::Tab);
+        tap(&mut panel, Key::Char('x'));
+        assert_eq!(panel.desired_height(60), closed + 1);
+
+        let screen = screen(&mut panel, 60, 30);
+        let one = screen.iter().position(|r| r.contains("1. one")).unwrap();
+        assert_eq!(
+            &screen[one + 1..=one + 3],
+            ["       about one", "       note: x", "    2. two"],
+            "{screen:#?}"
+        );
+    }
+
+    #[test]
+    fn a_three_line_note_takes_three_rows() {
+        let mut panel = armed(&["a"]);
+        tap(&mut panel, Key::Tab);
+        let closed = panel.desired_height(60);
+        tap(&mut panel, Key::Char('a'));
+        press(&mut panel, Key::Enter, KeyModifiers::SHIFT);
+        tap(&mut panel, Key::Char('b'));
+        press(&mut panel, Key::Enter, KeyModifiers::SHIFT);
+        tap(&mut panel, Key::Char('c'));
+        assert_eq!(panel.desired_height(60), closed + 2, "1 row grew to 3");
+        let screen = screen(&mut panel, 60, 24);
+        let one = screen.iter().position(|r| r.contains("1. one")).unwrap();
+        assert!(screen[one + 4].contains("2. two"), "{screen:#?}");
+    }
+
+    #[test]
+    fn body_rows_start_with_the_bar() {
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", vec![tab_with("a", 2, 1)]);
+        let screen = screen(&mut panel, 40, 24);
+        assert!(screen.iter().any(|row| row == "   │ row 0"), "{screen:#?}");
+        assert!(screen.iter().any(|row| row == "   │ row 1"), "{screen:#?}");
+    }
+
+    #[test]
+    fn the_selected_option_is_accent_and_the_others_are_not_bold() {
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", open(&["a"]));
+        let buf = buffer(&mut panel, 80, 24);
+        let theme = default_theme();
+        let selected = cell_at(&buf, "❯ 1. one");
+        assert_eq!(selected.fg, theme.accent_bold.fg.unwrap_or_default());
+        assert!(selected.modifier.contains(ratatui::style::Modifier::BOLD));
+        let other = cell_at(&buf, "  2. two");
+        assert!(!other.modifier.contains(ratatui::style::Modifier::BOLD));
+    }
+
+    #[test]
+    fn spacers_collapse_on_a_short_terminal_while_the_options_stay() {
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", open(&["a"]));
+        let tall = screen(&mut panel, 80, 24);
+        let blanks = |rows: &[String]| {
+            rows[1..rows.len() - 1]
+                .iter()
+                .filter(|r| r.is_empty())
+                .count()
+        };
+        assert!(blanks(&tall) >= 3, "{tall:#?}");
+
+        // strip, body, 3 options and the footer, with no spare row.
+        let short = screen(&mut panel, 80, 8);
+        assert_eq!(blanks(&short), 0, "{short:#?}");
+        for text in ["1. one", "2. two", "3. three", "body of a", "Tab note"] {
+            assert!(shows(&short, text), "{text} missing from {short:#?}");
+        }
     }
 
     #[test]
@@ -1262,7 +1742,7 @@ mod tests {
     #[test]
     fn terminal_control_text_is_not_drawn() {
         let mut tab = tab("a", TabState::Open);
-        tab.body = "ls \u{1b}[31mred".into();
+        tab.body = vec![BodyLine::strong("ls \u{1b}[31mred")];
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![tab]);
         let screen = screen(&mut panel, 80, 24);
@@ -1306,16 +1786,18 @@ mod tests {
         press(&mut panel, Key::Down, KeyModifiers::CONTROL);
         let scrolled = screen(&mut panel, 80, 24);
         assert!(!shows(&scrolled, "command line 0"), "{scrolled:#?}");
-        assert!(shows(&scrolled, "command line 3"));
+        assert!(shows(&scrolled, "command line 17"), "{scrolled:#?}");
     }
 
     /// A tab with `lines` body lines of which the first `required` must be seen before it arms.
     fn tab_with(key: &'static str, lines: usize, required: usize) -> PromptTab<&'static str> {
         let mut tab = tab(key, TabState::Open);
-        tab.body = (0..lines)
-            .map(|line| format!("row {line}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        tab.body = vec![BodyLine::strong(
+            (0..lines)
+                .map(|line| format!("row {line}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )];
         tab.required_lines = required;
         tab
     }
@@ -1340,7 +1822,7 @@ mod tests {
         assert_eq!(tap(&mut panel, Key::Enter), None);
 
         let mut committed = None;
-        for _ in 0..8 {
+        for _ in 0..12 {
             press(&mut panel, Key::Down, KeyModifiers::CONTROL);
             let screen = screen(&mut panel, 80, 12);
             if shows(&screen, "row 9") {
@@ -1473,12 +1955,12 @@ mod tests {
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![tab_with("a", 40, 10)]);
         // So small that the body window is one or two rows, less than the 3-row step.
-        screen(&mut panel, 80, 7);
+        screen(&mut panel, 80, 9);
 
         let mut committed = None;
         for _ in 0..30 {
             press(&mut panel, Key::Down, KeyModifiers::CONTROL);
-            let screen = screen(&mut panel, 80, 7);
+            let screen = screen(&mut panel, 80, 9);
             if shows(&screen, "row 9") {
                 committed = tap(&mut panel, Key::Enter);
                 break;
@@ -1490,11 +1972,13 @@ mod tests {
     /// A tab whose only body line is `words` words long, ending in `TAIL`, all of it required.
     fn one_long_line(key: &'static str, words: usize) -> PromptTab<&'static str> {
         let mut tab = tab(key, TabState::Open);
-        tab.body = (0..words)
-            .map(|word| format!("w{word:04}"))
-            .chain(["TAIL".to_owned()])
-            .collect::<Vec<_>>()
-            .join(" ");
+        tab.body = vec![BodyLine::strong(
+            (0..words)
+                .map(|word| format!("w{word:04}"))
+                .chain(["TAIL".to_owned()])
+                .collect::<Vec<_>>()
+                .join(" "),
+        )];
         tab.required_lines = 1;
         tab
     }
@@ -1598,7 +2082,7 @@ mod tests {
         screen(&mut panel, 80, 24);
 
         let cramped = screen(&mut panel, 40, 5);
-        assert!(!shows(&cramped, "Enter: confirm"), "{cramped:#?}");
+        assert!(!shows(&cramped, "Tab note"), "{cramped:#?}");
         assert_eq!(tap(&mut panel, Key::Enter), None);
 
         screen(&mut panel, 80, 24);
@@ -1606,21 +2090,24 @@ mod tests {
     }
 
     #[test]
-    fn narrowing_an_armed_tab_keeps_the_confirm_footer_and_the_commit() {
+    fn narrowing_an_armed_tab_keeps_the_key_footer_and_the_commit() {
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![one_long_line("a", 40)]);
-        screen(&mut panel, 200, 12);
-        assert!(shows(&screen(&mut panel, 200, 12), "Enter: confirm"));
+        screen(&mut panel, 200, 14);
+        assert!(shows(&screen(&mut panel, 200, 14), "Tab note"));
 
         let narrow = screen(&mut panel, 30, 12);
-        assert!(shows(&narrow, "Enter: confirm"), "{narrow:#?}");
+        assert!(shows(&narrow, "Tab note"), "{narrow:#?}");
         assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
     }
 
     #[test]
     fn a_row_of_emoji_with_variation_selectors_is_wrapped_by_how_it_is_drawn() {
         let mut tab = tab("a", TabState::Open);
-        tab.body = format!("echo {} TAIL", "\u{2764}\u{fe0f}".repeat(60));
+        tab.body = vec![BodyLine::strong(format!(
+            "echo {} TAIL",
+            "\u{2764}\u{fe0f}".repeat(60)
+        ))];
         tab.required_lines = 1;
         let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![tab]);
@@ -1656,7 +2143,7 @@ mod tests {
         // than the terminal draws them, one grapheme at a time.
         for unit in ["\u{644}\u{627}", "\u{ff76}\u{ff9e}"] {
             let mut tab = tab("a", TabState::Open);
-            tab.body = format!("echo {} TAIL", unit.repeat(60));
+            tab.body = vec![BodyLine::strong(format!("echo {} TAIL", unit.repeat(60)))];
             tab.required_lines = 1;
             let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
             panel.set_tabs("chip", vec![tab]);

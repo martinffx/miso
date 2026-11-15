@@ -1707,18 +1707,18 @@ impl Session {
         let assistant = self
             .streaming_assistant_turn_mut()
             .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
-        assistant.cancel_open_tools();
+        assistant.settle_open_items();
         assistant.status = AssistantTurnStatus::Finalized {
             ended_at: end_time_after(assistant.started_at),
         };
         Ok(())
     }
 
-    /// Interrupts the open assistant turn, cancelling any tool item still
-    /// open so a terminal turn never holds one.
+    /// Interrupts the open assistant turn, settling every open tool and
+    /// reasoning item so a terminal turn never holds one.
     pub fn interrupt_assistant_turn(&mut self) {
         if let Some(assistant) = self.open_assistant_turn_mut() {
-            assistant.cancel_open_tools();
+            assistant.settle_open_items();
             assistant.status = AssistantTurnStatus::Interrupted {
                 ended_at: end_time_after(assistant.started_at),
             };
@@ -1737,7 +1737,7 @@ impl Session {
             },
             |turn| {
                 if let Some(assistant) = turn.as_assistant_mut() {
-                    assistant.cancel_open_tools();
+                    assistant.settle_open_items();
                     assistant.status = AssistantTurnStatus::Interrupted {
                         ended_at: end_time_after(assistant.started_at),
                     };

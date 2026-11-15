@@ -22,12 +22,15 @@ export const arm = (now: number): ExitConfirmation => ({
 export const isArmed = (exit: ExitConfirmation, now: number): boolean =>
   exit !== 'Disarmed' && now < exit.Armed.until;
 
-/** `status_bar_line`: `model  ⎇ branch  (+3,-1)`. */
+/** `status_bar_line`: `  Model: gpt-5   ⎇ main  (+3,-1)`. */
 export function statusBarLine(model: string, git: GitSnapshot | null): StyledSpan[] {
-  const spans: StyledSpan[] = [{ text: sanitizeTerminalText(model), style: 'secondary' }];
+  const spans: StyledSpan[] = [
+    { text: '  Model: ', style: 'secondary' },
+    { text: sanitizeTerminalText(model), style: 'accent_bold' },
+  ];
   if (git && git !== 'NoBranch') {
     const { name, diff } = git.Branch;
-    spans.push({ text: `  ⎇ ${sanitizeTerminalText(name)}`, style: 'git_accent' });
+    spans.push({ text: `   ⎇ ${sanitizeTerminalText(name)}`, style: 'git_accent' });
     if (diff) {
       spans.push(
         { text: '  (', style: 'secondary' },
@@ -43,6 +46,9 @@ export function statusBarLine(model: string, git: GitSnapshot | null): StyledSpa
 
 /** `mode_line_armed`: the Mode Line when the caller already knows whether the exit window is open. */
 export function modeLineArmed(mode: string, armed: boolean): StyledSpan[] {
-  const text = armed ? 'Press Ctrl-C again to exit' : `${sanitizeTerminalText(mode)} mode (shift+tab to cycle)`;
-  return [{ text, style: 'secondary' }];
+  if (armed) return [{ text: '  Press Ctrl-C again to exit', style: 'error_accent' }];
+  return [
+    { text: `  ⏵⏵ ${sanitizeTerminalText(mode)} mode`, style: 'accent_bold' },
+    { text: ' (shift+tab to cycle)', style: 'secondary' },
+  ];
 }

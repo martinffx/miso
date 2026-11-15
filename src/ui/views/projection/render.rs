@@ -3,7 +3,7 @@ use super::block::{
     RenderedContentBlock, RenderedLine, RenderedPreLineKind, UserBlock,
 };
 use crate::ui::theme::UiTheme;
-use crate::ui::views::text::sanitize_terminal_text;
+use crate::ui::views::text::{sanitize_terminal_text, wrap_words};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
@@ -339,7 +339,7 @@ fn render_hanging_text_block(
             continue;
         }
 
-        for wrapped in wrap_logical_line(logical_line, available_width) {
+        for wrapped in wrap_words(logical_line, available_width) {
             let prefix = if first_visual_line {
                 first_prefix
             } else {

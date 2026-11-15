@@ -244,6 +244,11 @@ fn project_assistant_item_block(
             let question = (tool_kind == ToolKind::Question)
                 .then(|| question_body(tool))
                 .flatten();
+            // An unanswered question is on screen in the prompt panel; its card waits for the
+            // answer.
+            if question.as_ref().is_some_and(Vec::is_empty) {
+                return None;
+            }
             let specialized_question = question.is_some();
             if specialized_question {
                 kind = ItemKind::Question;
@@ -359,6 +364,10 @@ pub(super) fn question_body(
     use crate::agent::question::{QuestionAnswer, QuestionResult};
     let QuestionPayload { request, batch } = QuestionPayload::from_tool(tool)?;
     let result = tool.result();
+    // While the prompt panel asks the questions there is no card to fill.
+    if batch.is_none() && result.is_none() {
+        return Some(Vec::new());
+    }
     let mut lines = Vec::new();
     for question in &request.questions {
         lines.push(question.question.clone());
@@ -381,10 +390,9 @@ pub(super) fn question_body(
     {
         lines.push(result.model_content());
     }
-    Some(vec![RenderedContentBlock::Pre(pre_block(
-        &lines.join("\n"),
-        false,
-    ))])
+    Some(vec![RenderedContentBlock::Paragraph(ParagraphBlock {
+        text: lines.join("\n"),
+    })])
 }
 
 /// The shell tool's structured result, parsed once from its output payload

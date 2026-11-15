@@ -5,7 +5,7 @@ import type { ApprovalCall } from '../fixtures/sessions';
 import { useKeys } from '../tui/keys';
 import type { UiMsg } from '../realm/types';
 import { sanitizeTerminalText } from '../views/text';
-import { PromptPanel, type PromptTab } from './prompt';
+import { PromptPanel, type BodyLine, type PromptTab } from './prompt';
 
 /** Lines of a command shown before the rest is folded behind "view all". */
 const COMMAND_CLIP_LINES = 12;
@@ -17,26 +17,37 @@ function choices(call: ApprovalCall): Choice[] {
   return call.offered_rules.length > 0 ? ['RunOnce', 'AlwaysAllow', 'Deny'] : ['RunOnce', 'Deny'];
 }
 
-const optionOf = (choice: Choice) =>
+/** AlwaysAllow names the rules it stores, beside the option that stores them. */
+const optionOf = (call: ApprovalCall) => (choice: Choice) =>
   choice === 'RunOnce'
     ? { label: 'Run once' }
     : choice === 'AlwaysAllow'
-      ? { label: 'Run and always allow', description: 'Also allows, without asking, the rules listed above.' }
+      ? {
+          label: 'Run and always allow',
+          description: `Also allows ${call.offered_rules.map(sanitizeTerminalText).join(', ')}, here and in Subagent Runs`,
+        }
       : { label: 'Deny' };
 
-function body(call: ApprovalCall): string[] {
-  const lines = ['Command (tabs display as spaces):'];
+/** Widest tab label, in cells, before it is cut with `…`. */
+const TAB_LABEL_CELLS = 24;
+
+/** The tab label: the command's first line, so the tabs tell calls apart. */
+function tabLabel(call: ApprovalCall): string {
+  const first = [...sanitizeTerminalText(call.command).split('\n')[0]];
+  return first.length > TAB_LABEL_CELLS ? `${first.slice(0, TAB_LABEL_CELLS - 1).join('')}…` : first.join('');
+}
+
+function body(call: ApprovalCall): BodyLine[] {
   const command = sanitizeTerminalText(call.command)
     .split('\n')
-    .map((line) => `  ${line}`);
-  lines.push(...command.slice(0, COMMAND_CLIP_LINES));
+    .map((line, i): BodyLine => ({ tone: 'Strong', text: `${i === 0 ? '$' : ' '} ${line}` }));
+  const lines: BodyLine[] = command.slice(0, COMMAND_CLIP_LINES);
   // The clip is shown statically: the mock has no `V` toggle.
   if (command.length > COMMAND_CLIP_LINES) {
-    lines.push(`  [${command.length - COMMAND_CLIP_LINES} more lines] press V to view all`);
+    lines.push({ tone: 'Muted', text: `  ${command.length - COMMAND_CLIP_LINES} more lines · V to view all` });
   }
-  if (call.offered_rules.length > 0) {
-    lines.push('Run and always allow also allows, without asking, in the main session and all Subagent Runs:');
-    lines.push(...call.offered_rules.map((rule) => `  ${sanitizeTerminalText(rule)}`));
+  if (call.command.includes('\t')) {
+    lines.push({ tone: 'Muted', text: 'Tabs shown as spaces' });
   }
   return lines;
 }
@@ -47,29 +58,50 @@ export type PermissionPromptProps = {
   /** Whether the prompt has the keyboard. */
   active: boolean;
   onMsg: (msg: UiMsg) => void;
-  /** The session named in the chip, and how many sessions wait. */
+  /** The Subagent Run named in the chip; undefined for the main session. And how many sessions wait. */
   owner?: string;
   waiting?: number;
+  /** Seeds an open note on an option (stories); the note is local state afterwards. */
+  initialNote?: { option: number; text: string };
 };
 
-export function PermissionPrompt({ calls, active, onMsg, owner = 'main', waiting = 1 }: PermissionPromptProps) {
+export function PermissionPrompt({ calls, active, onMsg, owner, waiting = 1, initialNote }: PermissionPromptProps) {
   // The selected tab is tracked by id (reconciled_selection): it survives reordering and falls back to the first tab.
   const [selected, setSelected] = useState<ItemId | null>(null);
-  const [highlights, setHighlights] = useState<Record<ItemId, number>>({});
+  const [highlights, setHighlights] = useState<Record<ItemId, number>>(
+    initialNote && calls[0] ? { [calls[0].tool_item_id]: initialNote.option } : {},
+  );
   // Calls whose decision left: the tab is Sent and cannot be answered twice. Stands in for the Model's prompt queue (PromptAction::Sent).
   const [sent, setSent] = useState<ReadonlySet<ItemId>>(new Set());
 
-  const tabs: PromptTab<ItemId>[] = calls.map((call, i) => ({
+  const tabs: PromptTab<ItemId>[] = calls.map((call) => ({
     key: call.tool_item_id,
-    label: `${i + 1}. Shell command`,
+    label: tabLabel(call),
     body: body(call),
-    options: choices(call).map(optionOf),
+    options: choices(call).map(optionOf(call)),
     state: sent.has(call.tool_item_id) ? 'Sent' : 'Open',
   }));
-  const chip = waiting > 1 ? `Approve · ${owner} · 1 of ${waiting}` : `Approve · ${owner}`;
+  const chip = ['Approve', ...(owner ? [owner] : []), ...(waiting > 1 ? [`1 of ${waiting}`] : [])].join(' · ');
   const index = Math.max(calls.findIndex((c) => c.tool_item_id === selected), 0);
   const call = calls[index];
   const highlight = call ? (highlights[call.tool_item_id] ?? 0) : 0;
+
+  // The note editor is open under the highlighted option. The mock shows it; typing into it is not modelled.
+  const [notes] = useState<Record<number, string>>(initialNote ? { [initialNote.option]: initialNote.text } : {});
+  const [editingAt, setEditingAt] = useState<number | undefined>(initialNote?.option);
+
+  const commit = (n: number) => {
+    if (!call || sent.has(call.tool_item_id)) return;
+    const choice = choices(call)[n];
+    const decision =
+      choice === 'RunOnce' ? { Approve: {} } : choice === 'AlwaysAllow' ? { Remember: {} } : { Deny: {} };
+    onMsg({ Decide: [call.tool_item_id, decision] });
+    setSent(new Set(sent).add(call.tool_item_id));
+    setEditingAt(undefined);
+    // A commit moves to the next open tab.
+    const next = calls.findIndex((c, i) => i > index && !sent.has(c.tool_item_id));
+    if (next >= 0) setSelected(calls[next].tool_item_id);
+  };
 
   const highlightTo = (n: number) => {
     if (!call || n < 0 || n >= choices(call).length) return;
@@ -96,23 +128,24 @@ export function PermissionPrompt({ calls, active, onMsg, owner = 'main', waiting
       return true;
     }
     if (key.code === 'Enter') {
-      if (key.shift || sent.has(call.tool_item_id)) return true;
-      const choice = choices(call)[highlight];
-      const decision =
-        choice === 'RunOnce' ? { Approve: {} } : choice === 'AlwaysAllow' ? { Remember: {} } : { Deny: {} };
-      onMsg({ Decide: [call.tool_item_id, decision] });
-      setSent(new Set(sent).add(call.tool_item_id));
-      // A commit moves to the next open tab.
-      const next = calls.findIndex((c, i) => i > index && !sent.has(c.tool_item_id));
-      if (next >= 0) setSelected(calls[next].tool_item_id);
+      if (!key.shift) commit(highlight);
       return true;
     }
-    if (typeof key.code === 'object' && /^[1-9]$/.test(key.code.Char)) {
-      highlightTo(Number(key.code.Char) - 1);
+    if (key.code === 'Tab') {
+      setEditingAt((e) => (e === undefined ? highlight : undefined));
+      return true;
+    }
+    // A number picks that option and answers with it, as Enter would.
+    if (editingAt === undefined && typeof key.code === 'object' && /^[1-9]$/.test(key.code.Char)) {
+      const n = Number(key.code.Char) - 1;
+      if (n < choices(call).length) {
+        highlightTo(n);
+        commit(n);
+      }
       return true;
     }
     return false;
   }, active);
 
-  return <PromptPanel chip={chip} tabs={tabs} selected={index} highlight={highlight} />;
+  return <PromptPanel chip={chip} tabs={tabs} selected={index} highlight={highlight} editingAt={editingAt} notes={notes} />;
 }

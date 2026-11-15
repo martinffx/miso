@@ -53,7 +53,26 @@ pub struct AssistantTurn {
 }
 
 impl AssistantTurn {
-    /// Cancels every tool item that has not settled.
+    /// Settles every open item so an ended turn holds none: cancels each open tool and
+    /// completes each Running reasoning (stamping `ended_at` when unset). Only items that
+    /// change are copied on write, so settled items stay pointer-equal (ADR-0012).
+    ///
+    /// Invariant: a Finalized or Interrupted turn never holds a Running reasoning, or the UI
+    /// would draw its thinking spinner forever.
+    pub(super) fn settle_open_items(&mut self) {
+        self.cancel_open_tools();
+        for index in 0..self.items.len() {
+            if matches!(&*self.items[index], Item::Reasoning(r) if r.status == ReasoningItemStatus::Running)
+                && let Item::Reasoning(reasoning) = Arc::make_mut(&mut self.items[index])
+            {
+                reasoning.status = ReasoningItemStatus::Completed;
+                reasoning.ended_at.get_or_insert_with(SystemTime::now);
+            }
+        }
+    }
+
+    /// Cancels every tool item that has not settled. The turn stays open, so reasoning is
+    /// untouched; use `settle_open_items` when the turn ends.
     pub(super) fn cancel_open_tools(&mut self) {
         for index in 0..self.items.len() {
             if matches!(&*self.items[index], Item::Tool(tool) if tool.lifecycle.is_open())

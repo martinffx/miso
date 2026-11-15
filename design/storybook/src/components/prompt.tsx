@@ -1,61 +1,110 @@
 // src/ui/realm/components/prompt.rs
 import { Fragment, type ReactNode } from 'react';
-import { Column } from '../tui/column';
-import { Panel } from '../tui/panel';
 import { Line, Span } from '../tui/text';
-import { sanitizeTerminalText } from '../views/text';
+import type { StyleName } from '../theme';
+import { NestedArea, useArea } from '../tui/viewport';
+import { sanitizeTerminalText, wrapWords } from '../views/text';
 
 export type PromptOption = { label: string; description?: string };
 
 /** Where a tab stands, as set by the adapter. */
 export type TabState = 'Open' | 'Sent' | 'Answered' | { Rejected: string };
 
+/** How loud a body line is: Strong identifies the call, Muted explains it. */
+export type Tone = 'Strong' | 'Muted';
+export type BodyLine = { tone: Tone; text: string };
+
 export type PromptTab<K> = {
   key: K;
   label: string;
   /** Lines of the body, already sanitised. */
-  body: string[];
+  body: BodyLine[];
   options: PromptOption[];
   state: TabState;
 };
 
 const marker = (state: TabState) =>
-  state === 'Open' ? '○' : state === 'Sent' ? '…' : state === 'Answered' ? '✓' : '!';
+  state === 'Open' ? '□' : state === 'Sent' ? '…' : state === 'Answered' ? '✔' : '!';
 
-const FOOTER = [
-  'Enter: confirm • 1-9: choose • ↑/↓: option • Tab: note • Esc: cancel',
-  '←/→: tab • Home/End, Ctrl-↑/↓: scroll',
-];
+const toneStyle = (tone: Tone) => (tone === 'Strong' ? 'primary_bold' : 'secondary');
 
-/** tab_strip: one cell per tab, the selected one in accent_bold. Only drawn when there is more than one tab. */
-function TabStrip<K>({ tabs, selected }: { tabs: PromptTab<K>[]; selected: number }) {
+const footer = (tabs: number) =>
+  [...(tabs > 1 ? ['←/→ call'] : []), 'Tab note', 'Esc cancel'].join(' · ');
+
+/** A full-width horizontal rule: the panel's top and bottom edge (Block borders TOP | BOTTOM). The top one carries the chip as its title. */
+function Rule({ title }: { title?: string }) {
+  const { width } = useArea();
+  const head = title === undefined ? '' : `── ${sanitizeTerminalText(title)} `;
   return (
     <Line>
-      {tabs.map((tab, i) => (
-        <Span key={i} style={i === selected ? 'accent_bold' : 'secondary'}>
-          {sanitizeTerminalText(`${marker(tab.state)} ${tab.label}`)}
-          {'  '}
-        </Span>
-      ))}
+      <Span style="accent_bold">{head + '─'.repeat(Math.max(0, width - [...head].length))}</Span>
     </Line>
   );
 }
 
-/** option_lines: `> N. label` on the highlighted option, accent_bold; the rest primary_bold. */
-function Options({ options, highlight }: { options: PromptOption[]; highlight: number }) {
+/** Rows of `text` wrapped at words, each indented by `indent` cells (a hanging indent). */
+function Indented({ text, indent, style }: { text: string; indent: number; style: StyleName }) {
+  const { width } = useArea();
+  return (
+    <>
+      {wrapWords(text, width - indent).map((row, i) => (
+        <Line key={i}>
+          <Span style={style}>{' '.repeat(indent) + row}</Span>
+        </Line>
+      ))}
+    </>
+  );
+}
+
+/** tab_strip: one chip per call, the selected one filled; arrows show there is more than one. */
+function TabStrip<K>({ tabs, selected }: { tabs: PromptTab<K>[]; selected: number }) {
+  const many = tabs.length > 1;
+  return (
+    <Line>
+      {many && <Span style="secondary">{'← '}</Span>}
+      {tabs.map((tab, i) => (
+        <Fragment key={i}>
+          {i > 0 && ' '}
+          <Span style={i === selected ? 'accent_reversed' : 'primary'}>
+            {sanitizeTerminalText(` ${marker(tab.state)} ${tab.label} `)}
+          </Span>
+        </Fragment>
+      ))}
+      {many && <Span style="secondary">{' →'}</Span>}
+    </Line>
+  );
+}
+
+/** Cells a description or note is indented by: under the option's label. */
+const OPTION_INDENT = 5;
+
+/**
+ * option_lines: `❯ N. label` on the highlighted option, accent_bold; the rest plain, in consecutive rows.
+ * A saved note shows under its option; the editor, when open, replaces it on its own option.
+ */
+function Options({ options, highlight, editingAt, notes = {} }: { options: PromptOption[]; highlight: number; editingAt?: number; notes?: Record<number, string> }) {
   return (
     <>
       {options.map((option, i) => {
-        const style = i === highlight ? 'accent_bold' : 'primary_bold';
+        const selected = i === highlight;
         return (
           <Fragment key={i}>
             <Line>
-              <Span style={style}>{`${i === highlight ? '>' : ' '} ${i + 1}. ${option.label}`}</Span>
+              <Span style={selected ? 'accent_bold' : 'primary'}>{`${selected ? '❯' : ' '} ${i + 1}. ${option.label}`}</Span>
             </Line>
-            {option.description && (
+            {option.description && <Indented text={option.description} indent={OPTION_INDENT} style="secondary" />}
+            {editingAt === i ? (
               <Line>
-                <Span style={style}>{`    ${option.description}`}</Span>
+                <Span style="secondary">{' '.repeat(OPTION_INDENT) + 'note: '}</Span>
+                <Span style="primary">{notes[i] ?? ''}</Span>
+                <Span style="accent_reversed">{' '}</Span>
               </Line>
+            ) : (
+              notes[i] !== undefined && (
+                <Line>
+                  <Span style="secondary">{' '.repeat(OPTION_INDENT) + 'note: ' + notes[i]}</Span>
+                </Line>
+              )
             )}
           </Fragment>
         );
@@ -70,12 +119,19 @@ export function PromptPanel<K>({
   tabs,
   selected,
   highlight,
+  editingAt,
+  notes,
 }: {
   chip: string;
   tabs: PromptTab<K>[];
   selected: number;
   highlight: number;
+  /** The option whose note editor is open, if any. */
+  editingAt?: number;
+  /** Saved notes by option index. */
+  notes?: Record<number, string>;
 }): ReactNode {
+  const { width } = useArea();
   const tab = tabs[selected];
   const status =
     tab && tab.state !== 'Open'
@@ -86,8 +142,12 @@ export function PromptPanel<K>({
           : tab.state.Rejected
       : undefined;
   return (
-    <Panel title={sanitizeTerminalText(` ${chip} `)} style="accent_bold">
-      {tabs.length > 1 && <TabStrip tabs={tabs} selected={selected} />}
+    <>
+      <Rule title={chip} />
+      <div style={{ padding: '0 2ch' }}>
+        <NestedArea width={width - 4}>
+      <TabStrip tabs={tabs} selected={selected} />
+      <Line />
       {tab && (
         <>
           {status && (
@@ -95,19 +155,25 @@ export function PromptPanel<K>({
               <Span style="secondary">{status}</Span>
             </Line>
           )}
-          <Column style="primary_bold">
-            {tab.body.map((line, i) => (
-              <Line key={i}>{line}</Line>
-            ))}
-          </Column>
-          <Options options={tab.options} highlight={highlight} />
+          {tab.body.flatMap((line, i) =>
+            wrapWords(line.text, width - 3).map((row, j) => (
+              <Line key={`${i}.${j}`}>
+                <Span style="secondary">{' │ '}</Span>
+                <Span style={toneStyle(line.tone)}>{row}</Span>
+              </Line>
+            )),
+          )}
+          <Line />
+          <Options options={tab.options} highlight={highlight} editingAt={editingAt} notes={notes} />
+          <Line />
         </>
       )}
-      <Column style="secondary">
-        {FOOTER.map((line) => (
-          <Line key={line}>{line}</Line>
-        ))}
-      </Column>
-    </Panel>
+      <Line>
+        <Span style="secondary">{footer(tabs.length)}</Span>
+      </Line>
+        </NestedArea>
+      </div>
+      <Rule />
+    </>
   );
 }

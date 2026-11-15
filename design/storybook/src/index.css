@@ -35,3 +35,106 @@ body {
   margin: 0;
   background: var(--color-terminal-bg);
 }
+
+/* Theme palettes from src/ui/theme.rs, selected by the Storybook toolbar (data-theme on <html>).
+   terminal-bg is mock chrome: Miso draws on the terminal's own background; these are each palette's usual one. */
+[data-theme="catppuccin"] {
+  --color-terminal-bg: #1e1e2e;
+  --color-accent_bold: #cba6f7;
+  --color-secondary: #6c7086;
+  --color-primary_bold: #cdd6f4;
+  --color-item_card_prefix: #cba6f7;
+  --color-thinking_accent: #b4befe;
+  --color-shell_accent: #a6e3a1;
+  --color-search_accent: #74c7ec;
+  --color-read_accent: #89b4fa;
+  --color-edit_accent: #fab387;
+  --color-web_accent: #89dceb;
+  --color-docs_accent: #cba6f7;
+  --color-git_accent: #a6e3a1;
+  --color-permission_accent: #f9e2af;
+  --color-error_accent: #f38ba8;
+  --color-diff_add: #a6e3a1;
+  --color-muted: #7f849c;
+  --color-subtle: #6c7086;
+  --color-terminal-fg: #cdd6f4;
+  --color-user_block_text: #cdd6f4;
+  --color-answer_text: #cdd6f4;
+  --color-item_card_body: #cdd6f4;
+  --color-diff_delete: #f38ba8;
+}
+[data-theme="dracula"] {
+  --color-terminal-bg: #282a36;
+  --color-accent_bold: #bd93f9;
+  --color-secondary: #6272a4;
+  --color-primary_bold: #f8f8f2;
+  --color-item_card_prefix: #bd93f9;
+  --color-thinking_accent: #ff79c6;
+  --color-shell_accent: #50fa7b;
+  --color-search_accent: #8be9fd;
+  --color-read_accent: #ffb86c;
+  --color-edit_accent: #ffb86c;
+  --color-web_accent: #8be9fd;
+  --color-docs_accent: #bd93f9;
+  --color-git_accent: #50fa7b;
+  --color-permission_accent: #f1fa8c;
+  --color-error_accent: #ff5555;
+  --color-diff_add: #50fa7b;
+  --color-muted: #6272a4;
+  --color-subtle: #44475a;
+  --color-terminal-fg: #f8f8f2;
+  --color-user_block_text: #f8f8f2;
+  --color-answer_text: #f8f8f2;
+  --color-item_card_body: #f8f8f2;
+  --color-diff_delete: #ff5555;
+}
+[data-theme="gruvbox"] {
+  --color-terminal-bg: #282828;
+  --color-accent_bold: #fabd2f;
+  --color-secondary: #928374;
+  --color-primary_bold: #ebdbb2;
+  --color-item_card_prefix: #fabd2f;
+  --color-thinking_accent: #d3869b;
+  --color-shell_accent: #b8bb26;
+  --color-search_accent: #8ec07c;
+  --color-read_accent: #83a598;
+  --color-edit_accent: #fe8019;
+  --color-web_accent: #83a598;
+  --color-docs_accent: #d3869b;
+  --color-git_accent: #b8bb26;
+  --color-permission_accent: #fabd2f;
+  --color-error_accent: #fb4934;
+  --color-diff_add: #b8bb26;
+  --color-muted: #a89984;
+  --color-subtle: #928374;
+  --color-terminal-fg: #ebdbb2;
+  --color-user_block_text: #ebdbb2;
+  --color-answer_text: #ebdbb2;
+  --color-item_card_body: #ebdbb2;
+  --color-diff_delete: #fb4934;
+}
+[data-theme="solarized"] {
+  --color-terminal-bg: #002b36;
+  --color-accent_bold: #268bd2;
+  --color-secondary: #586e75;
+  --color-primary_bold: #eee8d5;
+  --color-item_card_prefix: #268bd2;
+  --color-thinking_accent: #6c71c4;
+  --color-shell_accent: #859900;
+  --color-search_accent: #2aa198;
+  --color-read_accent: #268bd2;
+  --color-edit_accent: #cb4b16;
+  --color-web_accent: #2aa198;
+  --color-docs_accent: #6c71c4;
+  --color-git_accent: #859900;
+  --color-permission_accent: #b58900;
+  --color-error_accent: #dc322f;
+  --color-diff_add: #859900;
+  --color-muted: #93a1a1;
+  --color-subtle: #586e75;
+  --color-terminal-fg: #eee8d5;
+  --color-user_block_text: #eee8d5;
+  --color-answer_text: #eee8d5;
+  --color-item_card_body: #eee8d5;
+  --color-diff_delete: #dc322f;
+}

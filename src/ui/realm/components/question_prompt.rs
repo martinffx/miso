@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::prompt::{
-    PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState, prompt_msg,
+    BodyLine, PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState, prompt_msg,
 };
 use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::question::{QuestionReply, QuestionSelection, ValidatedQuestionRequest};
@@ -132,7 +132,7 @@ impl QuestionPrompt {
                 });
                 let mark = |position: usize, label: &str| {
                     if recorded == Some(position) {
-                        format!("{label} ✓")
+                        format!("{label} ✔")
                     } else {
                         label.to_owned()
                     }
@@ -163,9 +163,9 @@ impl QuestionPrompt {
                 };
                 PromptTab {
                     key: index,
-                    label: format!("{}. {header}", index + 1),
+                    label: header.clone(),
                     banner: None,
-                    body: question.question.clone(),
+                    body: vec![BodyLine::strong(question.question.clone())],
                     // The question's first line says what is being asked.
                     required_lines: 1,
                     options,
@@ -396,14 +396,13 @@ mod tests {
 
     /// Answers tab "a" with its second option and a note, then tab "b" with "None of the above".
     fn answer_both(prompt: &mut QuestionPrompt) -> Option<PromptEvent> {
-        tap(prompt, Key::Char('2'));
+        tap(prompt, Key::Down);
         tap(prompt, Key::Tab);
         type_text(prompt, "because");
         tap(prompt, Key::Tab);
-        assert_eq!(tap(prompt, Key::Enter), None);
+        assert_eq!(tap(prompt, Key::Char('2')), None);
         draw(prompt, 80, 24);
-        tap(prompt, Key::Char('3'));
-        tap(prompt, Key::Enter)
+        tap(prompt, Key::Char('3'))
     }
 
     #[test]
@@ -438,8 +437,7 @@ mod tests {
         // Back to the first tab and pick the second option instead.
         tap(&mut prompt, Key::Left);
         draw(&mut prompt, 80, 24);
-        tap(&mut prompt, Key::Char('2'));
-        assert_eq!(tap(&mut prompt, Key::Enter), None);
+        assert_eq!(tap(&mut prompt, Key::Char('2')), None);
         draw(&mut prompt, 80, 24);
 
         assert_eq!(
@@ -478,8 +476,8 @@ mod tests {
         draw(&mut prompt, 80, 24);
         assert_eq!(tap(&mut prompt, Key::Enter), None);
         let screen = draw(&mut prompt, 80, 24);
-        assert!(shows(&screen, "○ 2. Header b"), "{screen:#?}");
-        assert!(shows(&screen, "✓ 1. Header a"));
+        assert!(shows(&screen, "□ Header b"), "{screen:#?}");
+        assert!(shows(&screen, "✔ Header a"));
     }
 
     #[test]
@@ -529,7 +527,7 @@ mod tests {
 
         prompt.set_question(&two, ItemState::Open);
         let screen = draw(&mut prompt, 80, 24);
-        assert!(!shows(&screen, "✓"), "{screen:#?}");
+        assert!(!shows(&screen, "✔"), "{screen:#?}");
     }
 
     #[test]
@@ -545,6 +543,16 @@ mod tests {
         ] {
             assert!(shows(&screen, text), "{text} missing from {screen:#?}");
         }
+    }
+
+    #[test]
+    fn tab_labels_are_the_header_without_a_number() {
+        let question = waiting();
+        let screen = draw(&mut prompt_for(&question), 80, 24);
+        assert!(shows(&screen, "□ Header a"), "{screen:#?}");
+        assert!(shows(&screen, "□ Header b"), "{screen:#?}");
+        assert!(!shows(&screen, "1. Header"), "{screen:#?}");
+        assert!(!shows(&screen, "2. Header"), "{screen:#?}");
     }
 
     #[test]
@@ -577,20 +585,19 @@ mod tests {
     fn an_answered_tab_marks_the_recorded_answer_apart_from_the_highlight() {
         let question = waiting();
         let mut prompt = prompt_for(&question);
-        tap(&mut prompt, Key::Char('2'));
-        tap(&mut prompt, Key::Enter);
+        assert_eq!(tap(&mut prompt, Key::Char('2')), None);
         draw(&mut prompt, 80, 24);
 
         tap(&mut prompt, Key::Left);
         draw(&mut prompt, 80, 24);
-        tap(&mut prompt, Key::Char('1'));
+        tap(&mut prompt, Key::Up);
         let screen = draw(&mut prompt, 80, 24);
 
         let recorded = screen.iter().find(|row| row.contains("Second a"));
-        assert!(recorded.is_some_and(|row| row.contains('✓')), "{screen:#?}");
+        assert!(recorded.is_some_and(|row| row.contains('✔')), "{screen:#?}");
         let highlighted = screen.iter().find(|row| row.contains("First a"));
         assert!(
-            highlighted.is_some_and(|row| row.contains('>') && !row.contains('✓')),
+            highlighted.is_some_and(|row| row.contains('❯') && !row.contains('✔')),
             "{screen:#?}"
         );
     }
@@ -644,24 +651,22 @@ mod tests {
         assert_eq!(tap(&mut prompt, Key::Enter), None);
 
         prompt.set_question(&second, ItemState::Open);
-        assert!(!shows(&draw(&mut prompt, 80, 24), "✓"));
+        assert!(!shows(&draw(&mut prompt, 80, 24), "✔"));
         prompt.set_question(&first, ItemState::Open);
         let rows = draw(&mut prompt, 80, 24);
-        assert!(shows(&rows, "✓"), "{rows:#?}");
+        assert!(shows(&rows, "✔"), "{rows:#?}");
     }
 
     #[test]
     fn a_question_offered_again_repeats_the_reply_that_was_refused() {
         let (first, second) = (waiting(), waiting());
         let mut prompt = prompt_for(&first);
-        tap(&mut prompt, Key::Char('2'));
         tap(&mut prompt, Key::Tab);
         type_text(&mut prompt, "why");
         tap(&mut prompt, Key::Tab);
-        tap(&mut prompt, Key::Enter);
+        tap(&mut prompt, Key::Char('2'));
         draw(&mut prompt, 80, 24);
-        tap(&mut prompt, Key::Char('3'));
-        let original = tap(&mut prompt, Key::Enter);
+        let original = tap(&mut prompt, Key::Char('3'));
         assert!(original.is_some());
 
         prompt.set_question(&second, ItemState::Open);
@@ -692,13 +697,13 @@ mod tests {
         prompt.set_question(&old, ItemState::Open);
         let rows = draw(&mut prompt, 80, 24);
         assert!(
-            !shows(&rows, "✓"),
+            !shows(&rows, "✔"),
             "the old session's answer is gone: {rows:#?}"
         );
         prompt.set_question(&kept, ItemState::Open);
         let rows = draw(&mut prompt, 80, 24);
         assert!(
-            shows(&rows, "✓"),
+            shows(&rows, "✔"),
             "the new session's answer is kept: {rows:#?}"
         );
     }

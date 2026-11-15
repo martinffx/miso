@@ -109,11 +109,11 @@ A Session, the root or a Subagent Run, whose Session shows something waiting on 
 _Avoid_: Approval owner, prompt queue entry.
 
 **Permission Prompt**:
-The panel that replaces the Composer while it is shown and shows a Waiting Session's calls awaiting approval, one tab per call. Each tab offers numbered options: run once, run and always allow (only when the call offers rules), and deny, each with an optional note. A choice takes effect on its own and is sent as one command. Literal command tabs display as spaces and the tab says so; a command over 12 lines is clipped until `V` unfolds it. It has the keyboard while shown and closes any open picker; the Composer keeps its draft and returns with it when the prompt goes. Esc or Ctrl-C cancels the turn (a Subagent Run's calls are denied instead).
+The panel that replaces the Composer while it is shown and shows a Waiting Session's calls awaiting approval, one tab per call. Each tab offers numbered options: run once, run and always allow (only when the call offers rules), and deny, each with an optional note that opens under its option. Pressing an option's number chooses it at once; a choice takes effect on its own and is sent as one command. When a command contains a literal tab, the prompt notes that tabs are shown as spaces; a command over 12 lines is clipped until `V` unfolds it. It has the keyboard while shown and closes any open picker; the Composer keeps its draft and returns with it when the prompt goes. Esc or Ctrl-C cancels the turn (a Subagent Run's calls are denied instead).
 _Avoid_: Approval surface, approval overlay, approval page.
 
 **Question Prompt**:
-The panel in the same place, replacing the Composer the same way, that shows one tab per question of an asked `question` call, with the model's options plus "None of the above" and an optional note. It shows a Waiting Session's questions only once none of its calls await approval. Answers stay local and can be revised until every question has one; then one reply is sent. Esc declines the whole call. A refused reply reopens the prompt with the error and keeps the answers.
+The panel in the same place, replacing the Composer the same way, that shows one tab per question of an asked `question` call, with the model's options plus "None of the above" and an optional note that opens under its option. Pressing an option's number answers that question at once. It shows a Waiting Session's questions only once none of its calls await approval. Answers stay local and can be revised until every question has one; then one reply is sent. Esc declines the whole call. A refused reply reopens the prompt with the error and keeps the answers.
 _Avoid_: Questionnaire panel, review tab, skipped answer.
 
 **Question Draft**:
@@ -141,11 +141,11 @@ The viewport-only line above the Composer that shows generic in-flight assistant
 _Avoid_: Thought content, status metadata.
 
 **Status Bar**:
-The one-line footer under the Composer that shows metadata only: the active Model ID, the Git branch and the diff stat, for example `openai/gpt-5  ⎇ main  (+3,-1)`. It carries no interruption or error state. A picker replaces it while open.
+The one-line footer under the Composer that shows metadata only: the active Model ID, the Git branch and the diff stat, for example `Model: openai/gpt-5   ⎇ main  (+3,-1)`. It carries no interruption or error state. A picker replaces it while open.
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
-The bottom row of the Viewport. It shows the active Mode by id with the Shift+Tab hint, for example `plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first so the Composer keeps its text row.
+The bottom row of the Viewport, directly below the Status Bar. It shows the active Mode by id with the Shift+Tab hint, for example `⏵⏵ plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
 _Avoid_: Status Bar, mode label.
 
 **Git Snapshot**:
