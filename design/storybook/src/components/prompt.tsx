@@ -17,6 +17,8 @@ export type BodyLine = { tone: Tone; text: string };
 export type PromptTab<K> = {
   key: K;
   label: string;
+  /** One line pinned under the tab strip that scrolling cannot hide, such as a warning. */
+  banner?: string;
   /** Lines of the body, already sanitised. */
   body: BodyLine[];
   options: PromptOption[];
@@ -148,6 +150,7 @@ export function PromptPanel<K>({
         <NestedArea width={width - 4}>
       <TabStrip tabs={tabs} selected={selected} />
       <Line />
+      {tab?.banner && <Indented text={tab.banner} indent={0} style="accent_bold" />}
       {tab && (
         <>
           {status && (
