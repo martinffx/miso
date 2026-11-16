@@ -1,6 +1,6 @@
 # Deep modules for the last allowlisted files
 
-Epic: bd `miso-7zfa` (follow-up to [human-sized files](../2026-11-15-human-sized-files/design.md)). Status: research, awaiting review.
+Epic: bd `miso-7zfa` (follow-up to [human-sized files](../2026-11-15-human-sized-files/design.md)). Status: approved.
 
 ## Problem
 
@@ -81,6 +81,7 @@ Dead or alias production methods: `append_tool_call` (`#[doc(hidden)]`, tests on
 | Dead and alias methods | `append_tool_call`, `interrupt_open_tool_items`, `tool_item_output`, `submitting_user_turn_id` | delete | Not used in production |
 | Change detection | `Same`, `Arc::make_mut` after checking the planned change | reuse | ADR-0012 |
 | `SessionValidationError` placement | Lives in `types/durable.rs` (human-sized-files T14), re-exported from `types` | modify | It is Session's invariant error, not only the parse error: the live transitions `replace_todos`, `add_shell_rules`, `remove_shell_rule` construct it, so it belongs with Session or in its own error module (review F12) |
+| User Turn intake (accumulation, restorations, session-wide User Turn rules) | `UserTurnIntake` held by Session; group B `impl Session` in `types.rs` | modify | Revised after T5 stopped at 1254 lines: move group B's `impl Session` beside the private User Turn state machine in `types/user_turn/intake.rs` (the T4 `delegation.rs` shape). Depth comes from narrowing `UserTurn` transitions and intake mutators to that module; a separate rules type that borrows `&mut turns` was rejected as shallow |
 
 ### Layer 2: Agent loop
 
