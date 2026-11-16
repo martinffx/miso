@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::protocol::Decision;
+use crate::agent::protocol::DecisionRejection;
 
 // --- T16: "don't ask again" from a child's approval ---------------------------------------------
 

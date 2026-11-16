@@ -1,4 +1,12 @@
 use super::*;
+use crate::agent::agent_loop::root_subagents::{LaunchGeneration, launch_context_stale};
+use crate::agent::agent_loop::submission::append_pending_user_turn;
+use crate::agent::types::RunOutcome;
+use crate::agent::types::Turn;
+use crate::agent::types::UserMessage;
+use crate::agent::types::UserTurnStatus;
+use crate::config::ModelId;
+use crate::config::ProviderKind;
 
 #[test]
 fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
@@ -30,13 +38,25 @@ fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
 
     // A completed outcome keeps only the text after the last tool call.
     assert_eq!(
-        child_response(&session, true),
-        "Based on that, the answer is 42."
+        ChildRun::default().settle(&session, None),
+        RunOutcome::Completed {
+            response: "Based on that, the answer is 42.".into()
+        }
     );
     // An incomplete/in-progress snapshot keeps everything, unfiltered.
+    let interrupted = Session::with_turns_for_test(vec![Turn::Assistant(AssistantTurn::for_test(
+        TurnStatus::Interrupted,
+        now,
+        vec![
+            Item::Response(ResponseItem::for_test("Let me check the file.")),
+            Item::Response(ResponseItem::for_test("Based on that, the answer is 42.")),
+        ],
+    ))]);
     assert_eq!(
-        child_response(&session, false),
-        "Let me check the file.Based on that, the answer is 42."
+        ChildRun::default().settle(&interrupted, None),
+        RunOutcome::Cancelled {
+            incomplete_response: "Let me check the file.Based on that, the answer is 42.".into()
+        }
     );
 }
 
@@ -67,10 +87,15 @@ fn child_response_falls_back_to_whole_turn_when_nothing_follows_the_last_tool_ca
     );
     let session = Session::with_turns_for_test(vec![Turn::Assistant(turn)]);
 
-    assert_eq!(child_response(&session, true), "Let me check the file.");
+    assert_eq!(
+        ChildRun::default().settle(&session, None),
+        RunOutcome::Completed {
+            response: "Let me check the file.".into()
+        }
+    );
 }
 
-/// Table test for `settle_outcome`'s precedence: (loop error OR drain error)
+/// Table test for `ChildRun::settle`'s precedence: (loop error OR drain error)
 /// beats `provider_failure`, which beats `completed`, which beats the
 /// `Cancelled` default.
 #[test]
@@ -127,12 +152,25 @@ fn settle_outcome_precedence_table() {
         },
     ];
     for case in cases {
-        let outcome = settle_outcome(
-            case.failure.as_ref(),
-            case.provider_failure.clone(),
-            case.completed,
-            "resp".into(),
-        );
+        use crate::agent::types::{AssistantTurn, Item, ResponseItem, TurnStatus};
+        let status = if case.completed {
+            TurnStatus::Finalized
+        } else {
+            TurnStatus::Interrupted
+        };
+        let session = Session::with_turns_for_test(vec![Turn::Assistant(AssistantTurn::for_test(
+            status,
+            chrono::Utc::now(),
+            vec![Item::Response(ResponseItem::for_test("resp"))],
+        ))]);
+        let mut child_run = ChildRun::default();
+        if let Some(failure) = &case.provider_failure {
+            child_run.observe(&provider_call::CallOutcome {
+                failure: Some(failure.clone()),
+                ..Default::default()
+            });
+        }
+        let outcome = child_run.settle(&session, case.failure.as_ref());
         assert_eq!(outcome, case.expected, "case: {}", case.name);
     }
 }

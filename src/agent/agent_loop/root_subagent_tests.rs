@@ -6,10 +6,12 @@ use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::subagents::ChildEvent;
 use crate::agent::types::RunOutcome;
 use crate::project::Project;
+use crate::provider::types::ProviderEvent;
 use crate::provider::types::StopReason;
 use crate::session_store::SessionStore;
 use futures::StreamExt;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) struct RootProvider(pub(super) AtomicUsize, pub(super) bool);

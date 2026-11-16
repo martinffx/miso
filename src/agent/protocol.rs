@@ -1,4 +1,7 @@
-use crate::agent::types::{ApprovalNote, ItemId, TurnId, UserMessage};
+use crate::agent::types::{
+    ApprovalNote, AssistantTurnUpdateError, ItemId, ToolItemUpdateError, TurnId, UserMessage,
+    UserTurnUpdateError,
+};
 use crate::config::ModelId;
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
@@ -94,6 +97,20 @@ pub enum Command {
     /// Save one setting to `miso.toml`. The Agent refuses a setting an environment variable locks.
     SetSetting(crate::config::Setting),
     // Approve(ApprovalId, Decision) is stubbed for v2
+}
+
+impl Command {
+    /// Whether this is `Cancel`, bare or addressed to the Session `session_id`.
+    pub fn is_cancel(&self, session_id: Uuid) -> bool {
+        match self {
+            Command::Cancel => true,
+            Command::SessionCommand {
+                session_id: target,
+                command,
+            } => *target == session_id && matches!(**command, Command::Cancel),
+            _ => false,
+        }
+    }
 }
 
 /// What the user decides for one waiting call. The optional note is delivered to the model.
@@ -201,6 +218,41 @@ pub enum AgentError {
     /// A catch-all for unexpected errors.
     #[error("{0}")]
     Other(String),
+}
+
+impl From<ToolItemUpdateError> for AgentError {
+    fn from(err: ToolItemUpdateError) -> Self {
+        Self::Other(
+            match err {
+                ToolItemUpdateError::NoActiveAssistantTurn => {
+                    "tool responses require a paused assistant turn"
+                }
+                ToolItemUpdateError::UnknownToolItem => "unknown tool item",
+                ToolItemUpdateError::RunningToolItem => {
+                    "running tool item cannot accept a response"
+                }
+                ToolItemUpdateError::TerminalToolItem => {
+                    "terminal tool item cannot accept a response"
+                }
+                ToolItemUpdateError::InvalidToolStatus => {
+                    "tool item cannot transition to that status"
+                }
+            }
+            .to_string(),
+        )
+    }
+}
+
+impl From<AssistantTurnUpdateError> for AgentError {
+    fn from(err: AssistantTurnUpdateError) -> Self {
+        Self::Other(format!("assistant turn update failed: {err:?}"))
+    }
+}
+
+impl From<UserTurnUpdateError> for AgentError {
+    fn from(err: UserTurnUpdateError) -> Self {
+        Self::Other(format!("user turn update failed: {err}"))
+    }
 }
 
 #[cfg(test)]

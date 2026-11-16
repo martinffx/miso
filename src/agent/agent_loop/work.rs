@@ -16,28 +16,24 @@ use crate::agent::protocol::AgentError;
 use crate::agent::types::{ItemId, Session, ToolItemStatus, TurnId, UserTurnStatus};
 use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation};
 
-/// Where a loop stops its work, and so which recovery follows the drain.
-pub(super) enum StopPoint {
-    /// Cancel while the startup call is pending; the caller already dropped the provider future.
+/// The loop phase a stop happens in.
+pub(super) enum StopPhase {
+    /// The startup call is pending; the caller already dropped the provider future.
     StartupGap { continuation_start: bool },
-    /// Cancel while no provider stream is open. Drains only if a turn or read is in flight.
+    /// No provider stream is open.
     Idle,
-    /// Cancel while a provider stream is open; the caller then abandons the stream.
+    /// A provider stream is open; the caller then abandons the stream.
     Stream,
-    /// The loop is ending. Durable Materializing text is kept for activation recovery.
-    Shutdown,
-    /// `/clear` replaces the Session. Like `Shutdown`, it keeps Materializing text.
-    NewSession(FreshSessionRecovery),
 }
 
-/// How `/clear` recovers the in-flight user turn in each loop phase.
-pub(super) enum FreshSessionRecovery {
-    /// The startup call is pending; the caller already dropped the provider future.
-    StartupGap {
-        continuation_start: bool,
-    },
-    Idle,
-    Stream,
+/// Where a loop stops its work, and so which recovery follows the drain.
+pub(super) enum StopPoint {
+    /// Cancel in `phase`. The idle phase drains only if a turn or read is in flight.
+    Cancel(StopPhase),
+    /// The loop is ending. Durable Materializing text is kept for activation recovery.
+    Shutdown,
+    /// `/clear` replaces the Session in `phase`. Like `Shutdown`, it keeps Materializing text.
+    NewSession(StopPhase),
 }
 
 /// What the loop does once the calls of a response have all settled.
@@ -540,7 +536,7 @@ impl Work {
     ) -> Result<(), AgentError> {
         live.update(|session| session.revert_child_results());
         match at {
-            StopPoint::StartupGap { continuation_start } => {
+            StopPoint::Cancel(StopPhase::StartupGap { continuation_start }) => {
                 restore_cancelled_materialization(live, &mut self.materialization)?;
                 self.drain(live).await?;
                 if continuation_start {
@@ -553,7 +549,7 @@ impl Work {
                     self.close();
                 }
             }
-            StopPoint::Idle => {
+            StopPoint::Cancel(StopPhase::Idle) => {
                 let had_materialization =
                     restore_cancelled_materialization(live, &mut self.materialization)?;
                 if live.session().has_active_assistant_turn() || had_materialization {
@@ -562,7 +558,7 @@ impl Work {
                     self.after_interrupt(live.session());
                 }
             }
-            StopPoint::Stream => {
+            StopPoint::Cancel(StopPhase::Stream) => {
                 restore_cancelled_materialization(live, &mut self.materialization)?;
                 self.drain(live).await?;
                 if recover_or_interrupt(live)? {
@@ -575,16 +571,16 @@ impl Work {
                 self.drain(live).await?;
                 recover_or_interrupt(live)?;
             }
-            StopPoint::NewSession(recovery) => {
+            StopPoint::NewSession(phase) => {
                 self.drain(live).await?;
-                match recovery {
-                    FreshSessionRecovery::StartupGap {
+                match phase {
+                    StopPhase::StartupGap {
                         continuation_start: false,
                     } => live.update(recover_startup_gap_user_turn)?,
-                    FreshSessionRecovery::Stream => {
+                    StopPhase::Stream => {
                         recover_or_interrupt(live)?;
                     }
-                    FreshSessionRecovery::StartupGap { .. } | FreshSessionRecovery::Idle => {
+                    StopPhase::StartupGap { .. } | StopPhase::Idle => {
                         live.update(|session| session.interrupt_assistant_turn())
                     }
                 }

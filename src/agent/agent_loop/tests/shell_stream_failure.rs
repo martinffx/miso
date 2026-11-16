@@ -1,4 +1,11 @@
 use super::*;
+use crate::agent::agent_loop::active_choice::ActiveChoice;
+use crate::agent::agent_loop::submission::{TurnActivity, handle_submission};
+use crate::agent::types::ToolItemStatus;
+use crate::agent::types::Turn;
+use crate::agent::types::UserTurnStatus;
+use crate::provider::types::ProviderEvent;
+use crate::tool::SchedulerEvent;
 
 #[tokio::test]
 async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
@@ -94,28 +101,35 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     let mut work = Work::new(Scheduler::new(), &session);
-    let registry = crate::agent::projection::test_registry_at(workspace.path());
+    let registry = Arc::new(crate::agent::projection::test_registry_at(workspace.path()));
     let tool_limits = ToolLimits::default();
-    let prompt_modes = PromptModeRegistry::built_in();
     let instruction_set = InstructionSet::default();
     let skills = crate::skills::SkillCatalog::default();
     let rules = crate::agent::shell_permissions::LoopRules::None;
     runtime.publish(&session);
-    enqueue_user_message(
+    let choice = ActiveChoice::new(
+        inert_provider(),
+        CallSettings::default(),
+        PromptModeRegistry::built_in(),
+        "code",
+        None,
+    )
+    .unwrap();
+    handle_submission(
         LoopEnv {
             catalog: None,
-            prompt_modes: &prompt_modes,
             instruction_set: &instruction_set,
             registry: &registry,
             tool_limits: &tool_limits,
             skills: &skills,
             rules: &rules,
-            provider_statuses: None,
         },
+        &choice,
         &mut runtime,
         &mut work,
         uuid::Uuid::new_v4(),
-        UserMessage::new("read @context.txt"),
+        "read @context.txt",
+        TurnActivity::Idle,
     )
     .await
     .unwrap();

@@ -1,0 +1,345 @@
+//! Active Choice: the Provider, Model and Mode the next Provider Call uses, and the only place
+//! they change. It holds the call settings, the resolved Mode Prompt, the provider handle and how
+//! to swap it, so a caller asks for a change and never touches the parts.
+
+use super::prompt_decisions::refuse_reply;
+use super::root_subagents::{RootSubagents, route_command};
+use super::send_error;
+use super::submission::{TurnActivity, record_submission};
+use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
+use crate::agent::live_session::LiveSession;
+use crate::agent::protocol::{
+    AcceptedSubmission, AgentError, Builtin, Command, ProviderEntry, SubmissionId, UiPicker,
+};
+use crate::agent::types::CallSettings;
+use crate::auth::{CredentialStatus, credential_status};
+use crate::config::{ModelId, ProviderKind, Setting};
+use crate::prompt::{PromptMode, PromptModeRegistry};
+use crate::provider::factory::{ActiveProvider, ProviderPool};
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use tokio::sync::mpsc;
+
+/// What the user reads when a provider switch, or `/provider`, arrives during a turn.
+const TURN_ACTIVE_REFUSAL: &str = "finish or stop the current turn first";
+
+/// How the root swaps providers at runtime: builds the provider for a kind, and
+/// reports each kind's local Credential status. Closures follow the seam of
+/// `SubagentCoordinator::start_with`; `None` in the loop means "unavailable".
+pub(crate) struct ProviderSwitch<P> {
+    resolve: Box<dyn Fn(ProviderKind) -> ProviderFuture<P> + Send + Sync>,
+    statuses: Box<ProviderStatuses>,
+}
+
+type ProviderStatuses = dyn Fn() -> Vec<(ProviderKind, CredentialStatus)> + Send + Sync;
+
+type ProviderFuture<P> = Pin<Box<dyn std::future::Future<Output = Result<P, AgentError>> + Send>>;
+
+impl<P> ProviderSwitch<P> {
+    pub(crate) fn new(
+        resolve: impl Fn(ProviderKind) -> ProviderFuture<P> + Send + Sync + 'static,
+        statuses: impl Fn() -> Vec<(ProviderKind, CredentialStatus)> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            resolve: Box::new(resolve),
+            statuses: Box::new(statuses),
+        }
+    }
+}
+
+impl ProviderSwitch<Arc<ActiveProvider>> {
+    /// The production switch: providers come from `providers`, statuses from the auth store at
+    /// `auth_path` and the environment.
+    pub(crate) fn from_pool(providers: ProviderPool, auth_path: PathBuf) -> Self {
+        Self::new(
+            move |kind| {
+                let providers = providers.clone();
+                Box::pin(
+                    async move { providers.get(kind.as_str()).await.map_err(AgentError::from) },
+                )
+            },
+            move || {
+                let store = match crate::auth::load_auth_store(&auth_path) {
+                    Ok(store) => store,
+                    Err(err) => {
+                        tracing::warn!(error = %err, "failed to load auth store for provider statuses");
+                        Default::default()
+                    }
+                };
+                ProviderKind::ALL
+                    .iter()
+                    .map(|&kind| {
+                        (
+                            kind,
+                            credential_status(kind, &store, |name| std::env::var(name).ok()),
+                        )
+                    })
+                    .collect()
+            },
+        )
+    }
+}
+
+/// What a change to the Active Choice did.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Change {
+    /// The choice now holds the requested value.
+    Applied,
+    /// Refused, failed or abandoned; the choice is as it was and an error may be published.
+    Unchanged,
+    /// Shutdown arrived while a provider switch resolved; the loop must end.
+    Shutdown,
+}
+
+/// What an idle `SetModel` needs to stay responsive while a provider switch resolves.
+pub(super) struct SwitchWait<'a> {
+    activity: TurnActivity,
+    commands: &'a mut mpsc::UnboundedReceiver<Command>,
+    /// Background children, so their approvals and answers still reach them.
+    children: Option<&'a mut RootSubagents>,
+    skills: &'a crate::skills::SkillCatalog,
+}
+
+impl<'a> SwitchWait<'a> {
+    pub(super) fn new(
+        activity: TurnActivity,
+        commands: &'a mut mpsc::UnboundedReceiver<Command>,
+        children: Option<&'a mut RootSubagents>,
+        skills: &'a crate::skills::SkillCatalog,
+    ) -> Self {
+        Self {
+            activity,
+            commands,
+            children,
+            skills,
+        }
+    }
+}
+
+pub(super) struct ActiveChoice<P> {
+    settings: CallSettings,
+    modes: PromptModeRegistry,
+    mode: PromptMode,
+    provider: Arc<tokio::sync::Mutex<P>>,
+    switch: Option<ProviderSwitch<P>>,
+}
+
+impl<P> ActiveChoice<P> {
+    /// Starts on `mode_id`; an unknown mode is a configuration error.
+    pub(super) fn new(
+        provider: P,
+        settings: CallSettings,
+        modes: PromptModeRegistry,
+        mode_id: &str,
+        switch: Option<ProviderSwitch<P>>,
+    ) -> Result<Self, AgentError> {
+        let mode = modes
+            .get(mode_id)
+            .cloned()
+            .ok_or_else(|| AgentError::Config(format!("unsupported mode '{mode_id}'")))?;
+        Ok(Self {
+            settings,
+            modes,
+            mode,
+            provider: Arc::new(tokio::sync::Mutex::new(provider)),
+            switch,
+        })
+    }
+
+    pub(super) fn settings(&self) -> &CallSettings {
+        &self.settings
+    }
+
+    pub(super) fn mode(&self) -> &PromptMode {
+        &self.mode
+    }
+
+    /// The provider the next call streams from. A call owns its handle, so a later swap never
+    /// reaches a call that is open: the swap only happens while none is.
+    pub(super) fn provider(&self) -> Arc<tokio::sync::Mutex<P>> {
+        self.provider.clone()
+    }
+
+    /// The providers with their credential status, `current` marked; `None` when provider
+    /// switching is unavailable.
+    pub(super) fn provider_entries(&self, current: ProviderKind) -> Option<Vec<ProviderEntry>> {
+        let switch = self.switch.as_ref()?;
+        Some(
+            (switch.statuses)()
+                .into_iter()
+                .map(|(kind, status)| ProviderEntry {
+                    provider: kind,
+                    status,
+                    current: kind == current,
+                })
+                .collect(),
+        )
+    }
+
+    /// Answers `/provider`: the Providers picker when idle, otherwise a failure.
+    pub(super) fn choose_provider(
+        &self,
+        live: &mut LiveSession,
+        submission_id: SubmissionId,
+        activity: TurnActivity,
+    ) {
+        let current = live.session().settings().model.provider();
+        let result = match (self.provider_entries(current), activity) {
+            (None, _) => Err("provider switching is unavailable"),
+            (Some(_), TurnActivity::Running) => Err(TURN_ACTIVE_REFUSAL),
+            (Some(entries), TurnActivity::Idle) => Ok(AcceptedSubmission::Builtin(
+                Builtin::OpenPicker(UiPicker::Providers(entries)),
+            )),
+        };
+        record_submission(
+            live,
+            submission_id,
+            result.map_err(|message| AgentError::Other(message.into())),
+        );
+    }
+
+    /// Switches the Mode Prompt for future provider calls and publishes it; an unknown mode is
+    /// reported as an error and changes nothing.
+    pub(super) fn set_mode(&mut self, mode_id: &str, live: &mut LiveSession) -> Change {
+        let Some(mode) = self.modes.get(mode_id) else {
+            send_error(
+                live,
+                AgentError::Config(format!("unsupported mode '{mode_id}'")),
+            );
+            return Change::Unchanged;
+        };
+        self.mode = mode.clone();
+        live.update(|session| session.live_mut().set_mode(mode_id));
+        Change::Applied
+    }
+
+    /// Applies a `/config` Set to the live choice. Settings that only need saving apply
+    /// trivially; a Model follows `set_model`.
+    pub(super) async fn apply_setting(
+        &mut self,
+        setting: &Setting,
+        wait: Option<SwitchWait<'_>>,
+        live: &mut LiveSession,
+    ) -> Change {
+        match setting {
+            Setting::Model(model) => self.set_model(model.clone(), wait, live).await,
+            Setting::Mode(mode_id) => self.set_mode(mode_id, live),
+            Setting::ReasoningEffort(effort) => {
+                self.settings.reasoning_effort = *effort;
+                live.update(|session| session.set_reasoning_effort(*effort));
+                Change::Applied
+            }
+            Setting::Theme(_)
+            | Setting::LogLevel(_)
+            | Setting::MaxConcurrentAgents(_)
+            | Setting::GitTimeout(_)
+            | Setting::ToolLimit(..)
+            | Setting::ShellRules(_)
+            | Setting::ReadRoots(_) => Change::Applied,
+        }
+    }
+
+    /// Switches the model within the current provider for future provider calls.
+    fn apply_model(&mut self, model: ModelId, live: &mut LiveSession) -> Change {
+        self.settings.model = model.clone();
+        live.update(|session| session.set_model(model));
+        Change::Applied
+    }
+
+    /// Changes the Model. `wait` is `None` in a phase that holds the provider (startup or
+    /// stream): a model of the current provider applies, another provider is refused. When idle,
+    /// a cross-provider switch resolves the new provider while still serving Shutdown and Cancel
+    /// (either abandons the switch), routing child commands, accepting `/quit` and refusing
+    /// everything else, then swaps provider, settings and Session settings; the background saver
+    /// stores the new Model ID. A failed resolution reports an error and changes nothing.
+    pub(super) async fn set_model(
+        &mut self,
+        model: ModelId,
+        wait: Option<SwitchWait<'_>>,
+        live: &mut LiveSession,
+    ) -> Change {
+        if model.provider() == self.settings.model.provider() {
+            return self.apply_model(model, live);
+        }
+        let Some(mut wait) = wait.filter(|wait| wait.activity == TurnActivity::Idle) else {
+            send_error(live, AgentError::Other(TURN_ACTIVE_REFUSAL.into()));
+            return Change::Unchanged;
+        };
+        let kind = model.provider();
+        let Some(switch) = self.switch.as_ref() else {
+            send_error(
+                live,
+                AgentError::Other("provider switching is unavailable".into()),
+            );
+            return Change::Unchanged;
+        };
+        let mut resolving = (switch.resolve)(kind);
+        let resolved = loop {
+            tokio::select! {
+                biased;
+                _ = live.closed() => return Change::Shutdown,
+                cmd = wait.commands.recv() => {
+                    let Some(cmd) = cmd else { return Change::Shutdown };
+                    let Some(cmd) = route_command(
+                        wait.children.as_deref_mut(),
+                        live.session().id(),
+                        cmd,
+                        live,
+                    )
+                    .await
+                    else {
+                        continue;
+                    };
+                    match cmd {
+                        Command::Shutdown => return Change::Shutdown,
+                        Command::Cancel => return Change::Unchanged,
+                        other => answer_while_switching(other, wait.skills, live),
+                    }
+                }
+                resolved = &mut resolving => break resolved,
+            }
+        };
+        match resolved {
+            Ok(new_provider) => {
+                tracing::info!(from = %self.settings.model, to = %model, "switched provider");
+                self.provider = Arc::new(tokio::sync::Mutex::new(new_provider));
+                self.apply_model(model, live)
+            }
+            Err(error) => {
+                tracing::warn!(provider = kind.as_str(), %error, "provider switch failed");
+                let message = format!(
+                    "could not switch to {}: credentials unavailable",
+                    kind.as_str()
+                );
+                send_error(live, AgentError::Other(message));
+                Change::Unchanged
+            }
+        }
+    }
+}
+
+/// Answers a root command that arrived while a provider switch resolves: `/quit` is accepted
+/// (the UI then sends Shutdown) and everything else is refused in the form its sender expects,
+/// so a decision or answer is offered again rather than left marked as sent.
+fn answer_while_switching(
+    command: Command,
+    skills: &crate::skills::SkillCatalog,
+    live: &mut LiveSession,
+) {
+    let error = AgentError::Other("a provider switch is in progress".into());
+    match command {
+        Command::SubmitComposer {
+            submission_id,
+            text,
+        } => match resolve_submission(&text, skills) {
+            Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => record_submission(
+                live,
+                submission_id,
+                Ok(AcceptedSubmission::Builtin(Builtin::Exit)),
+            ),
+            _ => record_submission(live, submission_id, Err(error)),
+        },
+        other => refuse_reply(live, other, &error.to_string()),
+    }
+}

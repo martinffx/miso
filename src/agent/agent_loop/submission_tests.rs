@@ -4,6 +4,7 @@ use super::*;
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::types::Turn;
 use crate::provider::types::ProviderEvent;
+use std::pin::Pin;
 
 fn inert_provider() -> ChannelProvider {
     let (tx, _rx) = mpsc::unbounded_channel();

@@ -652,6 +652,145 @@
               "make lint passes (fmt, clippy both feature sets, file-size check)",
               "make test passes",
               "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "agent_loop.rs lowered in the allowlist"
+            ]
+          }
+        },
+        {
+          "id": "T14b",
+          "name": "Composer Submission module",
+          "depends_on": [
+            "T14"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 2 (concern-map row: P2 revision after T14)",
+            "T14 report: agent_loop.rs at 1578 lines"
+          ],
+          "description": "Move handle_submission, record_submission, prepare_activated_session, append_pending_user_turn, TurnActivity, SubmissionStep and enqueue_user_message (renamed with a glossary verb; 'enqueue' is an _Avoid_ word) into agent_loop/submission.rs behind 2-3 entry points. handle_submission keeps taking TurnActivity by value; no effect type. Deduplicate the needs_preparation check (three copies). revert_submitting_user_turns stays shared in agent_loop (provider_call and work use it); moving it and append_pending_user_turn into Session is P1 follow-up miso-7zfa.8.7. Rewrite test call sites in shell_stream_failure, skills_and_settlement and reference_materialization at the new interface. About -180 lines.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/agent/agent_loop/submission.rs"
+            ],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/tests/shell_stream_failure.rs",
+              "src/agent/agent_loop/tests/skills_and_settlement.rs",
+              "src/agent/agent_loop/tests/reference_materialization.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Composer Submission module",
+              "requirement": "Hide submission and intake handling behind 2-3 entry points",
+              "consumers": [
+                "dispatch_command SubmitComposer arm",
+                "startup User Turn preparation"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "submission, materialization and file-reference suites",
+              "tests that called the moved functions, rewritten at the new interface"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "agent_loop.rs lowered in the allowlist"
+            ]
+          }
+        },
+        {
+          "id": "T14c",
+          "name": "One owner for Mode, model and provider switch",
+          "depends_on": [
+            "T14b"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 2 (concern-map row: P2 revision after T14)",
+            "T14 report: agent_loop.rs at 1578 lines",
+            "CONTEXT.md:105 (Mode vs Model)"
+          ],
+          "description": "One owner, named with a glossary term, privately holds ModeState, the resolved PromptMode (removing the request_stream error and the .expect in root_subagents.rs), the provider handle and ProviderSwitch. ProviderSwitch::from_pool absorbs the closures in agent_task_with_subagents. The nested select! stays private inside its switch method; Switching does not become a loop phase. Inline set_active_mode and publish_mode; merge apply_setting_while_running and apply_setting_when_idle; setting_applied becomes a return value. Update consumers: request_stream, begin_fresh_session, refresh_if_stale, LoopEnv.provider_statuses, choose_provider. Test first: a QuestionResponse while a switch is pending is refused, as today. About -300 lines.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/agent/agent_loop/<glossary-named owner>.rs"
+            ],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/agent/agent_loop/submission.rs",
+              "src/agent/agent_loop/provider_switch_tests.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Mode/model/provider-switch owner",
+              "requirement": "Hide ModeState, the provider handle and the switch behind narrow calls",
+              "consumers": [
+                "dispatch_command SetModel/SetMode/SetSetting arms",
+                "request_stream",
+                "begin_fresh_session",
+                "refresh_if_stale"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "provider switch tests, including the new switch-time QuestionResponse refusal",
+              "settings and mode-switching suites"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "agent_loop.rs lowered in the allowlist"
+            ]
+          }
+        },
+        {
+          "id": "T14d",
+          "name": "In-file cleanup, ChildRun lifecycle; agent_loop.rs off the allowlist",
+          "depends_on": [
+            "T14c"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 2 (concern-map row: P2 revision after T14)",
+            "T14 report: agent_loop.rs at 1578 lines"
+          ],
+          "description": "Move the From impls to protocol.rs; move cfg(test) imports into the test modules that use them; NextChildEvent becomes one LoopRole method; use ..config in agent_task_with_subagents; is_cancel becomes a Command method; one helper for the non-idle refusals; one Phase-to-recovery mapping (remove the duplicate in work.rs); build SwitchWait once; move child_task and the child teardown into child_run.rs as ChildRun start and finish, keeping the teardown order (drain children, shut down the coordinator, drain the scheduler, settle). Add a test for Cancel arriving together with a child completion (the recorded select order). Gate: agent_loop.rs <= 1000 and removed from the allowlist; if still over, stop and report rather than split shallowly. About -160 lines, landing near 925-945.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/protocol.rs",
+              "src/agent/agent_loop/child_run.rs",
+              "src/agent/agent_loop/work.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "full agent_loop suite",
+              "arm-order test: Cancel together with a child completion"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
               "src/agent/agent_loop.rs <= 1000 lines",
               "not in allowlist",
               "PR 2 (Agent loop) can open"
@@ -668,7 +807,7 @@
           "id": "T15",
           "name": "Size the remaining Model seams (spike)",
           "depends_on": [
-            "T14"
+            "T14d"
           ],
           "bd": "miso-7zfa",
           "inputs": [

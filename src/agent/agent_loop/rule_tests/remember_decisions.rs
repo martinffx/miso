@@ -1,4 +1,9 @@
 use super::*;
+use crate::agent::protocol::Decision;
+use crate::agent::protocol::DecisionRejection;
+use crate::agent::types::ApprovalNote;
+use crate::agent::types::ItemId;
+use crate::provider::types::ProviderEvent;
 
 // --- Decision::Remember on the root session -------------------------------------------------
 

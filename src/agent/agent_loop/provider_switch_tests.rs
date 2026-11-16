@@ -3,10 +3,15 @@ use super::harness::{HoldTool, LoopHarness};
 use super::root_subagent_tests::ChildProvider;
 use super::submission_tests::{finished_call, pending_approval};
 use super::*;
+use crate::agent::protocol::Decision;
 use crate::agent::types::{PromptFailure, Turn, TurnStatus};
+use crate::auth::CredentialStatus;
+use crate::config::ModelId;
+use crate::config::ProviderKind;
 use crate::provider::types::{ProviderEvent, StopReason};
 use crate::tool::Tool;
 use futures::StreamExt;
+use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -437,6 +442,42 @@ async fn a_root_decision_sent_during_a_stalled_resolution_is_rejected_so_it_can_
         decision: Decision::Approve { note: None },
     });
     decision_rejected(&mut s.harness, tool_item_id).await;
+}
+
+#[tokio::test]
+async fn a_question_response_sent_during_a_stalled_resolution_is_refused_so_it_can_be_offered_again()
+ {
+    let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    s.harness
+        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+    resolution_started(&s).await;
+    let id = crate::agent::protocol::QuestionId {
+        session_id: s.harness.id,
+        tool_item_id: uuid::Uuid::new_v4(),
+    };
+    s.harness.send(Command::QuestionResponse(
+        crate::agent::protocol::QuestionResponse {
+            id,
+            reply: crate::agent::question::QuestionReply::Declined {},
+        },
+    ));
+    let session = s
+        .harness
+        .session_until(|session| {
+            session
+                .live()
+                .prompt_failures()
+                .iter()
+                .any(|(key, failure)| {
+                    key.tool_item_id == id.tool_item_id
+                        && matches!(&**failure, PromptFailure::Question(_))
+                })
+        })
+        .await;
+    assert!(session.live().prompt_failures().iter().any(|(_, failure)| matches!(
+        &**failure,
+        PromptFailure::Question(error) if error.to_string().contains("a provider switch is in progress")
+    )));
 }
 
 #[tokio::test]

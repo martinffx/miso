@@ -6,10 +6,12 @@ use super::provider_switch_tests::{
 };
 use super::submission_tests::pending_approval;
 use super::*;
+use crate::agent::types::Turn;
 use crate::config::{EnvLock, Setting, SettingKey};
 use crate::tool::Tool;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
