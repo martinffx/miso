@@ -1,8 +1,8 @@
+pub mod agent_loop;
 pub mod command;
 pub mod definitions;
 pub mod file_reference;
 pub mod live_session;
-pub mod loop_task;
 pub(crate) mod materialization;
 pub mod projection;
 pub mod protocol;

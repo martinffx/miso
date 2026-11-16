@@ -2,18 +2,18 @@ use async_stream::stream as async_stream;
 use chrono::{Duration, Utc};
 use futures::StreamExt;
 use futures::stream;
+pub(crate) use miso::agent::agent_loop::{LoopConfig, run_agent_loop};
 use miso::agent::live_session::{FlushHandle, LiveSession, SessionView, StartupSessionMode};
-use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::projection::{PromptProjection, PromptTurn};
 use miso::agent::protocol::{AgentError, Command, DecisionRejection};
 use miso::agent::shell::ShellOutputChunk;
+use miso::agent::tools::workspace_tools;
 use miso::agent::types::{
     CallSettings, ItemId, PromptFailure, PromptKey, Session, ToolItemStatus, Turn, TurnStatus,
     UserMessage, UserTurnStatus,
 };
 use miso::config::ToolLimits;
 use miso::identity::Same;
-use miso::instructions::InstructionSet;
 use miso::project::Project;
 use miso::prompt::{PromptMode, PromptModeRegistry};
 use miso::provider::trait_def::Provider;

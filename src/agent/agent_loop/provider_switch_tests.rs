@@ -6,6 +6,7 @@ use super::*;
 use crate::agent::types::{PromptFailure, Turn, TurnStatus};
 use crate::provider::types::{ProviderEvent, StopReason};
 use crate::tool::Tool;
+use futures::StreamExt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;

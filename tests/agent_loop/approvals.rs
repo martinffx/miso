@@ -2,10 +2,8 @@ use crate::common::*;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{Command, Decision, DecisionRejection};
-use miso::agent::types::{CallSettings, ToolItemStatus, Turn, TurnStatus};
+use miso::agent::types::{ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
-use miso::instructions::InstructionSet;
-use miso::prompt::PromptModeRegistry;
 use miso::provider::types::{ProviderEvent, StopReason};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
@@ -85,18 +83,13 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
         observations.clone(),
     );
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
+    let task = tokio::spawn(run_agent_loop(LoopConfig::new(
         command_rx,
         provider,
-        CallSettings::default(),
         session,
         runtime,
-        PromptModeRegistry::built_in(),
-        "code".into(),
-        InstructionSet::default(),
         Arc::new(registry),
-        ToolLimits::default(),
-    ));
+    )));
     commands
         .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
@@ -143,18 +136,13 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
     let replay = ProviderObservations::default();
     let provider = ScriptedProvider::new(vec![StreamScript::Hanging(vec![])], replay.clone());
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
+    let task = tokio::spawn(run_agent_loop(LoopConfig::new(
         command_rx,
         provider,
-        CallSettings::default(),
         recovered,
         runtime,
-        PromptModeRegistry::built_in(),
-        "code".into(),
-        InstructionSet::default(),
         Arc::new(ToolRegistry::default()),
-        ToolLimits::default(),
-    ));
+    )));
     commands
         .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
@@ -288,21 +276,13 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
             observations.clone(),
         );
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-        let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
-            command_rx,
-            provider,
-            CallSettings::default(),
-            session,
-            runtime,
-            PromptModeRegistry::built_in(),
-            "code".into(),
-            InstructionSet::default(),
-            Arc::new(registry),
-            ToolLimits {
+        let task = tokio::spawn(run_agent_loop(LoopConfig {
+            limits: ToolLimits {
                 concurrent_tools: NonZeroUsize::new(1).unwrap(),
                 ..ToolLimits::default()
             },
-        ));
+            ..LoopConfig::new(command_rx, provider, session, runtime, Arc::new(registry))
+        }));
         commands
             .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
@@ -563,21 +543,13 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
         ProviderObservations::default(),
     );
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
-        command_rx,
-        provider,
-        CallSettings::default(),
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".into(),
-        InstructionSet::default(),
-        Arc::new(registry),
-        ToolLimits {
+    let task = tokio::spawn(run_agent_loop(LoopConfig {
+        limits: ToolLimits {
             concurrent_tools: NonZeroUsize::new(1).unwrap(),
             ..ToolLimits::default()
         },
-    ));
+        ..LoopConfig::new(command_rx, provider, session, runtime, Arc::new(registry))
+    }));
     commands
         .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),

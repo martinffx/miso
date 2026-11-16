@@ -89,24 +89,26 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
             text: "delegate".into(),
         })
         .unwrap();
-    let run = tokio::spawn(run_agent_loop(
-        input,
-        RootProvider(AtomicUsize::new(0), true),
-        CallSettings::default(),
+    let run = tokio::spawn(run_agent_loop(LoopConfig {
+        commands: input,
+        provider: RootProvider(AtomicUsize::new(0), true),
+        settings: CallSettings::default(),
         session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".into(),
-        InstructionSet::default(),
-        Arc::new(registry),
-        ToolLimits::default(),
-        Some(admission),
-        Some(catalog),
-        Some(children),
-        Arc::default(),
-        crate::agent::shell_permissions::LoopRules::None,
-        None,
-    ));
+        live: runtime,
+        prompt_modes: PromptModeRegistry::built_in(),
+        mode_id: "code".into(),
+        instructions: InstructionSet::default(),
+        registry: Arc::new(registry),
+        limits: ToolLimits::default(),
+        skills: Arc::default(),
+        wiring: LoopWiring {
+            admission: Some(admission),
+            catalog: Some(catalog),
+            subagents: Some(children),
+            rules: crate::agent::shell_permissions::LoopRules::None,
+            ..LoopWiring::default()
+        },
+    }));
     tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
         .await
         .unwrap();

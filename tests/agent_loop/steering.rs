@@ -1,15 +1,12 @@
 use crate::common::*;
 use async_stream::stream as async_stream;
 use miso::agent::live_session::StartupSessionMode;
-use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::projection::{PromptProjection, PromptTurn};
 use miso::agent::protocol::Command;
 use miso::agent::types::{
     CallSettings, Session, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
 };
 use miso::config::ToolLimits;
-use miso::instructions::InstructionSet;
-use miso::prompt::PromptModeRegistry;
 use miso::provider::trait_def::Provider;
 use miso::provider::types::{ProviderError, ProviderEvent, ProviderReasoningItem, StopReason};
 use std::fs;

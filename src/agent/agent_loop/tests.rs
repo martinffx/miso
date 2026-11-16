@@ -1,5 +1,6 @@
 use super::harness::{ChannelProvider, HoldTool, LoopHarness, seed};
 use super::root_subagents::root_scoped_command;
+use super::tool_call_assembly::ToolCallAssembly;
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
 use crate::identity::Same;
@@ -14,6 +15,19 @@ fn shell_assembly(allowed_tool_names: Vec<String>, limits: ToolLimits) -> ToolCa
         limits,
         0,
     )
+}
+
+/// A Provider Call consuming a stream that never yields, for driving `apply` by hand.
+fn streaming_call(allowed_tool_names: Vec<String>) -> ProviderCall {
+    let mut call = ProviderCall::new();
+    call.start(
+        Box::pin(futures::stream::pending()),
+        Arc::new(crate::agent::projection::test_registry()),
+        allowed_tool_names,
+        ToolLimits::default(),
+        false,
+    );
+    call
 }
 
 /// A provider whose single scripted call issues one tool call to `"hold"`;

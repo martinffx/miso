@@ -1,13 +1,10 @@
 use crate::common::*;
 use miso::agent::live_session::{LiveSession, StartupSessionMode};
-use miso::agent::loop_task::{agent_task_with_modes, agent_task_with_modes_and_shell};
 use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{Command, Decision};
 use miso::agent::shell::ShellOutputChunk;
 use miso::agent::types::{CallSettings, ToolItemStatus, TurnStatus, UserMessage};
 use miso::config::ToolLimits;
-use miso::instructions::InstructionSet;
-use miso::prompt::PromptModeRegistry;
 use miso::provider::types::{ProviderEvent, StopReason};
 use std::{fs, path::PathBuf};
 use uuid::Uuid;

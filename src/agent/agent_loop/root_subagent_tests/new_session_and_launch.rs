@@ -1,4 +1,5 @@
 use super::*;
+use futures::StreamExt;
 
 /// The root's first call always spawns a child and (for the `idle` case)
 /// also calls `root_hold`, which keeps the turn `AwaitingToolResponse`. The
@@ -182,8 +183,8 @@ async fn new_session_signals_drains_persists_then_drains_children() {
 
         // Signal reaches the child regardless of whether the root's own
         // scheduler drain has completed: for `idle`, `root_hold` is only
-        // released below, so if this resolves, `signal_child_cancellation`
-        // did not wait on `cancel_and_drain_scheduler` to finish first.
+        // released below, so if this resolves, `cancel_children`
+        // did not wait on `Work::drain` to finish first.
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
             child_hold.signalled.notified(),
@@ -302,24 +303,25 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
         }),
     );
     let (_commands, input) = mpsc::unbounded_channel();
-    let result = run_agent_loop(
-        input,
-        RootProvider(AtomicUsize::new(0), false),
-        CallSettings::default(),
-        child,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".into(),
-        InstructionSet::default(),
-        Arc::new(ToolRegistry::default()),
-        ToolLimits::default(),
-        None,
-        Some(catalog),
-        Some(children),
-        Arc::default(),
-        crate::agent::shell_permissions::LoopRules::None,
-        None,
-    )
+    let result = run_agent_loop(LoopConfig {
+        commands: input,
+        provider: RootProvider(AtomicUsize::new(0), false),
+        settings: CallSettings::default(),
+        session: child,
+        live: runtime,
+        prompt_modes: PromptModeRegistry::built_in(),
+        mode_id: "code".into(),
+        instructions: InstructionSet::default(),
+        registry: Arc::new(ToolRegistry::default()),
+        limits: ToolLimits::default(),
+        skills: Arc::default(),
+        wiring: LoopWiring {
+            catalog: Some(catalog),
+            subagents: Some(children),
+            rules: crate::agent::shell_permissions::LoopRules::None,
+            ..LoopWiring::default()
+        },
+    })
     .await;
     assert!(matches!(result, Err(AgentError::Config(_))));
 }

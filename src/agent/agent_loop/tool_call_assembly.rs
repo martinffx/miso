@@ -12,8 +12,8 @@ pub(super) struct ToolCallAssembly {
     allowed_tool_names: HashSet<String>,
     limits: ToolLimits,
     calls_seen: usize,
-    pub(super) item_ids: HashMap<String, ItemId>,
-    pub(super) call_ids: HashMap<String, ItemId>,
+    item_ids: HashMap<String, ItemId>,
+    call_ids: HashMap<String, ItemId>,
     arguments: HashMap<String, String>,
     completed: HashSet<String>,
     sequences: HashMap<String, usize>,
@@ -44,6 +44,20 @@ impl ToolCallAssembly {
     }
     pub(super) fn has_calls(&self) -> bool {
         !self.item_ids.is_empty()
+    }
+    pub(super) fn call_count(&self) -> usize {
+        self.call_ids.len()
+    }
+    /// Session item per provider call id, inverted for the launch-context refresh.
+    pub(super) fn tool_call_ids(&self) -> HashMap<ItemId, String> {
+        self.call_ids
+            .iter()
+            .map(|(call_id, item)| (*item, call_id.clone()))
+            .collect()
+    }
+    #[cfg(test)]
+    pub(super) fn item_id(&self, provider_item_id: &str) -> Option<ItemId> {
+        self.item_ids.get(provider_item_id).copied()
     }
     pub(super) fn calls_seen(&self) -> usize {
         self.calls_seen

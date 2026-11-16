@@ -56,6 +56,10 @@ _Avoid_: Prompt when referring to durable session history.
 One user-authored message inside a User Turn.
 _Avoid_: Command payload, raw input line.
 
+**Provider Call**:
+One model request: its provider stream, the tool calls the stream assembles and the count of calls its turn has seen across continuation streams.
+_Avoid_: Call state, stream state.
+
 **Pending User Turn**:
 A durable User Turn queued for preparation before a future Provider call. It may accumulate Steering while Assistant work is active.
 _Avoid_: Draft, Composer buffer, raw message queue.

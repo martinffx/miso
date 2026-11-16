@@ -3,7 +3,7 @@ use super::*;
 // Keep these tests at the Agent boundary while using the real store and shell runtime.
 pub(crate) struct ShellTestAgent {
     pub(crate) commands: tokio::sync::mpsc::UnboundedSender<Command>,
-    pub(crate) task: tokio::task::JoinHandle<Result<(), AgentError>>,
+    pub(crate) task: tokio::task::JoinHandle<Result<Session, AgentError>>,
     pub(crate) observations: ProviderObservations,
     /// What the loop publishes.
     pub(crate) view: SessionView,
@@ -43,20 +43,15 @@ impl ShellTestAgent {
         track_flush(store, &runtime);
         remember_view(&view);
         let session = view.observe();
-        let task = tokio::spawn(miso::agent::loop_task::agent_task_with_skills(
+        let task = tokio::spawn(run_agent_loop(sh_workspace_config(
             command_rx,
             ScriptedProvider::new(scripts, observations.clone()),
-            CallSettings::default(),
             session,
             runtime,
-            PromptModeRegistry::built_in(),
-            "code".to_string(),
-            InstructionSet::default(),
             workspace.to_path_buf(),
-            PathBuf::from("/bin/sh"),
             limits,
             skills,
-        ));
+        )));
         Self {
             commands,
             task,

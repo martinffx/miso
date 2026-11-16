@@ -34,18 +34,19 @@ async fn plan_mode_rejects_unadvertised_write_without_filesystem_effects() {
         StartupSessionMode::New,
         settings.clone(),
     );
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        mode_registry(),
-        "plan".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        ToolLimits::default(),
-    ));
+        prompt_modes: mode_registry(),
+        mode_id: "plan".to_string(),
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits::default(),
+        )
+    }));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -207,18 +208,17 @@ async fn out_of_order_tool_completions_execute_in_readiness_order() {
         StartupSessionMode::New,
         settings.clone(),
     );
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        ToolLimits::default(),
-    ));
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits::default(),
+        )
+    }));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -281,18 +281,17 @@ async fn oversized_fragmented_tool_arguments_fail_without_filesystem_effects() {
         StartupSessionMode::New,
         settings.clone(),
     );
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        ToolLimits::default(),
-    ));
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits::default(),
+        )
+    }));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -355,21 +354,20 @@ async fn configured_argument_limit_rejects_fragmented_and_direct_payloads() {
         StartupSessionMode::New,
         settings.clone(),
     );
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        ToolLimits {
-            arguments_bytes: NonZeroUsize::new(16).unwrap(),
-            ..ToolLimits::default()
-        },
-    ));
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits {
+                arguments_bytes: NonZeroUsize::new(16).unwrap(),
+                ..ToolLimits::default()
+            },
+        )
+    }));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -428,21 +426,20 @@ async fn configured_call_limit_rejects_excess_calls_without_stalling_ordered_adm
         StartupSessionMode::New,
         settings.clone(),
     );
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        ToolLimits {
-            calls_per_turn: NonZeroUsize::new(1).unwrap(),
-            ..ToolLimits::default()
-        },
-    ));
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits {
+                calls_per_turn: NonZeroUsize::new(1).unwrap(),
+                ..ToolLimits::default()
+            },
+        )
+    }));
 
     cmd_tx
         .send(Command::SubmitComposer {

@@ -154,16 +154,6 @@ pub(super) fn root_scoped_command(
         .then_some(command)
 }
 
-pub(super) fn signal_child_cancellation(
-    subagents: Option<&mut RootSubagents>,
-) -> Result<(), AgentError> {
-    if let Some(children) = subagents {
-        children.signal.raise_cancel();
-        children.owner.request_cancel_all()?;
-    }
-    Ok(())
-}
-
 pub(super) async fn drain_children(
     subagents: Option<&mut RootSubagents>,
     live: &mut LiveSession,

@@ -54,15 +54,13 @@ fn pending_todo(session: &mut Session, call: &str) -> ItemId {
 async fn finish_todo(
     session: &mut Session,
     runtime: &mut LiveSession,
-    allow: &mut bool,
+    work: &mut Work,
     id: ItemId,
     result: crate::tool::ToolResult,
 ) -> Result<(), AgentError> {
-    let mut work = WorkState::new(Scheduler::new(), *allow);
     runtime.publish(session);
-    let settled = handle_scheduler_event(
+    let settled = work.reduce(
         runtime,
-        &mut work,
         Some(SchedulerEvent::Finished {
             sequence: 0,
             item_id: id,
@@ -71,7 +69,6 @@ async fn finish_todo(
         }),
     );
     *session = runtime.session().clone();
-    *allow = work.allow_startup_call;
     settled
 }
 
@@ -87,11 +84,11 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
     let mut session = session_view.observe();
     let id = running_todo(&mut session, "first");
     let expected = todo_snapshot("Keep the complete text", "in_progress");
-    let mut allow = false;
+    let mut work = Work::new(Scheduler::new(), runtime.session());
     finish_todo(
         &mut session,
         &mut runtime,
-        &mut allow,
+        &mut work,
         id,
         todo_success(expected.clone()),
     )
@@ -106,12 +103,12 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
         session.provider_tool_item(id).unwrap().result()
     );
     assert_eq!(session_view.observe().todos(), stored.todos());
-    assert!(allow);
+    assert!(work.may_start(&session));
     let before = session.clone();
     finish_todo(
         &mut session,
         &mut runtime,
-        &mut allow,
+        &mut work,
         id,
         todo_success(todo_snapshot("duplicate", "done")),
     )
@@ -137,6 +134,7 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         )
         .unwrap();
     let before = session.todos().clone();
+    let mut work = Work::new(Scheduler::new(), runtime.session());
     let cases = [
         todo_success(serde_json::json!({"todos": [{"content": " ", "status": "todo"}]})),
         todo_success(serde_json::json!({"todos": [], "extra": true})),
@@ -158,7 +156,7 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         } else {
             running_todo(&mut session, &format!("call_{index}"))
         };
-        finish_todo(&mut session, &mut runtime, &mut false, id, result)
+        finish_todo(&mut session, &mut runtime, &mut work, id, result)
             .await
             .unwrap();
         assert_eq!(*session.todos(), before);
@@ -186,13 +184,14 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
     let (mut runtime, session_view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
+    let mut work = Work::new(Scheduler::new(), runtime.session());
     let first = running_todo(&mut session, "first");
     let second = running_todo(&mut session, "second");
     let newer_call = todo_snapshot("second call settled first", "done");
     finish_todo(
         &mut session,
         &mut runtime,
-        &mut false,
+        &mut work,
         second,
         todo_success(newer_call.clone()),
     )
@@ -204,7 +203,7 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
     finish_todo(
         &mut session,
         &mut runtime,
-        &mut false,
+        &mut work,
         first,
         todo_success(older_call.clone()),
     )
@@ -228,7 +227,7 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
         serde_json::json!({"todos": []}),
     ].into_iter().enumerate() {
         let id = running_todo(&mut session, &format!("replace_{index}"));
-        finish_todo(&mut session, &mut runtime, &mut false, id, todo_success(snapshot.clone())).await.unwrap();
+        finish_todo(&mut session, &mut runtime, &mut work, id, todo_success(snapshot.clone())).await.unwrap();
         assert_eq!(serde_json::json!(session.todos()), snapshot["todos"]);
         runtime.flush().await;
         assert_eq!(store.read(session.id()).unwrap().session.todos(), session.todos());
@@ -277,8 +276,8 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
         let id = pending_todo(&mut session, "drained");
         let (completed_tx, completed_rx) = tokio::sync::oneshot::channel();
         let expected = todo_snapshot("completed before interruption", "done");
-        let mut work = WorkState::new(Scheduler::new(), false);
-        work.scheduler.admit(ToolInvocation::registered(
+        let mut work = Work::new(Scheduler::new(), &session);
+        work.admit(ToolInvocation::registered(
             0,
             id,
             Arc::new(NotifyingTodo {
@@ -289,18 +288,16 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
         ));
         runtime.publish(&session);
         for _ in 0..2 {
-            let event = work.scheduler.next_event().await;
+            let event = work.next_event().await;
             assert!(matches!(
                 event,
                 Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Started { .. })
             ));
-            handle_scheduler_event(&mut runtime, &mut work, event).unwrap();
+            work.reduce(&mut runtime, event).unwrap();
         }
         // Completion is ready, but the Agent has not consumed its terminal event.
         completed_rx.await.unwrap();
-        cancel_and_drain_scheduler(&mut runtime, &mut work)
-            .await
-            .unwrap();
+        work.drain(&mut runtime).await.unwrap();
         session = runtime.session().clone();
         if new_session {
             session = runtime.begin_new_session(CallSettings::default());

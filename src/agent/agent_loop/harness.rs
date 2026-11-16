@@ -413,24 +413,26 @@ impl LoopHarness {
             .unwrap();
         registry.register_all(tools).unwrap();
         let (commands, input) = mpsc::unbounded_channel();
-        let run = tokio::spawn(run_agent_loop(
-            input,
+        let run = tokio::spawn(run_agent_loop(LoopConfig {
+            commands: input,
             provider,
             settings,
             session,
-            runtime,
-            PromptModeRegistry::built_in(),
-            "code".into(),
-            InstructionSet::default(),
-            Arc::new(registry),
-            ToolLimits::default(),
-            None,
-            Some(catalog),
-            Some(children),
+            live: runtime,
+            prompt_modes: PromptModeRegistry::built_in(),
+            mode_id: "code".into(),
+            instructions: InstructionSet::default(),
+            registry: Arc::new(registry),
+            limits: ToolLimits::default(),
             skills,
-            rules,
-            providers,
-        ));
+            wiring: LoopWiring {
+                catalog: Some(catalog),
+                subagents: Some(children),
+                rules,
+                provider_switch: providers,
+                ..LoopWiring::default()
+            },
+        }));
         Self {
             _dir: dir,
             store,

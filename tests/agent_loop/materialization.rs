@@ -2,13 +2,10 @@ use crate::common::*;
 use futures::StreamExt;
 use futures::stream;
 use miso::agent::live_session::StartupSessionMode;
-use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::projection::{PromptProjection, PromptTurn};
 use miso::agent::protocol::Command;
 use miso::agent::types::{CallSettings, Turn, TurnStatus, UserMessage, UserTurnStatus};
 use miso::config::ToolLimits;
-use miso::instructions::InstructionSet;
-use miso::prompt::PromptModeRegistry;
 use miso::provider::trait_def::Provider;
 use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
 use std::fs;
@@ -27,18 +24,17 @@ async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
     let settings = CallSettings::default();
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        BlockingStartupProvider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        ToolLimits::default(),
-    ));
+        ..workspace_config(
+            cmd_rx,
+            BlockingStartupProvider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits::default(),
+        )
+    }));
     let submission_id = Uuid::new_v4();
 
     cmd_tx
@@ -94,18 +90,17 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
     let settings = CallSettings::default();
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        BlockingStartupProvider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        ToolLimits::default(),
-    ));
+        ..workspace_config(
+            cmd_rx,
+            BlockingStartupProvider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits::default(),
+        )
+    }));
     let submission_id = Uuid::new_v4();
 
     cmd_tx
@@ -159,18 +154,17 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
     let settings = CallSettings::default();
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        BlockingStartupProvider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        ToolLimits::default(),
-    ));
+        ..workspace_config(
+            cmd_rx,
+            BlockingStartupProvider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits::default(),
+        )
+    }));
     let submission_id = Uuid::new_v4();
 
     cmd_tx
@@ -276,18 +270,17 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
     let settings = CallSettings::default();
     let (runtime, session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        ToolLimits::default(),
-    ));
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits::default(),
+        )
+    }));
 
     let initial_submission = Uuid::new_v4();
     cmd_tx
@@ -532,18 +525,14 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
             .unwrap();
     }
     cmd_tx.send(Command::Cancel).unwrap();
-    let handle = tokio::spawn(agent_task_with_modes(
+    let handle = tokio::spawn(run_agent_loop(workspace_config(
         cmd_rx,
         BlockingStartupProvider,
-        CallSettings::default(),
         session,
         runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
         workspace.path().to_path_buf(),
         ToolLimits::default(),
-    ));
+    )));
     let restored_session =
         wait_for_published(2000, |session| !session.pending_restorations().is_empty()).await;
     let restored = restored_session
@@ -587,18 +576,14 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
         })
         .unwrap();
     cmd_tx.send(Command::Shutdown).unwrap();
-    agent_task_with_modes(
+    run_agent_loop(workspace_config(
         cmd_rx,
         BlockingStartupProvider,
-        CallSettings::default(),
         session,
         runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
         workspace.path().to_path_buf(),
         ToolLimits::default(),
-    )
+    ))
     .await
     .unwrap();
     let published = last_published();
@@ -690,22 +675,18 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
     }
     let observations = ProviderObservations::default();
     let release = Arc::new(Notify::new());
-    let handle = tokio::spawn(agent_task_with_modes(
+    let handle = tokio::spawn(run_agent_loop(workspace_config(
         cmd_rx,
         GatedStartupProvider {
             observations: observations.clone(),
             release: release.clone(),
             first_event: ProviderEvent::TextDelta("accepted".to_string()),
         },
-        CallSettings::default(),
         session,
         runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
         workspace.path().to_path_buf(),
         ToolLimits::default(),
-    ));
+    )));
     let submitting = wait_for_snapshot(500, |s| s.submitting_user_turn_ids().len() == 2).await;
     assert_eq!(submitting.submitting_user_turn_ids(), selected);
     flush_store(&store).await;
@@ -794,7 +775,7 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
     session.mark_user_turn_ready(second).unwrap();
     let observations = ProviderObservations::default();
     let release = Arc::new(Notify::new());
-    let handle = tokio::spawn(agent_task_with_modes(
+    let handle = tokio::spawn(run_agent_loop(workspace_config(
         cmd_rx,
         GatedStartupProvider {
             observations: observations.clone(),
@@ -803,15 +784,11 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
                 "startup failed".to_string(),
             )),
         },
-        CallSettings::default(),
         session,
         runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
         workspace.path().to_path_buf(),
         ToolLimits::default(),
-    ));
+    )));
     wait_for_prompt_count(&observations, 1).await;
     // Both become ready to poll together: the submission wins, then startup fails before read settlement.
     cmd_tx

@@ -1,12 +1,9 @@
 use crate::common::*;
 use chrono::Utc;
 use miso::agent::live_session::StartupSessionMode;
-use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::protocol::Command;
 use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus, UserMessage};
 use miso::config::ToolLimits;
-use miso::instructions::InstructionSet;
-use miso::prompt::PromptModeRegistry;
 use miso::provider::types::{ProviderEvent, StopReason};
 use std::fs;
 use std::num::NonZeroUsize;
@@ -505,21 +502,20 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
     let settings = CallSettings::default();
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        ToolLimits {
-            concurrent_tools: NonZeroUsize::new(1).unwrap(),
-            ..ToolLimits::default()
-        },
-    ));
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits {
+                concurrent_tools: NonZeroUsize::new(1).unwrap(),
+                ..ToolLimits::default()
+            },
+        )
+    }));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -561,21 +557,20 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
     let settings = CallSettings::default();
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        ToolLimits {
-            concurrent_tools: NonZeroUsize::new(1).unwrap(),
-            ..ToolLimits::default()
-        },
-    ));
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits {
+                concurrent_tools: NonZeroUsize::new(1).unwrap(),
+                ..ToolLimits::default()
+            },
+        )
+    }));
 
     cmd_tx
         .send(Command::SubmitComposer {

@@ -8,6 +8,7 @@ use crate::agent::types::RunOutcome;
 use crate::project::Project;
 use crate::provider::types::StopReason;
 use crate::session_store::SessionStore;
+use futures::StreamExt;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

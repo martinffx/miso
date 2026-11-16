@@ -1,13 +1,10 @@
 use crate::common::*;
 use miso::agent::live_session::StartupSessionMode;
-use miso::agent::loop_task::agent_task_with_modes_and_shell;
 use miso::agent::protocol::Command;
-use miso::agent::types::{CallSettings, ToolItemStatus};
+use miso::agent::types::ToolItemStatus;
 use miso::config::ToolLimits;
-use miso::instructions::InstructionSet;
 use miso::prompt::{PromptMode, PromptModeRegistry};
 use miso::provider::types::{ProviderEvent, StopReason};
-use std::path::PathBuf;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -43,21 +40,21 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
             observations.clone(),
         );
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-        let task = tokio::spawn(agent_task_with_modes_and_shell(
-            command_rx,
-            provider,
-            CallSettings::default(),
-            session,
-            runtime,
-            PromptModeRegistry::with_configured(vec![
+        let task = tokio::spawn(run_agent_loop(LoopConfig {
+            prompt_modes: PromptModeRegistry::with_configured(vec![
                 PromptMode::new("custom", "Custom", "custom").unwrap(),
             ]),
-            mode.into(),
-            InstructionSet::default(),
-            dir.path().to_path_buf(),
-            PathBuf::from("/bin/sh"),
-            ToolLimits::default(),
-        ));
+            mode_id: mode.into(),
+            ..sh_workspace_config(
+                command_rx,
+                provider,
+                session,
+                runtime,
+                dir.path().to_path_buf(),
+                ToolLimits::default(),
+                Default::default(),
+            )
+        }));
         commands
             .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
