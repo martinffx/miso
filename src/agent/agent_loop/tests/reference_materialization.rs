@@ -1,4 +1,9 @@
 use super::*;
+use crate::agent::agent_loop::submission::append_pending_user_turn;
+use crate::agent::types::ToolItemStatus;
+use crate::agent::types::Turn;
+use crate::agent::types::UserMessage;
+use crate::agent::types::UserTurnStatus;
 
 /// A store+session pre-persisted at `workspace` (so files placed there before
 /// the loop starts are visible to it once resumed), ready for

@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::protocol::Decision;
+use crate::agent::types::ToolItemStatus;
 
 // --- T23: a response mixing permitted and prompted shell calls, through the real shell tool -----------
 

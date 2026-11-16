@@ -1,4 +1,8 @@
 use super::*;
+use crate::agent::agent_loop::prompt_decisions::Ruling;
+use crate::agent::protocol::Decision;
+use crate::agent::protocol::DecisionRejection;
+use crate::agent::types::ApprovalNote;
 
 #[test]
 fn a_denial_tells_the_model_the_users_note_when_there_is_one() {

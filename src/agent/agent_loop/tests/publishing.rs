@@ -1,4 +1,8 @@
 use super::*;
+use crate::agent::types::ToolItemStatus;
+use crate::agent::types::Turn;
+use crate::agent::types::UserMessage;
+use crate::provider::types::ProviderEvent;
 
 #[tokio::test]
 async fn the_initial_root_snapshot_is_published() {

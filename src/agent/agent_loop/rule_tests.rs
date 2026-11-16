@@ -6,10 +6,16 @@ use super::root_subagents::root_scoped_command;
 use super::tests::rejection_of;
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
+use crate::agent::protocol::DecisionRejection;
+use crate::agent::shell_permissions::Verdict;
 use crate::agent::shell_permissions::{
     LoopRules, MAX_SESSION_PERMISSION_RULES, PermissionRule, ShellPermissions, ShellRules,
 };
+use crate::agent::types::ItemId;
+use crate::agent::types::ToolItemStatus;
+use crate::agent::types::Turn;
 use crate::project::Project;
+use crate::provider::types::ProviderEvent;
 use crate::session_store::SessionStore;
 use crate::tool::{
     ApprovalRequest, GateRequest, ShellApproval, Tool, ToolContext, ToolDefinition,

@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::types::Turn;
+use crate::provider::types::ProviderEvent;
 
 #[tokio::test]
 async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_prompt() {

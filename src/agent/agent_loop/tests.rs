@@ -3,10 +3,16 @@ use super::root_subagents::root_scoped_command;
 use super::tool_call_assembly::ToolCallAssembly;
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
+use crate::agent::protocol::DecisionRejection;
+use crate::agent::types::ItemId;
+use crate::agent::types::ToolItemStatus;
+use crate::agent::types::Turn;
 use crate::identity::Same;
 use crate::project::Project;
+use crate::provider::types::ProviderEvent;
 use crate::session_store::SessionStore;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 
 fn shell_assembly(allowed_tool_names: Vec<String>, limits: ToolLimits) -> ToolCallAssembly {
     ToolCallAssembly::new(
@@ -20,7 +26,7 @@ fn shell_assembly(allowed_tool_names: Vec<String>, limits: ToolLimits) -> ToolCa
 /// A Provider Call consuming a stream that never yields, for driving `apply` by hand.
 fn streaming_call(allowed_tool_names: Vec<String>) -> ProviderCall {
     let mut call = ProviderCall::new();
-    call.start(
+    call.open(
         Box::pin(futures::stream::pending()),
         Arc::new(crate::agent::projection::test_registry()),
         allowed_tool_names,

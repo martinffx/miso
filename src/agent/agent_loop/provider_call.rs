@@ -13,6 +13,28 @@ use std::sync::Arc;
 
 type EventStream = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>;
 
+/// The provider's request for a stream, still pending.
+pub(super) type Startup = Pin<Box<dyn std::future::Future<Output = EventStream> + Send>>;
+
+/// Where a Provider Call is, as the loop's command handling needs to know it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallStage {
+    /// No stream is open or starting.
+    Idle,
+    /// The stream is requested but not yet open.
+    Starting { continuation_start: bool },
+    /// A stream is being consumed.
+    Streaming,
+}
+
+/// What the call yielded: its stream opened, or the stream produced an event.
+pub(super) enum CallEvent {
+    /// The startup finished and the call is now `Streaming`.
+    Started { continuation_start: bool },
+    /// One event of the stream, `None` when it ended.
+    Event(Option<ProviderEvent>),
+}
+
 /// The phase of a Provider Call. Which of stream and tool-call assembly
 /// exist is encoded in the variant, so a live stream can never lack an
 /// assembly to feed its tool-call events into, and the "interrupt once the
@@ -20,6 +42,16 @@ type EventStream = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>;
 enum CallPhase {
     /// No stream, and no tool calls left over from a previous one.
     Idle,
+    /// The provider is opening a stream. `prior` is the phase it replaced (`Idle` or
+    /// `DrainingTools`), which comes back if the startup is dropped.
+    Starting {
+        startup: Startup,
+        tool_names: Vec<String>,
+        registry: Arc<ToolRegistry>,
+        limits: ToolLimits,
+        continuation_start: bool,
+        prior: Prior,
+    },
     /// A provider stream is being consumed; `tools` assembles its tool calls.
     Streaming {
         stream: EventStream,
@@ -31,6 +63,46 @@ enum CallPhase {
         tools: ToolCallAssembly,
         interrupt_after_tools_settle: bool,
     },
+}
+
+/// The phase a startup replaced: only a call that is not streaming can start another.
+enum Prior {
+    Idle,
+    DrainingTools {
+        tools: Box<ToolCallAssembly>,
+        interrupt_after_tools_settle: bool,
+    },
+}
+
+impl Prior {
+    fn restore(self) -> CallPhase {
+        match self {
+            Prior::Idle => CallPhase::Idle,
+            Prior::DrainingTools {
+                tools,
+                interrupt_after_tools_settle,
+            } => CallPhase::DrainingTools {
+                tools: *tools,
+                interrupt_after_tools_settle,
+            },
+        }
+    }
+}
+
+impl CallPhase {
+    fn tools(&self) -> Option<&ToolCallAssembly> {
+        match self {
+            CallPhase::Idle => None,
+            CallPhase::Starting {
+                prior: Prior::DrainingTools { tools, .. },
+                ..
+            } => Some(tools),
+            CallPhase::Starting { .. } => None,
+            CallPhase::Streaming { tools, .. } | CallPhase::DrainingTools { tools, .. } => {
+                Some(tools)
+            }
+        }
+    }
 }
 
 /// What the loop must still do after one provider event was applied to the
@@ -85,9 +157,56 @@ impl ProviderCall {
         matches!(self.phase, CallPhase::Streaming { .. })
     }
 
-    /// Begin consuming `stream`. A call that is not a continuation of the
-    /// turn's previous stream starts the turn's call count afresh.
+    pub(super) fn stage(&self) -> CallStage {
+        match &self.phase {
+            CallPhase::Starting {
+                continuation_start, ..
+            } => CallStage::Starting {
+                continuation_start: *continuation_start,
+            },
+            CallPhase::Streaming { .. } => CallStage::Streaming,
+            CallPhase::Idle | CallPhase::DrainingTools { .. } => CallStage::Idle,
+        }
+    }
+
+    /// Request a stream. Once it opens, `next` reports `Started` and the call consumes it.
     pub(super) fn start(
+        &mut self,
+        startup: Startup,
+        registry: Arc<ToolRegistry>,
+        tool_names: Vec<String>,
+        limits: ToolLimits,
+        continuation_start: bool,
+    ) {
+        let prior = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
+            CallPhase::DrainingTools {
+                tools,
+                interrupt_after_tools_settle,
+            } => Prior::DrainingTools {
+                tools: Box::new(tools),
+                interrupt_after_tools_settle,
+            },
+            other => {
+                debug_assert!(
+                    matches!(other, CallPhase::Idle),
+                    "a call starts only when idle"
+                );
+                Prior::Idle
+            }
+        };
+        self.phase = CallPhase::Starting {
+            startup,
+            tool_names,
+            registry,
+            limits,
+            continuation_start,
+            prior,
+        };
+    }
+
+    /// Begin consuming `stream`. A call that is not a continuation of the turn's previous
+    /// stream starts the turn's call count afresh.
+    pub(super) fn open(
         &mut self,
         stream: EventStream,
         registry: Arc<ToolRegistry>,
@@ -102,13 +221,36 @@ impl ProviderCall {
         self.phase = CallPhase::Streaming { stream, tools };
     }
 
-    /// The next event of the stream, `None` when it ended. Pends forever when
-    /// no stream is being consumed.
-    pub(super) async fn next(&mut self) -> Option<ProviderEvent> {
+    /// The next thing the call yields: its stream opening, then the stream's events. Pends
+    /// forever when the call is neither starting nor streaming.
+    pub(super) async fn next(&mut self) -> CallEvent {
         match &mut self.phase {
-            CallPhase::Streaming { stream, .. } => stream.next().await,
+            CallPhase::Starting { startup, .. } => {
+                let stream = startup.await;
+                let CallPhase::Starting {
+                    tool_names,
+                    registry,
+                    limits,
+                    continuation_start,
+                    ..
+                } = std::mem::replace(&mut self.phase, CallPhase::Idle)
+                else {
+                    unreachable!("the phase was Starting while its startup was polled");
+                };
+                self.open(stream, registry, tool_names, limits, continuation_start);
+                CallEvent::Started { continuation_start }
+            }
+            CallPhase::Streaming { stream, .. } => CallEvent::Event(stream.next().await),
             _ => std::future::pending().await,
         }
+    }
+
+    /// Drop a pending startup, restoring the phase it replaced. Does nothing otherwise.
+    pub(super) fn drop_startup(&mut self) {
+        self.phase = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
+            CallPhase::Starting { prior, .. } => prior.restore(),
+            other => other,
+        };
     }
 
     /// Session item per provider call id of the assembled tool calls.
@@ -123,12 +265,7 @@ impl ProviderCall {
     }
 
     fn tools(&self) -> Option<&ToolCallAssembly> {
-        match &self.phase {
-            CallPhase::Idle => None,
-            CallPhase::Streaming { tools, .. } | CallPhase::DrainingTools { tools, .. } => {
-                Some(tools)
-            }
-        }
+        self.phase.tools()
     }
 
     /// Apply one event (`None` is the stream ending) to the Session. A

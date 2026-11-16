@@ -1,5 +1,8 @@
 use super::*;
+use crate::agent::types::Turn;
+use crate::provider::types::ProviderEvent;
 use futures::StreamExt;
+use std::pin::Pin;
 
 /// The root's first call always spawns a child and (for the `idle` case)
 /// also calls `root_hold`, which keeps the turn `AwaitingToolResponse`. The

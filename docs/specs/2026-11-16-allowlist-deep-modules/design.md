@@ -185,7 +185,7 @@ Dead or alias production methods: `append_tool_call` (`#[doc(hidden)]`, tests on
   - **Child signals:** a `ChildSignal` Cancel beats a Wake and is handled before the launch refresh, which runs before a startup call.
   - **Deferred interrupt:** it runs only once the scheduler is idle, or from `after_settle`.
   - **Approval recheck:** edge-triggered.
-  - **`select!` order:** biased, with `closed()` first.
+  - **`select!` order:** biased, with `closed()` first. After T14 there is one select in every phase, in the order closed, command, call (startup or stream event), child event, rule watch, scheduler, saves. So a command now beats a child event or a finished save that becomes ready at the same moment. This order is deliberate and pinned by a test (T14d).
   - **Teardown order:** drain children, shut down the coordinator, then (child loops only) drain the scheduler, then settle.
   - **Prepared-clone commits** (no publish on refusal, ADR-0012) at 1351, 1463, 1744 and 1862.
 - **Session compositions that Layer 1 will absorb:**
@@ -215,10 +215,10 @@ No single seam reaches 1000 lines. Projected with all four candidates plus the i
    - Interface: `decide`, `answer`, `recheck`, each returning `Settled`.
    - Hides: `Ruling`, rejection publishing, the prepared-clone commit, and the remember-rule sink.
    - Moves: about 236 lines.
-   - Deep only if it returns `Settled` instead of taking `&mut CallState`/`&mut WorkState`.
+   - Built: prompt decisions return `Option<Applied>` and the loop applies it with `Applied::settle`, instead of taking `&mut CallState`/`&mut WorkState`. Only `live` and `rules` are borrowed.
 4. **Config saves** (about 180 lines; takes `saves` out of `WorkState`) and **Child Run** (`observe`, `settle`; hides `provider_failure` and its precedence; about 120 lines).
 
-- **Flagged shallow:** a standalone provider-switch module, while it keeps its own nested `select!` and five borrowed parameters. It earns depth only if Switching becomes a loop phase.
+- **Flagged shallow:** a standalone provider-switch module, while it keeps its own nested `select!` and five borrowed parameters. Revised after T14: an owner that privately holds `ModeState`, the resolved Prompt Mode, the provider handle and the switch is deep through that hidden state, and its nested `select!` stays a private detail. Making Switching a loop phase was rejected because it changes what is served during a switch.
 - **In-file deduplication, not new modules** (as modules these would be shallow because they borrow everything):
   - one event-source `select!` and one command dispatcher (about −380 lines)
   - one loop-config struct in place of the 16 parameters and the 4 wrappers (about −110)
@@ -236,6 +236,7 @@ No single seam reaches 1000 lines. Projected with all four candidates plus the i
 | Child settlement | `ChildRun`, `settle_outcome` | modify | −120 lines; owns its private failure |
 | Event sources and dispatch | 5 selects, 3 dispatchers | modify | −380 lines of duplicated arms |
 | Entry points | 4 wrappers, 16 args | modify | −110 lines |
+| P2 revision after T14 (agent_loop.rs at 1578) | – | modify | Three more seams: T14b, Composer Submission module (about −180); T14c, Mode/model/provider-switch owner (about −300); T14d, in-file deduplication plus ChildRun start and finish (about −160). Rejected: an entry/wiring module (it only moves code) and Switching as a loop phase |
 | Tool registry assembly | `runtime_tools` | modify | Belongs in `src/agent/tools.rs` |
 | Session compositions | 1502–1514, 1993–1997, 2722–2774 | delete | Layer 1 absorbs them |
 | Error maps | 2469–2497 | modify | `From` impls |

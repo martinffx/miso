@@ -60,6 +60,10 @@ _Avoid_: Command payload, raw input line.
 One model request: its provider stream, the tool calls the stream assembles and the count of calls its turn has seen across continuation streams.
 _Avoid_: Call state, stream state.
 
+**Active Choice**:
+The Provider, Model, reasoning effort and Mode the next Provider Call uses. Only the Agent changes it, and a change to the Model may swap the Provider.
+_Avoid_: Mode state.
+
 **Pending User Turn**:
 A durable User Turn queued for preparation before a future Provider call. It may accumulate Steering while Assistant work is active.
 _Avoid_: Draft, Composer buffer, raw message queue.

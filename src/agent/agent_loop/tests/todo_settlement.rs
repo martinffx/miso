@@ -1,4 +1,8 @@
 use super::*;
+use crate::agent::types::ItemId;
+use crate::agent::types::ToolItemStatus;
+use crate::tool::SchedulerEvent;
+use crate::tool::ToolInvocation;
 
 fn todo_snapshot(content: &str, status: &str) -> serde_json::Value {
     serde_json::json!({"todos": [{"content": content, "status": status}]})

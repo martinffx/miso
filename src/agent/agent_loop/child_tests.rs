@@ -2,14 +2,19 @@ use super::harness::{ChannelProvider, HoldTool, LoopHarness, seed};
 use super::tool_call_assembly::TOOL_CALL_LIMIT_ERROR;
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
+use crate::agent::protocol::Decision;
+use crate::agent::types::ToolItemStatus;
+use crate::agent::types::Turn;
 use crate::agent::types::{
     AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome,
 };
 use crate::project::Project;
+use crate::provider::types::ProviderEvent;
 use crate::provider::types::{ProviderError, StopReason};
 use crate::session_store::SessionStore;
 use futures::StreamExt;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::Mutex;
 
 struct Scripted {
@@ -507,7 +512,12 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
         let mut watch = session_view.clone();
         tokio::spawn(async move {
             if watch
-                .wait_for(|session| child_response(session, false) == "partial")
+                .wait_for(|session| {
+                    session.turns().iter().rev().find_map(|turn| match &**turn {
+                        Turn::Assistant(turn) => Some(turn.response_text()),
+                        _ => None,
+                    }) == Some("partial".into())
+                })
                 .await
             {
                 seen_text.notify_one();

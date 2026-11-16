@@ -1,4 +1,10 @@
 use super::*;
+use crate::agent::protocol::Decision;
+use crate::agent::types::ItemId;
+use crate::agent::types::ToolItemStatus;
+use crate::agent::types::Turn;
+use crate::agent::types::UserTurnStatus;
+use crate::provider::types::ProviderEvent;
 
 fn shell_error(session: &Session, item_id: ItemId) -> serde_json::Value {
     serde_json::to_value(

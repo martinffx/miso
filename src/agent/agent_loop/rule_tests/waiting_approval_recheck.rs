@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::protocol::Decision;
+use crate::agent::types::ToolItemStatus;
 
 // --- T18: re-checking waiting approvals when the rules change -----------------------------------
 

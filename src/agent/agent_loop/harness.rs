@@ -5,13 +5,17 @@
 use super::*;
 use crate::agent::live_session::{FlushHandle, SessionView, StartupSessionMode};
 use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
+use crate::auth::CredentialStatus;
+use crate::config::ProviderKind;
 use crate::project::Project;
+use crate::provider::types::ProviderEvent;
 use crate::session_store::SessionStore;
 use crate::tool::{
     ApprovalRequest, GateRequest, SharedAdmission, Tool, ToolContext, ToolDefinition,
     ToolEligibility, ToolError, ToolOutput, ToolScope,
 };
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::Notify;
