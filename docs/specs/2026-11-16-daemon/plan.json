@@ -1,0 +1,705 @@
+{
+  "feature": "agent-daemon",
+  "spec": "docs/specs/2026-11-16-daemon/design.md",
+  "goal": "Host Live Sessions from any Project in one miso daemon reached over JSON-RPC on WebSocket, with auto-start, idle exit, upgrade restart, capped Continuation, live Permission Rules and Client Environment, plus an ungated Prompt Timeout",
+  "prerequisite": "Spec 2 (docs/specs/2026-11-15-session-log/plan.json) must be merged to main and feat/daemon rebased onto it before any task starts: every task uses its deciders, draft/commit, LogLine, LiveDelta, Command::Request/Reply/Rejection, LiveSession::attach or SessionLog.",
+  "design_deltas": [
+    "Timed Out: a timed-out call settles Cancelled and a timed-out question settles Interrupted, each with the output 'Prompt timed out after N s'; clearance stays Unanswered, never Denied",
+    "Live config reload is Command::ReloadConfig(SavedDefaults): it republishes the Saved Defaults for the Config Panel and replaces the config Permission Rules, the only live behaviour change; model, effort and mode changes apply to new Sessions (US-9 amended). In the daemon build SettingKey::ShellRules no longer applies only on restart",
+    "Continuation is decided from the Running-Turn List, which keeps a restart count per entry; each continuation is a fresh provider call covering every crash point; no continuations field on the turn header",
+    "Version mismatch: a newer Client replaces an older daemon; an older Client gets VersionMismatch and exits with an 'upgrade miso' error",
+    "A subagent's expired Prompt stops that subagent's turn; the parent receives its interrupted outcome",
+    "SetClientEnv replaces environment variables only; the shell path stays fixed from when the Session was opened",
+    "An idle hosted Session is dropped after a 60 s grace"
+  ],
+  "preserved_behavior": [
+    "Default build: TUI, CLI, --continue/--resume, recovery outcomes and the log format are unchanged, apart from the Prompt Timeout",
+    "The in-process TUI still drives the Agent without a daemon",
+    "Recovery never executes a tool; a timed-out call is never Denied",
+    "A config reload never touches a Session's model, effort, mode or Session Rules",
+    "ClientEnv is never stored",
+    "agent never imports daemon; nothing below the UI imports ui"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Agent changes",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Unanswered prompts time out (ungated)",
+          "depends_on": [],
+          "inputs": [
+            "design.md US-7 and Agent changes: Prompt Timeout; design delta on Timed Out output",
+            "src/agent/CONTEXT.md Prompt Timeout and Clearance terms",
+            "Loop selects: approvals appear at src/agent/loop_task.rs:752-757, scheduler-busy select :808-879, idle select :881, stream select :941",
+            "Cancel paths: process_idle_command :2222 (Cancel arm :2298) and process_stream_command :2355 (Cancel arm :2430)",
+            "ToolResult Cancelled/Interrupted outputs: src/tool/protocol.rs:140-230; Clearance: src/agent/types/tool_item.rs:229-445; question lifecycle: src/agent/types/tool_lifecycle.rs; ToolsConfig: src/config.rs:266"
+          ],
+          "description": "Add [tools] prompt_timeout_secs (NonZeroU64, default 600) to ToolsConfig and thread it into the loop env. Arm one deadline when approvals or Asked questions first appear, restart it on each accepted ToolApproval or QuestionResponse, and clear it when nothing waits. Add the deadline arm to both the scheduler-busy and idle selects (waiting approvals keep the scheduler busy). On expiry, settle waiting calls Cancelled with output 'Prompt timed out after N s' (clearance Unanswered) and waiting questions Interrupted with the same output, then stop the turn through the Cancel path, extracted into one function shared with Command::Cancel. Each loop, including a subagent's, times its own prompts. The clock runs whether or not a Client is attached.",
+          "files": {
+            "reuse": [
+              "src/agent/types/assistant_turn.rs (settle_open_items / its spec 2 decider)",
+              "src/tool/protocol.rs (ToolResult outputs)"
+            ],
+            "create": [
+              "src/agent/loop_task/prompt_timeout_tests.rs"
+            ],
+            "modify": [
+              "src/config.rs",
+              "src/config/tests/limits_and_defaults.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/types/tool_item.rs",
+              "src/launch.rs or src/app.rs (thread the setting)",
+              "src/agent/loop_task/harness.rs (paused-time support if missing)"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "single unanswered approval stops the turn after 600 s: call Cancelled with timeout output, clearance Unanswered, not Denied, turn Interrupted",
+              "approval waiting beside a running call times out the same way",
+              "Asked question times out as Interrupted with the timeout output",
+              "decision at 599 s: no stop, and the timer restarts for the remaining prompt",
+              "subagent approval times out and the parent receives the interrupted outcome",
+              "config: default 600, override parsed, zero rejected"
+            ],
+            "acceptance": [
+              "Tests run on tokio paused time in the default build",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Session launch is a library module, generic over the provider",
+          "depends_on": [],
+          "inputs": [
+            "MisoAgent: src/app.rs:173-298 (new now also takes ConfigState); resolve_startup_state: src/main.rs:140-163",
+            "agent_task_with_subagents: src/agent/loop_task.rs:264 (takes Arc<ActiveProvider> and ProviderPool)",
+            "Provider-resolver pattern: SubagentCoordinator::start_with (src/agent/subagents.rs:146) and run_agent_loop (src/agent/loop_task.rs:628) as wired in src/agent/loop_task/harness.rs:369-432; ChannelProvider at harness.rs:591",
+            "ADR-0008 layering"
+          ],
+          "description": "Move MisoAgent and resolve_startup_state into src/launch.rs so the daemon can build a Live Session without importing ui. Make launch and agent_task_with_subagents generic over P: Provider, taking a provider-resolver closure in place of the concrete ProviderPool. Move ChannelProvider into a shared #[cfg(test)] crate::provider::scripted module so daemon tests run the production wiring with a scripted provider. app.rs and main.rs call launch; behaviour is identical.",
+          "files": {
+            "reuse": [
+              "src/startup.rs (resolve_startup)",
+              "src/provider/factory.rs (ActiveProvider, ProviderPool)"
+            ],
+            "create": [
+              "src/launch.rs",
+              "src/provider/scripted.rs"
+            ],
+            "modify": [
+              "src/app.rs",
+              "src/main.rs",
+              "src/lib.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/loop_task/harness.rs",
+              "src/provider.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "launch module (MisoAgent, resolve_startup_state, generic launch)",
+              "requirement": "Build and spawn a Live Session from a Startup without importing ui",
+              "consumers": [
+                "src/app.rs / src/main.rs (TUI)",
+                "daemon::host (T9)"
+              ]
+            },
+            {
+              "name": "provider::scripted (test only)",
+              "requirement": "Drive the real loop wiring with a scripted provider",
+              "consumers": [
+                "LoopHarness",
+                "daemon host and end-to-end tests (T9-T13)"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "existing app, main, loop and integration tests pass unchanged"
+            ],
+            "acceptance": [
+              "src/launch.rs imports nothing from crate::ui",
+              "make lint and make test pass in both builds"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "A Live Session hands out an attach handle before it is spawned (daemon)",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "Spec 2 LiveSession::attach and Attachment (spec 2 T13)",
+            "flush_handle pattern: src/agent/live_session.rs:299"
+          ],
+          "description": "Add LiveSession::attach_handle(): cloneable, holding the broadcast sender and (seq, Session) under one lock so a snapshot and its subscription agree; it reuses spec 2's attach semantics. launch returns {commands, view, attach, join} so a host can attach after the loop owns the LiveSession.",
+          "files": {
+            "reuse": [
+              "src/agent/live_session/attach.rs (spec 2)",
+              "src/session_store/log.rs (read_log, spec 2)"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/live_session.rs",
+              "src/agent/live_session/attach.rs",
+              "src/launch.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "AttachHandle",
+              "requirement": "Attach to a Live Session whose LiveSession the loop owns",
+              "consumers": [
+                "daemon::host (T9)",
+                "daemon::connection forwarders (T10)"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "attach after spawn without since returns a snapshot at the current seq",
+              "attach with since returns exactly the later lines",
+              "a commit racing an attach is neither lost nor duplicated"
+            ],
+            "acceptance": [
+              "Gated by feature daemon",
+              "make lint and make test pass in both builds"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "A config reload reaches a running Session (daemon)",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "ShellPermissions: src/agent/shell_permissions.rs:274-390 (config_rules Arc at :278, session_rules watch, SessionRuleWriter)",
+            "Rule watcher: src/agent/loop_task/rule_watch.rs; created at src/agent/loop_task.rs:701, select arm :854",
+            "ConfigState and SavedDefaults: src/config/settings.rs:156, :246; published via LiveState config()/set_config() in src/agent/types/live.rs:131-145",
+            "SetSetting handling: src/agent/loop_task.rs:2810-2924 (apply_live_setting, unlocked_config, start_save); SettingKey::applies_on_restart: src/config/settings.rs:104-116",
+            "Config rules built from config.permissions.shell with ShellRules::lenient: src/app.rs:44-45",
+            "design delta: Permission Rules are the only live behaviour change"
+          ],
+          "description": "Add #[cfg(feature = \"daemon\")] Command::ReloadConfig(SavedDefaults), handled in the idle and stream command paths. It replaces the published ConfigState's saved (env_locks and path unchanged) and the config Permission Rules (ShellRules::lenient of saved.shell_rules). Make config_rules a watch value like session_rules, and have the rule watcher observe both so a new config rule also clears an approval already waiting. Model, effort, mode and Session Rules are untouched; the rest of SavedDefaults is only republished for the Config Panel. In the daemon build SettingKey::ShellRules no longer applies_on_restart.",
+          "files": {
+            "reuse": [
+              "session_rules watch pattern in src/agent/shell_permissions.rs",
+              "src/agent/types/live.rs (set_config)"
+            ],
+            "create": [
+              "src/agent/loop_task/rule_tests/config_reload.rs"
+            ],
+            "modify": [
+              "src/agent/shell_permissions.rs",
+              "src/agent/protocol.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/loop_task/rule_watch.rs",
+              "src/agent/loop_task/rule_tests.rs",
+              "src/config/settings.rs",
+              "src/app.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "next Shell Call matching a newly reloaded config rule skips approval",
+              "a waiting approval matched by a newly reloaded config rule is cleared",
+              "Session Rules, model, effort and mode are untouched by ReloadConfig",
+              "removing a config rule makes the next matching call prompt",
+              "the published ConfigState carries the reloaded saved, with env_locks and path unchanged",
+              "daemon build: SettingKey::ShellRules does not apply on restart"
+            ],
+            "acceptance": [
+              "Command variant gated by feature daemon",
+              "make lint and make test pass in both builds"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "A Client's environment replaces a Session's for later Shell Calls (daemon)",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "ShellTool: src/agent/tools/shell.rs:28-75 (env and shell held by value; shell baked into definition and approval facts)",
+            "ClientEnv: src/project.rs:237-260",
+            "design delta: SetClientEnv replaces variables only"
+          ],
+          "description": "ShellTool reads its ClientEnv from a shared watch handle; the shell path stays fixed from when the Session was opened. Add #[cfg(feature = \"daemon\")] Command::SetClientEnv(ClientEnv) that replaces the handle's value. A Shell Call already running keeps the environment it started with.",
+          "files": {
+            "reuse": [
+              "src/project.rs (ClientEnv)"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/tools/shell.rs",
+              "src/agent/loop_task.rs (runtime_tools, command handling)",
+              "src/agent/protocol.rs",
+              "src/launch.rs",
+              "src/agent/tools/shell/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "after SetClientEnv the next Shell Call sees the new variable",
+              "a Shell Call already running keeps its starting environment"
+            ],
+            "acceptance": [
+              "ClientEnv is never written to the log",
+              "make lint and make test pass in both builds"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "A restarted Session continues its cut-off turn, at most 3 times (daemon)",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "design.md Continuation and design delta (Running-Turn List owns the count)",
+            "Startup recovery: src/agent/live_session.rs:331-423; recover_open_tool_response_turns src/agent/types.rs:1566",
+            "Startup call decision: src/agent/loop_task.rs:679 (has_user_turn_provider_start, defined :2755), :2015 (continuation_start)",
+            "Projection skips cancelled/interrupted tools: src/agent/projection.rs:349-354"
+          ],
+          "description": "The loop takes a daemon-only start flag Restart::{Continue, Exhausted}, applied after startup recovery. Continue: if the last state is a Ready user turn (crash before the first event), or the last assistant turn is Interrupted or was never logged (crash mid-text or mid-tools), start one fresh provider call with no new user turn. The projection appends the continuation notice (previous call cut off; tools may or may not have run; check before repeating a write or command) to that call only. Exhausted: no automatic start, not even for a Ready user turn. Recovery executes no tool; the turn header is unchanged; the default build behaves as today.",
+          "files": {
+            "reuse": [
+              "src/agent/live_session.rs (recovery)",
+              "src/agent/projection.rs"
+            ],
+            "create": [
+              "src/agent/loop_task/restart_tests.rs"
+            ],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/projection.rs",
+              "src/launch.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Restart start flag",
+              "requirement": "Continue or hold a cut-off turn after a daemon restart",
+              "consumers": [
+                "daemon::host reopen (T12)"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "crash before first event, crash mid-text, and Interrupted tool turn each yield exactly one provider call carrying the notice",
+              "a second provider call in the same turn does not repeat the notice",
+              "Exhausted makes no provider call",
+              "default build startup behaves as today"
+            ],
+            "acceptance": [
+              "No tool executes during recovery",
+              "make lint and make test pass in both builds"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Daemon (all #[cfg(feature = \"daemon\")])",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "Endpoint: runtime directory, lock and daemon.json",
+          "depends_on": [],
+          "inputs": [
+            "design.md daemon::endpoint and Data Model",
+            "Spec 2 flock in src/session_store/log.rs",
+            "log_path helper: src/config.rs:843-859",
+            "ADR-0002 private permissions"
+          ],
+          "description": "Feature daemon = [\"dep:tokio-tungstenite\", \"tokio/net\"]. Extract flock_exclusive(&File) from spec 2's log.rs into session_store and reuse it. Add config::runtime_dir() ($XDG_RUNTIME_DIR/miso, else $XDG_STATE_HOME/miso/run, else ~/.local/state/miso/run). src/daemon/endpoint.rs creates the directory 0700 and refuses a symlink or wrong owner, takes daemon.lock, and writes daemon.json {port, token, version, pid} 0600 by temp file and rename; the token is two v4 Uuids in hex.",
+          "files": {
+            "reuse": [
+              "src/session_store.rs (permission and symlink helpers)",
+              "src/session_store/log.rs (flock)"
+            ],
+            "create": [
+              "src/daemon.rs",
+              "src/daemon/endpoint.rs",
+              "src/daemon/endpoint_tests.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs",
+              "src/config.rs",
+              "src/session_store.rs",
+              "src/session_store/log.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "flock_exclusive",
+              "requirement": "Exclusive process lock on a file",
+              "consumers": [
+                "session_store log writer (spec 2)",
+                "daemon.lock (T7)"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "runtime_dir resolution matrix",
+              "directory 0700 and daemon.json 0600",
+              "symlinked runtime directory refused",
+              "second lock fails while the first is held",
+              "daemon.json round trip"
+            ],
+            "acceptance": [
+              "Default build compiles without tokio-tungstenite",
+              "make lint and make test pass in both builds"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Wire types",
+          "depends_on": [],
+          "inputs": [
+            "design.md API Design (methods, notifications, errors, encoding)",
+            "Command: src/agent/protocol.rs:53-97; payloads QuestionResponse :17, Decision :101; Setting: src/config/settings.rs:122",
+            "unix-bytes encoding: src/project.rs:132-180",
+            "Spec 2 serde forms of LogLine, LiveDelta, Rejection"
+          ],
+          "description": "src/daemon/wire.rs: JSON-RPC 2.0 envelope, method params and results, notifications (session/update, session/delta, session/gap) and error codes. cwd and env use the unix-bytes encoding. wire::SessionRequest is a serde enum of only what a Client may send (SubmitComposer, ToolApproval, QuestionResponse, ToolResponse, Cancel, SetModel, SetMode, SetSetting, Add/RemoveSessionShellRule, AcknowledgeRestoration), parsed into Command at the edge; anything else is -32602. Add serde derives to those payloads. No terminal concepts.",
+          "files": {
+            "reuse": [
+              "src/project.rs (unix-bytes encoding)"
+            ],
+            "create": [
+              "src/daemon/wire.rs",
+              "src/daemon/wire_tests.rs"
+            ],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/config/settings.rs",
+              "src/daemon.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "wire::SessionRequest",
+              "requirement": "Accept only Client-sendable commands from the network",
+              "consumers": [
+                "daemon::connection (T10)",
+                "daemon::client (T10)"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "serde round trip for every method, result, notification and error",
+              "non-UTF-8 cwd and env round trip",
+              "internal commands (SessionCommand, Shutdown, SetClientEnv, ReloadConfig) are refused as invalid params"
+            ],
+            "acceptance": [
+              "make lint and make test pass in both builds"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "The Session Host opens, joins, attaches and drops Sessions",
+          "depends_on": [
+            "T2",
+            "T3"
+          ],
+          "inputs": [
+            "design.md daemon::host",
+            "resolve_startup: src/startup.rs; launch and AttachHandle from T2/T3",
+            "Spec 2 SessionLog Locked and Command::Request"
+          ],
+          "description": "daemon::host: open(mode, cwd, env) runs resolve_startup then launch, and joins a Session that is already hosted; spec 2's Locked maps to SessionLocked; attach, detach and request (as Command::Request). Turn running is derived from the published Session. A Session with no Clients and no running turn is dropped after a 60 s grace, releasing its log lock. Tested in-process without sockets, with a scripted provider through launch.",
+          "files": {
+            "reuse": [
+              "src/startup.rs",
+              "src/launch.rs",
+              "src/provider/scripted.rs"
+            ],
+            "create": [
+              "src/daemon/host.rs",
+              "src/daemon/host_tests.rs"
+            ],
+            "modify": [
+              "src/daemon.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Session Host",
+              "requirement": "Registry of Live Sessions and their attached Clients",
+              "consumers": [
+                "daemon::connection (T10)",
+                "daemon::server (T11, T12, T13)"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "opening an already-hosted Session joins it",
+              "a Session held by another process gives SessionLocked",
+              "continue with nothing stored gives NoStoredSessionForWorkspaceRoot",
+              "Sessions from two Projects each get their own Workspace Root, Project Context and environment (US-10)",
+              "an idle Session is dropped after the grace and its lock released",
+              "a running turn keeps its Session alive"
+            ],
+            "acceptance": [
+              "make lint and make test pass in both builds"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Clients reach Sessions over a real WebSocket",
+          "depends_on": [
+            "T8",
+            "T9"
+          ],
+          "inputs": [
+            "design.md daemon::connection, daemon::client and API Design",
+            "Session Host from T9; wire types from T8"
+          ],
+          "description": "daemon::connection: initialize must come first, with a constant-time token compare and the version rule; anything else gets Unauthorized and the socket is closed. Dispatch requests to the host. One forwarder per attached Session sends session/update and session/delta in order; a lagged receiver sends session/gap and stops until the Client attaches again. daemon::server::serve(listener, ...) runs the accept loop. daemon::client offers connect and typed calls.",
+          "files": {
+            "reuse": [
+              "src/daemon/host.rs",
+              "src/daemon/wire.rs"
+            ],
+            "create": [
+              "src/daemon/connection.rs",
+              "src/daemon/server.rs",
+              "src/daemon/client.rs",
+              "src/daemon/e2e_tests.rs"
+            ],
+            "modify": [
+              "src/daemon.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "US-1: a Client disconnects mid-turn, reattaches and sees the turn complete",
+              "US-3: two Clients receive the same seqs; double approval: first wins, second Rejected",
+              "US-4: reattach with since receives exactly the missed lines",
+              "US-8: missing or bad token refused and the socket closed",
+              "a retry with the same request_id gets the original reply",
+              "a lagging Client receives session/gap",
+              "US-7: an approval with no Client attached still times out"
+            ],
+            "acceptance": [
+              "Tests use a real WebSocket on 127.0.0.1",
+              "make lint and make test pass in both builds"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Daemon lifecycle and miso daemon",
+          "depends_on": [
+            "T7",
+            "T10"
+          ],
+          "inputs": [
+            "design.md daemon::server, daemon::client connect_or_spawn, US-2, US-5, US-6",
+            "design delta: replace only an older daemon",
+            "CLI: src/cli.rs; entry: src/main.rs"
+          ],
+          "description": "Add #[cfg(feature = \"daemon\")] Commands::Daemon to the CLI; main runs it. The server takes the lock or exits quietly, binds 127.0.0.1:0, writes daemon.json, exits after 5 minutes with no Clients and no running turn, and on SIGTERM drops its Live Sessions (flushing their logs) and exits. client::connect_or_spawn goes through a Spawner seam: spawn detached (setsid, stdio to null) and poll for up to 5 s; an older daemon gets SIGTERM, SIGKILL after 2 s, and is respawned; an older Client gets VersionMismatch.",
+          "files": {
+            "reuse": [
+              "src/daemon/endpoint.rs",
+              "src/daemon/server.rs",
+              "src/daemon/client.rs"
+            ],
+            "create": [
+              "src/daemon/lifecycle_tests.rs"
+            ],
+            "modify": [
+              "src/cli.rs",
+              "src/main.rs",
+              "src/daemon/server.rs",
+              "src/daemon/client.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Spawner",
+              "requirement": "Start a detached daemon, countable in tests",
+              "consumers": [
+                "client::connect_or_spawn",
+                "lifecycle tests"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "two in-process daemons race on one runtime dir: one serves, both Clients connect",
+              "Spawner counts one spawn with no daemon and zero with one running",
+              "connect completes within 5 s",
+              "idle exit after 5 min on paused time; a running turn keeps the daemon alive",
+              "a fake older daemon is replaced; an older Client is refused with VersionMismatch",
+              "SIGTERM flushes the logs and exits"
+            ],
+            "acceptance": [
+              "miso daemon exists only in the daemon build",
+              "make lint and make test pass in both builds"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "A restart reopens and continues running turns",
+          "depends_on": [
+            "T6",
+            "T11"
+          ],
+          "inputs": [
+            "design.md Running-Turn List and Continuation; design delta (restart count per entry)",
+            "Restart flag from T6",
+            "log_path / XDG state helpers in src/config.rs:843-859"
+          ],
+          "description": "Running-Turn List at $XDG_STATE_HOME/miso/live-sessions.json: [{session_id, project_key, restarts}], 0600, atomic rewrite; an entry is added when a hosted Session's turn starts and removed when it ends. On daemon start each entry is reopened with the daemon's own environment, its restarts count incremented, and the Session given Restart::Continue if restarts <= 3, else Exhausted.",
+          "files": {
+            "reuse": [
+              "src/daemon/host.rs",
+              "src/session_store.rs (permission helpers)"
+            ],
+            "create": [
+              "src/daemon/running_turns.rs",
+              "src/daemon/restart_tests.rs"
+            ],
+            "modify": [
+              "src/daemon/host.rs",
+              "src/daemon/server.rs",
+              "src/daemon.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Running-Turn List",
+              "requirement": "Reopen and continue Sessions that had a running turn after a restart",
+              "consumers": [
+                "daemon::server start",
+                "daemon::host turn start/end"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a list entry plus an interrupted log: daemon start makes one continuation call carrying the notice",
+              "three simulated crashes leave the turn stopped with no provider call",
+              "a completed turn removes its entry",
+              "the file is 0600"
+            ],
+            "acceptance": [
+              "make lint and make test pass in both builds"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Clients bring their environment, and miso.toml edits apply live",
+          "depends_on": [
+            "T4",
+            "T5",
+            "T10"
+          ],
+          "inputs": [
+            "design.md config watcher and attach with env; US-9 as amended",
+            "Config::load_with_state_from: src/config.rs:517 (LoadedConfig.saved is the SavedDefaults main publishes, src/main.rs:284); ReloadConfig (T4); SetSetting: src/agent/protocol.rs:95; SetClientEnv (T5)"
+          ],
+          "description": "session/attach with env sends Command::SetClientEnv. A config watcher polls miso.toml's mtime every 2 s; on a change it loads the file with Config::load_with_state_from and sends ReloadConfig(saved) to every Live Session; an invalid or missing file is logged and the last good config kept; the watcher reads only an existing file and never writes miso.toml (load_with_state_from writes a default when the file is missing, so read through a non-writing path). A SetSetting save from any Session changes the file and so reaches every Live Session through the same path.",
+          "files": {
+            "reuse": [
+              "src/config.rs (Config::load_with_state_from)"
+            ],
+            "create": [
+              "src/daemon/config_watch.rs"
+            ],
+            "modify": [
+              "src/daemon/connection.rs",
+              "src/daemon/server.rs",
+              "src/daemon/host.rs",
+              "src/daemon/e2e_tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "attach with env: the next Shell Call sees the new variable",
+              "a miso.toml edit: the next permission check uses the new rule",
+              "SetSetting(ShellRules) in one hosted Session makes the next matching Shell Call in another hosted Session skip approval",
+              "an invalid miso.toml is ignored with a log line and the last good rules kept",
+              "a deleted miso.toml is not recreated and the last good rules are kept"
+            ],
+            "acceptance": [
+              "make lint and make test pass in both builds"
+            ]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "Glossary, docs and design deltas",
+          "depends_on": [
+            "T12",
+            "T13"
+          ],
+          "inputs": [
+            "design.md Terminology; this plan's design_deltas",
+            "AGENTS.md Documentation Map"
+          ],
+          "description": "Add Agent Daemon, Client, Session Host, Running-Turn List and Continuation to the owning CONTEXT.md files and note the Prompt Timeout output. Document miso daemon and prompt_timeout_secs in README and docs/usage.md. Apply the design deltas to design.md.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "CONTEXT.md",
+              "src/agent/CONTEXT.md",
+              "README.md",
+              "docs/usage.md",
+              "docs/specs/2026-11-16-daemon/design.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "Each new term is defined once, in its owning CONTEXT.md",
+              "design.md matches the shipped behaviour"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
