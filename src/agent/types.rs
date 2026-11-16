@@ -131,6 +131,7 @@ impl Turn {
         }
     }
 
+    #[cfg(test)]
     pub fn as_user_mut(&mut self) -> Option<&mut UserTurn> {
         match self {
             Turn::User(user) => Some(user),

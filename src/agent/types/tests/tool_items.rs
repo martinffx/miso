@@ -348,7 +348,7 @@ fn cancel_running_tool_items_marks_running_tools_cancelled() {
 }
 
 #[test]
-fn recover_awaiting_tool_response_turns_interrupts_and_cancels_open_tools_only() {
+fn recover_open_tool_response_turns_interrupts_and_cancels_open_tools_only() {
     let (pending_id, pending_tool) = tool_item(ToolItemStatus::Pending, None);
     let (running_id, running_tool) = tool_item(ToolItemStatus::Running, None);
     let (completed_id, completed_tool) = tool_item(ToolItemStatus::Completed, Some("done"));

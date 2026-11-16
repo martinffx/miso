@@ -284,19 +284,6 @@ fn with_user_turn(ready: bool) -> (Session, TurnId) {
     (session, id)
 }
 
-fn user_context_snapshot(call_id: &str) -> ToolItem {
-    ToolItem::fixture(
-        "read",
-        "{}",
-        ToolItemStatus::Completed,
-        Some(crate::agent::types::fixture_tool_result(
-            ToolItemStatus::Completed,
-            "done".to_string(),
-        )),
-    )
-    .with_origin(ToolItemOrigin::user_context(call_id.to_string()))
-}
-
 fn settled_child() -> Session {
     let mut child = child(&root());
     child
@@ -526,8 +513,8 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
             materializing_again,
             Box::new(move |s| {
                 let snapshots = vec![
-                    user_context_snapshot("read_1"),
-                    user_context_snapshot("read_1"),
+                    super::tests::user_read_tool_item("read_1"),
+                    super::tests::user_read_tool_item("read_1"),
                 ];
                 assert!(
                     s.attach_user_turn_snapshots(materializing_id, snapshots)
