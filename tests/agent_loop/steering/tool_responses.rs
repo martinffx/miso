@@ -36,7 +36,7 @@ async fn tool_response_completes_the_matching_tool_item_output() {
     let session = wait_for_snapshot(500, |session| {
         session.turns().len() == 2
             && session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Completed)
-            && session.tool_item_output(tool_item_id) == Some("approved")
+            && tool_output(session, tool_item_id) == Some("approved")
             && session
                 .turns()
                 .get(1)
@@ -55,7 +55,7 @@ async fn tool_response_completes_the_matching_tool_item_output() {
         session.tool_item_status(tool_item_id),
         Some(ToolItemStatus::Completed)
     );
-    assert_eq!(session.tool_item_output(tool_item_id), Some("approved"));
+    assert_eq!(tool_output(&session, tool_item_id), Some("approved"));
     assert_eq!(
         assistant_turn_text(&session.turns()[1]).as_deref(),
         Some("assistant asks: continued")
@@ -72,12 +72,12 @@ async fn tool_response_completes_the_matching_tool_item_output() {
                 content: "assistant asks: ".to_string(),
             },
             PromptTurn::ToolCall {
-                call_id: format!("call_append_{tool_item_id}"),
+                call_id: "call_paused".to_string(),
                 name: "approval".to_string(),
                 arguments: "Need approval?".to_string(),
             },
             PromptTurn::ToolOutput {
-                call_id: format!("call_append_{tool_item_id}"),
+                call_id: "call_paused".to_string(),
                 output: "approved".to_string(),
             },
         ]

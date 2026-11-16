@@ -85,7 +85,7 @@ fn submitting_batch_transitions_to_done_without_merging_turns() {
 
     session.mark_submitting_user_turns_done(&batch).unwrap();
 
-    assert_eq!(session.submitting_user_turn_id(), None);
+    assert!(!session.has_submitting_user_turn());
     assert_eq!(user_turn_items(&session.turns[0]), Some(vec!["first"]));
     assert_eq!(user_turn_items(&session.turns[1]), Some(vec!["second"]));
 }
@@ -191,8 +191,8 @@ fn snapshot_attachment_leaves_turn_unchanged_when_any_snapshot_is_invalid() {
     let Turn::User(user) = &*session.turns[0] else {
         panic!("expected user turn");
     };
-    assert!(user.tool_items.is_empty());
-    assert_eq!(user.status, UserTurnStatus::Materializing);
+    assert!(user.tool_items().is_empty());
+    assert_eq!(user.status(), UserTurnStatus::Materializing);
 }
 
 #[test]
@@ -212,8 +212,8 @@ fn snapshot_attachment_rejects_duplicate_call_ids_atomically() {
     let Turn::User(user) = &*session.turns[0] else {
         panic!("expected user turn");
     };
-    assert!(user.tool_items.is_empty());
-    assert_eq!(user.status, UserTurnStatus::Materializing);
+    assert!(user.tool_items().is_empty());
+    assert_eq!(user.status(), UserTurnStatus::Materializing);
 }
 
 #[test]
@@ -237,8 +237,8 @@ fn snapshot_attachment_rejects_call_ids_already_in_session_history() {
     let Turn::User(user) = &*session.turns[1] else {
         panic!("expected user turn");
     };
-    assert!(user.tool_items.is_empty());
-    assert_eq!(user.status, UserTurnStatus::Materializing);
+    assert!(user.tool_items().is_empty());
+    assert_eq!(user.status(), UserTurnStatus::Materializing);
 }
 
 #[test]
@@ -255,7 +255,10 @@ fn rejection_removes_the_complete_materializing_turn_and_returns_its_items() {
     let items = session.reject_user_turn(turn_id).unwrap();
 
     assert_eq!(
-        items.into_iter().map(|item| item.text).collect::<Vec<_>>(),
+        items
+            .into_iter()
+            .map(|item| item.text().to_string())
+            .collect::<Vec<_>>(),
         ["first", "second"]
     );
     assert!(session.turns.is_empty());
@@ -271,8 +274,8 @@ fn recovery_removes_materializing_turns_and_returns_their_items_in_order() {
     let Turn::User(second_user) = &second else {
         unreachable!();
     };
-    let first_id = first_user.id;
-    let second_id = second_user.id;
+    let first_id = first_user.id();
+    let second_id = second_user.id();
     let mut session = Session {
         turns: arcs(vec![first, user_turn(UserTurnStatus::Ready), second]),
         ..Session::default()

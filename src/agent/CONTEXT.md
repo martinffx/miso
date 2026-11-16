@@ -24,6 +24,10 @@ _Avoid_: Beads issue, durable Item.
 The Session's ordered, Agent-maintained list of current Todos, replaced as a whole by a successful `todo` call. It records current progress and survives continue and resume; historical Tool results retain their own snapshots.
 _Avoid_: Project task tracker, shared task list, replayed tool history.
 
+**User Turn intake**:
+The Session-wide state for taking in user messages: the open accumulation, meaning the one User Turn still open to further input, and the Pending Restorations waiting for the Composer.
+_Avoid_: Composer state, input queue.
+
 **Pending Restoration**:
 A Session entry retaining a removed User Turn's identity and ordered text until the UI acknowledges insertion into the Composer. It is excluded from conversation and Provider projections.
 _Avoid_: User Turn, persisted Composer draft.

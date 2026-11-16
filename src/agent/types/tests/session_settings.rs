@@ -8,14 +8,21 @@ fn completed_reasoning_is_tagged_with_the_session_provider() {
     session.start_assistant_turn().unwrap();
 
     session.append_reasoning_summary_delta(Some("rs_1".into()), "thinking");
-    session.complete_reasoning_item(Some("rs_1".into()), vec![], vec![], None);
-    session.complete_reasoning_item(Some("rs_2".into()), vec!["late".into()], vec![], None);
+    let provider = session.settings.model.provider();
+    session.complete_reasoning_item(provider, Some("rs_1".into()), vec![], vec![], None);
+    session.complete_reasoning_item(
+        provider,
+        Some("rs_2".into()),
+        vec!["late".into()],
+        vec![],
+        None,
+    );
 
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
     let providers: Vec<_> = assistant
-        .items
+        .items()
         .iter()
         .map(|item| match &**item {
             Item::Reasoning(reasoning) => reasoning.provider(),

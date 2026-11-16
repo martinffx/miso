@@ -361,7 +361,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
         LiveSession::start_mode(store, StartupSessionMode::Resume(session.id())).unwrap();
     let restored = restored_view.observe();
     assert_eq!(
-        restored.tool_item_output(tool_item_id),
-        session.tool_item_output(tool_item_id)
+        tool_output(&restored, tool_item_id),
+        tool_output(&session, tool_item_id)
     );
 }

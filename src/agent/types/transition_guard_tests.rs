@@ -133,17 +133,17 @@ fn end_times_are_clamped_to_the_turn_start() {
     Arc::make_mut(&mut session.turns[0])
         .as_user_mut()
         .unwrap()
-        .started_at = future;
+        .set_started_at_for_test(future);
     session
         .append_to_user_turn(user, UserMessage::new("more"))
         .unwrap();
-    assert_eq!(session.turns[0].as_user().unwrap().ended_at, future);
+    assert_eq!(session.turns[0].as_user().unwrap().ended_at(), future);
 
     session.start_assistant_turn().unwrap();
     Arc::make_mut(&mut session.turns[1])
         .as_assistant_mut()
         .unwrap()
-        .started_at = future;
+        .set_started_at_for_test(future);
     session.finalize_assistant_turn().unwrap();
     assert_eq!(
         session.turns[1].as_assistant().unwrap().ended_at(),
@@ -154,7 +154,7 @@ fn end_times_are_clamped_to_the_turn_start() {
     Arc::make_mut(&mut session.turns[2])
         .as_assistant_mut()
         .unwrap()
-        .started_at = future;
+        .set_started_at_for_test(future);
     session.interrupt_assistant_turn();
     assert_eq!(
         session.turns[2].as_assistant().unwrap().ended_at(),

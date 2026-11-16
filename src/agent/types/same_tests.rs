@@ -117,10 +117,12 @@ fn changing_any_single_field_makes_the_pair_not_same() {
         (
             "pending_restorations",
             Box::new(|s| {
-                s.pending_restorations.push_back(RestoredUserTurn {
-                    turn_id: TurnId::new_v4(),
-                    items: vec![],
-                })
+                s.intake
+                    .restorations_mut_for_test()
+                    .push_back(RestoredUserTurn {
+                        turn_id: TurnId::new_v4(),
+                        items: vec![],
+                    })
             }),
         ),
         (
@@ -138,7 +140,7 @@ fn changing_any_single_field_makes_the_pair_not_same() {
         ),
         (
             "accumulation",
-            Box::new(|s| s.accumulation = Accumulation::Open(TurnId::new_v4())),
+            Box::new(|s| s.reopen_accumulation(TurnId::new_v4())),
         ),
         ("live.mode", Box::new(|s| s.live_mut().set_mode("plan"))),
         (
@@ -282,6 +284,19 @@ fn with_user_turn(ready: bool) -> (Session, TurnId) {
     (session, id)
 }
 
+fn user_context_snapshot(call_id: &str) -> ToolItem {
+    ToolItem::fixture(
+        "read",
+        "{}",
+        ToolItemStatus::Completed,
+        Some(crate::agent::types::fixture_tool_result(
+            ToolItemStatus::Completed,
+            "done".to_string(),
+        )),
+    )
+    .with_origin(ToolItemOrigin::user_context(call_id.to_string()))
+}
+
 fn settled_child() -> Session {
     let mut child = child(&root());
     child
@@ -306,14 +321,15 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
     let mut with_restoration = root();
     for _ in 0..2 {
         with_restoration
-            .pending_restorations
+            .intake
+            .restorations_mut_for_test()
             .push_back(RestoredUserTurn {
                 turn_id: TurnId::new_v4(),
                 items: vec![],
             });
     }
     // Past the inline capacity, `retain` copies on write unless the mutator guards it.
-    assert!(!with_restoration.pending_restorations.is_inline());
+    assert!(!with_restoration.pending_restorations().is_inline());
     let mut with_reasoning = root();
     with_reasoning.start_assistant_turn().unwrap();
     with_reasoning.start_reasoning_item(Some("rs_1".into()));
@@ -325,6 +341,14 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
     materializing
         .start_user_turn_materialization(materializing_id)
         .unwrap();
+    let materializing_again = materializing.clone();
+    let (mut submitting_user, _) = with_user_turn(true);
+    submitting_user.select_ready_user_turns();
+    let mut submitting_with_ready = submitting_user.clone();
+    let queued = submitting_with_ready
+        .create_pending_user_turn(UserMessage::new("next"))
+        .unwrap();
+    submitting_with_ready.mark_user_turn_ready(queued).unwrap();
     let mut parent_with_child = root();
     let settled = settled_child();
     parent_with_child.live_mut().put_child(settled.clone());
@@ -461,6 +485,65 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
                         .is_err()
                 )
             }),
+        ),
+        (
+            "reject a ready user turn",
+            ready_user.clone(),
+            Box::new(move |s| assert!(s.reject_user_turn(ready_user_id).is_err())),
+        ),
+        (
+            "finish a stale submitting batch",
+            submitting_user.clone(),
+            Box::new(move |s| assert!(s.mark_submitting_user_turns_done(&[unrelated]).is_err())),
+        ),
+        (
+            "revert a stale submitting batch",
+            submitting_user.clone(),
+            Box::new(move |s| {
+                assert!(
+                    s.revert_submitting_user_turns_to_ready(&[unrelated])
+                        .is_err()
+                )
+            }),
+        ),
+        (
+            "select ready user turns while one is submitting",
+            submitting_with_ready,
+            Box::new(|s| assert!(s.select_ready_user_turns().is_empty())),
+        ),
+        (
+            "select ready user turns with none ready",
+            pending_user.clone(),
+            Box::new(|s| assert!(s.select_ready_user_turns().is_empty())),
+        ),
+        (
+            "create a second pending user turn",
+            pending_user.clone(),
+            Box::new(|s| assert!(s.create_pending_user_turn(UserMessage::new("two")).is_err())),
+        ),
+        (
+            "attach snapshots sharing a call id",
+            materializing_again,
+            Box::new(move |s| {
+                let snapshots = vec![
+                    user_context_snapshot("read_1"),
+                    user_context_snapshot("read_1"),
+                ];
+                assert!(
+                    s.attach_user_turn_snapshots(materializing_id, snapshots)
+                        .is_err()
+                )
+            }),
+        ),
+        (
+            "recover submitting user turns with none submitting",
+            root(),
+            Box::new(|s| s.recover_submitting_user_turns()),
+        ),
+        (
+            "recover materializing user turns with none materializing",
+            pending_user.clone(),
+            Box::new(|s| assert!(s.recover_materializing_user_turns().is_empty())),
         ),
         (
             "append to a closed user turn",
@@ -606,7 +689,7 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
 #[test]
 fn an_empty_response_delta_leaves_the_session_same_and_adds_no_item() {
     let item_count = |session: &Session| match session.turns().last().map(|turn| &**turn) {
-        Some(Turn::Assistant(assistant)) => assistant.items.len(),
+        Some(Turn::Assistant(assistant)) => assistant.items().len(),
         _ => 0,
     };
     let (after_tool, _) = with_pending_tool();

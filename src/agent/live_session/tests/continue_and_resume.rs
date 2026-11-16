@@ -43,7 +43,7 @@ fn continue_rewrites_stored_submitting_user_turn_to_ready() {
         LiveSession::start_mode(store, StartupSessionMode::Continue).unwrap();
     let session = session_view.observe();
 
-    assert_eq!(session.submitting_user_turn_id(), None);
+    assert!(!session.has_submitting_user_turn());
     assert_eq!(
         user_turn_status(&session.turns()[0]),
         Some(UserTurnStatus::Ready)
@@ -76,7 +76,7 @@ fn resume_rewrites_stored_submitting_user_turn_to_ready() {
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
     let resumed = resumed_view.observe();
 
-    assert_eq!(resumed.submitting_user_turn_id(), None);
+    assert!(!resumed.has_submitting_user_turn());
     assert_eq!(
         user_turn_status(&resumed.turns()[0]),
         Some(UserTurnStatus::Ready)
@@ -95,7 +95,7 @@ fn resume_preserves_stored_submitting_and_pending_turns() {
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
     let resumed = resumed_view.observe();
 
-    assert_eq!(resumed.submitting_user_turn_id(), None);
+    assert!(!resumed.has_submitting_user_turn());
     assert_eq!(
         user_turn_status(&resumed.turns()[0]),
         Some(UserTurnStatus::Ready)

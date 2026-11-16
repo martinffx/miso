@@ -88,7 +88,7 @@ fn only_a_question_call_can_be_asked_and_a_stored_one_must_be_a_question() {
     let Some(Turn::Assistant(turn)) = stored.turns.back_mut().map(Arc::make_mut) else {
         unreachable!()
     };
-    let Item::Tool(tool) = Arc::make_mut(&mut turn.items[0]) else {
+    let Item::Tool(tool) = Arc::make_mut(&mut turn.items_mut_for_test()[0]) else {
         unreachable!()
     };
     assert_eq!(tool.id, id);

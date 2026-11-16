@@ -1117,31 +1117,7 @@ fn child_response(session: &Session, completed: bool) -> String {
     if !completed {
         return last.response_text();
     }
-    final_child_answer(last)
-}
-
-/// The text after a turn's last tool call is the model's final answer; earlier
-/// narration between tool calls is not durable parent input. Falls back to the
-/// whole turn's response text when nothing follows the last tool call.
-fn final_child_answer(turn: &crate::agent::types::AssistantTurn) -> String {
-    let after_last_tool = turn
-        .items()
-        .iter()
-        .rposition(|item| matches!(&**item, crate::agent::types::Item::Tool(_)))
-        .map(|index| {
-            turn.items()
-                .iter()
-                .skip(index + 1)
-                .filter_map(|item| match &**item {
-                    crate::agent::types::Item::Response(response) => Some(response.text()),
-                    _ => None,
-                })
-                .collect::<String>()
-        });
-    match after_last_tool {
-        Some(text) if !text.trim().is_empty() => text,
-        _ => turn.response_text(),
-    }
+    last.final_answer()
 }
 
 /// Whether a turn is in progress, as the calling phase knows it. Background
@@ -1804,12 +1780,11 @@ async fn prepare_activated_session(
         return Ok(());
     };
     live.update(|session| session.reopen_accumulation(turn_id));
-    let needs_preparation = live.session().turns().iter().any(|turn| match &**turn {
-        Turn::User(user) if user.id() == turn_id => user.items().iter().any(|item| {
+    let needs_preparation = live.session().user_turn(turn_id).is_some_and(|user| {
+        user.items().iter().any(|item| {
             item.skill_request().is_some()
                 || !parse_file_references_with_catalog(item.text(), catalog).is_empty()
-        }),
-        _ => false,
+        })
     });
     prepare_user_turn(env, live, work, turn_id, needs_preparation)
 }
@@ -1820,10 +1795,11 @@ fn append_pending_user_turn(
     message: UserMessage,
 ) -> Result<crate::agent::types::TurnId, AgentError> {
     let turn_id = if let Some(turn_id) = session.open_accumulation_turn_id() {
-        let invalidates_ready = (message.skill_request.is_some() || !parse_file_references_with_catalog(&message.content, catalog).is_empty())
-            && session.turns().iter().any(|turn| {
-                matches!(&**turn, Turn::User(user) if user.id() == turn_id && user.status() == UserTurnStatus::Ready)
-            });
+        let invalidates_ready = (message.skill_request.is_some()
+            || !parse_file_references_with_catalog(&message.content, catalog).is_empty())
+            && session
+                .user_turn(turn_id)
+                .is_some_and(|user| user.status() == UserTurnStatus::Ready);
         session
             .append_to_user_turn(turn_id, message)
             .map_err(map_user_turn_update_error)?;
@@ -1866,18 +1842,12 @@ async fn enqueue_user_message(
 
     let needs_preparation = live
         .session()
-        .turns()
-        .iter()
-        .find_map(|turn| match &**turn {
-            Turn::User(user) if user.id() == turn_id => {
-                Some(user.items().last().is_some_and(|item| {
-                    item.skill_request().is_some()
-                        || !parse_file_references_with_catalog(item.text(), catalog).is_empty()
-                }))
-            }
-            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
-                None
-            }
+        .user_turn(turn_id)
+        .map(|user| {
+            user.items().last().is_some_and(|item| {
+                item.skill_request().is_some()
+                    || !parse_file_references_with_catalog(item.text(), catalog).is_empty()
+            })
         })
         .ok_or_else(|| AgentError::Other("enqueued user turn is missing".to_string()))?;
     prepare_user_turn(env, live, work, turn_id, needs_preparation)
@@ -1898,14 +1868,8 @@ fn prepare_user_turn(
     } = env;
     let status = live
         .session()
-        .turns()
-        .iter()
-        .find_map(|turn| match &**turn {
-            Turn::User(user) if user.id() == turn_id => Some(user.status()),
-            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
-                None
-            }
-        })
+        .user_turn(turn_id)
+        .map(|user| user.status())
         .ok_or_else(|| AgentError::Other("preparing user turn is missing".to_string()))?;
     if !needs_preparation {
         if status == UserTurnStatus::Pending {
@@ -1924,14 +1888,7 @@ fn prepare_user_turn(
     }
     let turn = live
         .session()
-        .turns()
-        .iter()
-        .find_map(|turn| match &**turn {
-            Turn::User(user) if user.id() == turn_id => Some(user),
-            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
-                None
-            }
-        })
+        .user_turn(turn_id)
         .ok_or_else(|| AgentError::Other("materializing user turn is missing".to_string()))?;
     let update = work
         .materialization
@@ -2527,10 +2484,11 @@ fn restore_cancelled_materialization(
         return Ok(false);
     };
     let turn_id = coordinator.turn_id();
-    if !live.session().turns().iter().any(|turn| {
-        matches!(&**turn, Turn::User(user)
-        if user.id() == turn_id && user.status() == UserTurnStatus::Materializing)
-    }) {
+    if !live
+        .session()
+        .user_turn(turn_id)
+        .is_some_and(|user| user.status() == UserTurnStatus::Materializing)
+    {
         return Ok(false);
     }
     live.update(|session| session.reject_user_turn(turn_id))
@@ -2583,7 +2541,9 @@ async fn handle_stream_event(
         Some(ProviderEvent::ReasoningDone(reasoning)) => {
             live.update(|session| {
                 accept_submitting_turn_on_first_provider_event(session)?;
+                let provider = session.settings().model.provider();
                 session.complete_reasoning_item(
+                    provider,
                     reasoning.provider_id,
                     reasoning.summaries,
                     reasoning.content,

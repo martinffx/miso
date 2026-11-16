@@ -3,9 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::TurnId;
+use super::{Session, Turn, TurnId};
 use crate::agent::shell_permissions::ShellRules;
 use crate::config::ModelId;
+use crate::identity::Same;
 
 /// The assignment is authored by the delegating assistant, never by the human.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +62,32 @@ pub(crate) enum SessionKind {
         model: Option<ModelId>,
     },
     Delegated(Arc<DelegationMetadata>),
+}
+
+/// Roots are the same when their rules and stored Model ID are equal; a Delegated Session when it
+/// shares its metadata.
+impl Same for SessionKind {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                SessionKind::Root { shell, model },
+                SessionKind::Root {
+                    shell: other_shell,
+                    model: other_model,
+                },
+            ) => {
+                // ShellRules has no pointer identity (it is a small imbl vector) and is bounded at
+                // MAX_SESSION_PERMISSION_RULES, so comparing by value is cheap enough. A Model ID
+                // is a provider and a short string.
+                shell == other_shell && model == other_model
+            }
+            (SessionKind::Delegated(metadata), SessionKind::Delegated(other_metadata)) => {
+                metadata.same(other_metadata)
+            }
+            (SessionKind::Root { .. }, SessionKind::Delegated(_))
+            | (SessionKind::Delegated(_), SessionKind::Root { .. }) => false,
+        }
+    }
 }
 
 fn stored_model_or_none<'de, D>(deserializer: D) -> Result<Option<ModelId>, D::Error>
@@ -239,9 +266,16 @@ pub struct ResultAttribution {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DelegatedResultTurn {
-    pub(super) id: TurnId,
-    pub(super) delivered_at: DateTime<Utc>,
-    pub(super) attribution: ResultAttribution,
+    id: TurnId,
+    delivered_at: DateTime<Utc>,
+    attribution: ResultAttribution,
+}
+
+/// The result was not in the delivery state the transition moves on from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("delegated result is not {expected:?}")]
+pub(crate) struct DeliveryRefused {
+    expected: ResultDeliveryState,
 }
 
 #[cfg(test)]
@@ -257,10 +291,199 @@ impl DelegatedResultTurn {
             attribution,
         }
     }
+
+    /// Test fixture: the delivery state forced, including backwards.
+    pub(crate) fn set_delivery_for_test(&mut self, delivery: ResultDeliveryState) {
+        self.attribution.delivery = delivery;
+    }
 }
 
 impl DelegatedResultTurn {
     pub fn attribution(&self) -> &ResultAttribution {
         &self.attribution
+    }
+
+    /// A Pending result for a child that reached `outcome`.
+    fn imported(child_id: Uuid, delegation: &DelegationMetadata, outcome: &RunOutcome) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            delivered_at: Utc::now(),
+            attribution: ResultAttribution {
+                child_session_id: child_id,
+                definition: delegation.definition.clone(),
+                color: delegation.color,
+                label: delegation.label.clone(),
+                outcome: outcome.clone(),
+                delivery: ResultDeliveryState::Pending,
+            },
+        }
+    }
+
+    fn delivery_is(&self, state: ResultDeliveryState) -> bool {
+        self.attribution.delivery == state
+    }
+
+    /// Pending, and either the human prompted explicitly or the outcome is not a Cancelled or
+    /// Interrupted one (those wait for `explicit_prompt`).
+    fn is_selectable(&self, explicit_prompt: bool) -> bool {
+        self.delivery_is(ResultDeliveryState::Pending)
+            && (explicit_prompt
+                || matches!(
+                    self.attribution.outcome,
+                    RunOutcome::Completed { .. } | RunOutcome::Failed { .. }
+                ))
+    }
+
+    fn move_delivery(
+        &mut self,
+        from: ResultDeliveryState,
+        to: ResultDeliveryState,
+    ) -> Result<(), DeliveryRefused> {
+        if !self.delivery_is(from) {
+            return Err(DeliveryRefused { expected: from });
+        }
+        self.attribution.delivery = to;
+        Ok(())
+    }
+
+    /// Pending -> Submitting.
+    fn submit(&mut self) -> Result<(), DeliveryRefused> {
+        self.move_delivery(
+            ResultDeliveryState::Pending,
+            ResultDeliveryState::Submitting,
+        )
+    }
+
+    /// Submitting -> Accepted.
+    fn accept(&mut self) -> Result<(), DeliveryRefused> {
+        self.move_delivery(
+            ResultDeliveryState::Submitting,
+            ResultDeliveryState::Accepted,
+        )
+    }
+
+    /// Submitting -> Pending.
+    fn revert(&mut self) -> Result<(), DeliveryRefused> {
+        self.move_delivery(
+            ResultDeliveryState::Submitting,
+            ResultDeliveryState::Pending,
+        )
+    }
+}
+
+impl Turn {
+    fn as_delegated_result(&self) -> Option<&DelegatedResultTurn> {
+        match self {
+            Turn::DelegatedResult(result) => Some(result),
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        }
+    }
+}
+
+impl Session {
+    pub fn delegation(&self) -> Option<&DelegationMetadata> {
+        match &self.kind {
+            SessionKind::Root { .. } => None,
+            SessionKind::Delegated(metadata) => Some(metadata),
+        }
+    }
+
+    /// Record the terminal outcome of a delegated child run. Forward-only: a
+    /// settled child keeps its first outcome, and a root has none to settle.
+    pub(crate) fn settle_delegation(&mut self, outcome: RunOutcome) -> Result<(), SettleError> {
+        match &mut self.kind {
+            SessionKind::Root { .. } => Err(SettleError::NotDelegated),
+            SessionKind::Delegated(metadata) if metadata.is_settled() => Err(AlreadySettled.into()),
+            SessionKind::Delegated(metadata) => Ok(Arc::make_mut(metadata).settle(outcome)?),
+        }
+    }
+
+    /// Import a committed terminal child outcome once, only into its owner.
+    pub fn import_child_result(&mut self, child: &Session) -> bool {
+        let Some(delegation) = child.delegation() else {
+            return false;
+        };
+        let Some(outcome) = delegation.outcome() else {
+            return false;
+        };
+        if delegation.delegating_session_id != self.id
+            || self.turns.iter().any(|turn| {
+                turn.as_delegated_result()
+                    .is_some_and(|result| result.attribution.child_session_id == child.id)
+            })
+        {
+            return false;
+        }
+        self.turns.push_back(Arc::new(Turn::DelegatedResult(
+            DelegatedResultTurn::imported(child.id, delegation, outcome),
+        )));
+        true
+    }
+
+    pub(in crate::agent) fn has_pending_child_results(&self) -> bool {
+        self.has_child_delivery(ResultDeliveryState::Pending)
+    }
+
+    pub(in crate::agent) fn has_submitting_child_results(&self) -> bool {
+        self.has_child_delivery(ResultDeliveryState::Submitting)
+    }
+
+    fn has_child_delivery(&self, state: ResultDeliveryState) -> bool {
+        self.turns.iter().any(|turn| {
+            turn.as_delegated_result()
+                .is_some_and(|result| result.delivery_is(state))
+        })
+    }
+
+    /// A Pending result (in particular a Cancelled outcome, which waits for
+    /// `explicit_prompt`) may sit behind assistant turns that were appended, sent,
+    /// and answered while it stayed invisible to the projection. Newly selected
+    /// turns are moved to the end, in their relative order, so a result that only
+    /// now becomes visible is presented as new rather than spliced into a past
+    /// position the model has already replied past.
+    pub(in crate::agent) fn select_child_results(&mut self, explicit_prompt: bool) {
+        let indices = self.turn_indices_where(|turn| {
+            turn.as_delegated_result()
+                .is_some_and(|result| result.is_selectable(explicit_prompt))
+        });
+        let mut selected = Vec::with_capacity(indices.len());
+        for index in indices.into_iter().rev() {
+            let mut turn = self.turns.remove(index);
+            if let Turn::DelegatedResult(result) = Arc::make_mut(&mut turn) {
+                // Selectable implies Pending, so this cannot be refused.
+                let _ = result.submit();
+            }
+            selected.push(turn);
+        }
+        selected.reverse();
+        self.turns.extend(selected);
+    }
+
+    pub(in crate::agent) fn accept_child_results(&mut self) -> bool {
+        self.transition_submitting_child_results(DelegatedResultTurn::accept)
+    }
+
+    pub(in crate::agent) fn revert_child_results(&mut self) {
+        self.transition_submitting_child_results(DelegatedResultTurn::revert);
+    }
+
+    /// Applies `transition` to exactly the Submitting results and reports whether there were
+    /// any. Other turns stay the same `Arc`, so a refused or empty transition leaves the
+    /// Session `Same`.
+    fn transition_submitting_child_results(
+        &mut self,
+        transition: fn(&mut DelegatedResultTurn) -> Result<(), DeliveryRefused>,
+    ) -> bool {
+        self.update_turns_where(
+            |turn| {
+                turn.as_delegated_result()
+                    .is_some_and(|result| result.delivery_is(ResultDeliveryState::Submitting))
+            },
+            |turn| {
+                if let Turn::DelegatedResult(result) = turn {
+                    let _ = transition(result);
+                }
+            },
+        )
     }
 }

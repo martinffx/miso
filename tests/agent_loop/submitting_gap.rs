@@ -34,8 +34,7 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
             text: "hello".into(),
         })
         .unwrap();
-    let submitting =
-        wait_for_snapshot(500, |session| session.submitting_user_turn_id().is_some()).await;
+    let submitting = wait_for_snapshot(500, |session| session.has_submitting_user_turn()).await;
     drop_view();
 
     tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
@@ -46,7 +45,7 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
 
     flush_store(&store).await;
     let persisted = store.read(submitting.id()).unwrap();
-    assert_eq!(persisted.session.submitting_user_turn_id(), None);
+    assert!(!persisted.session.has_submitting_user_turn());
     assert!(persisted.session.has_ready_user_turn());
     drop(cmd_tx);
 }
@@ -123,14 +122,13 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
             text: "hello".into(),
         })
         .unwrap();
-    let submitting =
-        wait_for_snapshot(500, |session| session.submitting_user_turn_id().is_some()).await;
+    let submitting = wait_for_snapshot(500, |session| session.has_submitting_user_turn()).await;
     stream_ready.notified().await;
 
     cmd_tx.send(Command::Cancel).unwrap();
 
     let cancelled = wait_for_snapshot(500, |session| {
-        session.submitting_user_turn_id().is_none() && session.has_ready_user_turn()
+        !session.has_submitting_user_turn() && session.has_ready_user_turn()
     })
     .await;
 
@@ -140,7 +138,7 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     flush_store(&store).await;
     let persisted = store.read(submitting.id()).unwrap();
     assert_eq!(cancelled.id(), submitting.id());
-    assert_eq!(persisted.session.submitting_user_turn_id(), None);
+    assert!(!persisted.session.has_submitting_user_turn());
     assert!(persisted.session.has_ready_user_turn());
 }
 
@@ -185,7 +183,7 @@ async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() 
     let persisted = store.read(submitting.id()).unwrap();
     assert_ne!(cleared.id(), submitting.id());
     assert!(persisted.session.has_ready_user_turn());
-    assert_eq!(persisted.session.submitting_user_turn_id(), None);
+    assert!(!persisted.session.has_submitting_user_turn());
 }
 
 #[tokio::test]
@@ -219,7 +217,7 @@ async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_rest
     flush_store(&store).await;
     let persisted = store.read(submitting.id()).unwrap();
     assert!(persisted.session.has_ready_user_turn());
-    assert_eq!(persisted.session.submitting_user_turn_id(), None);
+    assert!(!persisted.session.has_submitting_user_turn());
 
     flush_store(&store).await;
     let (runtime, resumed) = start_runtime_with_settings(
@@ -229,7 +227,7 @@ async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_rest
     );
     drop(runtime);
     assert!(resumed.has_ready_user_turn());
-    assert_eq!(resumed.submitting_user_turn_id(), None);
+    assert!(!resumed.has_submitting_user_turn());
 }
 
 #[tokio::test]
@@ -299,7 +297,7 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
     wait_for_submission_accepted(startup_gap_submission).await;
     let _ = wait_for_snapshot(500, |session| {
         session.turns().len() == 2
-            && session.submitting_user_turn_id().is_some()
+            && session.has_submitting_user_turn()
             && session.has_ready_user_turn()
     })
     .await;
@@ -308,7 +306,7 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
     cmd_tx.send(Command::Cancel).unwrap();
     let _ = wait_for_snapshot(500, |session| {
         !session.is_in_flight()
-            && session.submitting_user_turn_id().is_none()
+            && !session.has_submitting_user_turn()
             && session.has_ready_user_turn()
             && user_turn_status(&session.turns()[0]) == Some(UserTurnStatus::Ready)
             && user_turn_text(&session.turns()[0]).as_deref() == Some("first")
@@ -445,7 +443,7 @@ async fn provider_error_before_first_event_reverts_submitting_to_ready() {
         persisted.session.has_ready_user_turn(),
         session.has_ready_user_turn()
     );
-    assert_eq!(persisted.session.submitting_user_turn_id(), None);
+    assert!(!persisted.session.has_submitting_user_turn());
 }
 
 #[tokio::test]

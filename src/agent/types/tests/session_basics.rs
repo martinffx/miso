@@ -65,29 +65,26 @@ fn session_serde_omits_runtime_settings() {
         todos: imbl::Vector::new(),
         id: Uuid::new_v4(),
         turns: arcs(vec![
-            Turn::User(UserTurn {
-                id: Uuid::new_v4(),
-                started_at: base,
-                ended_at: base,
-                items: arcs(vec![UserItem {
-                    skill_request: None,
-                    text: "hello".to_string(),
-                }]),
-                tool_items: imbl::Vector::new(),
-                status: UserTurnStatus::Done,
-            }),
-            Turn::Assistant(AssistantTurn {
-                id: Uuid::new_v4(),
-                started_at: base,
-                items: arcs(vec![response_item("world")]),
-                status: AssistantTurnStatus::Finalized {
+            Turn::User(UserTurn::for_test(
+                Uuid::new_v4(),
+                base,
+                &["hello"],
+                UserTurnStatus::Done,
+            )),
+            Turn::Assistant({
+                let mut assistant = AssistantTurn::for_test(
+                    TurnStatus::Finalized,
+                    base,
+                    vec![response_item("world")],
+                );
+                assistant.set_status_for_test(AssistantTurnStatus::Finalized {
                     ended_at: base + Duration::seconds(1),
-                },
+                });
+                assistant
             }),
         ]),
         settings: CallSettings::with_model("openai/gpt-5.5".parse().unwrap()),
-        accumulation: Accumulation::Closed,
-        pending_restorations: imbl::Vector::new(),
+        intake: UserTurnIntake::default(),
         live: LiveState::default(),
     };
 

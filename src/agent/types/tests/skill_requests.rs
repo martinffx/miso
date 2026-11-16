@@ -86,11 +86,11 @@ fn skill_messages_preserve_requests_on_initial_and_steering_items() {
     let Turn::User(user) = &*session.turns[0] else {
         panic!("expected user turn");
     };
-    assert_eq!(user.items[0].text, "/review @src");
-    assert_eq!(user.items[1].text, "/skill:review @src");
+    assert_eq!(user.items()[0].text(), "/review @src");
+    assert_eq!(user.items()[1].text(), "/skill:review @src");
     assert!(
-        user.items
+        user.items()
             .iter()
-            .all(|item| item.skill_request.as_ref() == Some(&request))
+            .all(|item| item.skill_request() == Some(&request))
     );
 }

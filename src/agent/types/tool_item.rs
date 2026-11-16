@@ -333,6 +333,7 @@ impl ToolItemLifecycle {
 
     /// A `Running` call with empty canonical arguments, for tests that need
     /// a running provider item without driving the scheduler.
+    #[cfg(test)]
     pub(super) fn running_without_gate() -> Self {
         Self::Running(Admitted::Ungated(serde_json::json!({})))
     }

@@ -175,7 +175,7 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
         .unwrap();
     session.start_provider_tool_item(running_id).unwrap();
 
-    assert!(session.interrupt_open_tool_items());
+    assert!(session.cancel_running_tool_items());
 
     for (tool_id, expected) in [
         (awaiting_id, ToolItemStatus::Cancelled),
