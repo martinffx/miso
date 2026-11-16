@@ -144,7 +144,7 @@
               "make lint passes (fmt, clippy both feature sets, file-size check)",
               "make test passes",
               "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
-              "AssistantTurn item mutators no longer pub(super) to Session",
+              "AssistantTurn text, reasoning and status mutators no longer pub(super) to Session (tool_mut stays pub(super): the Tool Item lifecycle stays in Session)",
               "types.rs lowered in the allowlist"
             ]
           }
@@ -217,8 +217,60 @@
               "make lint passes (fmt, clippy both feature sets, file-size check)",
               "make test passes",
               "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
-              "src/agent/types.rs <= 1000 lines",
+              "types.rs lowered in the allowlist"
+            ]
+          }
+        },
+        {
+          "id": "T5b",
+          "name": "Session's User Turn methods live beside their private state machine",
+          "depends_on": [
+            "T5"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 1 (concern map row: User Turn intake)",
+            "T4 delegation.rs precedent (impl Session beside the private delivery state)",
+            "ADR-0003, ADR-0011, ADR-0012"
+          ],
+          "description": "T5 stopped at 1254 lines. Move Accumulation, UserTurnIntake and the User Turn impl Session block (restoration/accumulation accessors, status queries, create/append/start/attach/ready/reject/select/done/revert, both recover_*; types.rs 425-474 and 558-699) plus helpers user_turn_index, user_turn_indices_with, user_turn_ids_at, transition_user_turns, transition_submitting_batch (1148-1196, 1207-1223) into a new child module types/user_turn/intake.rs. No new type. Depth comes from narrowing: UserTurn transitions and intake mutators become private to user_turn and its child; only restored, pending_restorations, has_tool_call_id and is_user_context_result stay pub(super); reopen_accumulation and recover_materializing_user_turns become pub(in crate::agent). has_tool_call_id, end_time_after and turn locating stay in types.rs. Headroom: move answerable_tools and the assistant arm of has_tool_call_id onto AssistantTurn, collapse is_in_flight, move CallSettings/Effort to types/settings.rs (re-exported at the same paths), move impl Same for SessionKind into delegation.rs. durable.rs calls is_user_context_result instead of its inline copy; the Pending check stays in validate. Define User Turn intake in src/agent/CONTEXT.md. Order: missing Same refusal rows first (they pass before the move), move, narrow visibility, rewrite test sites at the public API (drop intake_mut_for_test), gate. Out of scope: moving validate; loop recovery code (P2).",
+          "files": {
+            "reuse": [
+              "src/agent/types/delegation.rs impl Session precedent"
+            ],
+            "create": [
+              "src/agent/types/user_turn/intake.rs",
+              "src/agent/types/settings.rs"
+            ],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/types/user_turn.rs",
+              "src/agent/types/assistant_turn.rs",
+              "src/agent/types/delegation.rs",
+              "src/agent/types/durable.rs",
+              "src/agent/types/same_tests.rs",
+              "src/agent/types/tests/user_turn_transitions.rs",
+              "src/agent/CONTEXT.md",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "Same refusal rows: reject a Ready turn, stale done/revert batch, select while Submitting, select with nothing Ready, second pending turn, duplicate snapshot call id, both recover_* with nothing to recover",
+              "User Turn transition tests at the public API",
+              "live_session recovery and agent_loop suites"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "user_turn.rs has <=7 pub(super) items",
+              "no intake_mut_for_test remains",
+              "src/agent/types.rs <= 1000 lines (about 900)",
               "types.rs not in scripts/file-size-allowlist",
+              "every new or changed file under 1000 lines, aiming under 500",
               "PR 1 (Session) can open"
             ]
           }
@@ -233,7 +285,7 @@
           "id": "T6",
           "name": "Rename loop_task to agent_loop",
           "depends_on": [
-            "T5"
+            "T5b"
           ],
           "bd": "miso-7zfa",
           "inputs": [
