@@ -288,8 +288,8 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
 /// on a real change to session/model/mode/tool-calls. The skip-when-unchanged
 /// guarantee itself is now covered deterministically and directly by
 /// `launch_context_stale_first_call_and_on_any_generation_change` in
-/// `agent_loop/tests.rs`, which exercises the pure gate function
-/// (`launch_context_stale`) that `run_agent_loop` calls before refreshing.
+/// `agent_loop/tests/skills_and_settlement.rs`, which exercises the pure gate function
+/// (`launch_context_stale`) that `RootSubagents::refresh_if_stale` calls before refreshing.
 /// This test also covers the loop's wiring of that gate without a
 /// `#[cfg(test)]` counter: every refresh builds a fresh `Arc<ToolRegistry>`
 /// into the shared `SpawnBinding`, so the binding's `tools` pointer is an

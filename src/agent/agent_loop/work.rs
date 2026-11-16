@@ -9,7 +9,7 @@
 //! transition it wants as a `CallEnd`; it never writes the latch.
 
 use super::provider_call::{CallEnd, CallOutcome, ProviderCall};
-use super::{LoopEnv, revert_submitting_user_turns, send_error};
+use super::{LoopEnv, send_error};
 use crate::agent::live_session::LiveSession;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::protocol::AgentError;
@@ -94,6 +94,12 @@ fn has_user_turn_provider_start(session: &Session) -> bool {
     fresh_child_assignment(session)
         || session.has_ready_user_turn()
         || session.has_submitting_user_turn()
+}
+
+pub(super) fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError> {
+    session
+        .revert_submitting_user_turns_to_ready(&session.submitting_user_turn_ids())
+        .map_err(AgentError::from)
 }
 
 fn recover_startup_gap_user_turn(session: &mut Session) -> Result<(), AgentError> {
