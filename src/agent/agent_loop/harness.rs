@@ -587,7 +587,7 @@ impl LoopHarness {
         tokio::time::timeout(TIMEOUT, &mut self.run)
             .await
             .expect("loop did not finish in time")
-            .expect("loop task panicked")
+            .expect("agent loop panicked")
     }
 }
 

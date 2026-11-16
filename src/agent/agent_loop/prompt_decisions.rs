@@ -114,6 +114,7 @@ pub(super) fn refuse_reply(live: &mut LiveSession, command: Command, reason: &st
 }
 
 /// Applies the user's decision to the waiting tool calls `ids`.
+#[must_use]
 pub(super) fn decide(
     live: &mut LiveSession,
     ids: &[ItemId],
@@ -125,6 +126,7 @@ pub(super) fn decide(
 
 /// Approves this loop's own waiting shell calls that the current rules now permit, which also
 /// starts them. Does nothing while the response still streams (no call is waiting then).
+#[must_use]
 pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Applied> {
     let reader = rules.reader()?;
     let now_permitted: Vec<ItemId> = live
@@ -248,6 +250,7 @@ fn decide_with(
 /// Settles the waiting question from the user's reply: validate, commit. A reply for a
 /// question that is not waiting, or one that fails validation, is recorded as a prompt failure
 /// and leaves the question waiting.
+#[must_use]
 pub(super) fn answer(live: &mut LiveSession, response: QuestionResponse) -> Option<Applied> {
     let QuestionResponse { id, reply } = response;
     let waiting = (id.session_id == live.session().id())

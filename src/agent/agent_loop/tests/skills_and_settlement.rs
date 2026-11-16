@@ -99,7 +99,7 @@ fn child_response_falls_back_to_whole_turn_when_nothing_follows_the_last_tool_ca
 /// beats `provider_failure`, which beats `completed`, which beats the
 /// `Cancelled` default.
 #[test]
-fn settle_outcome_precedence_table() {
+fn child_run_settle_precedence_table() {
     fn err(message: &str) -> AgentError {
         AgentError::Other(message.to_string())
     }
@@ -177,7 +177,7 @@ fn settle_outcome_precedence_table() {
 
 /// `launch_context_stale` is the pure gate behind "rebuild and refresh the
 /// child launch context only when something it depends on actually changed"
-/// (see `run_agent_loop`'s use of it). Exercising it directly, rather than
+/// (see `RootSubagents::refresh_if_stale`'s use of it). Exercising it directly, rather than
 /// only by counting refreshes through a full loop run, is what lets
 /// `RootSubagents` drop its `#[cfg(test)]` `refresh_calls` counter: the
 /// skip-when-unchanged guarantee lives here, deterministically, instead of

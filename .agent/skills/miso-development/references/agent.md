@@ -18,7 +18,7 @@ One `dispatch_command` (`agent_loop.rs`) matches `Command` exhaustively, given a
 ## Cancel, steering and coalesced Sessions
 
 - `Cancel` while streaming drops the stream, calls `Work::stop(StopPoint::Cancel(StopPhase::..))` (the other stop points are `Shutdown` and `NewSession(StopPhase)`), which runs `Work::drain` (cancel the scheduler, settle every event through `Work::reduce`, mark running tool items cancelled), then recovers or interrupts the turn. A stream that ends with tools open parks in `DrainingTools`; `ProviderCall::interrupt_pending` makes the loop interrupt once the last call settles.
-- Steering is only a Ready User Turn. the latch's `after_interrupt` transition (open exactly when a Ready User Turn is queued) starts the next provider call. Tests: `tests/agent_loop/steering.rs`, `submitting_gap.rs`.
+- Steering is only a Ready User Turn. The latch's `after_interrupt` transition (open exactly when a Ready User Turn is queued) starts the next provider call. Tests: `tests/agent_loop/steering.rs`, `submitting_gap.rs`.
 - Several `update` calls can land before the UI wakes, so one published Session may hold a Cancel, the interrupted turn and a new steering turn together. The UI therefore reads the latest Session once per frame (`AgentStore::pin_root`). UI code must derive state from the Session it observes, never from the sequence of publishes. Regression: `a_steering_turn_coalesced_with_the_cancel_shows_the_spinner` in `src/ui/realm/model/tests/interrupt_hold.rs`. See `effects-and-session.md`.
 
 ## Neighbours

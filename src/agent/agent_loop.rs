@@ -40,7 +40,7 @@ use submission::{
     SubmissionStep, TurnActivity, handle_submission, prepare_activated_session, record_submission,
 };
 use tokio::sync::mpsc;
-use work::{StopPhase, StopPoint, Work, settle_turn};
+use work::{StopPhase, StopPoint, Work};
 
 /// Everything one agent loop needs to run. Tests build it with `LoopConfig::new` and override
 /// fields; production builds the root's through `agent_task_with_subagents` and a child's
@@ -173,7 +173,7 @@ pub(crate) async fn agent_task_with_subagents(
 /// than a state that can drift out of sync with the session it is driving.
 enum LoopRole {
     /// An interactive, user-facing loop. `None` when it has no subagent
-    /// coordinator wired in (the legacy/simple entry points); `Some` for the
+    /// coordinator wired in (a loop with no children); `Some` for the
     /// production root runtime that can spawn and own children.
     Root(Option<RootSubagents>),
     /// A delegated child loop, carrying out one assignment on a root's behalf.
@@ -199,7 +199,7 @@ impl LoopRole {
     ///
     /// Re-reads `self` on every call rather than capturing a receiver up front, so it stays
     /// correct across `RootSubagents::refresh` swapping in a new receiver (and across tests that
-    /// overwrite `.events` directly). With no children the future never resolves, so the arm is
+    /// call `replace_events`). With no children the future never resolves, so the arm is
     /// naturally excluded from a `select!` without an `if` guard.
     async fn next_child_event(&mut self) -> Option<ChildEvent> {
         match self {
@@ -235,7 +235,7 @@ struct LoopState<P> {
 
 /// Applies a child event to the root's Live Session and, if the child
 /// completed or failed, raises the coordinator's Wake signal (a pending Cancel
-/// still wins). Shared by every `select!` arm that awaits `next_child_event()`.
+/// still wins). Called from the `select!` arm that awaits `next_child_event()`.
 fn forward_and_wake(
     role: &mut LoopRole,
     event: ChildEvent,
@@ -430,7 +430,7 @@ pub async fn run_agent_loop<P: Provider + Send + 'static>(
             scheduler_event = state.work.next_event(), if !state.work.is_idle() => {
                 state.work.reduce(&mut live, scheduler_event)?;
                 // Keyed to the scheduler being idle, not to `has_open_tool_item`: the
-                // scheduler reducer settles calls without access to the call state, so
+                // `Work::reduce` settles calls without access to the Provider Call, so
                 // this is where the deferred interrupt runs after a scheduler result.
                 if state.call.interrupt_pending() && state.work.is_idle() {
                     live.update(|session| state.work.interrupt(session, &mut state.call));
@@ -489,7 +489,7 @@ pub async fn run_agent_loop<P: Provider + Send + 'static>(
 }
 
 /// Makes the live rule handle reflect `session`'s stored shell rules. Only the root loop holds a
-/// writer, so a child loop (or a legacy loop with no rules) leaves the handle alone.
+/// writer, so a child loop (or a loop with no rules) leaves the handle alone.
 fn activate_session_rules(rules: &LoopRules, session: &Session) {
     if let Some(writer) = rules.writer() {
         writer.replace(session.shell_rules().clone());
@@ -538,12 +538,6 @@ fn child_command_allowed(session: &Session, command: &Command) -> bool {
                 | Command::ToolApproval { .. }
                 | Command::ToolResponse { .. }
         )
-}
-
-fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError> {
-    session
-        .revert_submitting_user_turns_to_ready(&session.submitting_user_turn_ids())
-        .map_err(AgentError::from)
 }
 
 /// Asks the provider for the next stream: selects the turns and child results the call will
