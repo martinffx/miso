@@ -5,6 +5,7 @@ use chrono::Duration;
 
 mod asked_questions;
 mod assistant_turns;
+mod delegation_transitions;
 mod reasoning_settling;
 mod session_basics;
 mod session_settings;
@@ -17,24 +18,19 @@ mod structural_sharing;
 mod tool_approvals;
 mod tool_items;
 mod user_turn_batches;
+mod user_turn_transitions;
 
 fn arcs<T: Clone>(values: Vec<T>) -> imbl::Vector<Arc<T>> {
     values.into_iter().map(Arc::new).collect()
 }
 
 fn user_turn(status: UserTurnStatus) -> Turn {
-    let now = Utc::now();
-    Turn::User(UserTurn {
-        id: Uuid::new_v4(),
-        started_at: now,
-        ended_at: now,
-        items: arcs(vec![UserItem {
-            skill_request: None,
-            text: "hello".to_string(),
-        }]),
-        tool_items: imbl::Vector::new(),
+    Turn::User(UserTurn::for_test(
+        Uuid::new_v4(),
+        Utc::now(),
+        &["hello"],
         status,
-    })
+    ))
 }
 
 fn session_json_with_user_tool_item(tool_item: &ToolItem) -> serde_json::Value {
@@ -58,12 +54,7 @@ fn session_json_with_user_tool_item(tool_item: &ToolItem) -> serde_json::Value {
 
 fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
     let started_at = Utc::now();
-    Turn::Assistant(AssistantTurn {
-        id: Uuid::new_v4(),
-        started_at,
-        items: arcs(items),
-        status: status.at(started_at),
-    })
+    Turn::Assistant(AssistantTurn::for_test(status, started_at, items))
 }
 
 fn response_item(text: &str) -> Item {
@@ -115,7 +106,7 @@ fn reasoning_item(text: &str) -> Item {
 
 fn user_turn_items(turn: &Turn) -> Option<Vec<&str>> {
     turn.as_user()
-        .map(|user| user.items.iter().map(|item| item.text.as_str()).collect())
+        .map(|user| user.items().iter().map(|item| item.text()).collect())
 }
 
 fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {

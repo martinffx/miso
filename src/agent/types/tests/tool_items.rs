@@ -24,7 +24,12 @@ fn complete_tool_item_updates_matching_output_and_status() {
         session.tool_item_status(tool_id),
         Some(ToolItemStatus::Completed)
     );
-    assert_eq!(session.tool_item_output(tool_id), Some("approved"));
+    assert_eq!(
+        session
+            .provider_tool_item(tool_id)
+            .and_then(|tool| tool.output()),
+        Some("approved")
+    );
 }
 
 #[test]
@@ -92,7 +97,10 @@ fn successful_result_cannot_bypass_approval() {
         session.tool_item_status(tool_id),
         Some(ToolItemStatus::AwaitingApproval)
     );
-    assert_eq!(session.tool_item_output(tool_id), None);
+    assert_eq!(
+        session.provider_tool_item(tool_id).expect("tool").output(),
+        None
+    );
 }
 
 #[test]
@@ -238,10 +246,10 @@ fn provider_tool_item_lookup_uses_the_open_assistant_turn() {
 }
 
 #[test]
-fn append_tool_call_rejects_non_streaming_turns() {
+fn append_provider_tool_call_rejects_non_streaming_turns() {
     let mut session = Session::default();
 
-    let result = session.append_tool_call("approval", "Need approval?", ToolItemStatus::Pending);
+    let result = session.append_provider_tool_call("fc", "call", "approval", "Need approval?");
 
     assert_eq!(
         result,
@@ -352,7 +360,7 @@ fn recover_awaiting_tool_response_turns_interrupts_and_cancels_open_tools_only()
         ..Session::default()
     };
 
-    assert!(session.recover_awaiting_tool_response_turns());
+    assert!(session.recover_open_tool_response_turns());
 
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
@@ -371,5 +379,10 @@ fn recover_awaiting_tool_response_turns_interrupts_and_cancels_open_tools_only()
         session.tool_item_status(completed_id),
         Some(ToolItemStatus::Completed)
     );
-    assert_eq!(session.tool_item_output(completed_id), Some("done"));
+    assert_eq!(
+        session
+            .provider_tool_item(completed_id)
+            .and_then(|tool| tool.output()),
+        Some("done")
+    );
 }

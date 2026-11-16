@@ -2,23 +2,12 @@ use super::*;
 
 #[test]
 fn user_turn_text_joins_user_items_with_blank_lines() {
-    let user = UserTurn {
-        id: Uuid::new_v4(),
-        started_at: Utc::now(),
-        ended_at: Utc::now(),
-        items: arcs(vec![
-            UserItem {
-                skill_request: None,
-                text: "hello".to_string(),
-            },
-            UserItem {
-                skill_request: None,
-                text: " world".to_string(),
-            },
-        ]),
-        tool_items: imbl::Vector::new(),
-        status: UserTurnStatus::Done,
-    };
+    let user = UserTurn::for_test(
+        Uuid::new_v4(),
+        Utc::now(),
+        &["hello", " world"],
+        UserTurnStatus::Done,
+    );
 
     assert_eq!(user.text(), "hello\n\n world");
 }
@@ -72,12 +61,12 @@ fn append_response_text_creates_new_response_after_non_response_items() {
     };
     assert_eq!(assistant.response_text(), "hello world");
     assert!(matches!(
-        assistant.items.last().map(|item| &**item),
+        assistant.items().last().map(|item| &**item),
         Some(Item::Response(_))
     ));
     assert!(matches!(
         assistant
-            .items
+            .items()
             .iter()
             .map(|item| &**item)
             .collect::<Vec<_>>()[..],
@@ -98,17 +87,17 @@ fn append_reasoning_summary_delta_creates_and_appends_distinct_reasoning_item() 
         panic!("expected assistant turn");
     };
     assert_eq!(assistant.response_text(), "answer");
-    assert_eq!(assistant.items.len(), 3);
-    let Item::Reasoning(reasoning) = &*assistant.items[0] else {
+    assert_eq!(assistant.items().len(), 3);
+    let Item::Reasoning(reasoning) = &*assistant.items()[0] else {
         panic!("expected reasoning item");
     };
     assert_eq!(reasoning.summary, "I ");
     assert_eq!(reasoning.provider_id.as_deref(), Some("rs_1"));
-    let Item::Response(response) = &*assistant.items[1] else {
+    let Item::Response(response) = &*assistant.items()[1] else {
         panic!("expected response item");
     };
     assert_eq!(response.text, "answer");
-    let Item::Reasoning(reasoning) = &*assistant.items[2] else {
+    let Item::Reasoning(reasoning) = &*assistant.items()[2] else {
         panic!("expected reasoning item");
     };
     assert_eq!(reasoning.summary, "think");
@@ -132,7 +121,7 @@ fn append_reasoning_summary_delta_updates_streaming_assistant_before_later_user_
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
-    let Item::Reasoning(reasoning) = &*assistant.items[1] else {
+    let Item::Reasoning(reasoning) = &*assistant.items()[1] else {
         panic!("expected reasoning item");
     };
     assert_eq!(reasoning.summary, "I think");
@@ -149,7 +138,7 @@ fn start_reasoning_item_creates_empty_running_reasoning_item() {
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
-    let Item::Reasoning(reasoning) = &*assistant.items[0] else {
+    let Item::Reasoning(reasoning) = &*assistant.items()[0] else {
         panic!("expected reasoning item");
     };
 
@@ -170,7 +159,7 @@ fn start_reasoning_item_deduplicates_running_provider_id() {
         panic!("expected assistant turn");
     };
 
-    assert_eq!(assistant.items.len(), 1);
+    assert_eq!(assistant.items().len(), 1);
 }
 
 #[test]
@@ -185,11 +174,11 @@ fn append_reasoning_summary_delta_updates_started_reasoning_by_provider_id() {
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
-    let Item::Reasoning(reasoning) = &*assistant.items[0] else {
+    let Item::Reasoning(reasoning) = &*assistant.items()[0] else {
         panic!("expected reasoning item");
     };
 
-    assert_eq!(assistant.items.len(), 2);
+    assert_eq!(assistant.items().len(), 2);
     assert_eq!(reasoning.summary, "checked");
 }
 
@@ -198,7 +187,9 @@ fn complete_reasoning_item_stores_encrypted_content_for_replay() {
     let mut session = Session::default();
     session.start_assistant_turn().unwrap();
 
+    let provider = session.settings.model.provider();
     session.complete_reasoning_item(
+        provider,
         Some("rs_1".to_string()),
         vec!["summary".to_string()],
         vec!["visible".to_string()],
@@ -208,7 +199,7 @@ fn complete_reasoning_item_stores_encrypted_content_for_replay() {
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
     };
-    let Item::Reasoning(reasoning) = &*assistant.items[0] else {
+    let Item::Reasoning(reasoning) = &*assistant.items()[0] else {
         panic!("expected reasoning item");
     };
 
@@ -219,4 +210,46 @@ fn complete_reasoning_item_stores_encrypted_content_for_replay() {
     assert_eq!(reasoning.encrypted_content.as_deref(), Some("encrypted"));
     assert!(reasoning.started_at.is_some());
     assert!(reasoning.ended_at.is_some());
+}
+
+fn same_after(session: &Session, act: impl FnOnce(&mut Session)) -> bool {
+    let mut after = session.clone();
+    act(&mut after);
+    session.same(&after)
+}
+
+#[test]
+fn deltas_without_a_streaming_turn_leave_the_session_same() {
+    let session = Session::default();
+
+    assert!(same_after(&session, |s| s.append_response_text("x")));
+    assert!(same_after(&session, |s| {
+        s.append_reasoning_summary_delta(None, "x")
+    }));
+    assert!(same_after(&session, |s| s.start_reasoning_item(None)));
+}
+
+#[test]
+fn empty_or_repeated_deltas_leave_the_session_same() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session.append_reasoning_summary_delta(Some("rs".into()), "thinking");
+
+    assert!(same_after(&session, |s| s.append_response_text("")));
+    assert!(same_after(&session, |s| {
+        s.append_reasoning_summary_delta(Some("rs".into()), "")
+    }));
+    assert!(same_after(&session, |s| {
+        s.start_reasoning_item(Some("rs".into()))
+    }));
+}
+
+#[test]
+fn a_late_delta_after_the_turn_awaits_tools_is_dropped() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session.append_response_text("hi");
+    session.await_tool_response();
+
+    assert!(same_after(&session, |s| s.append_response_text(" late")));
 }

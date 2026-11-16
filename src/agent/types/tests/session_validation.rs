@@ -46,38 +46,11 @@ fn validate_accepts_completed_user_owned_read_tool_items() {
 fn validate_rejects_duplicate_user_owned_tool_call_ids() {
     let now = Utc::now();
     let session = Session {
-        turns: arcs(vec![Turn::User(UserTurn {
-            id: Uuid::new_v4(),
-            started_at: now,
-            ended_at: now,
-            items: arcs(vec![UserItem {
-                skill_request: None,
-                text: "hello".to_string(),
-            }]),
-            tool_items: arcs(vec![
-                ToolItem::fixture(
-                    "read",
-                    "{}",
-                    ToolItemStatus::Completed,
-                    Some(crate::agent::types::fixture_tool_result(
-                        ToolItemStatus::Completed,
-                        "first".to_string(),
-                    )),
-                )
-                .with_origin(ToolItemOrigin::user_context("user_read_1")),
-                ToolItem::fixture(
-                    "read",
-                    "{}",
-                    ToolItemStatus::Completed,
-                    Some(crate::agent::types::fixture_tool_result(
-                        ToolItemStatus::Completed,
-                        "second".to_string(),
-                    )),
-                )
-                .with_origin(ToolItemOrigin::user_context("user_read_1")),
-            ]),
-            status: UserTurnStatus::Ready,
-        })]),
+        turns: arcs(vec![Turn::User(
+            UserTurn::for_test(Uuid::new_v4(), now, &["hello"], UserTurnStatus::Ready)
+                .with_tool_item(user_read_tool_item("user_read_1"))
+                .with_tool_item(user_read_tool_item("user_read_1")),
+        )]),
         ..Session::default()
     };
 
@@ -92,22 +65,14 @@ fn validate_rejects_duplicate_tool_call_ids_across_user_turns() {
     let now = Utc::now();
     let session = Session {
         turns: arcs(vec![
-            Turn::User(UserTurn {
-                id: Uuid::new_v4(),
-                started_at: now,
-                ended_at: now,
-                items: imbl::Vector::new(),
-                tool_items: arcs(vec![user_read_tool_item("call_1")]),
-                status: UserTurnStatus::Done,
-            }),
-            Turn::User(UserTurn {
-                id: Uuid::new_v4(),
-                started_at: now,
-                ended_at: now,
-                items: imbl::Vector::new(),
-                tool_items: arcs(vec![user_read_tool_item("call_1")]),
-                status: UserTurnStatus::Done,
-            }),
+            Turn::User(
+                UserTurn::for_test(Uuid::new_v4(), now, &[], UserTurnStatus::Done)
+                    .with_tool_item(user_read_tool_item("call_1")),
+            ),
+            Turn::User(
+                UserTurn::for_test(Uuid::new_v4(), now, &[], UserTurnStatus::Done)
+                    .with_tool_item(user_read_tool_item("call_1")),
+            ),
         ]),
         ..Session::default()
     };
@@ -123,14 +88,10 @@ fn validate_rejects_duplicate_tool_call_ids_across_user_and_assistant_turns() {
     let now = Utc::now();
     let session = Session {
         turns: arcs(vec![
-            Turn::User(UserTurn {
-                id: Uuid::new_v4(),
-                started_at: now,
-                ended_at: now,
-                items: imbl::Vector::new(),
-                tool_items: arcs(vec![user_read_tool_item("call_1")]),
-                status: UserTurnStatus::Done,
-            }),
+            Turn::User(
+                UserTurn::for_test(Uuid::new_v4(), now, &[], UserTurnStatus::Done)
+                    .with_tool_item(user_read_tool_item("call_1")),
+            ),
             assistant_turn(TurnStatus::Finalized, vec![provider_tool_item("call_1")]),
         ]),
         ..Session::default()

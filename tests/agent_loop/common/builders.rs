@@ -78,6 +78,13 @@ pub(crate) fn paused_tool_session(
     assistant_text: &str,
     tool_status: ToolItemStatus,
 ) -> (Session, ItemId) {
+    assert!(
+        matches!(
+            tool_status,
+            ToolItemStatus::Pending | ToolItemStatus::Running | ToolItemStatus::Completed
+        ),
+        "paused_tool_session cannot build {tool_status:?}"
+    );
     let mut session = Session::default();
     let turn_id = session
         .create_pending_user_turn(UserMessage::new(user_text))
@@ -87,34 +94,22 @@ pub(crate) fn paused_tool_session(
     let _ = session.mark_submitting_user_turns_done(&turn_ids);
     session.start_assistant_turn().unwrap();
     session.append_response_text(assistant_text);
-    // A terminal status can no longer be constructed directly through
-    // `append_tool_call` (miso-0ff.27: `ToolItemLifecycle` requires a real
-    // `ToolResult` for any terminal status) -- reach `Completed` through the
-    // same Pending -> AwaitingToolResponse -> Completed transition the
-    // runtime itself uses, rather than constructing an already-terminal
-    // state directly. A provider call is only completed once the scheduler
-    // has resolved its canonical arguments, so a pending item is prepared.
+    // Reach each status through the same transitions the runtime uses: a
+    // provider call starts Pending, is prepared with canonical arguments
+    // (needed to Complete or Run), then started when it should be Running.
     let tool_item_id = session
-        .append_tool_call(
-            "approval",
-            "Need approval?",
-            if tool_status == ToolItemStatus::Completed {
-                ToolItemStatus::Pending
-            } else {
-                tool_status
-            },
-        )
+        .append_provider_tool_call("fc_paused", "call_paused", "approval", "Need approval?")
         .expect("streaming assistant turn should accept tool items");
-    if matches!(
-        tool_status,
-        ToolItemStatus::Pending | ToolItemStatus::Completed
-    ) {
+    session
+        .prepare_provider_tool(
+            tool_item_id,
+            miso::tool::GateRequest::new(serde_json::json!({})),
+        )
+        .expect("a pending provider call can be prepared");
+    if tool_status == ToolItemStatus::Running {
         session
-            .prepare_provider_tool(
-                tool_item_id,
-                miso::tool::GateRequest::new(serde_json::json!({})),
-            )
-            .expect("a pending provider call can be prepared");
+            .start_provider_tool_item(tool_item_id)
+            .expect("a prepared provider call can start");
     }
     let _ = session.await_tool_response();
     if tool_status == ToolItemStatus::Completed {

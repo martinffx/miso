@@ -81,6 +81,7 @@ impl ToolLifecycle {
         ToolItemLifecycle::pending().into()
     }
 
+    #[cfg(test)]
     pub(super) fn running_without_gate() -> Self {
         ToolItemLifecycle::running_without_gate().into()
     }

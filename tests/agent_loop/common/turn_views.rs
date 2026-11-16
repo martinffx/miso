@@ -3,7 +3,7 @@ use super::*;
 /// A user turn is waiting for the model: ready, or already picked for the next provider call.
 /// The loop moves a ready turn on at once, so the view may show either.
 pub(crate) fn has_unanswered_user_turn(session: &Session) -> bool {
-    session.has_ready_user_turn() || session.submitting_user_turn_id().is_some()
+    session.has_ready_user_turn() || session.has_submitting_user_turn()
 }
 
 pub(crate) fn user_turn_text(turn: &Turn) -> Option<String> {
@@ -103,4 +103,11 @@ pub(crate) fn provider_tools_are_terminal(
 
 pub(crate) fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
     turn.as_user().map(|user| user.status())
+}
+
+/// The output of a provider tool item, when it has settled with one.
+pub(crate) fn tool_output(session: &Session, tool_item_id: ItemId) -> Option<&str> {
+    session
+        .provider_tool_item(tool_item_id)
+        .and_then(|tool| tool.output())
 }

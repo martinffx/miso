@@ -164,9 +164,8 @@ fn delegation_metadata_and_delivery_round_trip() {
             let Turn::DelegatedResult(turn) = Arc::make_mut(&mut parent.turns[0]) else {
                 panic!()
             };
-            let attribution = &mut turn.attribution;
-            attribution.delivery = delivery;
-            assert_eq!(attribution.outcome, outcome);
+            turn.set_delivery_for_test(delivery);
+            assert_eq!(turn.attribution().outcome, outcome);
             let decoded =
                 Session::from_json_for_test(&serde_json::to_string(&parent).unwrap()).unwrap();
             assert_eq!(decoded, parent);

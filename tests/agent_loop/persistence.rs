@@ -176,9 +176,7 @@ async fn first_user_turn_persists_before_provider_completion() {
         })
         .unwrap();
     let session = wait_for_snapshot(500, |session| {
-        session.turns().len() == 1
-            && session.submitting_user_turn_id().is_some()
-            && !session.is_in_flight()
+        session.turns().len() == 1 && session.has_submitting_user_turn() && !session.is_in_flight()
     })
     .await;
 

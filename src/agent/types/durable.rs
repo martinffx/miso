@@ -1,12 +1,12 @@
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::sync::Arc;
-use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
-    Accumulation, AssistantTurn, AssistantTurnStatus, CallSettings, Item, LiveState,
-    RestoredUserTurn, Session, SessionKind, ToolItemOrigin, Turn, TurnStatus, UserTurnStatus,
+    AssistantTurn, CallSettings, Item, LiveState, RestoredUserTurn, Session, SessionKind,
+    SessionValidationError, ToolItemOrigin, Turn, TurnStatus, UserTurnIntake, UserTurnStatus,
+    is_user_context_result,
 };
 use crate::identity::{Same, same_vec};
 
@@ -43,9 +43,8 @@ impl TryFrom<RawSession> for Session {
             id,
             todos,
             turns,
-            pending_restorations,
+            intake: UserTurnIntake::restored(pending_restorations),
             settings: CallSettings::default(),
-            accumulation: Accumulation::default(),
             live: LiveState::default(),
         };
         session.validate()?;
@@ -106,11 +105,10 @@ impl Session {
         let mut turns = parts.turns.clone();
         if let Some((index, streaming)) = parts.streaming {
             if durable_tools(streaming).next().is_some() {
-                let mut durable = streaming.clone();
-                durable
-                    .items
-                    .retain(|item| matches!(&**item, Item::Tool(_)));
-                turns.set(index, Arc::new(Turn::Assistant(durable)));
+                turns.set(
+                    index,
+                    Arc::new(Turn::Assistant(streaming.with_only_tools())),
+                );
             } else {
                 turns.remove(index);
             }
@@ -120,9 +118,8 @@ impl Session {
             id: parts.id,
             todos: parts.todos.clone(),
             turns,
-            pending_restorations: parts.pending_restorations.clone(),
+            intake: self.intake.clone(),
             settings: self.settings.clone(),
-            accumulation: self.accumulation,
             live: LiveState::default(),
         }
     }
@@ -152,8 +149,7 @@ impl Session {
                 (Some(DurableTurn::Whole(p)), Some(DurableTurn::Whole(q))) if Arc::ptr_eq(p, q) => {
                 }
                 (Some(DurableTurn::Tools(p)), Some(DurableTurn::Tools(q)))
-                    if p.id == q.id
-                        && p.started_at == q.started_at
+                    if p.is_same_turn_as(q)
                         && durable_tools(p).count() == durable_tools(q).count()
                         && durable_tools(p)
                             .zip(durable_tools(q))
@@ -172,9 +168,8 @@ impl Session {
             id,
             todos,
             turns,
-            pending_restorations,
+            intake,
             settings: _,
-            accumulation: _,
             live: _,
         } = self;
         let streaming = turns.iter().enumerate().rev().find_map(|(index, turn)| {
@@ -187,7 +182,7 @@ impl Session {
             id: *id,
             todos,
             turns,
-            pending_restorations,
+            pending_restorations: intake.pending_restorations(),
             streaming,
         }
     }
@@ -240,10 +235,10 @@ impl Session {
         for turn in &self.turns {
             match &**turn {
                 Turn::User(user) => {
-                    if user.started_at > user.ended_at {
+                    if user.started_at() > user.ended_at() {
                         return Err(SessionValidationError::InvalidTurnTimestamps);
                     }
-                    match user.status {
+                    match user.status() {
                         UserTurnStatus::Pending => pending_user_turns += 1,
                         UserTurnStatus::Materializing
                         | UserTurnStatus::Ready
@@ -251,7 +246,7 @@ impl Session {
                         | UserTurnStatus::Done => {}
                     }
                     let mut call_ids = HashSet::new();
-                    for tool in &user.tool_items {
+                    for tool in user.tool_items() {
                         // `tool.origin` (miso-0ff.22) already guarantees a
                         // `UserContext` item's `call_id` is set and
                         // non-empty; a user turn's tool items must all be
@@ -263,13 +258,7 @@ impl Session {
                         // be checked separately; `ToolItemLifecycle`
                         // (miso-0ff.27) now guarantees they agree, so a
                         // single match on the settled variant is enough.
-                        if !matches!(tool.name.as_str(), "read" | "skill")
-                            || !matches!(
-                                tool.result(),
-                                Some(crate::tool::ToolResult::Completed { .. })
-                            )
-                            || !tool.origin.is_user_context()
-                        {
+                        if !is_user_context_result(tool) {
                             return Err(SessionValidationError::InvalidUserToolItem);
                         }
                         let call_id = tool.call_id();
@@ -282,22 +271,19 @@ impl Session {
                     }
                 }
                 Turn::Assistant(assistant) => {
-                    if matches!(
-                        assistant.status,
-                        AssistantTurnStatus::Streaming | AssistantTurnStatus::AwaitingToolResponse
-                    ) {
+                    if assistant.is_open() {
                         active_assistant_turns += 1;
                     }
                     // "Status is terminal iff ended_at is set" is guaranteed
                     // structurally by `AssistantTurnStatus`.
                     if let Some(ended_at) = assistant.ended_at()
-                        && assistant.started_at > ended_at
+                        && assistant.started_at() > ended_at
                     {
                         return Err(SessionValidationError::InvalidTurnTimestamps);
                     }
                     let mut provider_item_ids = HashSet::new();
                     let mut call_ids = HashSet::new();
-                    for item in &assistant.items {
+                    for item in assistant.items() {
                         let Item::Tool(tool) = &**item else {
                             continue;
                         };
@@ -323,13 +309,7 @@ impl Session {
                         if !tool.lifecycle_agrees_with_origin() {
                             return Err(SessionValidationError::InvalidToolLifecycle);
                         }
-                        if tool.lifecycle.is_open()
-                            && matches!(
-                                assistant.status,
-                                AssistantTurnStatus::Finalized { .. }
-                                    | AssistantTurnStatus::Interrupted { .. }
-                            )
-                        {
+                        if tool.lifecycle.is_open() && !assistant.is_open() {
                             return Err(SessionValidationError::InvalidToolLifecycle);
                         }
                     }
@@ -351,30 +331,4 @@ impl Session {
         }
         Ok(())
     }
-}
-
-#[derive(Debug, Error)]
-pub enum SessionValidationError {
-    #[error("invalid checklist: {0}")]
-    InvalidTodos(&'static str),
-    #[error("turn timestamps are invalid")]
-    InvalidTurnTimestamps,
-    #[error("session contains multiple pending user turns")]
-    MultiplePendingUserTurns,
-    #[error("session contains multiple active assistant turns")]
-    MultipleActiveAssistantTurns,
-    #[error("provider tool correlation IDs must be paired")]
-    UnpairedToolCorrelation,
-    #[error("provider tool correlation IDs must be unique within an assistant turn")]
-    DuplicateToolCorrelation,
-    #[error(
-        "tool item lifecycle is invalid: a provider call that ran needs canonical arguments, a \
-         denied call needs an approval gate, a call that never left its approval prompt can only \
-         be cancelled or failed, and no tool item may be open inside a terminal assistant turn"
-    )]
-    InvalidToolLifecycle,
-    #[error("user-owned tool items must be completed read or skill results with a call ID")]
-    InvalidUserToolItem,
-    #[error("invalid shell permission rules: {0}")]
-    InvalidShellRules(String),
 }
