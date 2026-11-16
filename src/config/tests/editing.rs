@@ -1,0 +1,394 @@
+use super::*;
+
+fn model(raw: &str) -> ModelId {
+    raw.parse().unwrap()
+}
+
+fn all_settings() -> Vec<(Setting, &'static str)> {
+    vec![
+        (Setting::Theme("dracula".into()), "theme = \"dracula\""),
+        (
+            Setting::Model(model("openrouter/some-model")),
+            "model = \"openrouter/some-model\"",
+        ),
+        (Setting::Mode("plan".into()), "mode = \"plan\""),
+        (
+            Setting::ReasoningEffort(Some(Effort::High)),
+            "reasoning_effort = \"high\"",
+        ),
+        (Setting::LogLevel("debug".into()), "log_level = \"debug\""),
+        (
+            Setting::MaxConcurrentAgents(NonZeroUsize::new(7).unwrap()),
+            "max_concurrent = 7",
+        ),
+        (
+            Setting::GitTimeout(NonZeroU64::new(1500).unwrap()),
+            "file_reference_git_timeout_ms = 1500",
+        ),
+        (
+            Setting::ToolLimit(ToolLimit::ReadLines, NonZeroUsize::new(77).unwrap()),
+            "read_lines = 77",
+        ),
+        (
+            Setting::ShellRules(vec!["cargo test *".into(), "ls".into()]),
+            "shell = [\"cargo test *\", \"ls\"]",
+        ),
+        (
+            Setting::ReadRoots(vec!["~/code/other".into()]),
+            "read_roots = [\"~/code/other\"]",
+        ),
+    ]
+}
+
+#[test]
+fn edit_set_writes_each_key_with_its_data_model_value() {
+    for (setting, line) in all_settings() {
+        let out = edit::set(default_config_toml(), &setting).unwrap();
+        assert!(out.contains(line), "{setting:?}: {out}");
+    }
+}
+
+#[test]
+fn edit_set_keeps_comments_and_key_order() {
+    let doc =
+        "# top\nmode = \"code\" # inline\n\n# before theme\ntheme = \"x\"\nlog_level = \"info\"\n";
+    let out = edit::set(doc, &Setting::Theme("dracula".into())).unwrap();
+    assert_eq!(
+        out,
+        "# top\nmode = \"code\" # inline\n\n# before theme\ntheme = \"dracula\"\nlog_level = \"info\"\n"
+    );
+}
+
+#[test]
+fn edit_set_keeps_the_edited_keys_trailing_comment() {
+    let out = edit::set(
+        "theme = \"x\" # mine\n[agents]\nmax_concurrent = 2 # cap\n",
+        &Setting::Theme("dracula".into()),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "theme = \"dracula\" # mine\n[agents]\nmax_concurrent = 2 # cap\n"
+    );
+    let out = edit::set(
+        &out,
+        &Setting::MaxConcurrentAgents(std::num::NonZeroUsize::new(3).unwrap()),
+    )
+    .unwrap();
+    assert!(out.contains("max_concurrent = 3 # cap"), "{out}");
+}
+
+#[test]
+fn edit_set_rejects_a_non_table_agents_key() {
+    for doc in ["agents = 5\n", "[[agents]]\nmax_concurrent = 2\n"] {
+        let err = edit::set(
+            doc,
+            &Setting::MaxConcurrentAgents(std::num::NonZeroUsize::new(3).unwrap()),
+        )
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::Validation(_)), "{doc}: {err}");
+    }
+}
+
+#[test]
+fn edit_set_creates_agents_table_when_missing() {
+    let out = edit::set(
+        "mode = \"code\"\n",
+        &Setting::MaxConcurrentAgents(NonZeroUsize::new(2).unwrap()),
+    )
+    .unwrap();
+    let table: toml::Table = out.parse().unwrap();
+    assert_eq!(table["agents"]["max_concurrent"].as_integer(), Some(2));
+}
+
+#[test]
+fn edit_set_removes_reasoning_effort_for_none() {
+    let out = edit::set(
+        "reasoning_effort = \"low\"\nmode = \"code\"\n",
+        &Setting::ReasoningEffort(None),
+    )
+    .unwrap();
+    assert_eq!(out, "mode = \"code\"\n");
+}
+
+#[test]
+fn edit_set_model_removes_legacy_provider_key() {
+    let out = edit::set(
+        "provider = \"openrouter\"\nmodel = \"gpt-5.5\"\n",
+        &Setting::Model(model("openai/gpt-6.1-sol")),
+    )
+    .unwrap();
+    assert!(!out.contains("provider"), "{out}");
+    assert!(out.contains("model = \"openai/gpt-6.1-sol\""), "{out}");
+}
+
+#[test]
+fn config_file_save_round_trips_every_setting_through_load() {
+    for (setting, _) in all_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("miso.toml");
+        edit::save(&path, &setting).unwrap();
+        let saved = Config::load_with_state_from(&path).unwrap().saved;
+        match setting {
+            Setting::Theme(v) => assert_eq!(saved.theme, v),
+            Setting::Model(v) => assert_eq!(saved.model, v),
+            Setting::Mode(v) => assert_eq!(saved.mode, v),
+            Setting::ReasoningEffort(v) => assert_eq!(saved.reasoning_effort, v),
+            Setting::LogLevel(v) => assert_eq!(saved.log_level, v),
+            Setting::MaxConcurrentAgents(v) => assert_eq!(saved.max_concurrent_agents, v),
+            Setting::GitTimeout(v) => assert_eq!(saved.file_reference_git_timeout_ms, v),
+            Setting::ToolLimit(limit, v) => assert_eq!(saved.tool_limits.get(limit), v),
+            Setting::ShellRules(v) => assert_eq!(saved.shell_rules, v),
+            Setting::ReadRoots(v) => assert_eq!(saved.read_roots, v),
+        }
+    }
+}
+
+#[test]
+fn config_file_save_model_over_legacy_provider_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "provider = \"openrouter\"\nmodel = \"gpt-5.5\"\n").unwrap();
+    let target = model("openai/gpt-6.1-sol");
+    edit::save(&path, &Setting::Model(target.clone())).unwrap();
+    assert_eq!(
+        Config::load_with_state_from(&path).unwrap().saved.model,
+        target
+    );
+}
+
+#[test]
+fn config_file_save_returns_parse_error_and_leaves_file_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "mode = = broken\n").unwrap();
+    let err = edit::save(&path, &Setting::Mode("plan".into())).unwrap_err();
+    assert!(
+        matches!(err, ConfigError::ParseError(ref p, _) if *p == path),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mode = = broken\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn config_file_save_fails_in_a_read_only_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "mode = \"code\"\n").unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = edit::save(&path, &Setting::Mode("plan".into()));
+    let writable = std::fs::write(dir.path().join("probe"), "").is_ok();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    if writable {
+        return; // running as a user that ignores directory permissions
+    }
+    assert!(matches!(result, Err(ConfigError::WriteError(..))));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mode = \"code\"\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn config_file_save_through_symlink_keeps_link_and_edits_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("real.toml");
+    let link = dir.path().join("miso.toml");
+    std::fs::write(&target, "# keep\nmode = \"code\"\n").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    edit::save(&link, &Setting::Mode("plan".into())).unwrap();
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "# keep\nmode = \"plan\"\n"
+    );
+    assert_eq!(
+        Config::load_with_state_from(&link).unwrap().saved.mode,
+        "plan"
+    );
+}
+
+#[test]
+fn edit_save_returns_the_saved_defaults_read_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    let saved = edit::save(&path, &Setting::Mode("plan".into())).unwrap();
+    assert_eq!(saved, Config::load_with_state_from(&path).unwrap().saved);
+}
+
+#[test]
+fn edit_set_reports_a_parse_error_for_broken_toml() {
+    let err = edit::set("mode = = broken\n", &Setting::Mode("plan".into())).unwrap_err();
+    assert!(matches!(err, ConfigError::ParseError(..)), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_save_through_dangling_symlink_keeps_link_and_creates_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("miso.toml");
+    std::os::unix::fs::symlink("real.toml", &link).unwrap();
+    edit::save(&link, &Setting::Mode("plan".into())).unwrap();
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    let written = std::fs::read_to_string(dir.path().join("real.toml")).unwrap();
+    assert!(written.contains("mode = \"plan\""), "{written}");
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_save_new_file_gets_umask_permissions_not_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    edit::save(&path, &Setting::Mode("plan".into())).unwrap();
+    let plain = dir.path().join("plain");
+    std::fs::write(&plain, "").unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), mode(&plain));
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_save_fails_on_a_read_only_file_and_leaves_it_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "mode = \"code\"\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let err = edit::save(&path, &Setting::Mode("plan".into())).unwrap_err();
+    assert!(
+        matches!(err, ConfigError::WriteError(_, ref e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mode = \"code\"\n");
+}
+
+#[test]
+fn edit_set_model_keeps_the_comment_above_the_removed_provider() {
+    let out = edit::set(
+        "# which backend\nprovider = \"openrouter\"\nmodel = \"gpt-5.5\"\n",
+        &Setting::Model(model("openai/gpt-6.1-sol")),
+    )
+    .unwrap();
+    assert!(out.contains("# which backend\nmodel = "), "{out}");
+    assert!(!out.contains("provider"), "{out}");
+}
+
+#[test]
+fn edit_set_default_effort_keeps_the_comment_above_the_removed_key() {
+    let out = edit::set(
+        "mode = \"code\"\n# how hard to think\nreasoning_effort = \"high\"\n",
+        &Setting::ReasoningEffort(None),
+    )
+    .unwrap();
+    assert!(out.contains("# how hard to think"), "{out}");
+    assert!(!out.contains("reasoning_effort"), "{out}");
+}
+
+#[test]
+fn edit_set_default_effort_keeps_the_comment_above_a_following_table() {
+    let out = edit::set(
+        "# effort\nreasoning_effort = \"high\"\n\n[agents]\nmax_concurrent = 2\n",
+        &Setting::ReasoningEffort(None),
+    )
+    .unwrap();
+    assert!(out.starts_with("# effort\n"), "{out}");
+    assert!(out.contains("[agents]"), "{out}");
+}
+
+#[test]
+fn edit_set_rejects_a_max_concurrent_that_does_not_fit_i64() {
+    let err = edit::set("", &Setting::MaxConcurrentAgents(NonZeroUsize::MAX)).unwrap_err();
+    assert!(matches!(err, ConfigError::Validation(_)), "{err}");
+}
+
+#[test]
+fn effective_log_filter_prefers_rust_log_then_miso_log_level_then_file() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        }
+    };
+    let both = &[("MISO_LOG_LEVEL", "debug"), ("RUST_LOG", "warn")];
+    assert_eq!(
+        effective_log_filter("info", env(both)),
+        ("warn".to_owned(), Some("RUST_LOG"))
+    );
+    assert_eq!(
+        effective_log_filter("info", env(&both[..1])),
+        ("debug".to_owned(), Some("MISO_LOG_LEVEL"))
+    );
+    assert_eq!(
+        effective_log_filter("info", env(&[])),
+        ("info".to_owned(), None)
+    );
+}
+
+#[test]
+fn tool_limit_names_and_groups_cover_every_field_in_group_order() {
+    let defaults = ToolLimits::default();
+    let mut names: Vec<_> = ToolLimit::ALL.iter().map(|l| l.as_str()).collect();
+    for (name, value) in OPERATIONAL_DEFAULTS {
+        let pos = names.iter().position(|n| n == name).expect(name);
+        names.remove(pos);
+        let limit = ToolLimit::ALL.iter().find(|l| l.as_str() == *name).unwrap();
+        assert_eq!(defaults.get(*limit).get(), *value, "{name}");
+    }
+    assert!(names.is_empty());
+    let groups: Vec<_> = ToolLimit::ALL.iter().map(|l| l.group()).collect();
+    let mut order: Vec<_> = groups.clone();
+    order.dedup();
+    assert_eq!(order, ["Read", "Edit", "Shell", "Calls", "Other"]);
+    assert_eq!(
+        SettingKey::ToolLimit(ToolLimit::ReadLines).to_string(),
+        "tools.limits.read_lines"
+    );
+}
+
+#[test]
+fn edit_set_creates_missing_tables_for_nested_and_permission_keys() {
+    let out = edit::set(
+        "mode = \"code\"\n",
+        &Setting::ToolLimit(ToolLimit::ShellOutputBytes, NonZeroUsize::new(9).unwrap()),
+    )
+    .unwrap();
+    let table: toml::Table = out.parse().unwrap();
+    assert_eq!(
+        table["tools"]["limits"]["shell_output_bytes"].as_integer(),
+        Some(9)
+    );
+    let out = edit::set("mode = \"code\"\n", &Setting::ShellRules(vec!["ls".into()])).unwrap();
+    assert_eq!(
+        SavedDefaults::from_file(&out.parse().unwrap()).shell_rules,
+        ["ls"]
+    );
+}
+
+#[test]
+fn edit_set_keeps_comments_around_new_keys() {
+    let doc = "# top\nfile_reference_git_timeout_ms = 2000 # git\n[tools.limits]\nread_lines = 5 # lines\n[permissions]\n# rules\nshell = [\"a\"] # mine\n";
+    let out = edit::set(doc, &Setting::GitTimeout(NonZeroU64::new(9).unwrap())).unwrap();
+    let out = edit::set(
+        &out,
+        &Setting::ToolLimit(ToolLimit::ReadLines, NonZeroUsize::new(6).unwrap()),
+    )
+    .unwrap();
+    let out = edit::set(&out, &Setting::ShellRules(vec!["a".into(), "b".into()])).unwrap();
+    assert_eq!(
+        out,
+        "# top\nfile_reference_git_timeout_ms = 9 # git\n[tools.limits]\nread_lines = 6 # lines\n[permissions]\n# rules\nshell = [\"a\", \"b\"] # mine\n"
+    );
+}
