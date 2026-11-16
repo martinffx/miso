@@ -72,7 +72,7 @@ fn tool_item(status: ToolItemStatus, output: Option<&str>) -> (ItemId, Item) {
     (tool.id, Item::Tool(tool))
 }
 
-fn user_read_tool_item(call_id: &str) -> ToolItem {
+pub(super) fn user_read_tool_item(call_id: &str) -> ToolItem {
     ToolItem::fixture(
         "read",
         "{}",

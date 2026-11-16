@@ -345,7 +345,9 @@ impl Session {
     ) -> Result<(), UserTurnUpdateError> {
         let index = self.user_turn_index(turn_id)?;
         let mut user = self
-            .user_turn(turn_id)
+            .turns
+            .get(index)
+            .and_then(|turn| turn.as_user())
             .cloned()
             .ok_or(UserTurnUpdateError::UnknownUserTurn)?;
         transition(&mut user)?;
