@@ -93,7 +93,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let (mut runtime, session_view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
-    let mut work = WorkState::new(Scheduler::new(), false);
+    let mut work = Work::new(Scheduler::new(), &session);
     let registry = crate::agent::projection::test_registry_at(workspace.path());
     let tool_limits = ToolLimits::default();
     let prompt_modes = PromptModeRegistry::built_in();
@@ -119,16 +119,16 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     )
     .await
     .unwrap();
-    let Some(SchedulerEvent::Started { item_id, .. }) = (loop {
-        let event = work.scheduler.next_event().await;
+    let started = loop {
+        let event = work.next_event().await;
         if !matches!(event, Some(SchedulerEvent::Prepared { .. })) {
             break event;
         }
-    }) else {
-        panic!("expected read start")
     };
-    assert!(work.scheduler.acknowledge_started(item_id));
-    let late_success = work.scheduler.next_event().await;
+    assert!(matches!(started, Some(SchedulerEvent::Started { .. })));
+    // Reducing a started user read acknowledges it to the scheduler.
+    work.reduce(&mut runtime, started).unwrap();
+    let late_success = work.next_event().await;
     assert!(matches!(
         &late_success,
         Some(SchedulerEvent::Finished {
@@ -136,10 +136,8 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
             ..
         })
     ));
-    cancel_and_drain_scheduler(&mut runtime, &mut work)
-        .await
-        .unwrap();
-    handle_scheduler_event(&mut runtime, &mut work, late_success).unwrap();
+    work.drain(&mut runtime).await.unwrap();
+    work.reduce(&mut runtime, late_success).unwrap();
     session = runtime.session().clone();
     let Turn::User(user) = &*session.turns()[0] else {
         panic!("expected user")

@@ -25,7 +25,7 @@ fn correlated_shell_protocol_failures_persist_structured_errors() {
             "shell".to_string(),
         )
         .unwrap();
-    let invalid_id = *assembly.item_ids.get("invalid").unwrap();
+    let invalid_id = assembly.item_id("invalid").unwrap();
     assembly
         .complete(&mut session, "invalid", "{}".to_string())
         .unwrap();
@@ -38,7 +38,7 @@ fn correlated_shell_protocol_failures_persist_structured_errors() {
             "shell".to_string(),
         )
         .unwrap();
-    let incomplete_id = *assembly.item_ids.get("incomplete").unwrap();
+    let incomplete_id = assembly.item_id("incomplete").unwrap();
     assembly.fail_incomplete(&mut session);
 
     assembly
@@ -49,7 +49,7 @@ fn correlated_shell_protocol_failures_persist_structured_errors() {
             "shell".to_string(),
         )
         .unwrap();
-    let duplicate_id = *assembly.item_ids.get("duplicate").unwrap();
+    let duplicate_id = assembly.item_id("duplicate").unwrap();
     assert!(
         assembly
             .start(
@@ -89,7 +89,7 @@ fn oversized_and_ineligible_shell_calls_persist_structured_errors() {
             "shell".to_string(),
         )
         .unwrap();
-    let oversized_id = *oversized.item_ids.get("oversized").unwrap();
+    let oversized_id = oversized.item_id("oversized").unwrap();
     oversized
         .append_delta(&mut session, "oversized", "xx".to_string())
         .unwrap();
@@ -103,7 +103,7 @@ fn oversized_and_ineligible_shell_calls_persist_structured_errors() {
             "shell".to_string(),
         )
         .unwrap();
-    let ineligible_id = *ineligible.item_ids.get("ineligible").unwrap();
+    let ineligible_id = ineligible.item_id("ineligible").unwrap();
     ineligible
         .complete(
             &mut session,
@@ -263,7 +263,7 @@ async fn configured_shell_rules_reach_runtime_tools() {
         ShellRules::default(),
         crate::agent::workspace_scope::WorkspaceScope::for_tests(),
     );
-    let registry = runtime_tools(
+    let registry = crate::agent::tools::runtime_tools(
         root.path().to_path_buf(),
         "/bin/sh".into(),
         crate::project::ClientEnv::capture(),
@@ -330,7 +330,7 @@ async fn configured_read_roots_reach_the_read_tool() {
     let other = tempfile::tempdir().unwrap();
     std::fs::write(other.path().join("notes.txt"), "from another repo").unwrap();
     let root = ReadRoot::try_from(other.path().display().to_string()).unwrap();
-    let registry = runtime_tools(
+    let registry = crate::agent::tools::runtime_tools(
         workspace.path().to_path_buf(),
         "/bin/sh".into(),
         crate::project::ClientEnv::capture(),

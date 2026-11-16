@@ -176,18 +176,19 @@ async fn startup_mode_controls_future_request_projection() {
     let (runtime, session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        mode_registry(),
-        "plan".to_string(),
-        InstructionSet::default(),
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        ToolLimits::default(),
-    ));
+        prompt_modes: mode_registry(),
+        mode_id: "plan".to_string(),
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            ToolLimits::default(),
+        )
+    }));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -236,18 +237,19 @@ async fn set_mode_changes_future_projection_without_session_turn() {
         "global instruction",
     )]);
 
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        mode_registry(),
-        "code".to_string(),
+        prompt_modes: mode_registry(),
         instructions,
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        ToolLimits::default(),
-    ));
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            ToolLimits::default(),
+        )
+    }));
 
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
     assert_eq!(wait_for_mode_changed(500).await, "plan");

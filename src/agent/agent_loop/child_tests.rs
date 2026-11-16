@@ -1,4 +1,5 @@
 use super::harness::{ChannelProvider, HoldTool, LoopHarness, seed};
+use super::tool_call_assembly::TOOL_CALL_LIMIT_ERROR;
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
 use crate::agent::types::{
@@ -7,6 +8,7 @@ use crate::agent::types::{
 use crate::project::Project;
 use crate::provider::types::{ProviderError, StopReason};
 use crate::session_store::SessionStore;
+use futures::StreamExt;
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
 

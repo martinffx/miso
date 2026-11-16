@@ -1,7 +1,87 @@
+use crate::agent::protocol::AgentError;
+use crate::agent::shell_permissions::ShellPermissions;
+use crate::agent::workspace_scope::ReadRoot;
+use crate::config::ToolLimits;
+use crate::tool::ToolRegistry;
+use std::path::PathBuf;
+use std::sync::Arc;
+
 pub mod question;
 pub mod shell;
 pub(crate) mod subagent;
 pub mod todo;
+
+/// The tools the Agent loop runs, scoped to a Workspace Root and Client Environment.
+pub(crate) fn runtime_tools(
+    workspace_root: PathBuf,
+    shell: PathBuf,
+    env: crate::project::ClientEnv,
+    tool_limits: &ToolLimits,
+    skills: Arc<crate::skills::SkillCatalog>,
+    config_read_roots: &[ReadRoot],
+    shell_permissions: ShellPermissions,
+) -> Result<ToolRegistry, AgentError> {
+    let mut registry = ToolRegistry::default();
+    registry
+        .register_all(
+            crate::tool::file_tools_with_read_roots(
+                &workspace_root,
+                tool_limits,
+                &skills
+                    .read_roots()
+                    .map(std::path::Path::to_path_buf)
+                    .chain(
+                        config_read_roots
+                            .iter()
+                            .map(|root| root.path().to_path_buf()),
+                    )
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|e| AgentError::Config(format!("{e:?}")))?,
+        )
+        .map_err(|e| AgentError::Config(e.to_string()))?;
+    registry
+        .register(Arc::new(
+            crate::agent::tools::shell::ShellTool::with_permissions(
+                workspace_root.clone(),
+                shell.clone(),
+                env,
+                tool_limits,
+                shell_permissions,
+            ),
+        ))
+        .map_err(|e| AgentError::Config(e.to_string()))?;
+    registry
+        .register(Arc::new(crate::tool::SkillTool::new(skills, tool_limits)))
+        .map_err(|e| AgentError::Config(e.to_string()))?;
+    registry
+        .register(Arc::new(crate::agent::tools::todo::TodoTool::default()))
+        .map_err(|e| AgentError::Config(e.to_string()))?;
+    registry
+        .register(Arc::new(crate::agent::tools::question::QuestionTool::new()))
+        .map_err(|error| AgentError::Config(error.to_string()))?;
+    Ok(registry)
+}
+
+/// The registry for a workspace with every Shell call prompting, for callers outside the crate
+/// that have no permission rules to carry.
+pub fn workspace_tools(
+    workspace_root: PathBuf,
+    shell: PathBuf,
+    tool_limits: &ToolLimits,
+    skills: Arc<crate::skills::SkillCatalog>,
+) -> Result<Arc<ToolRegistry>, AgentError> {
+    runtime_tools(
+        workspace_root,
+        shell,
+        crate::project::ClientEnv::capture(),
+        tool_limits,
+        skills,
+        &[],
+        ShellPermissions::prompt_always(),
+    )
+    .map(Arc::new)
+}
 
 #[cfg(test)]
 pub fn shell_tools(

@@ -29,18 +29,19 @@ async fn provider_receives_composed_instruction_context_without_session_history(
         InstructionFile::new(InstructionScope::Global, "AGENTS.md", "global instruction"),
     ]);
 
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        mode_registry(),
-        "code".to_string(),
+        prompt_modes: mode_registry(),
         instructions,
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        ToolLimits::default(),
-    ));
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            ToolLimits::default(),
+        )
+    }));
 
     cmd_tx
         .send(Command::SubmitComposer {

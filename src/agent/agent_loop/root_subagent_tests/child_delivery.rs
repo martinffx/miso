@@ -81,24 +81,25 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         children.replace_events(child_rx);
         let (calls, mut prompts) = mpsc::unbounded_channel();
         let (commands, input) = mpsc::unbounded_channel();
-        let run = tokio::spawn(run_agent_loop(
-            input,
-            DeliveryProvider(calls),
-            CallSettings::default(),
+        let run = tokio::spawn(run_agent_loop(LoopConfig {
+            commands: input,
+            provider: DeliveryProvider(calls),
+            settings: CallSettings::default(),
             session,
-            runtime,
-            PromptModeRegistry::built_in(),
-            "code".into(),
-            InstructionSet::default(),
-            Arc::new(ToolRegistry::default()),
-            ToolLimits::default(),
-            None,
-            Some(catalog),
-            Some(children),
-            Arc::default(),
-            crate::agent::shell_permissions::LoopRules::None,
-            None,
-        ));
+            live: runtime,
+            prompt_modes: PromptModeRegistry::built_in(),
+            mode_id: "code".into(),
+            instructions: InstructionSet::default(),
+            registry: Arc::new(ToolRegistry::default()),
+            limits: ToolLimits::default(),
+            skills: Arc::default(),
+            wiring: LoopWiring {
+                catalog: Some(catalog),
+                subagents: Some(children),
+                rules: crate::agent::shell_permissions::LoopRules::None,
+                ..LoopWiring::default()
+            },
+        }));
         let busy_stream = if scenario.starts_with("busy") {
             commands
                 .send(Command::SubmitComposer {
@@ -380,24 +381,25 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
     let (commands, input) = mpsc::unbounded_channel();
 
     let flush = runtime.flush_handle();
-    let run = tokio::spawn(run_agent_loop(
-        input,
-        DeliveryProvider(calls),
-        CallSettings::default(),
+    let run = tokio::spawn(run_agent_loop(LoopConfig {
+        commands: input,
+        provider: DeliveryProvider(calls),
+        settings: CallSettings::default(),
         session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".into(),
-        InstructionSet::default(),
-        Arc::new(registry),
-        ToolLimits::default(),
-        None,
-        Some(Arc::new(AgentCatalog::default())),
-        Some(children),
-        Arc::default(),
-        crate::agent::shell_permissions::LoopRules::None,
-        None,
-    ));
+        live: runtime,
+        prompt_modes: PromptModeRegistry::built_in(),
+        mode_id: "code".into(),
+        instructions: InstructionSet::default(),
+        registry: Arc::new(registry),
+        limits: ToolLimits::default(),
+        skills: Arc::default(),
+        wiring: LoopWiring {
+            catalog: Some(Arc::new(AgentCatalog::default())),
+            subagents: Some(children),
+            rules: crate::agent::shell_permissions::LoopRules::None,
+            ..LoopWiring::default()
+        },
+    }));
     commands
         .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),

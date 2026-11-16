@@ -86,24 +86,26 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 text: "delegate".into(),
             })
             .unwrap();
-        let run = tokio::spawn(run_agent_loop(
-            input,
-            RootProvider(AtomicUsize::new(0), false),
-            CallSettings::default(),
+        let run = tokio::spawn(run_agent_loop(LoopConfig {
+            commands: input,
+            provider: RootProvider(AtomicUsize::new(0), false),
+            settings: CallSettings::default(),
             session,
-            runtime,
-            PromptModeRegistry::built_in(),
-            "code".into(),
-            InstructionSet::default(),
-            Arc::new(registry),
+            live: runtime,
+            prompt_modes: PromptModeRegistry::built_in(),
+            mode_id: "code".into(),
+            instructions: InstructionSet::default(),
+            registry: Arc::new(registry),
             limits,
-            Some(admission),
-            Some(catalog),
-            Some(children),
-            Arc::default(),
-            crate::agent::shell_permissions::LoopRules::None,
-            None,
-        ));
+            skills: Arc::default(),
+            wiring: LoopWiring {
+                admission: Some(admission),
+                catalog: Some(catalog),
+                subagents: Some(children),
+                rules: crate::agent::shell_permissions::LoopRules::None,
+                ..LoopWiring::default()
+            },
+        }));
         if action == "cancel" {
             assert!(
                 tokio::time::timeout(std::time::Duration::from_millis(50), launches.recv())
@@ -280,7 +282,7 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
 /// on a real change to session/model/mode/tool-calls. The skip-when-unchanged
 /// guarantee itself is now covered deterministically and directly by
 /// `launch_context_stale_first_call_and_on_any_generation_change` in
-/// `loop_task/tests.rs`, which exercises the pure gate function
+/// `agent_loop/tests.rs`, which exercises the pure gate function
 /// (`launch_context_stale`) that `run_agent_loop` calls before refreshing.
 /// This test also covers the loop's wiring of that gate without a
 /// `#[cfg(test)]` counter: every refresh builds a fresh `Arc<ToolRegistry>`
@@ -326,24 +328,25 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     let (calls, mut prompts) = mpsc::unbounded_channel();
     let (commands, input) = mpsc::unbounded_channel();
 
-    let run = tokio::spawn(run_agent_loop(
-        input,
-        DeliveryProvider(calls),
-        CallSettings::default(),
+    let run = tokio::spawn(run_agent_loop(LoopConfig {
+        commands: input,
+        provider: DeliveryProvider(calls),
+        settings: CallSettings::default(),
         session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".into(),
-        InstructionSet::default(),
-        Arc::new(ToolRegistry::default()),
-        ToolLimits::default(),
-        None,
-        Some(Arc::new(AgentCatalog::default())),
-        Some(children),
-        Arc::default(),
-        crate::agent::shell_permissions::LoopRules::None,
-        None,
-    ));
+        live: runtime,
+        prompt_modes: PromptModeRegistry::built_in(),
+        mode_id: "code".into(),
+        instructions: InstructionSet::default(),
+        registry: Arc::new(ToolRegistry::default()),
+        limits: ToolLimits::default(),
+        skills: Arc::default(),
+        wiring: LoopWiring {
+            catalog: Some(Arc::new(AgentCatalog::default())),
+            subagents: Some(children),
+            rules: crate::agent::shell_permissions::LoopRules::None,
+            ..LoopWiring::default()
+        },
+    }));
     commands
         .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),

@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-Several files grew large by accumulating loosely-typed state rather than by genuine complexity: `ui/realm/model.rs` (8.6k lines), `agent/loop_task.rs` (7.2k), `agent/types.rs` (4k), and the integration suite `tests/agent_loop.rs` (10k). In each case, related `Option`/`bool` fields that must change together, or that are only valid in certain combinations, are tracked separately and reconciled by runtime guards (`unreachable!`, `expect`, ad hoc `if`/`match` checks) instead of by a type that makes the invalid combination unrepresentable. `Turn::Assistant { attribution: Option<ResultAttribution> }` was one example: every reader had to remember to check `attribution.is_none()` to tell root speech from a delegated result. It was replaced with a dedicated `Turn::DelegatedResult` variant, and the compiler then flagged every site that needed to account for it.
+Several files grew large by accumulating loosely-typed state rather than by genuine complexity: `ui/realm/model.rs` (8.6k lines), `agent/agent_loop.rs` (7.2k), `agent/types.rs` (4k), and the integration suite `tests/agent_loop.rs` (10k). In each case, related `Option`/`bool` fields that must change together, or that are only valid in certain combinations, are tracked separately and reconciled by runtime guards (`unreachable!`, `expect`, ad hoc `if`/`match` checks) instead of by a type that makes the invalid combination unrepresentable. `Turn::Assistant { attribution: Option<ResultAttribution> }` was one example: every reader had to remember to check `attribution.is_none()` to tell root speech from a delegated result. It was replaced with a dedicated `Turn::DelegatedResult` variant, and the compiler then flagged every site that needed to account for it.
 
 ## Decision
 

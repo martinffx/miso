@@ -36,6 +36,10 @@ _Avoid_: ACP (an external protocol Miso adapts to); Command when referring to th
 A conversation context, owned and written only by the Agent and read by the UI, that the user can later continue or resume. Only its durable part goes into a Session Record.
 _Avoid_: Transcript, chat log when the resumable scope matters.
 
+**Agent loop**:
+The Agent's single task that receives Commands, drives Provider calls and tools, and publishes the Session.
+_Avoid_: Loop task, run loop.
+
 **Live Session**:
 The single writable instance of a Session during a run, held by the Agent loop that owns it. Every change to it is published to the UI and saved to the Session Store in the background.
 _Avoid_: Session runtime, session service.

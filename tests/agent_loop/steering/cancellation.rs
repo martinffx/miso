@@ -181,21 +181,20 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
     let store = session_store(state.path());
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        ToolLimits {
-            concurrent_tools: NonZeroUsize::new(1).unwrap(),
-            ..ToolLimits::default()
-        },
-    ));
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits {
+                concurrent_tools: NonZeroUsize::new(1).unwrap(),
+                ..ToolLimits::default()
+            },
+        )
+    }));
 
     cmd_tx
         .send(Command::SubmitComposer {

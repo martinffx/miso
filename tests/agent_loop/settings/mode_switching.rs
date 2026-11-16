@@ -16,18 +16,18 @@ async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
     let (runtime, session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        mode_registry(),
-        "code".to_string(),
-        InstructionSet::default(),
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        ToolLimits::default(),
-    ));
+        prompt_modes: mode_registry(),
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            ToolLimits::default(),
+        )
+    }));
 
     cmd_tx
         .send(Command::SetMode("missing".to_string()))
@@ -70,18 +70,18 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
     let (runtime, session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        mode_registry(),
-        "code".to_string(),
-        InstructionSet::default(),
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        ToolLimits::default(),
-    ));
+        prompt_modes: mode_registry(),
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            ToolLimits::default(),
+        )
+    }));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -135,18 +135,18 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
     let (runtime, session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        mode_registry(),
-        "code".to_string(),
-        InstructionSet::default(),
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        ToolLimits::default(),
-    ));
+        prompt_modes: mode_registry(),
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            ToolLimits::default(),
+        )
+    }));
 
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
     cmd_tx
@@ -180,22 +180,21 @@ fn start_mode_loop(
     provider: ScriptedProvider,
 ) -> (
     tokio::sync::mpsc::UnboundedSender<Command>,
-    tokio::task::JoinHandle<Result<(), miso::agent::protocol::AgentError>>,
+    tokio::task::JoinHandle<Result<miso::agent::types::Session, miso::agent::protocol::AgentError>>,
 ) {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (runtime, session) = start_runtime_with_settings(store, startup, CallSettings::default());
-    let handle = tokio::spawn(agent_task_with_modes(
-        cmd_rx,
-        provider,
-        CallSettings::default(),
-        session,
-        runtime,
-        mode_registry(),
-        "code".to_string(),
-        InstructionSet::default(),
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        ToolLimits::default(),
-    ));
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
+        prompt_modes: mode_registry(),
+        ..workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            ToolLimits::default(),
+        )
+    }));
     (cmd_tx, handle)
 }
 

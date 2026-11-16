@@ -45,23 +45,19 @@ async fn the_initial_root_snapshot_is_published() {
     );
     let (_commands, command_rx) = mpsc::unbounded_channel();
     let task = tokio::spawn(agent_task_with_subagents(
-        command_rx,
-        root,
+        LoopConfig::new(
+            command_rx,
+            root,
+            session,
+            runtime,
+            Arc::new(ToolRegistry::default()),
+        ),
         providers,
         std::path::PathBuf::from("unused"),
-        CallSettings::default(),
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".into(),
-        InstructionSet::default(),
-        Arc::new(ToolRegistry::default()),
-        ToolLimits::default(),
         Arc::new(AgentCatalog::default()),
         1,
         shell_permissions,
         rule_writer,
-        Arc::default(),
     ));
 
     // No command is sent and the session has no turns, so only the startup publish can change it.
@@ -129,8 +125,7 @@ async fn each_streamed_delta_is_published_once() {
         session.select_ready_user_turns();
         session.start_assistant_turn().unwrap();
     });
-    let mut tools = shell_assembly(Vec::new(), ToolLimits::default());
-    let mut work = WorkState::new(Scheduler::new(), false);
+    let mut call = streaming_call(Vec::new());
     for event in [
         ProviderEvent::TextDelta("a".into()),
         ProviderEvent::ReasoningSummaryDelta {
@@ -139,9 +134,7 @@ async fn each_streamed_delta_is_published_once() {
         },
     ] {
         let before = view.observe();
-        handle_stream_event(&mut runtime, Some(event), &mut tools, &mut work)
-            .await
-            .unwrap();
+        call.apply(&mut runtime, Some(event)).await.unwrap();
         assert!(!before.same(&view.observe()), "the delta is published");
     }
 }
@@ -164,17 +157,14 @@ async fn tool_argument_and_reasoning_text_deltas_under_the_limit_publish_nothing
         session.select_ready_user_turns();
         session.start_assistant_turn().unwrap();
     });
-    let mut tools = shell_assembly(vec!["shell".into()], ToolLimits::default());
-    let mut work = WorkState::new(Scheduler::new(), false);
-    handle_stream_event(
+    let mut call = streaming_call(vec!["shell".into()]);
+    call.apply(
         &mut runtime,
         Some(ProviderEvent::ToolCallStarted {
             item_id: "shell-item".into(),
             call_id: "shell-call".into(),
             name: "shell".into(),
         }),
-        &mut tools,
-        &mut work,
     )
     .await
     .unwrap();
@@ -189,9 +179,7 @@ async fn tool_argument_and_reasoning_text_deltas_under_the_limit_publish_nothing
             delta: "thinking".into(),
         },
     ] {
-        handle_stream_event(&mut runtime, Some(event), &mut tools, &mut work)
-            .await
-            .unwrap();
+        call.apply(&mut runtime, Some(event)).await.unwrap();
         assert!(
             published.same(&view.observe()),
             "a delta that changes nothing publishes nothing"

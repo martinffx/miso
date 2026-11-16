@@ -1,0 +1,385 @@
+use super::tool_call_assembly::{TOOL_CALL_LIMIT_ERROR, ToolCallAssembly};
+use super::work::fresh_child_assignment;
+use super::{AgentError, revert_submitting_user_turns, send_error, settle_turn};
+use crate::agent::live_session::LiveSession;
+use crate::agent::types::{ItemId, Session};
+use crate::config::ToolLimits;
+use crate::provider::types::{ProviderError, ProviderEvent};
+use crate::tool::{ToolInvocation, ToolRegistry};
+use futures::StreamExt;
+use std::collections::HashMap;
+use std::pin::Pin;
+use std::sync::Arc;
+
+type EventStream = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>;
+
+/// The phase of a Provider Call. Which of stream and tool-call assembly
+/// exist is encoded in the variant, so a live stream can never lack an
+/// assembly to feed its tool-call events into, and the "interrupt once the
+/// tools settle" flag only exists while tools are draining.
+enum CallPhase {
+    /// No stream, and no tool calls left over from a previous one.
+    Idle,
+    /// A provider stream is being consumed; `tools` assembles its tool calls.
+    Streaming {
+        stream: EventStream,
+        tools: ToolCallAssembly,
+    },
+    /// The stream ended (or was cancelled) but its tool calls may still await
+    /// approval or execution.
+    DrainingTools {
+        tools: ToolCallAssembly,
+        interrupt_after_tools_settle: bool,
+    },
+}
+
+/// What the loop must still do after one provider event was applied to the
+/// Session: the effects that live outside the Session.
+#[derive(Default)]
+pub(super) struct CallOutcome {
+    /// Tool calls that became admissible, for the scheduler.
+    pub(super) admit: Vec<ToolInvocation>,
+    /// How the event settled the turn, as the loop's startup gate.
+    pub(super) settled: CallEnd,
+    /// The stream failure this event revealed: a stream error, an unterminated
+    /// stream or a tool-call-limit overflow.
+    pub(super) failure: Option<String>,
+}
+
+/// The effect of an event on whether the loop may start its next provider call.
+#[derive(Default)]
+pub(super) enum CallEnd {
+    /// The event does not change the gate.
+    #[default]
+    Unchanged,
+    /// Close the gate.
+    Close,
+    /// Read the gate back from the queued User Turns: the turn just ended.
+    AfterInterrupt,
+    /// Open the gate if true, never close it.
+    OpenIf(bool),
+    /// The stream failed with provider work still running: cancel and drain
+    /// that work, then interrupt the turn, set the gate from the queued User
+    /// Turns and report the error, if any.
+    DrainThenFail(Option<ProviderError>),
+}
+
+/// A Provider Call: one model request's stream, the tool calls it assembles
+/// and the calls its turn has seen across continuation streams.
+pub(super) struct ProviderCall {
+    phase: CallPhase,
+    /// Tool calls seen so far in the current turn, carried across the
+    /// continuation streams of a turn to enforce the per-turn call limit.
+    calls_this_turn: usize,
+}
+
+impl ProviderCall {
+    pub(super) fn new() -> Self {
+        Self {
+            phase: CallPhase::Idle,
+            calls_this_turn: 0,
+        }
+    }
+
+    pub(super) fn is_streaming(&self) -> bool {
+        matches!(self.phase, CallPhase::Streaming { .. })
+    }
+
+    /// Begin consuming `stream`. A call that is not a continuation of the
+    /// turn's previous stream starts the turn's call count afresh.
+    pub(super) fn start(
+        &mut self,
+        stream: EventStream,
+        registry: Arc<ToolRegistry>,
+        tool_names: Vec<String>,
+        limits: ToolLimits,
+        continuation: bool,
+    ) {
+        if !continuation {
+            self.calls_this_turn = 0;
+        }
+        let tools = ToolCallAssembly::new(registry, tool_names, limits, self.calls_this_turn);
+        self.phase = CallPhase::Streaming { stream, tools };
+    }
+
+    /// The next event of the stream, `None` when it ended. Pends forever when
+    /// no stream is being consumed.
+    pub(super) async fn next(&mut self) -> Option<ProviderEvent> {
+        match &mut self.phase {
+            CallPhase::Streaming { stream, .. } => stream.next().await,
+            _ => std::future::pending().await,
+        }
+    }
+
+    /// Session item per provider call id of the assembled tool calls.
+    pub(super) fn tool_call_ids(&self) -> HashMap<ItemId, String> {
+        self.tools()
+            .map(ToolCallAssembly::tool_call_ids)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn call_count(&self) -> usize {
+        self.tools().map_or(0, ToolCallAssembly::call_count)
+    }
+
+    fn tools(&self) -> Option<&ToolCallAssembly> {
+        match &self.phase {
+            CallPhase::Idle => None,
+            CallPhase::Streaming { tools, .. } | CallPhase::DrainingTools { tools, .. } => {
+                Some(tools)
+            }
+        }
+    }
+
+    /// Apply one event (`None` is the stream ending) to the Session. A
+    /// terminal event ends the stream, keeping the assembly for tools still
+    /// settling and remembering how many calls the turn has seen.
+    pub(super) async fn apply(
+        &mut self,
+        live: &mut LiveSession,
+        event: Option<ProviderEvent>,
+    ) -> Result<CallOutcome, AgentError> {
+        let CallPhase::Streaming { tools, .. } = &mut self.phase else {
+            return Ok(CallOutcome::default());
+        };
+        let (outcome, ended) = apply_event(live, event, tools)?;
+        if let Some(interrupt_after_tools_settle) = ended {
+            self.stop_stream(interrupt_after_tools_settle);
+            if let CallPhase::DrainingTools { tools, .. } = &self.phase {
+                self.calls_this_turn = tools.calls_seen();
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// The stream was cancelled: it is dropped but its assembly stays for
+    /// whatever tools are still open.
+    pub(super) fn cancel(&mut self) {
+        self.stop_stream(false);
+    }
+
+    fn stop_stream(&mut self, interrupt_after_tools_settle: bool) {
+        self.phase = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
+            CallPhase::Streaming { tools, .. } => CallPhase::DrainingTools {
+                tools,
+                interrupt_after_tools_settle,
+            },
+            other => other,
+        };
+    }
+
+    /// Drop the stream, the assembly and any pending interrupt.
+    pub(super) fn abandon(&mut self) {
+        self.phase = CallPhase::Idle;
+    }
+
+    pub(super) fn interrupt_pending(&self) -> bool {
+        matches!(
+            self.phase,
+            CallPhase::DrainingTools {
+                interrupt_after_tools_settle: true,
+                ..
+            }
+        )
+    }
+
+    pub(super) fn clear_interrupt(&mut self) {
+        if let CallPhase::DrainingTools {
+            interrupt_after_tools_settle,
+            ..
+        } = &mut self.phase
+        {
+            *interrupt_after_tools_settle = false;
+        }
+    }
+}
+
+/// Apply `maybe_event` to the Session. The second value is `Some` when the
+/// stream is over, carrying whether to interrupt once its tools settle.
+fn apply_event(
+    live: &mut LiveSession,
+    maybe_event: Option<ProviderEvent>,
+    tool_calls: &mut ToolCallAssembly,
+) -> Result<(CallOutcome, Option<bool>), AgentError> {
+    if live.session().has_submitting_child_results()
+        && matches!(&maybe_event, Some(event) if !matches!(event, ProviderEvent::Error(_)))
+    {
+        live.update(accept_submitting_turn_on_first_provider_event)?;
+    }
+    let rejected_children = live.session().has_submitting_child_results()
+        && matches!(&maybe_event, None | Some(ProviderEvent::Error(_)));
+    if rejected_children {
+        live.update(|session| session.revert_child_results());
+    }
+    let mut outcome = CallOutcome::default();
+    let mut interrupt_after_tools_settle = false;
+    let ended = match maybe_event {
+        Some(ProviderEvent::TextDelta(delta)) => {
+            live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                session.append_response_text(&delta);
+                Ok::<(), AgentError>(())
+            })?;
+            false
+        }
+        Some(ProviderEvent::ReasoningSummaryDelta { provider_id, delta }) => {
+            live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                session.append_reasoning_summary_delta(provider_id, &delta);
+                Ok::<(), AgentError>(())
+            })?;
+            false
+        }
+        Some(ProviderEvent::ReasoningStarted { provider_id }) => {
+            live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                session.start_reasoning_item(provider_id);
+                Ok::<(), AgentError>(())
+            })?;
+            false
+        }
+        Some(ProviderEvent::ReasoningDone(reasoning)) => {
+            live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                let provider = session.settings().model.provider();
+                session.complete_reasoning_item(
+                    provider,
+                    reasoning.provider_id,
+                    reasoning.summaries,
+                    reasoning.content,
+                    reasoning.encrypted_content,
+                );
+                Ok::<(), AgentError>(())
+            })?;
+            false
+        }
+        Some(ProviderEvent::ReasoningTextDelta { .. }) => {
+            // Provider-only event support is intentionally ahead of Agent persistence and rendering.
+            live.update(accept_submitting_turn_on_first_provider_event)?;
+            false
+        }
+        Some(ProviderEvent::ToolCallStarted {
+            item_id,
+            call_id,
+            name,
+        }) => {
+            let assembled = live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                Ok::<_, AgentError>(tool_calls.start(session, item_id, call_id, name))
+            })?;
+            if let Err(error) = assembled {
+                send_error(live, AgentError::Other(error));
+            }
+            false
+        }
+        Some(ProviderEvent::ToolCallArgumentsDelta { item_id, delta }) => {
+            let assembled = live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                Ok::<_, AgentError>(tool_calls.append_delta(session, &item_id, delta))
+            })?;
+            if let Err(error) = assembled {
+                send_error(live, AgentError::Other(error));
+            }
+            outcome.admit = tool_calls.take_admissible();
+            false
+        }
+        Some(ProviderEvent::ToolCallArgumentsDone { item_id, arguments }) => {
+            let assembled = live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                Ok::<_, AgentError>(tool_calls.complete(session, &item_id, arguments))
+            })?;
+            if let Err(error) = assembled {
+                send_error(live, AgentError::Other(error));
+            }
+            outcome.admit = tool_calls.take_admissible();
+            false
+        }
+        Some(ProviderEvent::Done { .. }) => {
+            let had_tool_calls = tool_calls.has_calls();
+            let overflowed = tool_calls.overflowed();
+            live.update(|session| {
+                accept_submitting_turn_on_first_provider_event(session)?;
+                tool_calls.fail_incomplete(session);
+                Ok::<(), AgentError>(())
+            })?;
+            outcome.admit = tool_calls.take_admissible();
+            outcome.settled = if overflowed {
+                let _ = live.update(|session| session.await_tool_response());
+                // The turn ends once its executable calls settle; a question that is still
+                // waiting is withdrawn rather than offered.
+                live.update(|session| session.withdraw_asked_questions());
+                if live.session().has_open_tool_item() {
+                    interrupt_after_tools_settle = true;
+                    CallEnd::Close
+                } else {
+                    live.update(|session| session.interrupt_assistant_turn());
+                    CallEnd::AfterInterrupt
+                }
+            } else if live.session().has_open_tool_item() || had_tool_calls {
+                let _ = live.update(|session| session.await_tool_response());
+                CallEnd::OpenIf(live.update(settle_turn).allows_startup_call())
+            } else {
+                live.update(|session| session.finalize_assistant_turn())?;
+                CallEnd::AfterInterrupt
+            };
+            true
+        }
+        Some(ProviderEvent::Error(err)) => {
+            outcome.failure = Some(err.to_string());
+            live.update(|session| tool_calls.fail_incomplete(session));
+            outcome.settled = stream_failed(live, rejected_children, Some(err))?;
+            true
+        }
+        None => {
+            outcome.failure = Some("provider stream ended without a terminal event".into());
+            live.update(|session| tool_calls.fail_incomplete(session));
+            outcome.settled = stream_failed(live, rejected_children, None)?;
+            true
+        }
+    };
+    if tool_calls.overflowed() && outcome.failure.is_none() {
+        outcome.failure = Some(TOOL_CALL_LIMIT_ERROR.into());
+    }
+    Ok((outcome, ended.then_some(interrupt_after_tools_settle)))
+}
+
+/// The stream failed (`error`) or ended without a terminal event (`None`).
+/// A failure before the turn was accepted reverts its User Turns and gives
+/// up the startup gate; otherwise provider tool work is left for the loop to
+/// drain.
+fn stream_failed(
+    live: &mut LiveSession,
+    rejected_children: bool,
+    error: Option<ProviderError>,
+) -> Result<CallEnd, AgentError> {
+    if (live.session().has_submitting_user_turn() || rejected_children)
+        && !live.session().is_in_flight()
+    {
+        if live.session().has_submitting_user_turn() {
+            live.update(revert_submitting_user_turns)?;
+        }
+        if let Some(error) = error {
+            send_error(live, AgentError::Provider(error));
+        }
+        return Ok(CallEnd::Close);
+    }
+    Ok(CallEnd::DrainThenFail(error))
+}
+
+fn accept_submitting_turn_on_first_provider_event(session: &mut Session) -> Result<(), AgentError> {
+    let accepted_child_results = session.accept_child_results();
+    if fresh_child_assignment(session)
+        || (accepted_child_results && !session.has_active_assistant_turn())
+    {
+        session.start_assistant_turn()?;
+    }
+    if session.has_submitting_user_turn()
+        && (!session.has_active_assistant_turn() || accepted_child_results)
+    {
+        session.mark_submitting_user_turns_done(&session.submitting_user_turn_ids())?;
+        if !session.has_active_assistant_turn() {
+            session.start_assistant_turn()?;
+        }
+    }
+    Ok(())
+}

@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
+use crate::agent::agent_loop::{LoopConfig, agent_task_with_subagents};
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::{LiveSession, LiveSessionError, SessionView};
-use crate::agent::loop_task::agent_task_with_subagents;
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::types::{CallSettings, Session};
@@ -245,7 +245,7 @@ impl MisoAgent {
 
     /// The tools the Agent loop runs, scoped to the Session's Workspace Root and Client Environment.
     fn tool_registry(&self) -> Result<crate::tool::ToolRegistry, AgentError> {
-        crate::agent::loop_task::runtime_tools(
+        crate::agent::tools::runtime_tools(
             self.context.origin.workspace_root().to_path_buf(),
             self.context.env.shell(),
             self.context.env.clone(),
@@ -272,24 +272,29 @@ impl MisoAgent {
                 provider.clone(),
                 self.auth_path.clone(),
             );
+            let config = LoopConfig {
+                settings: self.initial_settings,
+                prompt_modes: self.prompt_modes,
+                mode_id: self.initial_mode_id,
+                instructions: self.context.instructions.clone(),
+                limits: self.tool_limits,
+                skills: self.context.skills.clone(),
+                ..LoopConfig::new(
+                    command_rx,
+                    provider,
+                    self.initial_session,
+                    self.live_session,
+                    Arc::new(registry),
+                )
+            };
             agent_task_with_subagents(
-                command_rx,
-                provider,
+                config,
                 providers,
                 self.auth_path,
-                self.initial_settings,
-                self.initial_session,
-                self.live_session,
-                self.prompt_modes,
-                self.initial_mode_id,
-                self.context.instructions.clone(),
-                Arc::new(registry),
-                self.tool_limits,
                 self.context.agents.clone(),
                 self.max_children,
                 self.shell_permissions,
                 self.rule_writer,
-                self.context.skills.clone(),
             )
             .await
         });

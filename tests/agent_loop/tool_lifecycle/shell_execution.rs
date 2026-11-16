@@ -41,19 +41,18 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     let store = session_store(state.path());
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task_with_modes_and_shell(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        PathBuf::from("/bin/sh"),
-        ToolLimits::default(),
-    ));
+        ..sh_workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits::default(),
+            Default::default(),
+        )
+    }));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -208,19 +207,18 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
     let store = session_store(state.path());
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task_with_modes_and_shell(
-        cmd_rx,
-        provider,
+    let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        PathBuf::from("/bin/sh"),
-        ToolLimits::default(),
-    ));
+        ..sh_workspace_config(
+            cmd_rx,
+            provider,
+            session,
+            runtime,
+            workspace.path().to_path_buf(),
+            ToolLimits::default(),
+            Default::default(),
+        )
+    }));
     cmd_tx
         .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),

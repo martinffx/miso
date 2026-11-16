@@ -308,24 +308,23 @@ fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded
     let root = session.id();
     let (commands, input) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let _ = run_agent_loop(
-            input,
+        let _ = run_agent_loop(LoopConfig {
+            commands: input,
             provider,
-            CallSettings::default(),
+            settings: CallSettings::default(),
             session,
-            runtime,
-            PromptModeRegistry::built_in(),
-            "code".into(),
-            InstructionSet::default(),
-            Arc::new(ToolRegistry::default()),
-            ToolLimits::default(),
-            None,
-            None,
-            None,
-            Arc::default(),
-            crate::agent::shell_permissions::LoopRules::None,
-            None,
-        )
+            live: runtime,
+            prompt_modes: PromptModeRegistry::built_in(),
+            mode_id: "code".into(),
+            instructions: InstructionSet::default(),
+            registry: Arc::new(ToolRegistry::default()),
+            limits: ToolLimits::default(),
+            skills: Arc::default(),
+            wiring: LoopWiring {
+                rules: crate::agent::shell_permissions::LoopRules::None,
+                ..LoopWiring::default()
+            },
+        })
         .await;
     });
     Forwarded {

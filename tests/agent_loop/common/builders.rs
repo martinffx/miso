@@ -1,5 +1,64 @@
 use super::*;
 
+/// A loop config over the real workspace tools, in the Client Environment's shell.
+pub(crate) fn workspace_config<P>(
+    commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    provider: P,
+    session: Session,
+    live: LiveSession,
+    workspace: PathBuf,
+    limits: ToolLimits,
+) -> LoopConfig<P> {
+    let shell = miso::project::ClientEnv::capture().shell();
+    config_in(
+        commands,
+        provider,
+        session,
+        live,
+        (workspace, shell),
+        limits,
+        Arc::default(),
+    )
+}
+
+/// As `workspace_config`, in `/bin/sh` and with the given skills.
+pub(crate) fn sh_workspace_config<P>(
+    commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    provider: P,
+    session: Session,
+    live: LiveSession,
+    workspace: PathBuf,
+    limits: ToolLimits,
+    skills: Arc<miso::skills::SkillCatalog>,
+) -> LoopConfig<P> {
+    config_in(
+        commands,
+        provider,
+        session,
+        live,
+        (workspace, PathBuf::from("/bin/sh")),
+        limits,
+        skills,
+    )
+}
+
+fn config_in<P>(
+    commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    provider: P,
+    session: Session,
+    live: LiveSession,
+    (workspace, shell): (PathBuf, PathBuf),
+    limits: ToolLimits,
+    skills: Arc<miso::skills::SkillCatalog>,
+) -> LoopConfig<P> {
+    let registry = workspace_tools(workspace, shell, &limits, skills.clone()).unwrap();
+    LoopConfig {
+        limits,
+        skills,
+        ..LoopConfig::new(commands, provider, session, live, registry)
+    }
+}
+
 pub(crate) async fn agent_task<P: Provider + Send + 'static>(
     command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
     provider: P,
@@ -7,19 +66,19 @@ pub(crate) async fn agent_task<P: Provider + Send + 'static>(
     initial_session: Session,
     session_runtime: LiveSession,
 ) -> Result<(), AgentError> {
-    agent_task_with_modes(
-        command_rx,
-        provider,
-        initial_settings,
-        initial_session,
-        session_runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        ToolLimits::default(),
-    )
+    run_agent_loop(LoopConfig {
+        settings: initial_settings,
+        ..workspace_config(
+            command_rx,
+            provider,
+            initial_session,
+            session_runtime,
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            ToolLimits::default(),
+        )
+    })
     .await
+    .map(|_| ())
 }
 
 pub(crate) fn project() -> Project {

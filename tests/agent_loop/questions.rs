@@ -6,9 +6,8 @@ use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{Command, Decision, QuestionId, QuestionResponse};
 use miso::agent::question::QuestionReply;
-use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus};
+use miso::agent::types::{Session, ToolItemStatus, TurnStatus};
 use miso::config::ToolLimits;
-use miso::instructions::InstructionSet;
 use miso::prompt::{PromptMode, PromptModeRegistry};
 use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
 use std::num::NonZeroUsize;
@@ -539,20 +538,19 @@ async fn question_supports_injected_custom_registry_in_custom_mode() {
     registry.register(Arc::new(QuestionTool::new())).unwrap();
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
-    let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
-        command_rx,
-        ScriptedProvider::new(vec![question_calls(1, false), done()], observations.clone()),
-        CallSettings::default(),
-        session,
-        runtime,
-        PromptModeRegistry::with_configured(vec![
+    let task = tokio::spawn(run_agent_loop(LoopConfig {
+        prompt_modes: PromptModeRegistry::with_configured(vec![
             PromptMode::new("custom", "Custom", "custom instructions").unwrap(),
         ]),
-        "custom".into(),
-        InstructionSet::default(),
-        Arc::new(registry),
-        ToolLimits::default(),
-    ));
+        mode_id: "custom".into(),
+        ..LoopConfig::new(
+            command_rx,
+            ScriptedProvider::new(vec![question_calls(1, false), done()], observations.clone()),
+            session,
+            runtime,
+            Arc::new(registry),
+        )
+    }));
     commands
         .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
@@ -672,18 +670,13 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
             start_runtime(store.clone(), StartupSessionMode::Resume(id.session_id));
         let observations = ProviderObservations::default();
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-        let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
+        let task = tokio::spawn(run_agent_loop(LoopConfig::new(
             command_rx,
             ScriptedProvider::new(vec![done()], observations.clone()),
-            CallSettings::default(),
             recovered,
             runtime,
-            PromptModeRegistry::built_in(),
-            "code".into(),
-            InstructionSet::default(),
             Arc::new(miso::tool::ToolRegistry::default()),
-            ToolLimits::default(),
-        ));
+        )));
         commands
             .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
