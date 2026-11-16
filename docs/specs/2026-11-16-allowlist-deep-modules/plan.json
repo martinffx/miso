@@ -1,0 +1,1040 @@
+{
+  "feature": "allowlist-deep-modules",
+  "spec": "docs/specs/2026-11-16-allowlist-deep-modules/design.md",
+  "goal": "Take src/agent/types.rs, src/agent/loop_task.rs and src/ui/realm/model.rs to <=1000 lines and off the size allowlist by extracting deep modules, delivered as a three-PR stack: Session, Agent loop, Model.",
+  "preserved_behavior": [
+    "No user-visible change in the UI or the Agent; Session Record format and miso.toml unchanged",
+    "A refused or no-op transition publishes nothing (ADR-0012); a trusted Session is never re-validated (ADR-0003)",
+    "No test deleted, skipped or weakened; tests that drove private internals move to the new interface",
+    "make lint and make test pass after every task; allowlist recorded sizes only go down; a PR opens only when its layer's file is <=1000"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Session (PR 1)",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Remove dead and test-only Session methods; give SessionValidationError its own module",
+          "depends_on": [],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 1 research (dead or alias methods; SessionValidationError placement row)",
+            "Integration-test call sites: tests/agent_loop submitting_gap.rs, common/turn_views.rs, persistence.rs, common/builders.rs, steering/tool_responses.rs, shell_settlement.rs"
+          ],
+          "description": "Delete interrupt_open_tool_items (alias of cancel_running_tool_items) and update its callers. Rewrite every test use of submitting_user_turn_id, append_tool_call and tool_item_output on the public API (submitting_user_turn_ids().first(), append_provider_tool_call, provider_tool_item(id) getters) or as helpers in tests/agent_loop/common, then delete those Session methods; #[cfg(test)] would not reach tests/. Move SessionValidationError and its helpers from types/durable.rs to a new types/error.rs and re-export it at miso::agent::types::SessionValidationError. Projection: types.rs about -50 lines.",
+          "files": {
+            "reuse": [
+              "src/agent/types/durable.rs"
+            ],
+            "create": [
+              "src/agent/types/error.rs"
+            ],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/types/durable.rs",
+              "tests/agent_loop/common.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "existing Session and integration tests at the public API"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "the four methods no longer exist",
+              "SessionValidationError path unchanged for callers",
+              "allowlist size for types.rs lowered"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "User Turn rules live in UserTurn with private state",
+          "depends_on": [
+            "T1"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 1: group B, depth table (user_turn.rs getters only), Accumulation precedent",
+            "ADR-0011, ADR-0012 (Same by pointer)"
+          ],
+          "description": "Make UserTurn fields private and give it transition methods that return Result (status rules move from Session into UserTurn). Move Session's accumulation and pending_restorations into a private-field struct in types/user_turn.rs with its own Same, following Accumulation. Session keeps its public method names and the session-wide guards (at most one Pending User Turn, call-id uniqueness) and only locates the turn and applies the planned transition with copy-on-write on a real change. Move only status-only predicates from the loop; loop policy (start/latch predicates, settle_turn) stays for P2. Projection: types.rs about -255.",
+          "files": {
+            "reuse": [
+              "src/agent/types/user_turn.rs Accumulation"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/types/user_turn.rs",
+              "src/agent/types/tests.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "UserTurns state (accumulation + pending restorations)",
+              "requirement": "Hide User Turn session-wide state behind private fields so types.rs drops below 1000 without a shallow split",
+              "consumers": [
+                "Session User Turn transitions",
+                "LiveSession recovery"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "types/tests User Turn topics: legal and refused transitions",
+              "refused or no-op User Turn transition leaves the Session ptr-equal (Same)",
+              "live_session and agent_loop suites"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "no UserTurn field is pub(super) or wider",
+              "types.rs lowered in the allowlist"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Assistant Turn streaming rules live in AssistantTurn",
+          "depends_on": [
+            "T2"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 1: group C; Layer 2: final-answer extraction loop_task 1044-1053, 1110-1145"
+          ],
+          "description": "Same pattern for group C: AssistantTurn owns text and reasoning merging, await/resume/finalize/interrupt rules with private fields; Session keeps the at-most-one-active-Assistant-Turn guard, locating, and its method names. complete_reasoning_item receives the provider from the caller instead of reading settings. Add AssistantTurn::final_answer() as a pure query (consumed by the loop's child settlement). First-event acceptance stays in the loop for P2. Projection: types.rs about -247.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/types/assistant_turn.rs",
+              "src/agent/loop_task.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "AssistantTurn::final_answer",
+              "requirement": "Replace the loop's inline final-answer extraction",
+              "consumers": [
+                "loop child settlement (final_child_answer)"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "types/tests streamed text and reasoning, reasoning settling, assistant turn topics",
+              "refused transitions leave Same unchanged",
+              "child final answer tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "AssistantTurn item mutators no longer pub(super) to Session",
+              "types.rs lowered in the allowlist"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Child-result delivery transitions live beside their state",
+          "depends_on": [
+            "T3"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 1: group F; depth table (delegation.rs has no transitions)"
+          ],
+          "description": "Move import_child_result, select/accept/revert child results, settle_delegation and the pending/submitting queries' rules into types/delegation.rs on its delivery state with private fields; Session keeps method names and locating. Projection: types.rs about -140.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/types/delegation.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "types/tests delegation topics",
+              "live_session child recovery",
+              "agent_loop root subagent tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "types.rs lowered in the allowlist"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Move Session test scaffolding out and take types.rs off the allowlist",
+          "depends_on": [
+            "T4"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 1",
+            "Challenge B1: cfg(test) scaffolding about 120 lines (TurnsMutForTest, test constructors, fixture_tool_result, test-only recovers)"
+          ],
+          "description": "Move #[cfg(test)] Session scaffolding into a #[cfg(test)] child module of types. Gate: wc -l src/agent/types.rs <= 1000, then remove its allowlist entry. If still over, put tool-item locating and the group D wrappers behind a private-field type before PR 1 opens; never move impl blocks to shed lines.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/agent/types/test_support.rs"
+            ],
+            "modify": [
+              "src/agent/types.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "all Session unit tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "src/agent/types.rs <= 1000 lines",
+              "types.rs not in scripts/file-size-allowlist",
+              "PR 1 (Session) can open"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Agent loop (PR 2, on PR 1)",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Rename loop_task to agent_loop",
+          "depends_on": [
+            "T5"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 2 Naming"
+          ],
+          "description": "Pure rename of the module and its directory (src/agent/loop_task.rs and loop_task/ to agent_loop.rs and agent_loop/), updating src/agent.rs, app.rs, subagents.rs, tests/agent_loop imports, the allowlist entry, agent.md, ADR-0003 and ADR-0008. Add the term Agent loop to root CONTEXT.md. Leave historical docs/specs untouched.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent.rs",
+              "src/app.rs",
+              "src/agent/subagents.rs",
+              "CONTEXT.md",
+              "docs/adr/0008-event-driven-layered-architecture.md",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "existing tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "git diff -M shows renames",
+              "test counts unchanged"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "One LoopConfig and tidy entry points",
+          "depends_on": [
+            "T6"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 2 entry points and dead code"
+          ],
+          "description": "Replace run_agent_loop's 16 positional parameters and the four test-only agent_task_with_* wrappers with one LoopConfig that tests build; move runtime_tools to src/agent/tools.rs; turn the error maps into From impls; delete the dead code the research lists (let _ = stop_reason, start_save pass-through, duplicate signal_child_cancellation, Ruling's second impl block, wrong after_settle doc). Gate: agent_loop.rs about 2,860.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/tools.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "tests/agent_loop/common.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "LoopConfig",
+              "requirement": "Replace 16 positional params and 4 wrappers",
+              "consumers": [
+                "agent_task_with_subagents",
+                "child_task",
+                "integration tests"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "tests/agent_loop suite"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "agent_loop.rs about 2,860 or less"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "ToolCallAssembly keeps its maps private",
+          "depends_on": [
+            "T7"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 2 leaked fields (item_ids, call_ids)"
+          ],
+          "description": "Make item_ids and call_ids private and add tool_call_ids() for the launch refresh; rewrite the shell_protocol_errors tests that read the maps at the assembly's interface.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop/tool_call_assembly.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/tests/shell_protocol_errors.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "shell protocol error tests",
+              "launch refresh tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "no pub(super) fields on ToolCallAssembly"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Provider Call owns the stream and its reducer",
+          "depends_on": [
+            "T8"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 2 candidate 1 Provider Call"
+          ],
+          "description": "call_state.rs becomes the Provider Call: private CallPhase, calls_this_turn and ToolCallAssembly; absorbs handle_stream_event, first-event acceptance and the Done/overflow/Error/None endings; apply(live, event) returns CallOutcome { admit, settled, failure } instead of taking &mut WorkState. Rewrite the publishing and shell_stream_failure tests at its interface. Projection about -320.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop/call_state.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/tests/publishing.rs",
+              "src/agent/agent_loop/tests/shell_stream_failure.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "CallOutcome",
+              "requirement": "Return stream effects instead of mutating loop state",
+              "consumers": [
+                "run_agent_loop streaming arm",
+                "ChildRun"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "stream reducer contract tests at Provider Call",
+              "agent_loop steering and tool lifecycle suites"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "no pub(super) fields on CallState"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Work owns scheduler, materialization and the start latch",
+          "depends_on": [
+            "T9"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 2 candidate 2 Work; allow_startup_call coupling; stop sequences"
+          ],
+          "description": "WorkState gets private fields and absorbs scheduler_reducer.rs, Settled/settle_turn and the start predicates (can_start_provider_call, has_user_turn_provider_start); the 23 latch writes become five transitions; StopPoint {StartupGap, Idle, Stream, Shutdown, NewSession} replaces the five near-duplicate stop sequences, preserving the cancel order (drop stream, revert child results, restore materialization, drain scheduler, recover or interrupt, drop_all). SaveQueue leaves WorkState. Gate: agent_loop.rs below about 1,700; report before continuing if missed.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/tests/todo_settlement.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": [
+              "src/agent/agent_loop/scheduler_reducer.rs"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "StopPoint",
+              "requirement": "Merge five near-duplicate cancel/stop sequences",
+              "consumers": [
+                "startup gap",
+                "idle",
+                "stream",
+                "shutdown",
+                "/clear"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "cancel, steer and shutdown ordering tests",
+              "todo settlement at Work's interface"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "agent_loop.rs < about 1,700",
+              "no pub(super) fields on WorkState"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Prompt decisions module",
+          "depends_on": [
+            "T10"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 2 candidate 3"
+          ],
+          "description": "prompt_decisions.rs exposes decide, answer and recheck, each returning Settled; hides Ruling, rejection publishing, the prepared-clone commit and the remember-rule sink.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/agent/agent_loop/prompt_decisions.rs"
+            ],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "prompt_decisions",
+              "requirement": "Move 236 lines of approval/question rules behind three functions",
+              "consumers": [
+                "idle and stream command dispatch"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "approval decision and question answer tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Config saves and Child Run",
+          "depends_on": [
+            "T11"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 2 candidate 4"
+          ],
+          "description": "config_saves.rs (request, commit, next, publish) owns SaveQueue and the env-lock refusal; ChildRun (observe(&CallOutcome), settle) owns provider_failure precedence and uses AssistantTurn::final_answer; rewrite settle_outcome/child_response tests at ChildRun.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/agent/agent_loop/config_saves.rs"
+            ],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/tests/skills_and_settlement.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "config_saves",
+              "requirement": "Serialized config saves out of WorkState",
+              "consumers": [
+                "/config Set commands"
+              ]
+            },
+            {
+              "name": "ChildRun",
+              "requirement": "Child settlement precedence",
+              "consumers": [
+                "child_task teardown"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "config tests in agent_loop",
+              "child settlement tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "One command dispatcher",
+          "depends_on": [
+            "T12"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 2 in-file deduplication"
+          ],
+          "description": "Merge the idle, stream and startup-gap command tables into one dispatcher keyed by phase, keeping route_command before child_command_allowed.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "steering, settings and tool lifecycle suites"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface"
+            ]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "One event select and a Starting phase; agent_loop.rs off the allowlist",
+          "depends_on": [
+            "T13"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 2 run_agent_loop phases"
+          ],
+          "description": "Merge the Idle and Stream select! sites into one biased event select (closed() first); add a Starting phase to CallPhase replacing wait_for_stream_start's sub-loop; leave Switching as is unless measurement requires it; RootSubagents::refresh_if_stale owns last_launch_generation. Remove the allowlist entry; if agent_loop.rs is still over 1000, stop and report rather than splitting shallowly.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/call_state.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "full agent_loop suite"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "src/agent/agent_loop.rs <= 1000 lines",
+              "not in allowlist",
+              "PR 2 (Agent loop) can open"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Model (PR 3, on PR 2)",
+      "tasks": [
+        {
+          "id": "T15",
+          "name": "Size the remaining Model seams (spike)",
+          "depends_on": [
+            "T14"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3 arithmetic (about 1,900 after candidates 1-4)"
+          ],
+          "description": "Read-only: size a Submission owner over a typed Composer handle (removing string attrs and both mirrors), the inspector draw moved into AgentInspector, and the theme as a shared fact. Report whether they close the about-900-line gap. If not, the user chooses Composer-owned Pickers or an interim allowlist size before T16.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/agents.rs"
+            ],
+            "create": [],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "none (report only)"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "user decision recorded in design.md"
+            ]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "Delete dead Model code and narrow visibility",
+          "depends_on": [
+            "T15"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3 dead and test-only code"
+          ],
+          "description": "Remove unreachable PickerKind::Providers arms and the [DEBUG-file-ref] tracing (confirm with the user first); narrow pub methods with no outside caller.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "model tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface"
+            ]
+          }
+        },
+        {
+          "id": "T17",
+          "name": "Move Model helpers to their existing owners",
+          "depends_on": [
+            "T16"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3 concern map (modify rows)"
+          ],
+          "description": "Hold helpers to store/turn.rs, git probe spawn to git_probe.rs, banner to views, theme names to theme.rs.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/store/turn.rs",
+              "src/ui/realm/git_probe.rs",
+              "src/ui/theme.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "model and store tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface"
+            ]
+          }
+        },
+        {
+          "id": "T18",
+          "name": "Dedupe Model construction and move test helpers",
+          "depends_on": [
+            "T17"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3"
+          ],
+          "description": "new_test builds through new's path; test publish helpers move to model/tests/harness.rs.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests/harness.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "model tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface"
+            ]
+          }
+        },
+        {
+          "id": "T19",
+          "name": "Pure root layout module",
+          "depends_on": [
+            "T18"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3 candidate 3"
+          ],
+          "description": "layout.rs exposes measure(LayoutInputs, agents_height) -> Layout and hides the consts, two-pass calculation and give-way rules; tests that read footer_rows/layout_metrics assert on measure instead.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/ui/realm/model/layout.rs"
+            ],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests/view_render.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Layout",
+              "requirement": "One entry point for root layout arithmetic",
+              "consumers": [
+                "Model::view",
+                "layout tests"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "view_render and layout tests at measure"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface"
+            ]
+          }
+        },
+        {
+          "id": "T20",
+          "name": "ReportedFailures and Restorations",
+          "depends_on": [
+            "T18"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3 candidate 4"
+          ],
+          "description": "Two Model-held modules with private state: ReportedFailures (preparation and prompt failures, root-over-child precedence, wording) and Restorations (offer, take, done, undo).",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/ui/realm/model/reported_failures.rs",
+              "src/ui/realm/model/restorations.rs"
+            ],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ReportedFailures",
+              "requirement": "Hide handled_* maps and precedence",
+              "consumers": [
+                "observe_session steps"
+              ]
+            },
+            {
+              "name": "Restorations",
+              "requirement": "Hide restoration dedupe and rollback",
+              "consumers": [
+                "submission settlement"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "failure reporting and restoration model tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface"
+            ]
+          }
+        },
+        {
+          "id": "T21",
+          "name": "Prompt band owner",
+          "depends_on": [
+            "T20"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3 candidate 2"
+          ],
+          "description": "One owner for the prompt band: one enum replaces prompt_calls/question_shown; owns the three prompt handles, band rows, both precedence rules, the drawn guard, child deny vs root cancel; show returns BandChange. Name it with a glossary term (screen::PromptBand is taken).",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/ui/realm/model/prompt_band.rs"
+            ],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Prompt band owner",
+              "requirement": "Remove correlated Options and ~350 lines of band logic from Model",
+              "consumers": [
+                "observe_session",
+                "update",
+                "view"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "prompt band, permissions and question model tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface"
+            ]
+          }
+        },
+        {
+          "id": "T22",
+          "name": "File search worker into file_reference",
+          "depends_on": [
+            "T18"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3 concern map"
+          ],
+          "description": "Move the search worker protocol and generation out of Model into file_reference.rs.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/file_reference.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "file picker and file reference tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface"
+            ]
+          }
+        },
+        {
+          "id": "T23",
+          "name": "Pickers core",
+          "depends_on": [
+            "T22"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3 candidate 1"
+          ],
+          "description": "Pickers owns ActivePicker and CommandPicker with per-kind dispatch inside; input(PickerInput) -> PickerEffect; Help and Agents rules hidden.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/ui/realm/model/pickers.rs"
+            ],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Pickers / PickerEffect",
+              "requirement": "Per-kind picker behaviour out of Model (~800 lines)",
+              "consumers": [
+                "Composer picker messages",
+                "Model::update"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "picker model tests at PickerEffect"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface"
+            ]
+          }
+        },
+        {
+          "id": "T24",
+          "name": "Provider chain into Pickers; drop the Composer's picker mirror",
+          "depends_on": [
+            "T23"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3 coupling (mirrored state)"
+          ],
+          "description": "Move ProviderPicker and the provider chain into Pickers; remove the Composer's copied picker state kept in step by Model.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/pickers.rs",
+              "src/ui/realm/components/composer.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "provider picker and composer tests"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface"
+            ]
+          }
+        },
+        {
+          "id": "T25",
+          "name": "Remaining Model seams chosen in T15; model.rs off the allowlist",
+          "depends_on": [
+            "T21",
+            "T24",
+            "T19"
+          ],
+          "bd": "miso-7zfa",
+          "inputs": [
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3",
+            "T15 report and user decision"
+          ],
+          "description": "Implement the seams the user chose in T15, one commit each (expected: Submission owner over a typed Composer handle removing string attrs and composer_line_count; inspector draw into AgentInspector; theme as a shared fact). Remove model.rs from the allowlist; the guard stays with an empty list.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/agents.rs",
+              "scripts/file-size-allowlist"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "full model test suite"
+            ],
+            "acceptance": [
+              "make lint passes (fmt, clippy both feature sets, file-size check)",
+              "make test passes",
+              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
+              "src/ui/realm/model.rs <= 1000 lines",
+              "scripts/file-size-allowlist empty",
+              "PR 3 (Model) can open"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
