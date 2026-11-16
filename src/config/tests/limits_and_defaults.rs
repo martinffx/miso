@@ -1,0 +1,155 @@
+use super::*;
+
+#[test]
+fn operational_limit_overrides_are_loaded() {
+    for (name, value) in OPERATIONAL_DEFAULTS {
+        let config: Config =
+            toml::from_str(&format!("[tools.limits]\n{name} = {}", value + 1)).unwrap();
+        assert_ne!(config.tools.limits, ToolLimits::default(), "{name}");
+        config.validate().unwrap();
+    }
+}
+
+#[test]
+fn operational_limits_reject_zero_with_setting_name() {
+    // A zero tool limit is a parse-time `NonZeroUsize` rejection, not a
+    // runtime `validate()` check, so the TOML itself fails to deserialize
+    // into `Config`. serde's message does not name the key; toml's span
+    // snippet does.
+    for (name, _) in OPERATIONAL_DEFAULTS {
+        let err = toml::from_str::<Config>(&format!("[tools.limits]\n{name} = 0")).unwrap_err();
+        assert!(
+            err.to_string().contains(&format!("{name} = 0")) && err.to_string().contains("nonzero"),
+            "{name}: {err}"
+        );
+    }
+}
+
+#[test]
+fn operational_defaults_are_emitted_and_round_trip() {
+    let contents = default_config_toml();
+    for (name, value) in OPERATIONAL_DEFAULTS {
+        assert!(contents.contains(&format!("{name} = {value}\n")), "{name}");
+    }
+    let config: Config = toml::from_str(contents).unwrap();
+    assert_eq!(config.tools.limits, ToolLimits::default());
+}
+
+#[test]
+fn operational_shell_default_cannot_exceed_maximum() {
+    let config: Config =
+        toml::from_str("[tools.limits]\nshell_default_timeout_ms = 11\nshell_max_timeout_ms = 10")
+            .unwrap();
+    let message = config.validate().unwrap_err().to_string();
+    assert!(message.contains("tools.limits.shell_default_timeout_ms"));
+    assert!(message.contains("tools.limits.shell_max_timeout_ms"));
+    let equal: Config =
+        toml::from_str("[tools.limits]\nshell_default_timeout_ms = 10\nshell_max_timeout_ms = 10")
+            .unwrap();
+    equal.validate().unwrap();
+}
+
+#[test]
+fn default_config_has_all_sensible_defaults() {
+    let config = Config::default();
+    assert_eq!(config.theme, "");
+    assert_eq!(config.log_level, "info");
+    assert_eq!(
+        config.model,
+        ModelId::from_legacy(ProviderKind::OpenAi, "openai/gpt-6.1-sol")
+    );
+    assert_eq!(config.mode, "code");
+    assert_eq!(config.reasoning_effort, None);
+    assert_eq!(config.file_reference_git_timeout_ms, 2_000);
+    assert_eq!(config.tools.limits.arguments_bytes.get(), 1024 * 1024);
+    assert_eq!(config.tools.limits.calls_per_turn.get(), 32);
+    assert_eq!(config.tools.limits.concurrent_tools.get(), 128);
+    assert_eq!(
+        config.tools.limits.edit_source_bytes.get(),
+        10 * 1024 * 1024
+    );
+    assert_eq!(
+        config.tools.limits.edit_result_bytes.get(),
+        10 * 1024 * 1024
+    );
+}
+
+#[test]
+fn agent_limits_default_and_validate() {
+    let config = Config::default();
+    assert_eq!(config.agents.max_concurrent, 4);
+    let config: Config = toml::from_str("[agents]\nmax_concurrent = 7").unwrap();
+    assert_eq!(config.agents.max_concurrent, 7);
+    assert!(config.validate().is_ok());
+    let config: Config = toml::from_str("[agents]\nmax_concurrent = 0").unwrap();
+    assert_eq!(
+        config.validate().unwrap_err().to_string(),
+        "agents.max_concurrent must be greater than zero"
+    );
+}
+
+#[test]
+fn provider_profiles_resolve_expected_model_catalogs() {
+    let openai = models_for_provider(OPENAI_OAUTH_PROVIDER);
+    assert_eq!(openai, models_for_provider(OPENAI_API_KEY_PROVIDER));
+    assert_eq!(openai[0].to_string(), "openai/gpt-6-astra");
+    assert!(openai.contains(&"openai/gpt-6.1-sol".parse().unwrap()));
+    assert!(
+        openai
+            .iter()
+            .all(|id| id.provider() == ProviderKind::OpenAi)
+    );
+
+    let openrouter = models_for_provider(OPENROUTER_PROVIDER);
+    assert_eq!(openrouter[0].model(), "moonshotai/kimi-k3.1-pro");
+    assert!(openrouter.contains(&"openrouter/moonshotai/kimi-k3".parse().unwrap()));
+    assert!(openrouter.contains(&"openrouter/deepseek/deepseek-v4-pro-0813".parse().unwrap()));
+    assert!(models_for_provider("unknown").is_empty());
+}
+
+fn parse_with_env_provider(
+    contents: &str,
+    env_provider: Option<&str>,
+) -> Result<Config, ConfigError> {
+    let mut table = contents.parse::<toml::Table>().unwrap();
+    Config::parse_table(Path::new("miso.toml"), contents, &mut table, |key| {
+        (key == "MISO_PROVIDER")
+            .then(|| env_provider.map(str::to_string))
+            .flatten()
+    })
+}
+
+#[test]
+fn env_provider_replaces_an_unsupported_provider_in_the_file() {
+    let contents = "provider = \"anthropic\"\nmodel = \"m\"";
+
+    let config = parse_with_env_provider(contents, Some(OPENROUTER_PROVIDER)).unwrap();
+    assert_eq!(
+        config.model,
+        ModelId::from_legacy(ProviderKind::OpenRouter, "m")
+    );
+
+    // Without the override the file's bad provider is still rejected.
+    assert!(matches!(
+        parse_with_env_provider(contents, None),
+        Err(ConfigError::ParseError(..))
+    ));
+}
+
+#[test]
+fn env_provider_pairs_with_the_files_model_as_before() {
+    let config =
+        parse_with_env_provider("model = \"openai/gpt-5.5\"", Some(OPENROUTER_PROVIDER)).unwrap();
+    assert_eq!(
+        config.model,
+        ModelId::from_legacy(ProviderKind::OpenRouter, "openai/gpt-5.5")
+    );
+    assert_eq!(config.model.model(), "openai/gpt-5.5");
+}
+
+#[test]
+fn invalid_env_provider_is_a_validation_error() {
+    let err = parse_with_env_provider("", Some("bogus")).unwrap_err();
+    assert!(matches!(err, ConfigError::Validation(_)), "{err}");
+    assert!(err.to_string().contains("unsupported provider 'bogus'"));
+}
