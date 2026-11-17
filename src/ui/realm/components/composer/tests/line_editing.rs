@@ -93,8 +93,8 @@ fn paste_strips_terminal_control_sequences() {
 
 #[test]
 fn active_non_file_picker_ignores_paste_and_modified_enter() {
-    let mut composer = Composer::new();
-    let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
+    let (mut composer, route) = composer_with_route();
+    route.set(PickerRoute::Open);
 
     assert_eq!(composer.on(&Event::Paste("model".to_string())), None);
     assert_eq!(

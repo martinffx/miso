@@ -166,8 +166,10 @@ fn each_footer_row_rebuilds_only_for_its_own_change() {
 
 fn agent_picker_descriptions(model: &Model<FakeTerminal>) -> Vec<String> {
     model
-        .picker()
+        .pickers
+        .shown()
         .unwrap()
+        .state()
         .visible_items()
         .iter()
         .map(|item| item.description.clone())

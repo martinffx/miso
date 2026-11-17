@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::realm::slash::model_catalog;
 
 #[test]
 fn startup_selection_metadata_is_stored_in_ui_model_state() {

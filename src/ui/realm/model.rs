@@ -1,9 +1,6 @@
 use std::io;
 use std::path::PathBuf;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::steps::{self, ChecklistMove};
@@ -13,7 +10,6 @@ use crate::agent::protocol::{Command, Decision, DecisionRejection};
 use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::types::{PromptFailure, Session};
-use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
 use crate::ui::realm::agents::InspectAction;
@@ -35,29 +31,19 @@ use crate::ui::realm::components::todos::{
     checklist_props,
 };
 use crate::ui::realm::components::{
-    COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
-    COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR,
-    Composer, GlobalEvents,
+    COMPOSER_CMD_CLEAR, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR, Composer,
+    GlobalEvents,
 };
 use crate::ui::realm::composer_history::ComposerHistory;
-use crate::ui::realm::file_reference::{
-    FileReference, FileReferenceSearchOptions, discover_file_references_with_git_timeout_until,
-    rank_file_references,
-};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
-use crate::ui::realm::prompts::{
-    AppliedPrompt, ApprovalCall, ItemState, Owner, WaitingQuestion, waiting_sessions,
-};
-use crate::ui::realm::slash::{
-    ModeCatalogEntry, PickerItem, PickerKind, PickerState, mode_catalog, model_catalog,
-    render_modal, render_picker_inline, theme_catalog,
-};
+use crate::ui::realm::prompts::{AppliedPrompt, ItemState, waiting_sessions};
+use crate::ui::realm::slash::{ModeCatalogEntry, PickerKind, render_modal, render_picker_inline};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{
     AwaitingSubmission, Id, InterruptSource, RealmApp, SubmissionSource, UiMsg,
 };
 use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone};
-use crate::ui::store::screen::{Base, Keys, PromptBand, PromptKind, Screen, screen};
+use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnInputs, TurnOverride, shown_turn,
 };
@@ -73,7 +59,8 @@ use crate::ui::views::{
     Activity, ActivityProps, AgentBlocksView, ChecklistView, InspectorView, PermissionsSources,
     StreamSection, SyncInputs,
 };
-use layout::{Layout, LayoutInputs, PickerFooter};
+use layout::{Layout, LayoutInputs};
+use pickers::{OpenSources, PickerEffect, PickerInput, Pickers, Preview};
 use ratatui::layout::Rect;
 use reported_failures::ReportedFailures;
 use restorations::Restorations;
@@ -88,99 +75,6 @@ use tuirealm::subscription::{EventClause, Sub, SubClause};
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 /// How long one animation phase lasts: one spinner frame, one half of the inspector title pulse.
 const PHASE_PERIOD: Duration = Duration::from_millis(250);
-
-/// The pickers `open_picker` can open. The Provider Picker needs the Agent's
-/// entries, so it has its own opener and no variant here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OpenablePicker {
-    Agents,
-    Commands,
-    Help,
-    Files,
-    Models,
-    Modes,
-    Themes,
-}
-
-impl TryFrom<PickerKind> for OpenablePicker {
-    type Error = ();
-
-    fn try_from(kind: PickerKind) -> Result<Self, ()> {
-        Ok(match kind {
-            PickerKind::Agents => Self::Agents,
-            PickerKind::Commands => Self::Commands,
-            PickerKind::Help => Self::Help,
-            PickerKind::Files => Self::Files,
-            PickerKind::Models => Self::Models,
-            PickerKind::Modes => Self::Modes,
-            PickerKind::Themes => Self::Themes,
-            PickerKind::Providers => return Err(()),
-        })
-    }
-}
-
-impl From<OpenablePicker> for PickerKind {
-    fn from(kind: OpenablePicker) -> Self {
-        match kind {
-            OpenablePicker::Agents => Self::Agents,
-            OpenablePicker::Commands => Self::Commands,
-            OpenablePicker::Help => Self::Help,
-            OpenablePicker::Files => Self::Files,
-            OpenablePicker::Models => Self::Models,
-            OpenablePicker::Modes => Self::Modes,
-            OpenablePicker::Themes => Self::Themes,
-        }
-    }
-}
-
-/// What the prompt above the composer shows.
-enum Shown {
-    Calls(Owner, Vec<(ApprovalCall, ItemState)>),
-    Question(WaitingQuestion, ItemState),
-}
-
-#[derive(Default)]
-struct FileReferenceSearchState {
-    pending: Option<(u64, PathBuf)>,
-    running: bool,
-}
-
-impl FileReferenceSearchState {
-    fn enqueue(&mut self, generation: u64, root: PathBuf) -> bool {
-        self.pending = Some((generation, root));
-        if self.running {
-            false
-        } else {
-            self.running = true;
-            true
-        }
-    }
-
-    fn take_or_stop(&mut self) -> Option<(u64, PathBuf)> {
-        let pending = self.pending.take();
-        if pending.is_none() {
-            self.running = false;
-        }
-        pending
-    }
-
-    fn stop(&mut self) {
-        self.running = false;
-    }
-}
-
-struct FileReferenceSearchWorker {
-    state: Arc<Mutex<FileReferenceSearchState>>,
-}
-
-impl Drop for FileReferenceSearchWorker {
-    fn drop(&mut self) {
-        self.state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .stop();
-    }
-}
 
 /// The shell Permission Rules the panel shows read-only, and where the Config ones came from.
 /// The live Session rules are not here: they come from the root session snapshot, so the panel
@@ -247,14 +141,6 @@ impl Default for StartupSelectionMetadata {
     }
 }
 
-/// What the Composer shows while the slash picker is browsing: the literal
-/// query being typed, or the row last moved to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CommandPreview {
-    Query,
-    Selection,
-}
-
 /// Where the Composer cursor goes when the model replaces its text. `Start` and
 /// `AfterToken` are only honoured for single-line text; multi-line text always
 /// ends with the cursor at the end.
@@ -280,118 +166,6 @@ impl CursorPlacement {
     }
 }
 
-/// What Enter does in the slash picker. Built-ins take no arguments, so they
-/// run at once; Skills and unmatched queries become editable Composer text.
-enum CommandChoice {
-    RunBuiltin(String),
-    Insert(String),
-}
-
-/// The slash picker together with the Composer draft it edits. The draft
-/// exists only while the picker does, so it can always be restored. The
-/// Composer opens this picker only at the start of a single-line draft, so
-/// the command is inserted at index 0.
-struct CommandPicker {
-    state: PickerState,
-    draft: String,
-    preview: CommandPreview,
-    /// Values of the built-in rows; every other row is a Skill.
-    builtins: std::collections::HashSet<String>,
-}
-
-impl CommandPicker {
-    /// The command text a selection commits: the highlighted row, or the
-    /// literal query when nothing matches.
-    fn committed_token(&self) -> String {
-        match self.state.selected_item() {
-            Some(item) => format!("/{} ", item.value),
-            None => format!("/{}", self.state.query()),
-        }
-    }
-
-    /// What committing the current selection does.
-    fn choice(&self) -> CommandChoice {
-        match self.state.selected_item() {
-            Some(item) if self.builtins.contains(&item.value) => {
-                CommandChoice::RunBuiltin(format!("/{}", item.value))
-            }
-            _ => CommandChoice::Insert(self.committed_token()),
-        }
-    }
-
-    /// The Composer text and cursor offset for the current browsing state.
-    fn preview_text(&self) -> (String, usize) {
-        let token = match self.preview {
-            CommandPreview::Query => format!("/{}", self.state.query()),
-            CommandPreview::Selection => self.committed_token(),
-        };
-        Self::compose(&token, &self.draft)
-    }
-
-    /// The command followed by the draft, separated by a space when needed,
-    /// with the cursor right after the command.
-    fn compose(token: &str, draft: &str) -> (String, usize) {
-        let separator = if draft.is_empty() || token.ends_with(char::is_whitespace) {
-            ""
-        } else {
-            " "
-        };
-        let cursor = token.chars().count() + separator.len();
-        (format!("{token}{separator}{draft}"), cursor)
-    }
-}
-
-/// The open picker. A Composer Picker (`Commands`, `References`) edits the
-/// draft in place and leaves the Composer visible. A `Modal` takes input
-/// without touching the draft, so the Composer is hidden while it is open.
-enum ActivePicker {
-    Commands(CommandPicker),
-    References(PickerState),
-    Modal(PickerState),
-    /// `/provider`: a Modal chain of two steps. Dropping it ends the chain.
-    ProviderPicker(ProviderPicker),
-}
-
-/// The steps of `/provider`: choose a provider, then one of its models.
-enum ProviderPicker {
-    ChooseProvider {
-        state: PickerState,
-        entries: Vec<ProviderEntry>,
-    },
-    ChooseModel {
-        state: PickerState,
-        provider: ProviderKind,
-    },
-}
-
-impl ActivePicker {
-    fn state(&self) -> &PickerState {
-        match self {
-            Self::Commands(command) => &command.state,
-            Self::References(state) | Self::Modal(state) => state,
-            Self::ProviderPicker(
-                ProviderPicker::ChooseProvider { state, .. }
-                | ProviderPicker::ChooseModel { state, .. },
-            ) => state,
-        }
-    }
-
-    fn state_mut(&mut self) -> &mut PickerState {
-        match self {
-            Self::Commands(command) => &mut command.state,
-            Self::References(state) | Self::Modal(state) => state,
-            Self::ProviderPicker(
-                ProviderPicker::ChooseProvider { state, .. }
-                | ProviderPicker::ChooseModel { state, .. },
-            ) => state,
-        }
-    }
-
-    fn is_modal(&self) -> bool {
-        matches!(self, Self::Modal(_) | Self::ProviderPicker(_))
-    }
-}
-
 pub struct Model<T: MisoTerminal = RealmTerminal> {
     app: RealmApp,
     terminal: Option<T>,
@@ -406,16 +180,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// with (`steps`).
     observed: Option<Session>,
     agents: Shared<super::agents::AgentViews>,
-    /// The prompt on screen and the rows it wants, so the layout need not wrap its body again.
-    /// Written by `sync_prompt_band`; a change of kind forgets the rows.
-    prompt_band: Option<PromptBand>,
-    /// The Config Prompt while `/config` is open, shared with its mounted component.
-    config_prompt: Option<Shared<ConfigPrompt>>,
-    /// The permission prompt, shared with its mounted component, which draws it and takes its
-    /// keys; the Model pushes the shown calls in and reads the height and whether it was drawn.
-    permission_prompt: Shared<PermissionPrompt>,
-    /// The calls the permission prompt shows, with the session that owns them.
-    prompt_calls: Option<(Owner, Vec<(ApprovalCall, ItemState)>)>,
+    /// The prompt band: the approval, question and Config prompts (shared with their mounted
+    /// components), which one is on screen and the rows it wants.
+    band: Band,
     /// The Checklist's wrapped rows, shared with its Component so the layout reads their height.
     checklist_rows: Shared<ChecklistView>,
     /// The agent blocks' view, shared with their Component; the layout reads its height.
@@ -450,20 +217,10 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     theme: UiTheme,
     theme_name: String,
     selection_metadata: StartupSelectionMetadata,
-    active_picker: Option<ActivePicker>,
-    file_references: Vec<FileReference>,
-    agent_catalog: Option<Arc<crate::agent::definitions::AgentCatalog>>,
-    file_reference_search_generation: u64,
-    active_file_reference_search_generation: Arc<AtomicU64>,
-    file_reference_search_state: Arc<Mutex<FileReferenceSearchState>>,
+    pickers: Pickers,
     background_tx: tokio::sync::mpsc::UnboundedSender<UiMsg>,
     background_rx: tokio::sync::mpsc::UnboundedReceiver<UiMsg>,
-    spawn_file_reference_search: bool,
     startup_banner_inserted: bool,
-    /// The question prompt, shared with its mounted component like the permission prompt.
-    question_prompt: Shared<QuestionPrompt>,
-    /// The question the prompt shows, and whether its reply is already on its way.
-    question_shown: Option<(QuestionId, ItemState)>,
 }
 
 /// What differs between the runtime Model and a test Model.
@@ -520,7 +277,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub fn set_agent_catalog(&mut self, catalog: Arc<crate::agent::definitions::AgentCatalog>) {
-        self.agent_catalog = Some(catalog);
+        self.pickers.set_agent_catalog(catalog);
     }
 
     fn new(opts: ModelOpts<T>) -> io::Result<Self> {
@@ -542,11 +299,11 @@ impl<T: MisoTerminal> Model<T> {
         let theme_name =
             crate::ui::theme::name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
-        let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
-        let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
         let ui = Shared::<UiStore>::default();
+        let pickers = Pickers::new(parts.spawn_file_reference_search, background_tx.clone());
+        let composer = parts.composer.with_picker_route(pickers.route());
         let mut model = Self {
-            app: Self::app_with_composer(parts.composer, parts.listener_cfg)?,
+            app: Self::app_with_composer(composer, parts.listener_cfg)?,
             terminal: opts.terminal,
             agent: Shared::new(opts.agent),
             ui,
@@ -554,10 +311,7 @@ impl<T: MisoTerminal> Model<T> {
             publisher: parts.publisher,
             observed: None,
             agents: Default::default(),
-            permission_prompt: Shared::new(parts.permission_prompt),
-            prompt_calls: None,
-            prompt_band: None,
-            config_prompt: None,
+            band: Band::new(parts.permission_prompt, parts.question_prompt),
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             inspector: Shared::default(),
@@ -578,18 +332,10 @@ impl<T: MisoTerminal> Model<T> {
             theme: opts.theme.clone(),
             theme_name,
             selection_metadata: opts.selection_metadata,
-            active_picker: None,
-            file_references: Vec::new(),
-            agent_catalog: None,
-            file_reference_search_generation: 0,
-            active_file_reference_search_generation,
-            file_reference_search_state,
+            pickers,
             background_tx,
             background_rx,
-            spawn_file_reference_search: parts.spawn_file_reference_search,
             startup_banner_inserted: false,
-            question_prompt: Shared::new(parts.question_prompt),
-            question_shown: None,
         };
         model.mount_checklist()?;
         model.mount_inspector()?;
@@ -679,12 +425,12 @@ impl<T: MisoTerminal> Model<T> {
     fn mount_prompts(&mut self) -> ApplicationResult<()> {
         self.app.mount(
             Id::Approval,
-            Box::new(ApprovalMount(self.permission_prompt.clone())),
+            Box::new(ApprovalMount(self.band.permission_handle())),
             Vec::new(),
         )?;
         self.app.mount(
             Id::Question,
-            Box::new(QuestionMount(self.question_prompt.clone())),
+            Box::new(QuestionMount(self.band.question_handle())),
             Vec::new(),
         )
     }
@@ -883,12 +629,12 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.finish_failed_submission();
         // Unlocks the shown question: a reply sent but never answered would stay locked.
-        if let Some((id, _)) = self.question_shown {
+        if let Some(id) = self.band.question_id() {
             self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
         }
         if (self.composer_text().is_empty()
             || crate::command::registry::is_quit(&self.composer_text()))
-            && !self.question_active()
+            && !self.band.question_active()
         {
             self.quit = true;
         } else {
@@ -947,9 +693,7 @@ impl<T: MisoTerminal> Model<T> {
             return false;
         }
         self.dispatch_turn(TurnAction::Notice(None));
-        self.question_prompt
-            .borrow_mut()
-            .forget_other_sessions(session.id());
+        self.band.forget_other_sessions(session.id());
         let had_children = self.agents.borrow().has_children();
         self.agents.borrow_mut().clear();
         self.dispatch_turn(TurnAction::Hold(None));
@@ -1125,8 +869,8 @@ impl<T: MisoTerminal> Model<T> {
     /// `begin_frame` and before the draw. While an Agent Inspector is open the
     /// root transcript is left alone.
     fn prepare_frame(&mut self) {
-        self.sync_prompt_band();
-        self.publish_prompt_rows();
+        self.band.sync();
+        self.band.publish_rows(self.terminal_width());
         if matches!(self.screen().base, Base::Inspector(_)) {
             self.sync_inspector();
             return;
@@ -1206,8 +950,8 @@ impl<T: MisoTerminal> Model<T> {
         match msg {
             UiMsg::InspectKey(key) => self.inspect_key(key),
             UiMsg::ToggleTodos => {
-                if !self.prompt_active()
-                    && self.active_picker.is_none()
+                if !self.band.prompt_active()
+                    && !self.pickers.is_open()
                     && self
                         .root()
                         .is_some_and(|session| !session.todos().is_empty())
@@ -1219,7 +963,7 @@ impl<T: MisoTerminal> Model<T> {
             }
             UiMsg::PageTodos(down) => {
                 // The Checklist pages only while expanded and once it has been drawn.
-                if !self.prompt_active() && self.active_picker.is_none() {
+                if !self.band.prompt_active() && !self.pickers.is_open() {
                     self.checklist_command(if down {
                         CHECKLIST_CMD_PAGE_DOWN
                     } else {
@@ -1239,15 +983,15 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
             UiMsg::HistoryOlder => self.history_older(),
             UiMsg::HistoryNewer { agents_shortcut } => self.history_newer(agents_shortcut),
-            UiMsg::PickerAppend(ch) => self.picker_append(ch),
-            UiMsg::PickerBackspace => self.picker_backspace(),
+            UiMsg::PickerAppend(ch) => self.picker_input(PickerInput::Append(ch)),
+            UiMsg::PickerBackspace => self.picker_input(PickerInput::Backspace),
             UiMsg::FilePickerAppend { ch, line_count } => {
                 self.composer_changed(line_count);
-                self.picker_append(ch);
+                self.picker_input(PickerInput::Append(ch));
             }
             UiMsg::FilePickerPaste { text, line_count } => {
                 self.composer_changed(line_count);
-                self.file_picker_paste(text);
+                self.picker_input(PickerInput::Paste(text));
             }
             UiMsg::FilePickerBackspace {
                 line_count,
@@ -1258,14 +1002,14 @@ impl<T: MisoTerminal> Model<T> {
                 if trigger_removed {
                     self.close_picker();
                 } else if query_changed {
-                    self.picker_backspace();
+                    self.picker_input(PickerInput::Backspace);
                 }
             }
             UiMsg::FileReferenceSearchFinished { generation, files } => {
-                self.finish_file_reference_search(generation, files);
+                self.pickers.search_finished(generation, files);
             }
-            UiMsg::PickerMoveNext => self.picker_move_next(),
-            UiMsg::PickerMovePrevious => self.picker_move_previous(),
+            UiMsg::PickerMoveNext => self.picker_input(PickerInput::Next),
+            UiMsg::PickerMovePrevious => self.picker_input(PickerInput::Previous),
             UiMsg::PickerSelect => self.picker_select(),
             UiMsg::PickerClose => self.close_picker(),
             UiMsg::CycleMode => self.cycle_mode(),
@@ -1298,47 +1042,15 @@ impl<T: MisoTerminal> Model<T> {
             self.root().as_ref(),
             self.agents.borrow().inspected(),
             self.permissions_open(),
-            self.prompt_band,
+            self.band.band(),
         )
-    }
-
-    /// Follows the prompt on screen: a change of kind forgets the rows, and none drops the band.
-    fn sync_prompt_band(&mut self) {
-        let kind = if self.question_active() {
-            Some(PromptKind::Question)
-        } else if self.approval_active() {
-            Some(PromptKind::Approval)
-        } else if self.config_prompt.is_some() {
-            Some(PromptKind::Config)
-        } else {
-            None
-        };
-        self.prompt_band = match (kind, self.prompt_band) {
-            (Some(kind), Some(band)) if band.kind == kind => Some(band),
-            (Some(kind), _) => Some(PromptBand { kind, rows: 0 }),
-            (None, _) => None,
-        };
-    }
-
-    /// Records the rows the prompt on screen wants at the terminal's width. Wrapping
-    /// a prompt's body is the costly part of the Screen, so it runs once a frame, here in `prepare_frame`
-    /// before the draw; deriving the keys between frames needs only the prompt's kind.
-    fn publish_prompt_rows(&mut self) {
-        if self.prompt_band.is_none() {
-            return;
-        }
-        if let Some(config) = &self.config_prompt {
-            config.borrow_mut().sync();
-        }
-        let rows = self.prompt_desired_height(self.terminal_width());
-        self.prompt_band = self.prompt_band.map(|band| PromptBand { rows, ..band });
     }
 
     /// Derives who has the keys and gives them the keyboard if they do not have it already. The
     /// one place the keyboard moves. `reassert` gives it again even then: rewriting the
     /// Composer's text rebuilds its input and drops its focus, and the caller just did that.
     fn sync_focus(&mut self, reassert: bool) {
-        self.sync_prompt_band();
+        self.band.sync();
         let target = match self.screen().keys {
             Keys::Prompt(PromptKind::Question) => Id::Question,
             Keys::Prompt(PromptKind::Approval) => Id::Approval,
@@ -1352,29 +1064,10 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    fn question_active(&self) -> bool {
-        self.question_shown.is_some()
-    }
-
-    /// Whether a permission prompt or a question is on screen.
-    fn prompt_active(&self) -> bool {
-        self.approval_active() || self.question_active()
-    }
-
-    /// Whether a frame has drawn the prompt on screen since it took the keyboard.
-    fn prompt_drawn(&self) -> bool {
-        if self.question_active() {
-            self.question_prompt.borrow().is_drawn()
-        } else {
-            self.permission_prompt.borrow().is_drawn()
-        }
-    }
-
     /// Offers question `id` again with `error`, keeping what the user answered.
     fn fail_question(&mut self, id: QuestionId, error: &str) {
         self.dispatch_prompts(PromptAction::Rejected(id.tool_item_id));
-        self.question_prompt.borrow_mut().fail(&id, error);
-        if self.question_shown.is_none_or(|(shown, _)| shown != id) {
+        if !self.band.fail_question(id, error) {
             self.show_failure(format!("the answer was not applied: {error}"));
         }
         self.refresh_prompts();
@@ -1388,7 +1081,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn reply_to_question(&mut self, response: QuestionResponse) {
-        if self.question_shown != Some((response.id, ItemState::Open)) {
+        if !self.band.accepts_reply(response.id) {
             return;
         }
         let id = response.id;
@@ -1461,24 +1154,24 @@ impl<T: MisoTerminal> Model<T> {
         match accepted {
             AcceptedSubmission::UserTurn => {}
             AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Providers(entries))) => {
-                if !self.prompt_active() {
+                if !self.band.prompt_active() {
                     self.open_provider_picker(entries);
                 }
             }
             AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)) => {
                 // A Question or Approval that arrived while the built-in was in
                 // flight owns the keys; a picker opened now would hide it.
-                if !self.prompt_active() {
+                if !self.band.prompt_active() {
                     self.open_picker(picker.into());
                 }
             }
             AcceptedSubmission::Builtin(Builtin::OpenConfig(providers)) => {
-                if !self.prompt_active() {
+                if !self.band.prompt_active() {
                     self.open_config(providers);
                 }
             }
             AcceptedSubmission::Builtin(Builtin::OpenPermissions) => {
-                if !self.prompt_active() {
+                if !self.band.prompt_active() {
                     self.open_permissions();
                 }
             }
@@ -1521,7 +1214,7 @@ impl<T: MisoTerminal> Model<T> {
     /// History keys only apply to a free Composer: not while a submission is
     /// awaited, an approval or question owns the keys, or a picker is open.
     fn history_keys_enabled(&self) -> bool {
-        !self.is_awaiting_any() && !self.prompt_active() && self.active_picker.is_none()
+        !self.is_awaiting_any() && !self.band.prompt_active() && !self.pickers.is_open()
     }
 
     fn history_older(&mut self) {
@@ -1540,7 +1233,7 @@ impl<T: MisoTerminal> Model<T> {
         match self.history.newer(&self.composer_text()) {
             Some(text) => self.show_history_text(&text),
             None if agents_shortcut && self.composer_text().is_empty() => {
-                self.open_kind(OpenablePicker::Agents);
+                self.open_picker(PickerKind::Agents);
             }
             None => {}
         }
@@ -1565,7 +1258,7 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
 
-        if self.prompt_active() {
+        if self.band.prompt_active() {
             return;
         }
         self.disarm_exit();
@@ -1649,104 +1342,49 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Shows the head's prompt, or hides whatever is shown when nothing waits.
     fn show_prompt(&mut self, next: Option<Shown>) {
-        let was_active = self.prompt_active();
-        let Some(next) = next else {
-            self.prompt_calls = None;
-            self.question_shown = None;
-            if was_active {
-                self.sync_focus(true);
-            }
-            return;
+        let waiting = self.ui.borrow().select(|ui| ui.prompts.sessions_waiting());
+        let agents = self.agents.clone();
+        let label = move |id| {
+            agents
+                .borrow()
+                .session_label(id)
+                .unwrap_or("Subagent")
+                .to_owned()
         };
-        // A prompt replaces the composer and has the keyboard, so a picker has nothing to offer.
-        if !was_active {
-            self.close_picker();
-        }
-        match next {
-            Shown::Calls(owner, calls) => {
+        match self.band.show(next, label, waiting) {
+            BandChange::Hidden { refocus } => {
+                if refocus {
+                    self.sync_focus(true);
+                }
+            }
+            BandChange::Shown {
+                closes_picker,
+                collapses_checklist,
+            } => {
+                // A prompt replaces the composer and has the keyboard, so a picker has nothing
+                // to offer.
+                if closes_picker {
+                    self.close_picker();
+                }
                 // A new permission prompt resets the checklist to its compact view so the prompt
                 // has room; a question leaves it as it is.
-                if !self.approval_active() {
+                if collapses_checklist {
                     self.collapse_checklist();
                 }
-                let label = match owner {
-                    Owner::Root(_) => None,
-                    Owner::Child(id) => Some(
-                        self.agents
-                            .borrow()
-                            .session_label(id)
-                            .unwrap_or("Subagent")
-                            .to_owned(),
-                    ),
-                };
-                let waiting = self.ui.borrow().select(|ui| ui.prompts.sessions_waiting());
-                self.permission_prompt
-                    .borrow_mut()
-                    .set_calls(label.as_deref(), waiting, &calls);
-                self.question_shown = None;
-                self.prompt_calls = Some((owner, calls));
-            }
-            Shown::Question(question, state) => {
-                self.question_prompt
-                    .borrow_mut()
-                    .set_question(&question, state);
-                self.prompt_calls = None;
-                self.question_shown = Some((question.id, state));
+                self.sync_focus(true);
             }
         }
-        self.sync_focus(true);
-    }
-
-    /// Rows the prompt on screen wants at `width`.
-    fn prompt_desired_height(&self, width: u16) -> u16 {
-        if self.question_active() {
-            self.question_prompt.borrow().desired_height(width)
-        } else if !self.approval_active()
-            && let Some(config) = &self.config_prompt
-        {
-            config.borrow().desired_height(width)
-        } else {
-            self.permission_prompt.borrow().desired_height(width)
-        }
-    }
-
-    /// Whether a permission prompt is on screen: some call of the head session waits or has a
-    /// decision on its way.
-    fn approval_active(&self) -> bool {
-        self.prompt_calls.is_some()
     }
 
     /// Sends the user's decision for a call of the prompt on screen. The agent applies it at
     /// once, so the call is marked sent until a snapshot reflects it.
     fn decide(&mut self, id: crate::agent::types::ItemId, decision: Decision) {
-        let Some((owner, calls)) = &self.prompt_calls else {
+        let Some(command) = self.band.decide(id, decision) else {
             return;
         };
-        let waiting = calls
-            .iter()
-            .any(|(call, state)| call.tool_item_id == id && *state == ItemState::Open);
-        if !waiting {
-            return;
-        }
-        let command = Self::scoped_to(
-            *owner,
-            Command::ToolApproval {
-                tool_item_id: id,
-                decision,
-            },
-        );
         if self.agent.borrow_mut().dispatch(command) {
             self.dispatch_prompts(PromptAction::Sent(id));
             self.refresh_prompts();
-        }
-    }
-
-    /// Wraps `command` so it reaches the loop of the session that owns the prompt.
-    fn scoped_to(owner: Owner, command: Command) -> Command {
-        let (Owner::Root(session_id) | Owner::Child(session_id)) = owner;
-        Command::SessionCommand {
-            session_id,
-            command: Box::new(command),
         }
     }
 
@@ -1790,8 +1428,8 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Opens the Config Prompt in the prompt band, or hands an open one the fresh providers.
     fn open_config(&mut self, providers: Vec<ProviderEntry>) {
-        if let Some(config) = &self.config_prompt {
-            config.borrow_mut().set_providers(providers);
+        if self.band.config_open() {
+            self.band.set_config_providers(providers);
             return;
         }
         self.close_picker();
@@ -1810,12 +1448,12 @@ impl<T: MisoTerminal> Model<T> {
             self.write_turn(TurnSummary::Error(error.to_string()));
             return;
         }
-        self.config_prompt = Some(prompt);
+        self.band.open_config(prompt);
         self.sync_focus(true);
     }
 
     fn close_config(&mut self) {
-        self.config_prompt = None;
+        self.band.close_config();
         let _ = self.app.umount(&Id::Config);
         self.sync_focus(true);
     }
@@ -1879,32 +1517,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn refresh_agent_picker(&mut self) {
-        if !self
-            .picker()
-            .is_some_and(|p| p.kind() == PickerKind::Agents)
-        {
-            return;
-        }
-        let items = self.agents.borrow().picker_items();
-        if let Some(picker) = self.picker_mut().filter(|p| p.kind() == PickerKind::Agents) {
-            picker.replace_items(items);
-        }
-    }
-
-    fn picker(&self) -> Option<&PickerState> {
-        self.active_picker.as_ref().map(ActivePicker::state)
-    }
-
-    /// A Modal hides the Composer, so nothing looks ready for typing while
-    /// the Modal owns the keys.
-    fn modal_open(&self) -> bool {
-        self.active_picker
-            .as_ref()
-            .is_some_and(ActivePicker::is_modal)
-    }
-
-    fn picker_mut(&mut self) -> Option<&mut PickerState> {
-        self.active_picker.as_mut().map(ActivePicker::state_mut)
+        let agents = &self.agents;
+        self.pickers
+            .refresh_agents(|| agents.borrow().picker_items());
     }
 
     /// Writes the Composer text and cursor on the user's behalf. Callers that are not
@@ -1934,498 +1549,134 @@ impl<T: MisoTerminal> Model<T> {
         written
     }
 
-    /// Shows the slash picker's current browsing state in the Composer.
-    fn show_command_preview(&mut self, preview: CommandPreview) {
-        let Some(ActivePicker::Commands(command)) = self.active_picker.as_mut() else {
-            return;
-        };
-        command.preview = preview;
-        let (text, cursor) = command.preview_text();
-        self.write_composer(&text, CursorPlacement::AfterToken(cursor));
-    }
-
-    fn commit_command_picker(&mut self) {
-        let Some(ActivePicker::Commands(command)) = self.active_picker.take() else {
-            return;
-        };
-        match command.choice() {
-            CommandChoice::Insert(token) => {
-                let (text, cursor) = CommandPicker::compose(&token, &command.draft);
+    /// Carries out what a picker input asked for.
+    fn apply_picker_effect(&mut self, effect: PickerEffect) {
+        match effect {
+            PickerEffect::None => {}
+            PickerEffect::ChooseModels(provider) => {
+                // Another provider's current model is not in this catalog.
+                let current = if self.current_provider() == Some(provider) {
+                    self.current_model_name()
+                } else {
+                    String::new()
+                };
+                self.pickers.open_models(provider, &current);
+            }
+            PickerEffect::Preview(preview) => self.write_preview(preview),
+            PickerEffect::Close { restore } => {
+                if let Some(draft) = restore {
+                    self.replace_composer(&draft, CursorPlacement::Start);
+                }
+                self.finish_close_picker();
+            }
+            PickerEffect::Insert { text, cursor } => {
                 self.finish_close_picker();
                 self.replace_composer(&text, CursorPlacement::AfterToken(cursor));
             }
-            CommandChoice::RunBuiltin(text) => {
+            PickerEffect::RunBuiltin { text, draft } => {
                 // The user's own draft stays in the Composer; only the
                 // built-in goes to the Agent.
                 self.finish_close_picker();
-                self.replace_composer(&command.draft, CursorPlacement::Start);
+                self.replace_composer(&draft, CursorPlacement::Start);
                 self.submit(text, SubmissionSource::Picker);
+            }
+            PickerEffect::SetModel(model) => self.set_model(model),
+            PickerEffect::SetMode(mode) => {
+                if self.agent.borrow_mut().dispatch(Command::SetMode(mode)) {
+                    self.close_picker();
+                }
+            }
+            PickerEffect::ApplyTheme(name) => {
+                self.apply_theme(&name);
+                self.close_picker();
+            }
+            PickerEffect::Inspect(id) => {
+                self.close_picker();
+                self.agents.borrow_mut().open_inspector(id);
+                self.inspector_command(INSPECTOR_CMD_RESET_SCROLL);
+            }
+            PickerEffect::ToggleAgent(id) => {
+                if self.agents.borrow_mut().toggle_hidden(id) {
+                    self.refresh_agent_picker();
+                }
+            }
+            PickerEffect::InsertReference(path) => {
+                self.insert_file_reference_selection(&path);
+                self.close_picker();
+            }
+            PickerEffect::CredentialMissing(message) => {
+                self.write_turn(TurnSummary::Error(message));
+                self.finish_close_picker();
             }
         }
     }
 
-    /// The Provider Picker needs the Agent's entries; `open_provider_picker` opens it.
-    fn open_picker(&mut self, kind: PickerKind) {
-        if let Ok(kind) = kind.try_into() {
-            self.open_kind(kind);
-        }
+    fn write_preview(&mut self, preview: Preview) {
+        self.write_composer(&preview.text, CursorPlacement::AfterToken(preview.cursor));
     }
 
-    fn open_kind(&mut self, kind: OpenablePicker) {
+    fn picker_input(&mut self, input: PickerInput) {
+        let effect = self.pickers.input(input);
+        self.apply_picker_effect(effect);
+    }
+
+    /// Opens `kind`. The Provider Picker needs the Agent's entries; `open_provider_picker` opens it.
+    fn open_picker(&mut self, kind: PickerKind) {
         if self.is_awaiting_any() {
             return;
         }
         // Keys queued in the same frame behind the one that showed the prompt can still reach
         // the composer; a picker opened by them would sit under a prompt that answers its keys.
-        if self.prompt_active() {
+        if self.band.prompt_active() {
             return;
         }
-        // An empty Agents picker is never useful, whether reached via the composer's
-        // Down arrow or the /agents slash command.
-        if kind == OpenablePicker::Agents && !self.agents.borrow().has_children() {
-            return;
-        }
-        let mut command_builtins = std::collections::HashSet::new();
-        let items = match kind {
-            OpenablePicker::Commands => {
-                let catalog = crate::ui::realm::slash::catalog::command_catalog(
-                    &self.selection_metadata.skills,
-                );
-                command_builtins = catalog.builtins;
-                catalog.items
-            }
-            OpenablePicker::Help => Vec::new(),
-            OpenablePicker::Agents => self.agents.borrow().picker_items(),
-            OpenablePicker::Files => {
-                self.start_file_reference_search();
-                let mut items = self.file_picker_items("");
-                items.push(Self::file_picker_loading_item());
-                items
-            }
-            OpenablePicker::Models => model_catalog(
-                self.current_provider()
-                    .map_or(&self.selection_metadata.provider_profile, |p| p.as_str()),
-                &self.current_model_name(),
-            ),
-            OpenablePicker::Modes => {
-                mode_catalog(&self.selection_metadata.modes, &self.current_mode())
-            }
-            OpenablePicker::Themes => theme_catalog(self.current_theme_name()),
-        };
-
-        let state = PickerState::new(kind.into(), items);
-        self.active_picker = Some(match kind {
-            OpenablePicker::Commands => ActivePicker::Commands(CommandPicker {
-                state,
-                draft: self.composer_text(),
-                preview: CommandPreview::Query,
-                builtins: command_builtins,
-            }),
-            OpenablePicker::Files => ActivePicker::References(state),
-            OpenablePicker::Help
-            | OpenablePicker::Agents
-            | OpenablePicker::Models
-            | OpenablePicker::Modes
-            | OpenablePicker::Themes => ActivePicker::Modal(state),
-        });
-        self.set_composer_picker_active(kind.into());
-        self.show_command_preview(CommandPreview::Query);
-    }
-
-    fn file_picker_items(&self, query: &str) -> Vec<PickerItem> {
-        let catalog = self.agent_catalog.as_deref();
-        let mut ranked = catalog
-            .into_iter()
-            .flat_map(|catalog| catalog.definitions())
-            .filter(|agent| {
-                !query.starts_with("./")
-                    && agent.name.to_lowercase().contains(&query.to_lowercase())
-            })
-            .map(|agent| {
-                let mut item = PickerItem::new(&agent.name, &agent.name, "agent");
-                item.agent_badge = Some((agent.name.clone(), agent.color));
-                item
-            })
-            .collect::<Vec<_>>();
-        ranked.extend(
-            rank_file_references(
-                &self.file_references,
-                query.strip_prefix("./").unwrap_or(query),
-            )
-            .into_iter()
-            .map(|file| {
-                let value = if crate::agent::file_reference::is_agent_reference(&file.path, catalog)
-                {
-                    format!("./{}", file.path)
-                } else {
-                    file.path.clone()
-                };
-                PickerItem::new(value, file.path, "file")
-            }),
+        let (draft, provider, model, mode) = (
+            self.composer_text(),
+            self.current_provider(),
+            self.current_model_name(),
+            self.current_mode(),
         );
-        ranked
-    }
-
-    fn file_picker_loading_item() -> PickerItem {
-        PickerItem::new("", "scanning files", "")
-    }
-
-    fn start_file_reference_search(&mut self) {
-        self.file_reference_search_generation =
-            self.file_reference_search_generation.wrapping_add(1);
-        self.active_file_reference_search_generation
-            .store(self.file_reference_search_generation, Ordering::Release);
-        self.file_references.clear();
-        if !self.spawn_file_reference_search {
-            return;
-        }
-        let generation = self.file_reference_search_generation;
-        let root = PathBuf::from(&self.selection_metadata.current_working_directory);
-        let git_timeout =
-            Duration::from_millis(self.selection_metadata.file_reference_git_timeout_ms);
-        let should_spawn = self
-            .file_reference_search_state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .enqueue(generation, root);
-
-        if !should_spawn {
-            return;
-        }
-
-        let tx = self.background_tx.clone();
-        let active_generation = self.active_file_reference_search_generation.clone();
-        let search_state = self.file_reference_search_state.clone();
-
-        std::thread::spawn(move || {
-            let _worker = FileReferenceSearchWorker {
-                state: search_state.clone(),
-            };
-            loop {
-                let Some((generation, root)) = search_state
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .take_or_stop()
-                else {
-                    break;
-                };
-                let files = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    discover_file_references_with_git_timeout_until(
-                        &root,
-                        FileReferenceSearchOptions::default(),
-                        git_timeout,
-                        || active_generation.load(Ordering::Acquire) != generation,
-                    )
-                }));
-                let Ok(files) = files else {
-                    tracing::error!(
-                        target: "miso::file_reference",
-                        generation,
-                        "file reference scan panicked"
-                    );
-                    continue;
-                };
-                if active_generation.load(Ordering::Acquire) == generation {
-                    let _ = tx.send(UiMsg::FileReferenceSearchFinished { generation, files });
-                }
-            }
-        });
-    }
-
-    fn finish_file_reference_search(&mut self, generation: u64, files: Vec<FileReference>) {
-        if generation != self.file_reference_search_generation
-            || !self
-                .picker()
-                .is_some_and(|picker| picker.kind() == PickerKind::Files)
-        {
-            return;
-        }
-
-        self.file_references = files;
-        let query = self
-            .picker()
-            .map(|picker| picker.query().to_string())
-            .unwrap_or_default();
-        self.refresh_file_picker(query);
-    }
-
-    fn refresh_file_picker(&mut self, query: String) {
-        let items = self.file_picker_items(&query);
-        let mut picker = PickerState::new(PickerKind::Files, items);
-        for ch in query.chars() {
-            picker.append_query(ch);
-        }
-        self.active_picker = Some(ActivePicker::References(picker));
+        let effect = {
+            let agents = self.agents.borrow();
+            self.pickers.open(
+                kind,
+                OpenSources {
+                    agents: &agents,
+                    metadata: &self.selection_metadata,
+                    provider,
+                    model,
+                    mode,
+                    theme: &self.theme_name,
+                    draft,
+                },
+            )
+        };
+        self.apply_picker_effect(effect);
     }
 
     /// Dismisses the picker. A slash picker puts the original draft back.
     fn close_picker(&mut self) {
-        if let Some(ActivePicker::Commands(command)) = &self.active_picker {
-            let draft = command.draft.clone();
-            self.replace_composer(&draft, CursorPlacement::Start);
-        }
-        self.finish_close_picker();
+        self.picker_input(PickerInput::Close);
     }
 
+    /// The Composer's side of a picker closing; the picker itself is already gone.
     fn finish_close_picker(&mut self) {
-        if self
-            .picker()
-            .is_some_and(|picker| picker.kind() == PickerKind::Files)
-        {
-            self.active_file_reference_search_generation
-                .store(0, Ordering::Release);
-        }
-        self.active_picker = None;
-        self.set_composer_picker_inactive();
         self.sync_focus(true);
         if let Some(composer) = self.app.get_component_mut(&Id::Composer) {
             let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_RESET_CURSOR));
         }
     }
 
-    fn picker_append(&mut self, ch: char) {
-        if self
-            .picker()
-            .is_some_and(|picker| picker.kind() == PickerKind::Help)
-        {
-            // Help has nothing to select or filter, so its keys only dismiss it.
-            if matches!(ch, 'q' | '?') {
-                self.close_picker();
-            }
-            return;
-        }
-        if ch == ' '
-            && self
-                .picker()
-                .is_some_and(|p| p.kind() == PickerKind::Agents)
-        {
-            let id = self
-                .picker()
-                .and_then(|p| p.selected_item())
-                .and_then(|item| item.value.parse::<uuid::Uuid>().ok());
-            if let Some(id) = id
-                && self.agents.borrow_mut().toggle_hidden(id)
-            {
-                self.refresh_agent_picker();
-            }
-            return;
-        }
-        if self
-            .picker()
-            .is_some_and(|picker| picker.kind() == PickerKind::Files)
-        {
-            let mut query = self
-                .picker()
-                .map(|picker| picker.query().to_string())
-                .unwrap_or_default();
-            query.push(ch);
-            self.refresh_file_picker(query);
-            return;
-        }
-
-        if let Some(picker) = self.picker_mut() {
-            picker.append_query(ch);
-        }
-        self.show_command_preview(CommandPreview::Query);
-    }
-
-    fn picker_backspace(&mut self) {
-        if let Some(ActivePicker::Commands(command)) = &self.active_picker
-            && command.state.query().is_empty()
-        {
-            // Backspacing past the `/` cancels like Escape and restores the draft.
-            self.close_picker();
-            return;
-        }
-        if self
-            .picker()
-            .is_some_and(|picker| picker.kind() == PickerKind::Files)
-        {
-            let mut query = self
-                .picker()
-                .map(|picker| picker.query().to_string())
-                .unwrap_or_default();
-            query.pop();
-            self.refresh_file_picker(query);
-            return;
-        }
-
-        if let Some(picker) = self.picker_mut()
-            && picker.kind() != PickerKind::Help
-        {
-            picker.pop_query();
-        }
-        self.show_command_preview(CommandPreview::Query);
-    }
-
-    fn file_picker_paste(&mut self, text: String) {
-        let Some(picker) = self
-            .picker()
-            .filter(|picker| picker.kind() == PickerKind::Files)
-        else {
-            return;
-        };
-        let mut query = picker.query().to_string();
-        query.push_str(&text);
-        self.refresh_file_picker(query);
-    }
-
-    fn picker_move_next(&mut self) {
-        if let Some(picker) = self.picker_mut()
-            && picker.kind() != PickerKind::Help
-        {
-            picker.select_next();
-        }
-        self.show_command_preview(CommandPreview::Selection);
-    }
-
-    fn picker_move_previous(&mut self) {
-        if let Some(picker) = self.picker_mut()
-            && picker.kind() != PickerKind::Help
-        {
-            picker.select_previous();
-        }
-        self.show_command_preview(CommandPreview::Selection);
-    }
-
     fn picker_select(&mut self) {
         if self.is_awaiting_any() {
             return;
         }
-        if matches!(self.active_picker, Some(ActivePicker::ProviderPicker(_))) {
-            self.provider_switch_select();
-            return;
-        }
-        // The Provider Picker was routed above, so a Provider kind never reaches here.
-        let kind = self
-            .picker()
-            .and_then(|picker| OpenablePicker::try_from(picker.kind()).ok());
-        let selected = self
-            .picker()
-            .and_then(|picker| picker.selected_item())
-            .cloned();
-
-        match (kind, selected) {
-            (Some(OpenablePicker::Agents), item) => {
-                self.close_picker();
-                if let Some(id) = item.and_then(|i| i.value.parse().ok()) {
-                    self.agents.borrow_mut().open_inspector(id);
-                    self.inspector_command(INSPECTOR_CMD_RESET_SCROLL);
-                }
-            }
-            (Some(OpenablePicker::Commands), _) => self.commit_command_picker(),
-            (Some(OpenablePicker::Models), Some(item)) => {
-                if let Ok(model) = item.value.parse() {
-                    self.set_model(model);
-                }
-            }
-            (Some(OpenablePicker::Modes), Some(item)) => {
-                let mode = item.value;
-                if self.agent.borrow_mut().dispatch(Command::SetMode(mode)) {
-                    self.close_picker();
-                }
-            }
-            (Some(OpenablePicker::Themes), Some(item)) => {
-                self.apply_theme(&item.value);
-                self.close_picker();
-            }
-            (Some(OpenablePicker::Help), _) => self.close_picker(),
-            (Some(OpenablePicker::Files), Some(item)) if !item.value.is_empty() => {
-                self.insert_file_reference_selection(&item.value);
-                self.close_picker();
-            }
-            (Some(OpenablePicker::Files), Some(_)) => self.close_picker(),
-            (Some(OpenablePicker::Files), None) => self.close_picker(),
-            (Some(OpenablePicker::Models), None)
-            | (Some(OpenablePicker::Modes), None)
-            | (Some(OpenablePicker::Themes), None)
-            | (None, _) => {}
-        }
+        self.picker_input(PickerInput::Select);
     }
 
     /// Opens the Provider Picker on the Agent's list of providers.
     fn open_provider_picker(&mut self, entries: Vec<ProviderEntry>) {
-        let items = entries
-            .iter()
-            .map(|entry| {
-                let description = match &entry.status {
-                    CredentialStatus::Available => "Credential available".to_string(),
-                    CredentialStatus::Missing { hint } => format!("No credential: {hint}"),
-                };
-                PickerItem::new(
-                    entry.provider.as_str(),
-                    entry.provider.as_str(),
-                    description,
-                )
-                .current(entry.current)
-            })
-            .collect();
-        let state = PickerState::new(PickerKind::Providers, items);
-        self.active_picker = Some(ActivePicker::ProviderPicker(
-            ProviderPicker::ChooseProvider { state, entries },
-        ));
-        self.set_composer_picker_active(PickerKind::Providers);
-    }
-
-    /// Enter in the `/provider` chain: a provider opens its models, a model is sent.
-    fn provider_switch_select(&mut self) {
-        let Some(item) = self.picker().and_then(PickerState::selected_item).cloned() else {
-            return;
-        };
-        let Some(ActivePicker::ProviderPicker(step)) = self.active_picker.take() else {
-            return;
-        };
-        match step {
-            ProviderPicker::ChooseProvider { state, entries } => {
-                let Some(entry) = entries
-                    .iter()
-                    .find(|entry| entry.provider.as_str() == item.value)
-                else {
-                    self.active_picker = Some(ActivePicker::ProviderPicker(
-                        ProviderPicker::ChooseProvider { state, entries },
-                    ));
-                    return;
-                };
-                match &entry.status {
-                    CredentialStatus::Missing { hint } => {
-                        self.write_turn(TurnSummary::Error(format!(
-                            "{} has no credential: {hint}",
-                            entry.provider
-                        )));
-                        self.finish_close_picker();
-                    }
-                    CredentialStatus::Available => {
-                        let provider = entry.provider;
-                        // Another provider's current model is not in this catalog.
-                        let active = if self.current_provider() == Some(provider) {
-                            self.current_model_name()
-                        } else {
-                            String::new()
-                        };
-                        let state = PickerState::new(
-                            PickerKind::Models,
-                            model_catalog(provider.as_str(), &active),
-                        );
-                        self.active_picker =
-                            Some(ActivePicker::ProviderPicker(ProviderPicker::ChooseModel {
-                                state,
-                                provider,
-                            }));
-                    }
-                }
-            }
-            ProviderPicker::ChooseModel { state, provider } => {
-                let model_id = item.value.parse::<ModelId>();
-                self.active_picker =
-                    Some(ActivePicker::ProviderPicker(ProviderPicker::ChooseModel {
-                        state,
-                        provider,
-                    }));
-                if let Ok(model_id) = model_id {
-                    self.set_model(model_id);
-                }
-            }
-        }
+        self.pickers.open_providers(entries);
     }
 
     /// Sends `SetModel` and closes the picker. A same-provider pick shows at once; a
@@ -2464,7 +1715,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn cycle_mode(&mut self) {
-        if self.active_picker.is_some() || self.selection_metadata.modes.is_empty() {
+        if self.pickers.is_open() || self.selection_metadata.modes.is_empty() {
             return;
         }
 
@@ -2482,23 +1733,6 @@ impl<T: MisoTerminal> Model<T> {
             .dispatch(Command::SetMode(next_mode));
     }
 
-    fn set_composer_picker_active(&mut self, kind: PickerKind) {
-        if let Some(composer) = self.app.get_component_mut(&Id::Composer) {
-            let command = if kind == PickerKind::Files {
-                COMPOSER_CMD_FILE_PICKER_ACTIVE
-            } else {
-                COMPOSER_CMD_PICKER_ACTIVE
-            };
-            let _ = composer.perform(Cmd::Custom(command));
-        }
-    }
-
-    fn set_composer_picker_inactive(&mut self) {
-        if let Some(composer) = self.app.get_component_mut(&Id::Composer) {
-            let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_INACTIVE));
-        }
-    }
-
     /// The mounted Component with this `id`, as its concrete type.
     fn component_mut<C: 'static>(&mut self, id: Id) -> Option<&mut C> {
         self.app
@@ -2508,18 +1742,10 @@ impl<T: MisoTerminal> Model<T> {
 
     fn refresh_themed_components(&mut self) {
         let theme_name = self.current_theme_name().to_string();
-        self.permission_prompt
-            .borrow_mut()
-            .set_theme(self.theme.clone());
-        self.question_prompt
-            .borrow_mut()
-            .set_theme(self.theme.clone());
+        self.band.set_theme(self.theme.clone());
         let theme = self.theme.clone();
         if let Some(checklist) = self.component_mut::<Checklist>(Id::Checklist) {
             checklist.set_theme(theme.clone());
-        }
-        if let Some(config) = &self.config_prompt {
-            config.borrow_mut().set_theme(self.theme.clone());
         }
         if let Some(panel) = self.component_mut::<PermissionsPanel>(Id::Permissions) {
             panel.set_theme(theme.clone());
@@ -2626,41 +1852,19 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn interrupt(&mut self, source: InterruptSource) {
-        // A prompt that has the keyboard but was never drawn did not get this key on purpose: it
-        // meant what the composer's interrupt means, so it neither denies nor declines anything.
-        let prompt_decides = self.prompt_active() && self.prompt_drawn();
-        // Every call of a child is already decided and its decisions are on their way: a
-        // repeated Esc must neither send them again nor fall through and cancel the root's turn.
-        if prompt_decides
-            && let Some(head) = self.ui.borrow().select(|ui| ui.prompts.head())
-            && matches!(head.owner, Owner::Child(_))
-            && head.has_sent()
-            && !head
-                .calls
-                .iter()
-                .any(|(_, state)| *state == ItemState::Open)
-        {
-            return;
-        }
-        if prompt_decides && let Some((owner, calls)) = self.prompt_calls.clone() {
-            match owner {
-                Owner::Root(_) => {
-                    self.agent
-                        .borrow_mut()
-                        .dispatch(Self::scoped_to(owner, Command::Cancel));
-                    return;
+        let head = self.ui.borrow().select(|ui| ui.prompts.head());
+        match self.band.interrupt(head.as_ref()) {
+            Interrupt::NotMine => {}
+            Interrupt::Handled => return,
+            Interrupt::Cancel(command) => {
+                self.agent.borrow_mut().dispatch(command);
+                return;
+            }
+            Interrupt::Deny(ids) => {
+                for id in ids {
+                    self.decide(id, Decision::Deny { note: None });
                 }
-                // A child's prompt: deny every waiting call rather than cancelling the child;
-                // each denial settles its call at once. Stopping a child remains available only
-                // from its own inspector (Ctrl-C there).
-                Owner::Child(_) => {
-                    for (call, state) in calls {
-                        if state == ItemState::Open {
-                            self.decide(call.tool_item_id, Decision::Deny { note: None });
-                        }
-                    }
-                    return;
-                }
+                return;
             }
         }
         let has_active_work = self.is_awaiting_any()
@@ -2687,7 +1891,7 @@ impl<T: MisoTerminal> Model<T> {
         } else if !self.composer_text().is_empty() {
             self.clear_composer();
             self.disarm_exit();
-        } else if source == InterruptSource::CtrlC && !self.prompt_active() {
+        } else if source == InterruptSource::CtrlC && !self.band.prompt_active() {
             // While a prompt is on screen Ctrl-C belongs to the prompt or the composer
             // (see the early returns above), so the exit confirmation is not armed here.
             let now = self.now();
@@ -2856,7 +2060,9 @@ impl<T: MisoTerminal> Model<T> {
         };
         let prompt_rows_wanted = screen.prompt.map_or(0, |band| band.rows);
         let prompt_rows = prompt_rows_wanted.min(layout::PROMPT_MAX_HEIGHT);
-        let modal = self.modal_open();
+        let shown_picker = self.pickers.shown();
+        let modal = shown_picker.as_ref().is_some_and(|shown| shown.modal());
+        let picker = shown_picker.as_ref().map(|shown| shown.state());
         let theme = self.theme.clone();
         if self.terminal.is_none() {
             return Ok(());
@@ -2880,7 +2086,6 @@ impl<T: MisoTerminal> Model<T> {
         };
 
         // Field borrows, so the open picker is read in place beside the mutable app and terminal.
-        let picker = self.active_picker.as_ref().map(ActivePicker::state);
         let app = &mut self.app;
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
@@ -2964,16 +2169,7 @@ impl<T: MisoTerminal> Model<T> {
             .checklist_rows
             .borrow_mut()
             .desired_height(&props, width);
-        let picker = self.active_picker.as_ref().map(|active| {
-            let picker = active.state();
-            PickerFooter {
-                modal: active.is_modal(),
-                body_rows: match picker.kind() {
-                    PickerKind::Help => 3,
-                    _ => u16::try_from(picker.visible_items().len().max(1)).unwrap_or(u16::MAX),
-                },
-            }
-        });
+        let picker = self.pickers.shown().map(|shown| shown.footer());
         let inputs = LayoutInputs {
             terminal_height: height,
             composer_lines: self.composer_line_count,
@@ -2982,7 +2178,7 @@ impl<T: MisoTerminal> Model<T> {
             picker,
             todo_rows,
             // The rows `prepare_frame` published for this frame, so the draw does not wrap the prompt again.
-            prompt_rows: self.prompt_band.map(|band| band.rows),
+            prompt_rows: self.band.published_rows(),
         };
         layout::measure(inputs, |budget| {
             let blocks =
@@ -2999,6 +2195,9 @@ impl<T: MisoTerminal> Model<T> {
 }
 
 mod layout;
+mod pickers;
+mod prompt_band;
+use prompt_band::{Band, BandChange, Interrupt, Shown};
 mod reported_failures;
 mod restorations;
 #[cfg(test)]

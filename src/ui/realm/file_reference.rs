@@ -1,5 +1,9 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{Duration, SystemTime};
 
 use ignore::{DirEntry, WalkBuilder};
@@ -301,12 +305,242 @@ fn is_vcs_metadata_component(component: &str) -> bool {
     matches!(component, ".git" | ".jj" | ".hg" | ".svn")
 }
 
+#[derive(Default)]
+struct SearchQueue {
+    pending: Option<(u64, PathBuf)>,
+    running: bool,
+}
+
+impl SearchQueue {
+    fn enqueue(&mut self, generation: u64, root: PathBuf) -> bool {
+        self.pending = Some((generation, root));
+        if self.running {
+            false
+        } else {
+            self.running = true;
+            true
+        }
+    }
+
+    fn take_or_stop(&mut self) -> Option<(u64, PathBuf)> {
+        let pending = self.pending.take();
+        if pending.is_none() {
+            self.running = false;
+        }
+        pending
+    }
+
+    fn stop(&mut self) {
+        self.running = false;
+    }
+}
+
+struct SearchWorker {
+    queue: Arc<Mutex<SearchQueue>>,
+}
+
+impl Drop for SearchWorker {
+    fn drop(&mut self) {
+        self.queue
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .stop();
+    }
+}
+
+/// The background File Reference search: one worker thread scans the workspace for the latest
+/// requested search, and a result from any earlier search is dropped as stale.
+pub(crate) struct FileSearch {
+    generation: u64,
+    active_generation: Arc<AtomicU64>,
+    queue: Arc<Mutex<SearchQueue>>,
+    spawn: bool,
+}
+
+impl FileSearch {
+    /// With `spawn` false (tests) a search is numbered but never scanned.
+    pub(crate) fn new(spawn: bool) -> Self {
+        Self {
+            generation: 0,
+            active_generation: Arc::new(AtomicU64::new(0)),
+            queue: Arc::default(),
+            spawn,
+        }
+    }
+
+    /// Supersedes any earlier search and scans `root`; `deliver` gets the generation and files
+    /// of a scan that was not superseded while it ran.
+    pub(crate) fn start(
+        &mut self,
+        root: PathBuf,
+        git_timeout: Duration,
+        deliver: impl Fn(u64, Vec<FileReference>) + Send + 'static,
+    ) {
+        self.generation = self.generation.wrapping_add(1);
+        self.active_generation
+            .store(self.generation, Ordering::Release);
+        if !self.spawn {
+            return;
+        }
+        let should_spawn = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .enqueue(self.generation, root);
+        if !should_spawn {
+            return;
+        }
+
+        let active_generation = self.active_generation.clone();
+        let queue = self.queue.clone();
+        std::thread::spawn(move || {
+            let _worker = SearchWorker {
+                queue: queue.clone(),
+            };
+            loop {
+                let Some((generation, root)) = queue
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .take_or_stop()
+                else {
+                    break;
+                };
+                let files = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    discover_file_references_with_git_timeout_until(
+                        &root,
+                        FileReferenceSearchOptions::default(),
+                        git_timeout,
+                        || active_generation.load(Ordering::Acquire) != generation,
+                    )
+                }));
+                let Ok(files) = files else {
+                    tracing::error!(
+                        target: "miso::file_reference",
+                        generation,
+                        "file reference scan panicked"
+                    );
+                    continue;
+                };
+                if active_generation.load(Ordering::Acquire) == generation {
+                    deliver(generation, files);
+                }
+            }
+        });
+    }
+
+    /// Cancels the running scan and makes any result already on its way stale.
+    pub(crate) fn cancel(&self) {
+        self.active_generation.store(0, Ordering::Release);
+    }
+
+    /// The files of a delivered scan, or `None` when a later search superseded it.
+    pub(crate) fn finished(
+        &self,
+        generation: u64,
+        files: Vec<FileReference>,
+    ) -> Option<Vec<FileReference>> {
+        (generation == self.generation).then_some(files)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.active_generation.load(Ordering::Acquire) == 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use std::path::Path;
     use tempfile::TempDir;
+
+    #[test]
+    fn file_reference_search_state_starts_a_new_worker_after_idle_shutdown() {
+        let mut state = SearchQueue::default();
+
+        assert!(state.enqueue(1, PathBuf::from("first")));
+        assert!(state.running);
+        assert!(!state.enqueue(2, PathBuf::from("latest")));
+        assert_eq!(state.take_or_stop(), Some((2, PathBuf::from("latest"))));
+        assert!(state.running);
+        assert_eq!(state.take_or_stop(), None);
+        assert!(!state.running);
+
+        assert!(state.enqueue(3, PathBuf::from("next")));
+        assert_eq!(state.take_or_stop(), Some((3, PathBuf::from("next"))));
+    }
+
+    #[test]
+    fn file_reference_search_worker_releases_liveness_after_panic() {
+        let state = Arc::new(Mutex::new(SearchQueue::default()));
+        assert!(state.lock().unwrap().enqueue(1, PathBuf::from("first")));
+
+        let worker_state = state.clone();
+        let result = std::panic::catch_unwind(move || {
+            let _worker = SearchWorker {
+                queue: worker_state,
+            };
+            panic!("simulated file reference scanner panic");
+        });
+
+        assert!(result.is_err());
+        let mut state = state.lock().unwrap();
+        assert!(!state.running);
+        assert!(state.enqueue(2, PathBuf::from("replacement")));
+    }
+
+    #[test]
+    fn file_search_drops_results_of_a_superseded_search() {
+        let mut search = FileSearch::new(false);
+        search.start(PathBuf::from("."), Duration::ZERO, |_, _| {});
+        let first = search.generation();
+        search.start(PathBuf::from("."), Duration::ZERO, |_, _| {});
+
+        assert_eq!(
+            search.finished(first, vec![FileReference::from_path("old.rs")]),
+            None
+        );
+        let latest = search.generation();
+        assert_eq!(
+            search.finished(latest, vec![FileReference::from_path("new.rs")]),
+            Some(vec![FileReference::from_path("new.rs")])
+        );
+    }
+
+    #[test]
+    fn file_search_cancel_marks_the_search_cancelled() {
+        let mut search = FileSearch::new(false);
+        search.start(PathBuf::from("."), Duration::ZERO, |_, _| {});
+        assert!(!search.is_cancelled());
+        search.cancel();
+        assert!(search.is_cancelled());
+    }
+
+    #[test]
+    fn file_search_delivers_the_scan_of_the_latest_search() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "a.rs");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut search = FileSearch::new(true);
+        search.start(
+            temp.path().to_path_buf(),
+            Duration::from_millis(500),
+            move |g, f| {
+                let _ = tx.send((g, f));
+            },
+        );
+
+        let (generation, files) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let files = search.finished(generation, files).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "a.rs");
+    }
 
     fn write_file(root: &Path, relative: &str) {
         let path = root.join(relative);

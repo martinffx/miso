@@ -353,7 +353,7 @@ fn file_search_results_from_the_background_are_applied_by_the_frame_tick_without
     model
         .background_tx
         .send(UiMsg::FileReferenceSearchFinished {
-            generation: model.file_reference_search_generation,
+            generation: model.pickers.file_search().generation(),
             files: vec![FileReference::from_path("src/main.rs")],
         })
         .unwrap();

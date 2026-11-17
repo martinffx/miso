@@ -101,7 +101,7 @@ pub(super) fn send_key_with_modifiers<T: MisoTerminal>(
 
 pub(super) fn finish_file_search<T: MisoTerminal>(model: &mut Model<T>, files: &[&str]) {
     model.update(UiMsg::FileReferenceSearchFinished {
-        generation: model.file_reference_search_generation,
+        generation: model.pickers.file_search().generation(),
         files: files
             .iter()
             .copied()

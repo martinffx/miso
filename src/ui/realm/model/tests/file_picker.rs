@@ -87,12 +87,7 @@ fn closing_file_picker_ignores_late_search_completion() {
 
     model.update(UiMsg::OpenPicker(PickerKind::Files));
     model.update(UiMsg::PickerClose);
-    assert_eq!(
-        model
-            .active_file_reference_search_generation
-            .load(Ordering::Acquire),
-        0
-    );
+    assert!(model.pickers.file_search().is_cancelled());
     model.update(UiMsg::FileReferenceSearchFinished {
         generation: 1,
         files: vec![FileReference::from_path("src/main.rs")],
@@ -426,11 +421,8 @@ fn file_picker_enter_with_no_match_closes_without_submit() {
 
     model.update(UiMsg::PickerSelect);
 
-    assert_eq!(
-        model
-            .active_file_reference_search_generation
-            .load(Ordering::Acquire),
-        0,
+    assert!(
+        model.pickers.file_search().is_cancelled(),
         "PickerSelect with no match must close the Files picker"
     );
     assert!(rx.try_recv().is_err());

@@ -135,7 +135,7 @@ fn the_prompt_keeps_its_rows_when_subagent_blocks_compete_for_them() {
 
     sync_agent_blocks(&mut harness.model, 80);
     let metrics = harness.model.measure_layout(80, 34, 0);
-    let wanted = harness.model.prompt_desired_height(80);
+    let wanted = harness.model.band.measure(80);
     assert!(metrics.agents_height > 0, "{metrics:?}");
     assert!(
         metrics.prompt_height >= wanted.min(14),
@@ -325,10 +325,10 @@ fn a_question_arriving_over_an_open_picker_closes_it_and_takes_the_keys() {
     let root = harness.root(Session::default());
     harness.child(root, viewport_child(&Session::default(), "Reviewer"));
     harness.send(UiMsg::OpenPicker(PickerKind::Agents));
-    assert!(harness.model.picker().is_some());
+    assert!(harness.model.pickers.is_open());
 
     present_question(&mut harness.model);
-    assert!(harness.model.picker().is_none());
+    assert!(!harness.model.pickers.is_open());
     harness.key(Key::Esc);
 
     // The Esc went to the question, not to a picker.

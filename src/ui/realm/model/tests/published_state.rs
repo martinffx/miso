@@ -449,13 +449,13 @@ fn the_prompt_band_is_wrapped_at_the_frames_width_for_the_prompt_on_screen() {
     let first = simple_call(uuid::Uuid::new_v4(), &long);
     harness.waiting(root, vec![first.clone()]);
     harness.frame();
-    let wide = harness.model.prompt_desired_height(80);
+    let wide = harness.model.band.measure(80);
     assert_eq!(published_prompt_rows(&harness.model), Some(wide));
 
     // A resize is wrapped at the new width in the very next frame.
     harness.model.terminal.as_mut().unwrap().width = 30;
     harness.frame();
-    let narrow = harness.model.prompt_desired_height(30);
+    let narrow = harness.model.band.measure(30);
     assert!(narrow > wide, "{narrow} rows at 30 columns, {wide} at 80");
     assert_eq!(published_prompt_rows(&harness.model), Some(narrow));
 
@@ -465,7 +465,7 @@ fn the_prompt_band_is_wrapped_at_the_frames_width_for_the_prompt_on_screen() {
     harness.frame();
     assert_eq!(
         published_prompt_rows(&harness.model),
-        Some(harness.model.prompt_desired_height(30))
+        Some(harness.model.band.measure(30))
     );
 
     // A second call on the prompt changes its body.
@@ -476,17 +476,17 @@ fn the_prompt_band_is_wrapped_at_the_frames_width_for_the_prompt_on_screen() {
     harness.frame();
     assert_eq!(
         published_prompt_rows(&harness.model),
-        Some(harness.model.prompt_desired_height(30))
+        Some(harness.model.band.measure(30))
     );
 
     // A question replaces the approval with a prompt of another kind.
     harness.clear_waiting(root);
     harness.waiting(root, vec![asked_two_questions(uuid::Uuid::new_v4())]);
     harness.frame();
-    assert!(harness.model.question_active());
+    assert!(harness.model.band.question_active());
     assert_eq!(
         published_prompt_rows(&harness.model),
-        Some(harness.model.prompt_desired_height(30))
+        Some(harness.model.band.measure(30))
     );
 }
 
@@ -496,14 +496,14 @@ fn the_layout_sizes_the_prompt_from_the_rows_published_for_the_frame() {
     let root = harness.root(Session::default());
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "a call")]);
     harness.frame();
-    let wanted = harness.model.prompt_desired_height(80);
+    let wanted = harness.model.band.measure(80);
     assert_eq!(
         harness.model.measure_layout(80, 40, 0).prompt_height,
         wanted
     );
 
     // The draw reads the band `prepare_frame` published; it does not wrap the prompt again.
-    harness.model.prompt_band.as_mut().unwrap().rows = wanted + 2;
+    harness.model.band.set_published_rows(wanted + 2);
     assert_eq!(
         harness.model.measure_layout(80, 40, 0).prompt_height,
         wanted + 2

@@ -10,6 +10,7 @@ use crate::ui::realm::components::activity::ActivityRow;
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
+use crate::ui::realm::file_reference::FileReference;
 use crate::ui::realm::types::{Id, InterruptSource, UiMsg};
 use crate::ui::views::projection::render_session_lines_with_style;
 use chrono::{DateTime, Utc};
@@ -17,6 +18,7 @@ use ratatui::Frame;
 use ratatui::text::Line;
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
 use tempfile::TempDir;
 
 mod agent_blocks;

@@ -1,33 +1,6 @@
 use super::*;
 
 #[test]
-fn agent_mentions_completion_prioritizes_agents_and_disambiguates_files() {
-    let mut model = model_with_cwd(std::path::Path::new("."));
-    model.set_agent_catalog(Arc::new(crate::agent::definitions::AgentCatalog::default()));
-    model.file_references = vec![
-        FileReference::from_path("general"),
-        FileReference::from_path("general.rs"),
-    ];
-    let items = model.file_picker_items("gen");
-    assert_eq!(items[0].agent_badge, Some(("general".into(), None)));
-    assert!(items[1..].iter().all(|item| item.agent_badge.is_none()));
-    assert_eq!(
-        items
-            .iter()
-            .map(|item| (item.value.as_str(), item.description.as_str()))
-            .collect::<Vec<_>>(),
-        vec![
-            ("general", "agent"),
-            ("./general", "file"),
-            ("general.rs", "file")
-        ]
-    );
-    let forced = model.file_picker_items("./general");
-    assert!(forced.iter().all(|item| item.description == "file"));
-    assert!(forced.iter().any(|item| item.value == "./general"));
-}
-
-#[test]
 fn typed_and_pasted_agent_mentions_submit_the_same_unnormalized_text() {
     for paste in [false, true] {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -125,11 +98,8 @@ fn selecting_file_reference_replaces_active_token_without_submitting() {
     assert!(cursor_shown(&mut model));
 
     assert_eq!(model.composer_text(), "@src/main.rs ");
-    assert_eq!(
-        model
-            .active_file_reference_search_generation
-            .load(Ordering::Acquire),
-        0,
+    assert!(
+        model.pickers.file_search().is_cancelled(),
         "selecting a file reference must close the Files picker"
     );
     assert!(

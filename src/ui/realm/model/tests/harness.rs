@@ -374,8 +374,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Gives both prompts a real dwell; a test Model starts with none.
     pub(super) fn set_prompt_dwell(&mut self, dwell: std::time::Duration) {
-        self.permission_prompt.borrow_mut().set_dwell(dwell);
-        self.question_prompt.borrow_mut().set_dwell(dwell);
+        self.band.set_dwell(dwell);
     }
 
     pub(super) fn validation_app() -> ApplicationResult<RealmApp> {
