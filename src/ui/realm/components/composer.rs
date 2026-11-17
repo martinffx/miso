@@ -158,25 +158,25 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
     }
 }
 
-/// The composer's picker state: closed, showing a non-file picker (commands,
-/// agents, help), or showing the file-reference picker. `Active` and `File`
-/// are mutually exclusive, and only `File` reacts to backspace/typed
-/// characters as picker-query edits.
+/// How the composer routes keys: no picker open, a non-file picker open (commands, agents, help),
+/// or the file-reference picker open. Only `Files` reacts to backspace and typed characters as
+/// picker-query edits. The composer does not hold this: it reads it from whoever owns the open
+/// picker, as keys arrive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum PickerState {
+pub enum PickerRoute {
     #[default]
-    Inactive,
-    Active,
-    File,
+    Closed,
+    Open,
+    Files,
 }
 
-impl PickerState {
+impl PickerRoute {
     fn is_open(self) -> bool {
-        self != PickerState::Inactive
+        self != PickerRoute::Closed
     }
 
     fn is_file(self) -> bool {
-        self == PickerState::File
+        self == PickerRoute::Files
     }
 }
 
@@ -195,7 +195,8 @@ pub struct Composer {
     component: TextArea<'static>,
     theme: UiTheme,
     line_count: usize,
-    picker: PickerState,
+    /// Reads the open picker's route from its owner.
+    picker_route: Box<dyn Fn() -> PickerRoute>,
     cursor_column_hint: Option<usize>,
     cursor_index_hint: Option<usize>,
 }
@@ -208,9 +209,6 @@ pub const COMPOSER_SET_TEXT_CURSOR_ATTR: &str = "miso.composer.set_text_cursor";
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
 /// Shows the cursor and restarts its blink, as after a picker selection.
 pub const COMPOSER_CMD_RESET_CURSOR: &str = "miso.composer.reset_cursor";
-pub const COMPOSER_CMD_PICKER_ACTIVE: &str = "miso.composer.picker.active";
-pub const COMPOSER_CMD_FILE_PICKER_ACTIVE: &str = "miso.composer.picker.file.active";
-pub const COMPOSER_CMD_PICKER_INACTIVE: &str = "miso.composer.picker.inactive";
 pub const COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR: &str =
     "miso.composer.file_reference.replacement";
 pub const COMPOSER_THEME_ATTR: &str = "miso.composer.theme";
@@ -239,7 +237,7 @@ impl Composer {
             component: Self::textarea(theme.clone(), true),
             theme,
             line_count: 1,
-            picker: PickerState::Inactive,
+            picker_route: Box::new(|| PickerRoute::Closed),
             cursor_column_hint: Some(0),
             cursor_index_hint: Some(0),
         }
@@ -439,6 +437,12 @@ impl Composer {
     pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
         self.blink_origin = clock();
         self.clock = clock;
+        self
+    }
+
+    /// Reads whether a picker is open, and which, from `route` instead of assuming none is.
+    pub(crate) fn with_picker_route(mut self, route: impl Fn() -> PickerRoute + 'static) -> Self {
+        self.picker_route = Box::new(route);
         self
     }
 
@@ -661,21 +665,6 @@ impl Component for Composer {
             return CmdResult::NoChange;
         }
 
-        if cmd == Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE) {
-            self.picker = PickerState::Active;
-            return CmdResult::Changed(self.state());
-        }
-
-        if cmd == Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE) {
-            self.picker = PickerState::File;
-            return CmdResult::Changed(self.state());
-        }
-
-        if cmd == Cmd::Custom(COMPOSER_CMD_PICKER_INACTIVE) {
-            self.picker = PickerState::Inactive;
-            return CmdResult::Changed(self.state());
-        }
-
         if let Some(added) = self.command_added_chars(&cmd)
             && !self.allow_insertion(added)
         {
@@ -691,6 +680,7 @@ impl Component for Composer {
 
 impl AppComponent<UiMsg, NoUserEvent> for Composer {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
+        let picker = (self.picker_route)();
         if self.locked {
             return ev
                 .as_keyboard()
@@ -704,7 +694,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         if let Event::Paste(text) = ev {
             // The Command Picker rebuilds the Composer from its own draft and a Modal hides
             // it, so a paste there would be wiped or land unseen.
-            if self.picker.is_open() && !self.picker.is_file() {
+            if picker.is_open() && !picker.is_file() {
                 return None;
             }
             let sanitized = sanitize_terminal_text(text);
@@ -716,7 +706,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             self.update_cursor_hint_after_paste(&previous_text, &sanitized);
             self.line_count =
                 Self::line_count_from_state(self.state()).unwrap_or(self.line_count());
-            if self.picker.is_file() {
+            if picker.is_file() {
                 return Some(UiMsg::FilePickerPaste {
                     text: sanitized,
                     line_count: self.line_count(),
@@ -726,7 +716,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         }
 
         let key = ev.as_keyboard()?;
-        if !self.picker.is_open()
+        if !picker.is_open()
             && !self.plain_text
             && let Some(intent) = self.history_intent(key)
         {
@@ -742,12 +732,12 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         {
             return None;
         }
-        if self.picker.is_open() {
+        if picker.is_open() {
             let is_modified_enter = matches!(key.code, Key::Enter)
                 && key
                     .modifiers
                     .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
-            if is_modified_enter && !self.picker.is_file() {
+            if is_modified_enter && !picker.is_file() {
                 return None;
             }
             if is_modified_enter {
@@ -758,7 +748,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                 return self.changed_msg(result);
             }
 
-            if self.picker.is_file() {
+            if picker.is_file() {
                 match key {
                     KeyEvent {
                         code: Key::Backspace,

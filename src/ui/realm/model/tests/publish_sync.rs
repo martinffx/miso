@@ -246,7 +246,7 @@ fn a_prompt_in_a_published_session_is_shown_without_any_event() {
         vec![simple_call(uuid::Uuid::new_v4(), "Run")],
     ));
 
-    assert!(model.prompt_active());
+    assert!(model.band.prompt_active());
     assert_eq!(model.app.focus(), Some(&Id::Approval));
 }
 

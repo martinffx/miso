@@ -7,6 +7,19 @@ use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use tuirealm::props::Attribute;
 use tuirealm::state::StateValue;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// A composer that reads its picker route from the returned cell, as it reads the Model's.
+fn composer_with_route() -> (Composer, Rc<Cell<PickerRoute>>) {
+    let route = Rc::new(Cell::new(PickerRoute::Closed));
+    let reader = route.clone();
+    (
+        Composer::new().with_picker_route(move || reader.get()),
+        route,
+    )
+}
+
 fn key(code: Key) -> Event<NoUserEvent> {
     Event::Keyboard(KeyEvent {
         code,

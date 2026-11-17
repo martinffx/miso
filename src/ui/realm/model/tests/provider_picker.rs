@@ -186,3 +186,13 @@ fn status_bar_reverts_after_an_error() {
     assert!(status_text(&model).contains("openai/gpt-6.1-sol"));
     assert!(!status_text(&model).contains(&picked.to_string()));
 }
+
+#[test]
+fn the_current_model_is_read_when_a_provider_is_chosen_not_when_the_chain_opens() {
+    let (mut model, _rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
+    model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
+
+    model.update(UiMsg::PickerSelect);
+    let rows = rendered_picker(&mut model).join("\n");
+    assert!(rows.contains("gpt-6.1-sol"), "{rows}");
+}

@@ -127,7 +127,7 @@ fn typing_at_after_vertical_navigation_opens_file_picker() {
 
 #[test]
 fn rejected_vertical_move_preserves_file_reference_trigger_position() {
-    let mut composer = Composer::new();
+    let (mut composer, route) = composer_with_route();
     for ch in "top \nword".chars() {
         composer.on(&key(Key::Char(ch)));
     }
@@ -140,7 +140,7 @@ fn rejected_vertical_move_preserves_file_reference_trigger_position() {
         Some(UiMsg::OpenPicker(PickerKind::Files))
     );
 
-    let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE));
+    route.set(PickerRoute::Files);
     assert_eq!(
         composer.on(&key(Key::Backspace)),
         Some(UiMsg::FilePickerBackspace {
@@ -188,9 +188,9 @@ fn typing_email_address_does_not_open_file_picker() {
 
 #[test]
 fn modified_enter_still_inserts_newline_instead_of_selecting_file() {
-    let mut composer = Composer::new();
+    let (mut composer, route) = composer_with_route();
     composer.on(&key(Key::Char('@')));
-    let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE));
+    route.set(PickerRoute::Files);
 
     assert_eq!(
         composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
@@ -266,8 +266,8 @@ fn typing_question_mark_in_ordinary_text_remains_normal_input() {
 
 #[test]
 fn active_picker_consumes_filter_and_navigation_keys() {
-    let mut composer = Composer::new();
-    let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
+    let (mut composer, route) = composer_with_route();
+    route.set(PickerRoute::Open);
 
     assert_eq!(
         composer.on(&key(Key::Char('m'))),
@@ -287,9 +287,9 @@ fn active_picker_consumes_filter_and_navigation_keys() {
 
 #[test]
 fn active_file_picker_keeps_query_characters_in_composer_text() {
-    let mut composer = Composer::new();
+    let (mut composer, route) = composer_with_route();
     composer.on(&key(Key::Char('@')));
-    let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE));
+    route.set(PickerRoute::Files);
 
     assert_eq!(
         composer.on(&key(Key::Char('s'))),
@@ -311,9 +311,9 @@ fn active_file_picker_keeps_query_characters_in_composer_text() {
 
 #[test]
 fn active_file_picker_paste_keeps_sanitized_query_in_composer_text() {
-    let mut composer = Composer::new();
+    let (mut composer, route) = composer_with_route();
     composer.on(&key(Key::Char('@')));
-    let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE));
+    route.set(PickerRoute::Files);
 
     assert_eq!(
         composer.on(&Event::Paste("tests\u{1b}[31m main".to_string())),
@@ -355,9 +355,9 @@ fn file_reference_replacement_quotes_unquoted_path_terminators() {
 
 #[test]
 fn active_file_picker_backspace_updates_composer_text() {
-    let mut composer = Composer::new();
+    let (mut composer, route) = composer_with_route();
     composer.on(&key(Key::Char('@')));
-    let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE));
+    route.set(PickerRoute::Files);
     composer.on(&key(Key::Char('s')));
 
     assert_eq!(
@@ -374,8 +374,8 @@ fn active_file_picker_backspace_updates_composer_text() {
 
 #[test]
 fn active_picker_treats_ctrl_c_as_close_only() {
-    let mut composer = Composer::new();
-    let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
+    let (mut composer, route) = composer_with_route();
+    route.set(PickerRoute::Open);
 
     assert_eq!(
         composer.on(&ctrl_key(Key::Char('c'))),

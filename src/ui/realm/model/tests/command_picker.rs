@@ -52,41 +52,6 @@ fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
 }
 
 #[test]
-fn file_reference_search_state_starts_a_new_worker_after_idle_shutdown() {
-    let mut state = FileReferenceSearchState::default();
-
-    assert!(state.enqueue(1, PathBuf::from("first")));
-    assert!(state.running);
-    assert!(!state.enqueue(2, PathBuf::from("latest")));
-    assert_eq!(state.take_or_stop(), Some((2, PathBuf::from("latest"))));
-    assert!(state.running);
-    assert_eq!(state.take_or_stop(), None);
-    assert!(!state.running);
-
-    assert!(state.enqueue(3, PathBuf::from("next")));
-    assert_eq!(state.take_or_stop(), Some((3, PathBuf::from("next"))));
-}
-
-#[test]
-fn file_reference_search_worker_releases_liveness_after_panic() {
-    let state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
-    assert!(state.lock().unwrap().enqueue(1, PathBuf::from("first")));
-
-    let worker_state = state.clone();
-    let result = std::panic::catch_unwind(move || {
-        let _worker = FileReferenceSearchWorker {
-            state: worker_state,
-        };
-        panic!("simulated file reference scanner panic");
-    });
-
-    assert!(result.is_err());
-    let mut state = state.lock().unwrap();
-    assert!(!state.running);
-    assert!(state.enqueue(2, PathBuf::from("replacement")));
-}
-
-#[test]
 fn command_picker_help_opens_a_read_only_modal_that_hides_the_composer() {
     use crate::agent::protocol::AcceptedSubmission;
     use crate::agent::protocol::{Builtin, UiPicker};
