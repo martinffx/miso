@@ -12,12 +12,11 @@ use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::types::{PromptFailure, Session};
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
-use crate::ui::realm::agents::InspectAction;
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
 use crate::ui::realm::components::composer::ComposerMount;
 use crate::ui::realm::components::config_prompt::{ConfigMount, ConfigPrompt};
-use crate::ui::realm::components::inspector::{AgentInspector, INSPECTOR_CMD_RESET_SCROLL};
+use crate::ui::realm::components::inspector::AgentInspector;
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::permission_prompt::{ApprovalMount, PermissionPrompt};
 use crate::ui::realm::components::permissions::PermissionsPanel;
@@ -49,8 +48,8 @@ use crate::ui::views::banner;
 use crate::ui::views::footer::GitSnapshot;
 use crate::ui::views::projection::render_session_lines_with_style_and_tick;
 use crate::ui::views::{
-    Activity, ActivityProps, AgentBlocksView, ChecklistView, InspectorView, PermissionsSources,
-    StreamSection, SyncInputs,
+    Activity, ActivityProps, AgentBlocksView, ChecklistView, PermissionsSources, StreamSection,
+    SyncInputs,
 };
 use layout::{Layout, LayoutInputs};
 use pickers::{OpenSources, PickerEffect, PickerInput, Pickers, Preview};
@@ -180,8 +179,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     checklist_rows: Shared<ChecklistView>,
     /// The agent blocks' view, shared with their Component; the layout reads its height.
     agent_blocks: Shared<AgentBlocksView>,
-    /// The Agent Inspector's view, shared with its Component, which owns the scroll.
-    inspector: Shared<InspectorView>,
     /// The Composer, shared with its mounted component: the Model drives it through typed
     /// methods and reads its text and line count from it.
     composer: Shared<Composer>,
@@ -310,7 +307,6 @@ impl<T: MisoTerminal> Model<T> {
             band: Band::new(parts.permission_prompt, parts.question_prompt),
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
-            inspector: Shared::default(),
             composer,
             submission,
             restorations: Restorations::default(),
@@ -356,11 +352,16 @@ impl<T: MisoTerminal> Model<T> {
         )
     }
 
-    /// Mounts the Agent Inspector, which draws the view the Model hands props to.
+    /// Mounts the Agent Inspector, which selects its props from the stores in its draw.
     fn mount_inspector(&mut self) -> ApplicationResult<()> {
         self.app.mount(
             Id::AgentInspector,
-            Box::new(AgentInspector::new(self.inspector.clone())),
+            Box::new(AgentInspector::new(
+                self.agent.clone(),
+                self.ui.clone(),
+                self.agents.clone(),
+                self.theme.clone(),
+            )),
             Vec::new(),
         )
     }
@@ -862,22 +863,9 @@ impl<T: MisoTerminal> Model<T> {
         self.band.sync();
         self.band.publish_rows(self.terminal_width());
         if matches!(self.screen().base, Base::Inspector(_)) {
-            self.sync_inspector();
             return;
         }
         self.commit_transcript();
-    }
-
-    /// Hands the Agent Inspector its props for the terminal's size.
-    fn sync_inspector(&mut self) {
-        let width = self.terminal_width();
-        let props = self
-            .agents
-            .borrow()
-            .inspector_props(width, self.phase(), &self.theme);
-        if let Some(props) = props {
-            self.inspector.borrow_mut().apply_props(props);
-        }
     }
 
     /// Prepares the views and draws once. A component's draw clamps its own state, so what it
@@ -1416,27 +1404,12 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn inspect_key(&mut self, key: tuirealm::event::KeyEvent) {
-        match self.agents.borrow_mut().inspect_key(key) {
-            InspectAction::None => {}
-            InspectAction::Close => {}
-            InspectAction::Cancel(session_id) => {
-                self.agent.borrow_mut().dispatch(Command::SessionCommand {
-                    session_id,
-                    command: Box::new(Command::Cancel),
-                });
-            }
-        }
-    }
-
-    /// Sends the Agent Inspector a command; it is mounted for the Model's whole life.
-    fn inspector_command(&mut self, cmd: &'static str) {
-        if let Some(inspector) = self.app.get_component_mut(&Id::AgentInspector) {
-            let _ = inspector.perform(Cmd::Custom(cmd));
+        if let Some(inspector) = self.component_mut::<AgentInspector>(Id::AgentInspector) {
+            inspector.handle_key(key);
         }
     }
 
     fn view_inspector(&mut self) -> io::Result<()> {
-        use ratatui::widgets::Paragraph;
         // The band `prepare_frame` published for this frame, so the draw does not wrap the prompt again.
         let band = self.screen().prompt;
         let Some(terminal) = self.terminal.as_mut() else {
@@ -1447,12 +1420,6 @@ impl<T: MisoTerminal> Model<T> {
         terminal.draw_with_height(height, |frame| {
             let area = frame.area();
             app.view(&Id::AgentInspector, frame, area);
-            if area.height > 1 {
-                frame.render_widget(
-                    Paragraph::new("↑↓ scroll · ←→ siblings · Esc root · Ctrl-C stop viewed agent"),
-                    Rect::new(area.x, area.bottom() - 1, area.width, 1),
-                );
-            }
             if let Some(band) = band {
                 let prompt_id = match band.kind {
                     PromptKind::Question => Id::Question,
@@ -1530,8 +1497,9 @@ impl<T: MisoTerminal> Model<T> {
             }
             PickerEffect::Inspect(id) => {
                 self.close_picker();
-                self.agents.borrow_mut().open_inspector(id);
-                self.inspector_command(INSPECTOR_CMD_RESET_SCROLL);
+                if let Some(inspector) = self.component_mut::<AgentInspector>(Id::AgentInspector) {
+                    inspector.open(id);
+                }
             }
             PickerEffect::ToggleAgent(id) => {
                 if self.agents.borrow_mut().toggle_hidden(id) {
@@ -1681,6 +1649,9 @@ impl<T: MisoTerminal> Model<T> {
         }
         if let Some(blocks) = self.component_mut::<AgentBlocks>(Id::AgentBlocks) {
             blocks.set_theme(theme.clone());
+        }
+        if let Some(inspector) = self.component_mut::<AgentInspector>(Id::AgentInspector) {
+            inspector.set_theme(theme.clone());
         }
         if let Some(status_bar) = self.component_mut::<StatusBar>(Id::StatusBar) {
             status_bar.set_theme(theme.clone());
