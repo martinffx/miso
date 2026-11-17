@@ -90,6 +90,33 @@ pub fn resolve(name: &str) -> UiTheme {
     }
 }
 
+/// The built-in theme name a configured name selects; unknown names fall back to `default`.
+pub fn canonical_name(theme_name: &str) -> &'static str {
+    match theme_name {
+        "catppuccin" => "catppuccin",
+        "dracula" => "dracula",
+        "gruvbox" => "gruvbox",
+        "solarized" => "solarized",
+        _ => "default",
+    }
+}
+
+/// The built-in theme name `theme` is, falling back to the configured name's, then `default`.
+pub fn name_for(theme: &UiTheme, configured_name: &str) -> String {
+    let canonical = canonical_name(configured_name);
+    if *theme == resolve(canonical) {
+        return canonical.to_string();
+    }
+
+    for candidate in ["catppuccin", "dracula", "gruvbox", "solarized"] {
+        if *theme == resolve(candidate) {
+            return candidate.to_string();
+        }
+    }
+
+    "default".to_string()
+}
+
 /// Parse a user-provided `#RRGGBB` color for custom themes.
 #[cfg(test)]
 pub fn parse_hex_color(value: &str) -> Result<Color, ParseColorError> {

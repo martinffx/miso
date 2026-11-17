@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{
@@ -10,10 +9,10 @@ use std::time::{Duration, Instant};
 use super::steps::{self, ChecklistMove};
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
-use crate::agent::protocol::{Command, Decision, DecisionRejection, FileReferenceFailureReason};
+use crate::agent::protocol::{Command, Decision, DecisionRejection};
 use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
-use crate::agent::types::{PromptFailure, RestoredUserTurn, Session, TurnStatus};
+use crate::agent::types::{PromptFailure, Session};
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
@@ -59,22 +58,25 @@ use crate::ui::realm::types::{
 };
 use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone};
 use crate::ui::store::screen::{Base, Keys, PromptBand, PromptKind, Screen, screen};
-use crate::ui::store::turn::TurnSummary;
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnInputs, TurnOverride, shown_turn,
 };
+use crate::ui::store::turn::{TurnState, TurnSummary};
 use crate::ui::store::ui::{PromptAction, UiAction, phase, terminal_size};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::agent_header::{SessionTurns, TickReprojectionMemo};
+use crate::ui::views::banner;
 use crate::ui::views::footer::GitSnapshot;
 use crate::ui::views::projection::render_session_lines_with_style_and_tick;
-use crate::ui::views::text::SafeText;
 use crate::ui::views::{
     Activity, ActivityProps, AgentBlocksView, ChecklistView, InspectorView, PermissionsSources,
     StreamSection, SyncInputs,
 };
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use layout::{Layout, LayoutInputs, PickerFooter};
+use ratatui::layout::Rect;
+use reported_failures::ReportedFailures;
+use restorations::Restorations;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::command::Cmd;
 use tuirealm::event::NoUserEvent;
@@ -82,64 +84,59 @@ use tuirealm::listener::EventListenerCfg;
 use tuirealm::props::{AttrValue, Attribute, PropPayload, PropValue};
 use tuirealm::subscription::{EventClause, Sub, SubClause};
 
-const MIN_STREAM_HEIGHT: u16 = 1;
-/// Most rows the permission prompt may take above the composer.
-const PROMPT_MAX_HEIGHT: u16 = 28;
-/// Shown once in the startup banner: approved shell commands are not sandboxed (ADR-0001).
-const UNSANDBOXED_WARNING: &str = "Approved commands run unsandboxed with full OS authority.";
-
-/// Fewest rows a prompt needs to be usable above the composer: borders, a banner, the footer, a
-/// few options and a few rows of the call. Below this it takes the whole frame.
-const PROMPT_MIN_ROWS: u16 = 12;
 /// The frame clock: the Tick that draws.
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 /// How long one animation phase lasts: one spinner frame, one half of the inspector title pulse.
 const PHASE_PERIOD: Duration = Duration::from_millis(250);
-const STREAM_COMPOSER_GAP_HEIGHT: u16 = 1;
-const ACTIVITY_HEIGHT: u16 = 1;
-const STATUS_HEIGHT: u16 = 1;
-const MODE_LINE_HEIGHT: u16 = 1;
-const COMPOSER_BORDER_HEIGHT: u16 = 2;
-const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
-const MAX_PICKER_STATUS_HEIGHT: u16 = 10;
+
+/// The pickers `open_picker` can open. The Provider Picker needs the Agent's
+/// entries, so it has its own opener and no variant here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenablePicker {
+    Agents,
+    Commands,
+    Help,
+    Files,
+    Models,
+    Modes,
+    Themes,
+}
+
+impl TryFrom<PickerKind> for OpenablePicker {
+    type Error = ();
+
+    fn try_from(kind: PickerKind) -> Result<Self, ()> {
+        Ok(match kind {
+            PickerKind::Agents => Self::Agents,
+            PickerKind::Commands => Self::Commands,
+            PickerKind::Help => Self::Help,
+            PickerKind::Files => Self::Files,
+            PickerKind::Models => Self::Models,
+            PickerKind::Modes => Self::Modes,
+            PickerKind::Themes => Self::Themes,
+            PickerKind::Providers => return Err(()),
+        })
+    }
+}
+
+impl From<OpenablePicker> for PickerKind {
+    fn from(kind: OpenablePicker) -> Self {
+        match kind {
+            OpenablePicker::Agents => Self::Agents,
+            OpenablePicker::Commands => Self::Commands,
+            OpenablePicker::Help => Self::Help,
+            OpenablePicker::Files => Self::Files,
+            OpenablePicker::Models => Self::Models,
+            OpenablePicker::Modes => Self::Modes,
+            OpenablePicker::Themes => Self::Themes,
+        }
+    }
+}
 
 /// What the prompt above the composer shows.
 enum Shown {
     Calls(Owner, Vec<(ApprovalCall, ItemState)>),
     Question(WaitingQuestion, ItemState),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LayoutMetrics {
-    viewport_height: u16,
-    stream_height: u16,
-    stream_composer_gap_height: u16,
-    activity_height: u16,
-    todo_height: u16,
-    agents_height: u16,
-    prompt_height: u16,
-    composer_height: u16,
-    status_height: u16,
-    mode_line_height: u16,
-}
-
-/// Heights of the two footer rows under the Composer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FooterRows {
-    status: u16,
-    mode_line: u16,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LayoutAreas {
-    stream: ratatui::layout::Rect,
-    activity: ratatui::layout::Rect,
-    todos: ratatui::layout::Rect,
-    agents: ratatui::layout::Rect,
-    prompt: ratatui::layout::Rect,
-    composer: ratatui::layout::Rect,
-    status: ratatui::layout::Rect,
-    mode_line: ratatui::layout::Rect,
 }
 
 #[derive(Default)]
@@ -248,31 +245,6 @@ impl Default for StartupSelectionMetadata {
             permissions: PermissionsOverview::default(),
         }
     }
-}
-
-fn canonical_theme_name(theme_name: &str) -> &'static str {
-    match theme_name {
-        "catppuccin" => "catppuccin",
-        "dracula" => "dracula",
-        "gruvbox" => "gruvbox",
-        "solarized" => "solarized",
-        _ => "default",
-    }
-}
-
-fn theme_name_for(theme: &UiTheme, configured_name: &str) -> String {
-    let canonical = canonical_theme_name(configured_name);
-    if *theme == crate::ui::theme::resolve(canonical) {
-        return canonical.to_string();
-    }
-
-    for candidate in ["catppuccin", "dracula", "gruvbox", "solarized"] {
-        if *theme == crate::ui::theme::resolve(candidate) {
-            return candidate.to_string();
-        }
-    }
-
-    "default".to_string()
 }
 
 /// What the Composer shows while the slash picker is browsing: the literal
@@ -452,13 +424,8 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     inspector: Shared<InspectorView>,
     /// Accepted Composer submissions for this Miso run, across Sessions.
     history: ComposerHistory,
-    buffered_restorations: Vec<(uuid::Uuid, Vec<RestoredUserTurn>)>,
-    inserted_restorations: HashSet<(uuid::Uuid, uuid::Uuid)>,
-    /// The last preparation failures shown, so a published list is acted on once.
-    handled_preparation: std::collections::HashMap<uuid::Uuid, u64>,
-    /// The prompt failures already acted on, by prompt; see `apply_prompt_failures`.
-    handled_prompt_failures:
-        std::collections::HashMap<crate::agent::types::PromptKey, Arc<PromptFailure>>,
+    restorations: Restorations,
+    reported_failures: ReportedFailures,
     /// The Stream Section: the Model plans it and commits its stable lines to scrollback; its
     /// Component draws the live tail.
     stream: Shared<StreamSection>,
@@ -499,6 +466,18 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     question_shown: Option<(QuestionId, ItemState)>,
 }
 
+/// What differs between the runtime Model and a test Model.
+struct ModelParts {
+    composer: Composer,
+    listener_cfg: EventListenerCfg<NoUserEvent>,
+    #[cfg(test)]
+    publisher: Option<crate::ui::store::test_support::LiveFixture>,
+    permission_prompt: PermissionPrompt,
+    question_prompt: QuestionPrompt,
+    git_probe: Option<GitProbeFn>,
+    spawn_file_reference_search: bool,
+}
+
 struct ModelOpts<T = RealmTerminal> {
     agent: AgentStore,
     terminal: Option<T>,
@@ -524,45 +503,6 @@ impl ModelOpts<RealmTerminal> {
     }
 }
 
-/// A clock that never moves, so the first spinner frame and the cursor are stable in tests.
-#[cfg(test)]
-pub(crate) fn frozen_clock() -> Clock {
-    let now = Instant::now();
-    Arc::new(move || now)
-}
-
-#[cfg(test)]
-impl<T> ModelOpts<T> {
-    fn test(theme: UiTheme) -> Self {
-        Self {
-            // Tests attach the Agent's view on their first publish.
-            agent: AgentStore::detached(),
-            terminal: None,
-            theme,
-            selection_metadata: StartupSelectionMetadata::default(),
-            clock: frozen_clock(),
-        }
-    }
-
-    fn with_clock(mut self, clock: Clock) -> Self {
-        self.clock = clock;
-        self
-    }
-
-    fn with_terminal(mut self, terminal: T) -> Self {
-        self.terminal = Some(terminal);
-        self
-    }
-
-    fn with_command_sink(
-        mut self,
-        command_sink: crate::ui::store::agent::AgentCommandSink,
-    ) -> Self {
-        self.agent = self.agent.with_sink(command_sink);
-        self
-    }
-}
-
 impl Model<RealmTerminal> {
     pub fn new_with_io(
         agent: AgentStore,
@@ -584,29 +524,37 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn new(opts: ModelOpts<T>) -> io::Result<Self> {
-        let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
+        let parts = ModelParts {
+            composer: Composer::with_theme(opts.theme.clone()).with_clock(opts.clock.clone()),
+            listener_cfg: Self::event_listener_config(),
+            #[cfg(test)]
+            publisher: None,
+            permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone()),
+            question_prompt: QuestionPrompt::new(opts.theme.clone(), opts.clock.clone()),
+            git_probe: Some(Arc::new(git_probe::probe) as GitProbeFn),
+            spawn_file_reference_search: true,
+        };
+        Self::build(opts, parts).map_err(|err| io::Error::other(err.to_string()))
+    }
+
+    /// The one place a Model is put together; `new` and `new_test` differ only in `parts`.
+    fn build(opts: ModelOpts<T>, parts: ModelParts) -> ApplicationResult<Self> {
+        let theme_name =
+            crate::ui::theme::name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
         let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
-        let listener_cfg = Self::event_listener_config();
         let ui = Shared::<UiStore>::default();
         let mut model = Self {
-            app: Self::app_with_composer(
-                Composer::with_theme(opts.theme.clone()).with_clock(opts.clock.clone()),
-                listener_cfg,
-            )
-            .map_err(|err| io::Error::other(err.to_string()))?,
+            app: Self::app_with_composer(parts.composer, parts.listener_cfg)?,
             terminal: opts.terminal,
             agent: Shared::new(opts.agent),
             ui,
             #[cfg(test)]
-            publisher: None,
+            publisher: parts.publisher,
             observed: None,
             agents: Default::default(),
-            permission_prompt: Shared::new(PermissionPrompt::new(
-                opts.theme.clone(),
-                opts.clock.clone(),
-            )),
+            permission_prompt: Shared::new(parts.permission_prompt),
             prompt_calls: None,
             prompt_band: None,
             config_prompt: None,
@@ -614,16 +562,14 @@ impl<T: MisoTerminal> Model<T> {
             agent_blocks: Shared::default(),
             inspector: Shared::default(),
             history: ComposerHistory::new(),
-            buffered_restorations: Vec::new(),
-            inserted_restorations: HashSet::new(),
-            handled_preparation: std::collections::HashMap::new(),
-            handled_prompt_failures: std::collections::HashMap::new(),
+            restorations: Restorations::default(),
+            reported_failures: ReportedFailures::default(),
             stream: Shared::default(),
             root_needs_tick: TickReprojectionMemo::default(),
             session_turn: Shared::default(),
             animation_start: (opts.clock)(),
             composer_line_count: 1,
-            git_probe: Some(Arc::new(git_probe::probe) as GitProbeFn),
+            git_probe: parts.git_probe,
             git_schedule: ProbeSchedule::Idle,
             clock: opts.clock.clone(),
             last_tick_frame: None,
@@ -640,87 +586,9 @@ impl<T: MisoTerminal> Model<T> {
             file_reference_search_state,
             background_tx,
             background_rx,
-            spawn_file_reference_search: true,
+            spawn_file_reference_search: parts.spawn_file_reference_search,
             startup_banner_inserted: false,
-            question_prompt: Shared::new(QuestionPrompt::new(
-                opts.theme.clone(),
-                opts.clock.clone(),
-            )),
-            question_shown: None,
-        };
-        model
-            .mount_checklist()
-            .and_then(|()| model.mount_inspector())
-            .and_then(|()| model.mount_footer())
-            .and_then(|()| model.mount_prompts())
-            .map_err(|err| io::Error::other(err.to_string()))?;
-        model.refresh_themed_components();
-        model.read_terminal_size();
-        Ok(model)
-    }
-
-    #[cfg(test)]
-    fn new_test(opts: ModelOpts<T>) -> ApplicationResult<Self> {
-        let test_publisher = crate::ui::store::test_support::LiveFixture::new();
-        let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
-        let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
-        let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
-        let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
-        let ui = Shared::<UiStore>::default();
-        let mut model = Self {
-            app: Self::app_with_composer(
-                Composer::new().with_clock(opts.clock.clone()),
-                EventListenerCfg::default(),
-            )?,
-            terminal: opts.terminal,
-            // The view is attached by the first `publish`, so a Model that never publishes
-            // sees no Session.
-            agent: Shared::new(opts.agent),
-            ui,
-            publisher: Some(test_publisher),
-            observed: None,
-            agents: Default::default(),
-            permission_prompt: Shared::new(
-                PermissionPrompt::new(opts.theme.clone(), opts.clock.clone()).without_dwell(),
-            ),
-            prompt_calls: None,
-            prompt_band: None,
-            config_prompt: None,
-            checklist_rows: Shared::default(),
-            agent_blocks: Shared::default(),
-            inspector: Shared::default(),
-            history: ComposerHistory::new(),
-            buffered_restorations: Vec::new(),
-            inserted_restorations: HashSet::new(),
-            handled_preparation: std::collections::HashMap::new(),
-            handled_prompt_failures: std::collections::HashMap::new(),
-            stream: Shared::default(),
-            root_needs_tick: TickReprojectionMemo::default(),
-            session_turn: Shared::default(),
-            animation_start: (opts.clock)(),
-            composer_line_count: 1,
-            git_probe: None,
-            git_schedule: ProbeSchedule::Idle,
-            clock: opts.clock.clone(),
-            last_tick_frame: None,
-            quit: false,
-            external_quit: None,
-            theme: opts.theme.clone(),
-            theme_name,
-            selection_metadata: opts.selection_metadata,
-            active_picker: None,
-            file_references: Vec::new(),
-            agent_catalog: None,
-            file_reference_search_generation: 0,
-            active_file_reference_search_generation,
-            file_reference_search_state,
-            background_tx,
-            background_rx,
-            spawn_file_reference_search: false,
-            startup_banner_inserted: false,
-            question_prompt: Shared::new(
-                QuestionPrompt::new(opts.theme.clone(), opts.clock.clone()).without_dwell(),
-            ),
+            question_prompt: Shared::new(parts.question_prompt),
             question_shown: None,
         };
         model.mount_checklist()?;
@@ -806,13 +674,6 @@ impl<T: MisoTerminal> Model<T> {
         )
     }
 
-    /// Gives both prompts a real dwell; a test Model starts with none.
-    #[cfg(test)]
-    fn set_prompt_dwell(&mut self, dwell: std::time::Duration) {
-        self.permission_prompt.borrow_mut().set_dwell(dwell);
-        self.question_prompt.borrow_mut().set_dwell(dwell);
-    }
-
     /// Mounts the two prompts. Each is the prompt on screen while it is shown: it draws itself
     /// and takes its keys.
     fn mount_prompts(&mut self) -> ApplicationResult<()> {
@@ -826,11 +687,6 @@ impl<T: MisoTerminal> Model<T> {
             Box::new(QuestionMount(self.question_prompt.clone())),
             Vec::new(),
         )
-    }
-
-    #[cfg(test)]
-    fn validation_app() -> ApplicationResult<RealmApp> {
-        Self::app_with_composer(Composer::new(), EventListenerCfg::default())
     }
 
     fn app_with_composer(
@@ -925,12 +781,6 @@ impl<T: MisoTerminal> Model<T> {
         (self.clock)()
     }
 
-    #[cfg(test)]
-    fn with_git_probe(mut self, probe: GitProbeFn) -> Self {
-        self.git_probe = Some(probe);
-        self
-    }
-
     /// Ask for a fresh Git Snapshot. At most one probe runs; requests made while
     /// it runs collapse into a single rerun.
     fn request_git_probe(&mut self) {
@@ -973,45 +823,9 @@ impl<T: MisoTerminal> Model<T> {
         self.activity_row_props().activity()
     }
 
-    /// Whether the cancelled turn at `ordinal` is still unsettled: absent from the Session or still open.
-    fn holds_interrupted(session: &Session, ordinal: usize) -> bool {
-        session
-            .turns()
-            .iter()
-            .filter_map(|turn| turn.as_assistant())
-            .nth(ordinal)
-            .is_none_or(|turn| Self::is_open(turn.status()))
-    }
-
-    fn is_open(status: TurnStatus) -> bool {
-        matches!(
-            status,
-            TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
-        )
-    }
-
     /// The root Session the Agent Store pinned this frame; none before the first frame.
     fn root(&self) -> Option<Session> {
         self.agent.borrow().root().cloned()
-    }
-
-    /// The hold ordinal for a Ctrl-C: the open assistant turn, else the next one to start.
-    fn hold_ordinal(&self) -> usize {
-        let Some(session) = self.root() else {
-            return 0;
-        };
-        let (mut count, mut open) = (0, None);
-        for turn in session
-            .turns()
-            .iter()
-            .filter_map(|turn| turn.as_assistant())
-        {
-            if Self::is_open(turn.status()) {
-                open = Some(count);
-            }
-            count += 1;
-        }
-        open.unwrap_or(count)
     }
 
     fn composer_text(&self) -> String {
@@ -1030,7 +844,7 @@ impl<T: MisoTerminal> Model<T> {
         self.sync_focus(true);
     }
 
-    pub fn send_agent_command(&self, command: Command) -> bool {
+    fn send_agent_command(&self, command: Command) -> bool {
         self.agent.borrow_mut().dispatch(command)
     }
 
@@ -1188,18 +1002,36 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Puts the restored user turns in the Composer. It runs after settlement, because
     /// `flush_restorations` waits while a submission is awaited. Each turn is inserted once
-    /// (`inserted_restorations`).
+    /// (`Restorations`).
     fn insert_restorations(&mut self, previous: Option<&Session>, session: &Session) {
-        if steps::restorations(previous, session) {
-            self.buffer_restorations(session);
+        if steps::restorations(previous, session)
+            && self
+                .restorations
+                .offer(session.id(), session.pending_restorations())
+        {
+            self.flush_restorations();
         }
     }
 
     /// Offers a prompt again for each decision or reply the Agent did not apply. The
     /// handled failure pointers are the cursor.
     fn apply_prompt_failure_step(&mut self, previous: Option<&Session>, session: &Session) {
-        if steps::prompt_failures(previous, session) {
-            self.apply_session_prompt_failures(session);
+        if !steps::prompt_failures(previous, session) {
+            return;
+        }
+        for (key, failure) in self.reported_failures.prompts(session) {
+            match &*failure {
+                PromptFailure::Decision(reason) => {
+                    self.decision_rejected(key.tool_item_id, *reason)
+                }
+                PromptFailure::Question(error) => self.fail_question(
+                    QuestionId {
+                        session_id: key.session_id,
+                        tool_item_id: key.tool_item_id,
+                    },
+                    &error.to_string(),
+                ),
+            }
         }
     }
 
@@ -1214,7 +1046,7 @@ impl<T: MisoTerminal> Model<T> {
         if self.pending_model().as_ref() == Some(&session.settings().model) {
             self.set_pending_model(None);
         }
-        let reported = preparation_moved && self.report_preparation_failures_of(session);
+        let reported = preparation_moved && self.report_preparation_failures(session);
         let Some(error) = session.live().error() else {
             return;
         };
@@ -1250,74 +1082,22 @@ impl<T: MisoTerminal> Model<T> {
         let Some(ordinal) = self.ui.borrow().select(|state| state.turn.hold) else {
             return;
         };
-        if !(Self::holds_interrupted(session, ordinal)
+        if !(TurnState::holds_interrupted(session, ordinal)
             && SessionTurn::of(session).summary.is_active())
         {
             self.dispatch_turn(TurnAction::Hold(None));
         }
     }
 
-    /// Buffers the restored user turns not yet inserted, then puts them in the composer. They are
-    /// keyed by turn id, so a skipped or repeated version neither loses nor duplicates them.
-    fn buffer_restorations(&mut self, session: &Session) {
-        let session_id = session.id();
-        let fresh: Vec<RestoredUserTurn> = session
-            .pending_restorations()
-            .iter()
-            .filter(|turn| {
-                !self
-                    .inserted_restorations
-                    .contains(&(session_id, turn.turn_id))
-                    && !self.buffered_restorations.iter().any(|(id, buffered)| {
-                        *id == session_id
-                            && buffered.iter().any(|other| other.turn_id == turn.turn_id)
-                    })
-            })
-            .cloned()
-            .collect();
-        if !fresh.is_empty() {
-            self.buffered_restorations.push((session_id, fresh));
-            self.flush_restorations();
-        }
-    }
-
-    /// Shows the preparation failures of the root and of each child that are new. Each batch has
-    /// its own epoch, so an identical batch after a resubmit is shown again and a skipped version
-    /// loses nothing. A child's batches are read from its nested Session. Returns whether any was
-    /// shown.
-    fn report_preparation_failures_of(&mut self, session: &Session) -> bool {
-        let mut reported = false;
-        for owner in
-            std::iter::once(session).chain(session.live().children().iter().map(|(_, child)| child))
-        {
-            let live = owner.live();
-            let failures = live.preparation_failures();
-            if !failures.is_empty()
-                && self.handled_preparation.get(&owner.id()) != Some(&live.preparation_epoch())
-            {
-                self.handled_preparation
-                    .insert(owner.id(), live.preparation_epoch());
-                let failures: Vec<_> = failures.iter().cloned().collect();
-                self.report_preparation_failures(&failures);
-                reported = true;
-            }
+    /// Shows the preparation failures of the root and of each child that are new. Returns
+    /// whether any was shown.
+    fn report_preparation_failures(&mut self, session: &Session) -> bool {
+        let messages = self.reported_failures.preparation(session);
+        let reported = !messages.is_empty();
+        for message in messages {
+            self.show_failure(message);
         }
         reported
-    }
-
-    /// The root's refusal of a child's approval and the child's own rejection can name the same
-    /// prompt; the root's entry is the one acted on.
-    fn apply_session_prompt_failures(&mut self, session: &Session) {
-        let live = session.live();
-        let mut failures = std::collections::HashMap::new();
-        for (key, failure) in live.prompt_failures().iter().chain(
-            live.children()
-                .iter()
-                .flat_map(|(_, child)| child.live().prompt_failures().iter()),
-        ) {
-            failures.entry(*key).or_insert(failure);
-        }
-        self.apply_prompt_failures(&failures);
     }
 
     /// Settles the submission the UI is waiting on once its outcome is published.
@@ -1335,80 +1115,6 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// Offers a prompt again for each decision or reply the Agent did not apply. An entry is acted
-    /// on once, when its pointer differs from the one handled, so frames that see the same entry
-    /// again, or skip versions, neither repeat nor lose it.
-    fn apply_prompt_failures(
-        &mut self,
-        failures: &std::collections::HashMap<crate::agent::types::PromptKey, &Arc<PromptFailure>>,
-    ) {
-        self.handled_prompt_failures
-            .retain(|key, _| failures.contains_key(key));
-        for (key, failure) in failures {
-            if self
-                .handled_prompt_failures
-                .get(key)
-                .is_some_and(|handled| Arc::ptr_eq(handled, failure))
-            {
-                continue;
-            }
-            self.handled_prompt_failures
-                .insert(*key, Arc::clone(failure));
-            match &***failure {
-                PromptFailure::Decision(reason) => {
-                    self.decision_rejected(key.tool_item_id, *reason)
-                }
-                PromptFailure::Question(error) => self.fail_question(
-                    QuestionId {
-                        session_id: key.session_id,
-                        tool_item_id: key.tool_item_id,
-                    },
-                    &error.to_string(),
-                ),
-            }
-        }
-    }
-
-    /// Shows why a user turn's context could not be prepared.
-    fn report_preparation_failures(
-        &mut self,
-        failures: &[crate::agent::protocol::PreparationFailure],
-    ) {
-        if failures.is_empty() {
-            return;
-        }
-        self.show_failure(
-            failures
-                .iter()
-                .map(|failure| {
-                    format!(
-                        "{}: {}",
-                        failure.token,
-                        match failure.reason {
-                            FileReferenceFailureReason::UnknownSkill => "unknown skill",
-                            FileReferenceFailureReason::InvalidSkill => "invalid skill package",
-                            FileReferenceFailureReason::SkillInvocationDisabled =>
-                                "skill invocation disabled",
-                            FileReferenceFailureReason::SkillLoadFailed => "skill load failed",
-                            FileReferenceFailureReason::InvalidPath => "invalid path",
-                            FileReferenceFailureReason::OutsideWorkspace => "outside workspace",
-                            FileReferenceFailureReason::MissingFile => "file not found",
-                            FileReferenceFailureReason::NotAFile => "not a file",
-                            FileReferenceFailureReason::InvalidUtf8 => "not UTF-8 text",
-                            FileReferenceFailureReason::TooLarge => "file too large",
-                            FileReferenceFailureReason::ReadFailed => "read failed",
-                            FileReferenceFailureReason::CallLimitExceeded =>
-                                "too many context requests",
-                            FileReferenceFailureReason::AggregateLimitExceeded =>
-                                "combined context output too large",
-                        }
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("; "),
-        );
-    }
-
     /// Shows a failure message and keeps it on show across Session versions until the next submit.
     fn show_failure(&mut self, message: String) {
         self.dispatch_turn(TurnAction::Notice(Some(message.clone())));
@@ -1418,7 +1124,7 @@ impl<T: MisoTerminal> Model<T> {
     /// The post-observe phase: prepares everything `view()` reads. Each frame runs it after
     /// `begin_frame` and before the draw. While an Agent Inspector is open the
     /// root transcript is left alone.
-    pub(crate) fn prepare_frame(&mut self) {
+    fn prepare_frame(&mut self) {
         self.sync_prompt_band();
         self.publish_prompt_rows();
         if matches!(self.screen().base, Base::Inspector(_)) {
@@ -1489,7 +1195,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Handles one message, then re-derives who has the keys, so the next event is routed to
     /// whoever has them now.
-    pub fn update(&mut self, msg: UiMsg) {
+    fn update(&mut self, msg: UiMsg) {
         self.handle(msg);
         // A summary the event wrote (Ctrl-C) ends work now, whatever the next publish says.
         self.probe_when_work_ends();
@@ -1790,39 +1496,24 @@ impl<T: MisoTerminal> Model<T> {
         if self.is_awaiting_any() {
             return;
         }
-        let batches = std::mem::take(&mut self.buffered_restorations);
-        let mut text = Vec::new();
-        let mut newly_inserted = Vec::new();
-        for (session_id, turns) in &batches {
-            for turn in turns {
-                if self
-                    .inserted_restorations
-                    .insert((*session_id, turn.turn_id))
-                {
-                    newly_inserted.push((*session_id, turn.turn_id));
-                    text.extend(turn.items.iter().cloned());
-                }
-            }
-        }
-        if !text.is_empty() {
+        let taken = self.restorations.take();
+        if !taken.text.is_empty() {
+            let mut text = taken.text.clone();
             let draft = self.composer_text();
             if !draft.is_empty() {
                 text.push(draft);
             }
             if !self.replace_composer(&text.join("\n\n"), CursorPlacement::End) {
-                for key in newly_inserted {
-                    self.inserted_restorations.remove(&key);
-                }
-                self.buffered_restorations = batches;
+                self.restorations.undo(taken);
                 return;
             }
         }
-        for (session_id, turns) in batches {
+        for (session_id, turn_ids) in Restorations::done(taken) {
             self.agent
                 .borrow_mut()
                 .dispatch(Command::AcknowledgeRestoration {
                     session_id,
-                    turn_ids: turns.iter().map(|turn| turn.turn_id).collect(),
+                    turn_ids,
                 });
         }
     }
@@ -1849,7 +1540,7 @@ impl<T: MisoTerminal> Model<T> {
         match self.history.newer(&self.composer_text()) {
             Some(text) => self.show_history_text(&text),
             None if agents_shortcut && self.composer_text().is_empty() => {
-                self.open_picker(PickerKind::Agents);
+                self.open_kind(OpenablePicker::Agents);
             }
             None => {}
         }
@@ -2273,7 +1964,14 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
+    /// The Provider Picker needs the Agent's entries; `open_provider_picker` opens it.
     fn open_picker(&mut self, kind: PickerKind) {
+        if let Ok(kind) = kind.try_into() {
+            self.open_kind(kind);
+        }
+    }
+
+    fn open_kind(&mut self, kind: OpenablePicker) {
         if self.is_awaiting_any() {
             return;
         }
@@ -2284,70 +1982,53 @@ impl<T: MisoTerminal> Model<T> {
         }
         // An empty Agents picker is never useful, whether reached via the composer's
         // Down arrow or the /agents slash command.
-        if kind == PickerKind::Agents && !self.agents.borrow().has_children() {
+        if kind == OpenablePicker::Agents && !self.agents.borrow().has_children() {
             return;
         }
-        // The Provider Picker needs the Agent's entries; `open_provider_picker` opens it.
-        if kind == PickerKind::Providers {
-            return;
-        }
-        tracing::debug!(
-            target: "miso::file_reference",
-            kind = ?kind,
-            generation = self.file_reference_search_generation,
-            "[DEBUG-file-ref] open picker requested"
-        );
         let mut command_builtins = std::collections::HashSet::new();
         let items = match kind {
-            PickerKind::Commands => {
+            OpenablePicker::Commands => {
                 let catalog = crate::ui::realm::slash::catalog::command_catalog(
                     &self.selection_metadata.skills,
                 );
                 command_builtins = catalog.builtins;
                 catalog.items
             }
-            PickerKind::Help | PickerKind::Providers => Vec::new(),
-            PickerKind::Agents => self.agents.borrow().picker_items(),
-            PickerKind::Files => {
+            OpenablePicker::Help => Vec::new(),
+            OpenablePicker::Agents => self.agents.borrow().picker_items(),
+            OpenablePicker::Files => {
                 self.start_file_reference_search();
                 let mut items = self.file_picker_items("");
                 items.push(Self::file_picker_loading_item());
                 items
             }
-            PickerKind::Models => model_catalog(
+            OpenablePicker::Models => model_catalog(
                 self.current_provider()
                     .map_or(&self.selection_metadata.provider_profile, |p| p.as_str()),
                 &self.current_model_name(),
             ),
-            PickerKind::Modes => mode_catalog(&self.selection_metadata.modes, &self.current_mode()),
-            PickerKind::Themes => theme_catalog(self.current_theme_name()),
+            OpenablePicker::Modes => {
+                mode_catalog(&self.selection_metadata.modes, &self.current_mode())
+            }
+            OpenablePicker::Themes => theme_catalog(self.current_theme_name()),
         };
 
-        let state = PickerState::new(kind, items);
+        let state = PickerState::new(kind.into(), items);
         self.active_picker = Some(match kind {
-            PickerKind::Commands => ActivePicker::Commands(CommandPicker {
+            OpenablePicker::Commands => ActivePicker::Commands(CommandPicker {
                 state,
                 draft: self.composer_text(),
                 preview: CommandPreview::Query,
                 builtins: command_builtins,
             }),
-            PickerKind::Files => ActivePicker::References(state),
-            PickerKind::Help
-            | PickerKind::Providers
-            | PickerKind::Agents
-            | PickerKind::Models
-            | PickerKind::Modes
-            | PickerKind::Themes => ActivePicker::Modal(state),
+            OpenablePicker::Files => ActivePicker::References(state),
+            OpenablePicker::Help
+            | OpenablePicker::Agents
+            | OpenablePicker::Models
+            | OpenablePicker::Modes
+            | OpenablePicker::Themes => ActivePicker::Modal(state),
         });
-        tracing::debug!(
-            target: "miso::file_reference",
-            kind = ?kind,
-            visible_count = self.picker()
-                .map(|picker| picker.visible_items().len())
-                .unwrap_or_default(),
-            "[DEBUG-file-ref] picker opened"
-        );
-        self.set_composer_picker_active(kind);
+        self.set_composer_picker_active(kind.into());
         self.show_command_preview(CommandPreview::Query);
     }
 
@@ -2382,12 +2063,6 @@ impl<T: MisoTerminal> Model<T> {
                 PickerItem::new(value, file.path, "file")
             }),
         );
-        tracing::debug!(
-            target: "miso::file_reference",
-            discovered_count = self.file_references.len(),
-            ranked_count = ranked.len(),
-            "[DEBUG-file-ref] built file picker items"
-        );
         ranked
     }
 
@@ -2401,12 +2076,6 @@ impl<T: MisoTerminal> Model<T> {
         self.active_file_reference_search_generation
             .store(self.file_reference_search_generation, Ordering::Release);
         self.file_references.clear();
-        tracing::debug!(
-            target: "miso::file_reference",
-            generation = self.file_reference_search_generation,
-            spawn_file_reference_search = self.spawn_file_reference_search,
-            "[DEBUG-file-ref] start file reference search"
-        );
         if !self.spawn_file_reference_search {
             return;
         }
@@ -2440,11 +2109,6 @@ impl<T: MisoTerminal> Model<T> {
                 else {
                     break;
                 };
-                tracing::debug!(
-                    target: "miso::file_reference",
-                    generation,
-                    "[DEBUG-file-ref] background scan thread started"
-                );
                 let files = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     discover_file_references_with_git_timeout_until(
                         &root,
@@ -2462,12 +2126,6 @@ impl<T: MisoTerminal> Model<T> {
                     continue;
                 };
                 if active_generation.load(Ordering::Acquire) == generation {
-                    tracing::debug!(
-                        target: "miso::file_reference",
-                        generation,
-                        file_count = files.len(),
-                        "[DEBUG-file-ref] background scan thread finished"
-                    );
                     let _ = tx.send(UiMsg::FileReferenceSearchFinished { generation, files });
                 }
             }
@@ -2475,28 +2133,11 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn finish_file_reference_search(&mut self, generation: u64, files: Vec<FileReference>) {
-        let current_generation = self.file_reference_search_generation;
-        let picker_kind = self.picker().map(PickerState::kind);
-        tracing::debug!(
-            target: "miso::file_reference",
-            generation,
-            current_generation,
-            picker_kind = ?picker_kind,
-            file_count = files.len(),
-            "[DEBUG-file-ref] search completion received"
-        );
         if generation != self.file_reference_search_generation
             || !self
                 .picker()
                 .is_some_and(|picker| picker.kind() == PickerKind::Files)
         {
-            tracing::debug!(
-                target: "miso::file_reference",
-                generation,
-                current_generation = self.file_reference_search_generation,
-                picker_kind = ?self.picker().map(PickerState::kind),
-                "[DEBUG-file-ref] search completion ignored"
-            );
             return;
         }
 
@@ -2509,21 +2150,11 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn refresh_file_picker(&mut self, query: String) {
-        tracing::debug!(
-            target: "miso::file_reference",
-            discovered_count = self.file_references.len(),
-            "[DEBUG-file-ref] refresh file picker start"
-        );
         let items = self.file_picker_items(&query);
         let mut picker = PickerState::new(PickerKind::Files, items);
         for ch in query.chars() {
             picker.append_query(ch);
         }
-        tracing::debug!(
-            target: "miso::file_reference",
-            visible_count = picker.visible_items().len(),
-            "[DEBUG-file-ref] refresh file picker complete"
-        );
         self.active_picker = Some(ActivePicker::References(picker));
     }
 
@@ -2588,10 +2219,6 @@ impl<T: MisoTerminal> Model<T> {
                 .map(|picker| picker.query().to_string())
                 .unwrap_or_default();
             query.push(ch);
-            tracing::debug!(
-                target: "miso::file_reference",
-                "[DEBUG-file-ref] file picker append"
-            );
             self.refresh_file_picker(query);
             return;
         }
@@ -2619,10 +2246,6 @@ impl<T: MisoTerminal> Model<T> {
                 .map(|picker| picker.query().to_string())
                 .unwrap_or_default();
             query.pop();
-            tracing::debug!(
-                target: "miso::file_reference",
-                "[DEBUG-file-ref] file picker backspace"
-            );
             self.refresh_file_picker(query);
             return;
         }
@@ -2673,46 +2296,49 @@ impl<T: MisoTerminal> Model<T> {
             self.provider_switch_select();
             return;
         }
-        let kind = self.picker().map(PickerState::kind);
+        // The Provider Picker was routed above, so a Provider kind never reaches here.
+        let kind = self
+            .picker()
+            .and_then(|picker| OpenablePicker::try_from(picker.kind()).ok());
         let selected = self
             .picker()
             .and_then(|picker| picker.selected_item())
             .cloned();
 
         match (kind, selected) {
-            (Some(PickerKind::Agents), item) => {
+            (Some(OpenablePicker::Agents), item) => {
                 self.close_picker();
                 if let Some(id) = item.and_then(|i| i.value.parse().ok()) {
                     self.agents.borrow_mut().open_inspector(id);
                     self.inspector_command(INSPECTOR_CMD_RESET_SCROLL);
                 }
             }
-            (Some(PickerKind::Commands), _) => self.commit_command_picker(),
-            (Some(PickerKind::Models), Some(item)) => {
+            (Some(OpenablePicker::Commands), _) => self.commit_command_picker(),
+            (Some(OpenablePicker::Models), Some(item)) => {
                 if let Ok(model) = item.value.parse() {
                     self.set_model(model);
                 }
             }
-            (Some(PickerKind::Modes), Some(item)) => {
+            (Some(OpenablePicker::Modes), Some(item)) => {
                 let mode = item.value;
                 if self.agent.borrow_mut().dispatch(Command::SetMode(mode)) {
                     self.close_picker();
                 }
             }
-            (Some(PickerKind::Themes), Some(item)) => {
+            (Some(OpenablePicker::Themes), Some(item)) => {
                 self.apply_theme(&item.value);
                 self.close_picker();
             }
-            (Some(PickerKind::Help | PickerKind::Providers), _) => self.close_picker(),
-            (Some(PickerKind::Files), Some(item)) if !item.value.is_empty() => {
+            (Some(OpenablePicker::Help), _) => self.close_picker(),
+            (Some(OpenablePicker::Files), Some(item)) if !item.value.is_empty() => {
                 self.insert_file_reference_selection(&item.value);
                 self.close_picker();
             }
-            (Some(PickerKind::Files), Some(_)) => self.close_picker(),
-            (Some(PickerKind::Files), None) => self.close_picker(),
-            (Some(PickerKind::Models), None)
-            | (Some(PickerKind::Modes), None)
-            | (Some(PickerKind::Themes), None)
+            (Some(OpenablePicker::Files), Some(_)) => self.close_picker(),
+            (Some(OpenablePicker::Files), None) => self.close_picker(),
+            (Some(OpenablePicker::Models), None)
+            | (Some(OpenablePicker::Modes), None)
+            | (Some(OpenablePicker::Themes), None)
             | (None, _) => {}
         }
     }
@@ -2919,7 +2545,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn apply_theme(&mut self, theme_name: &str) {
         self.theme = crate::ui::theme::resolve(theme_name);
-        self.theme_name = canonical_theme_name(theme_name).to_string();
+        self.theme_name = crate::ui::theme::canonical_name(theme_name).to_string();
         self.refresh_themed_components();
     }
 
@@ -3053,7 +2679,9 @@ impl<T: MisoTerminal> Model<T> {
             if agent_error(self.agent.borrow().state()).is_some() {
                 return;
             }
-            self.dispatch_turn(TurnAction::Hold(Some(self.hold_ordinal())));
+            self.dispatch_turn(TurnAction::Hold(Some(TurnState::hold_ordinal(
+                self.root().as_ref(),
+            ))));
             self.write_turn(TurnSummary::Interrupted);
             self.disarm_exit();
         } else if !self.composer_text().is_empty() {
@@ -3071,7 +2699,7 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    pub fn process_realm_messages(&mut self, messages: Vec<UiMsg>) {
+    fn process_realm_messages(&mut self, messages: Vec<UiMsg>) {
         for msg in messages {
             self.update(msg);
         }
@@ -3161,61 +2789,19 @@ impl<T: MisoTerminal> Model<T> {
             return;
         };
 
-        let lines = Self::startup_banner_lines(&self.selection_metadata);
+        let metadata = &self.selection_metadata;
+        let lines = banner::lines(
+            &metadata.provider_profile,
+            &metadata.current_model,
+            &metadata.current_working_directory,
+            &metadata.current_theme,
+            &metadata.skills,
+        );
         if let Err(err) = terminal.insert_history(lines) {
             tracing::warn!(error = %err, "failed to insert startup banner into terminal history");
         }
 
         self.startup_banner_inserted = true;
-    }
-
-    fn startup_banner_lines(
-        metadata: &StartupSelectionMetadata,
-    ) -> Vec<ratatui::text::Line<'static>> {
-        const BANNER_ART: [&str; 6] = [
-            "███╗   ███╗██╗███████╗ ██████╗",
-            "████╗ ████║██║██╔════╝██╔═══██╗",
-            "██╔████╔██║██║███████╗██║   ██║",
-            "██║╚██╔╝██║██║╚════██║██║   ██║",
-            "██║ ╚═╝ ██║██║███████║╚██████╔╝",
-            "╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝",
-        ];
-        let details = [
-            format!("version: {}", env!("CARGO_PKG_VERSION")),
-            format!("provider: {}", metadata.provider_profile),
-            format!("model: {}", metadata.current_model),
-            format!("cwd: {}", metadata.current_working_directory),
-            format!("theme: {}", metadata.current_theme),
-            String::new(),
-        ];
-
-        let mut lines = BANNER_ART
-            .into_iter()
-            .zip(details)
-            .map(|(art, detail)| {
-                let text = if detail.is_empty() {
-                    format!("{art:<31}  │")
-                } else {
-                    format!("{art:<31}  │  {detail}")
-                };
-                ratatui::text::Line::from(text)
-            })
-            .collect::<Vec<_>>();
-        lines.push(ratatui::text::Line::from(UNSANDBOXED_WARNING));
-        lines.extend(metadata.skills.diagnostics().iter().map(|diagnostic| {
-            ratatui::text::Line::from(
-                SafeText::from_raw(&format!(
-                    "Skill {}: {}",
-                    diagnostic.path.display(),
-                    diagnostic.message
-                ))
-                .as_str()
-                .to_string(),
-            )
-        }));
-        lines.insert(0, ratatui::text::Line::default());
-        lines.push(ratatui::text::Line::default());
-        lines
     }
 
     fn restore_terminal(&mut self) -> io::Result<()> {
@@ -3253,7 +2839,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// Draws one frame from the props `prepare_frame` handed over; it changes nothing on the Model, only a component's own state (a clamped scroll).
-    pub fn view(&mut self) -> io::Result<()> {
+    fn view(&mut self) -> io::Result<()> {
         let screen = self.screen();
         let inspecting = matches!(screen.base, Base::Inspector(_));
         if let Some(terminal) = self.terminal.as_mut() {
@@ -3269,7 +2855,7 @@ impl<T: MisoTerminal> Model<T> {
             _ => Id::Approval,
         };
         let prompt_rows_wanted = screen.prompt.map_or(0, |band| band.rows);
-        let prompt_rows = prompt_rows_wanted.min(PROMPT_MAX_HEIGHT);
+        let prompt_rows = prompt_rows_wanted.min(layout::PROMPT_MAX_HEIGHT);
         let modal = self.modal_open();
         let theme = self.theme.clone();
         if self.terminal.is_none() {
@@ -3277,7 +2863,7 @@ impl<T: MisoTerminal> Model<T> {
         }
 
         let (terminal_width, terminal_height) = self.ui.borrow().select(terminal_size);
-        let metrics = self.todo_layout_metrics(
+        let metrics = self.measure_layout(
             terminal_width,
             terminal_height,
             self.stream.borrow().live_line_count(),
@@ -3285,7 +2871,8 @@ impl<T: MisoTerminal> Model<T> {
         let permissions_open = screen.base == Base::Permissions;
         // A prompt squeezed below a usable height cannot show what it asks about, so it takes
         // the whole frame and can be read.
-        let prompt_fills_frame = screen.prompt_fills_frame(metrics.prompt_height, PROMPT_MIN_ROWS);
+        let prompt_fills_frame =
+            screen.prompt_fills_frame(metrics.prompt_height, layout::PROMPT_MIN_ROWS);
         let viewport_height = if permissions_open || prompt_fills_frame {
             terminal_height
         } else {
@@ -3314,7 +2901,7 @@ impl<T: MisoTerminal> Model<T> {
                 }
                 return;
             }
-            let areas = Self::layout_areas(frame.area(), metrics);
+            let areas = metrics.areas(frame.area());
 
             app.view(&Id::Stream, frame, areas.stream);
             app.view(&Id::ActivityRow, frame, areas.activity);
@@ -3344,14 +2931,6 @@ impl<T: MisoTerminal> Model<T> {
         self.ui.borrow().select(terminal_size).0
     }
 
-    /// Sets the size directly, as a harness without a terminal does.
-    #[cfg(test)]
-    pub(crate) fn set_terminal_size(&mut self, width: u16, height: u16) {
-        self.ui
-            .borrow_mut()
-            .dispatch(UiAction::Resized(width, height));
-    }
-
     /// Reads the terminal's size, the one read of it, and dispatches `Resized`. A terminal that
     /// cannot be read leaves the size as it was.
     fn read_terminal_size(&mut self) {
@@ -3377,305 +2956,50 @@ impl<T: MisoTerminal> Model<T> {
         self.checklist_command(CHECKLIST_CMD_RESET_SCROLL);
     }
 
-    fn todo_layout_metrics(
-        &self,
-        width: u16,
-        height: u16,
-        stream_line_count: usize,
-    ) -> LayoutMetrics {
+    /// The frame's layout at `width` by `height`: this Model's stores read into plain values for
+    /// `layout::measure`.
+    fn measure_layout(&self, width: u16, height: u16, stream_line_count: usize) -> Layout {
         let props = checklist_props(&self.agent, &self.ui, &self.theme);
-        let prompt_shown = self.prompt_band.is_some();
-        let todo_height = self
+        let todo_rows = self
             .checklist_rows
             .borrow_mut()
             .desired_height(&props, width);
-        let base = Self::layout_metrics(
-            self.composer_line_count,
-            stream_line_count,
-            height,
-            self.activity_visible(),
-            self.active_picker.as_ref(),
-            todo_height,
-            prompt_shown,
-        );
-        let available = height.saturating_sub(
-            base.composer_height
-                + base.status_height
-                + base.mode_line_height
-                + base.stream_composer_gap_height
-                + base.activity_height
-                + base.todo_height,
-        );
-        // The prompt takes what it needs above the composer, up to a cap, and always leaves the
-        // stream its minimum. It is placed before the subagent blocks, which share what is left:
-        // a prompt squeezed to a few rows cannot show the call it asks about.
-        // The rows `prepare_frame` published for this frame, so the draw does not wrap the prompt again.
-        let prompt_height = self.screen().prompt.map_or(0, |band| {
-            band.rows
-                .min(PROMPT_MAX_HEIGHT)
-                .min(available.saturating_sub(MIN_STREAM_HEIGHT))
+        let picker = self.active_picker.as_ref().map(|active| {
+            let picker = active.state();
+            PickerFooter {
+                modal: active.is_modal(),
+                body_rows: match picker.kind() {
+                    PickerKind::Help => 3,
+                    _ => u16::try_from(picker.visible_items().len().max(1)).unwrap_or(u16::MAX),
+                },
+            }
         });
-        let blocks =
-            agent_blocks_props(&self.agent, &self.agents, self.phase(), width, &self.theme);
-        let agents_height = self
-            .agent_blocks
-            .borrow_mut()
-            .desired_height(&blocks, available.saturating_sub(prompt_height) / 2);
-        let mut metrics = Self::layout_metrics(
-            self.composer_line_count,
-            stream_line_count,
-            height.saturating_sub(agents_height + prompt_height),
-            self.activity_visible(),
-            self.active_picker.as_ref(),
-            todo_height,
-            prompt_shown,
-        );
-        metrics.agents_height = agents_height;
-        metrics.prompt_height = prompt_height;
-        metrics.viewport_height = metrics
-            .viewport_height
-            .saturating_add(agents_height)
-            .saturating_add(prompt_height)
-            .min(height);
-        metrics
+        let inputs = LayoutInputs {
+            terminal_height: height,
+            composer_lines: self.composer_line_count,
+            stream_lines: stream_line_count,
+            activity_visible: self.activity_visible(),
+            picker,
+            todo_rows,
+            // The rows `prepare_frame` published for this frame, so the draw does not wrap the prompt again.
+            prompt_rows: self.prompt_band.map(|band| band.rows),
+        };
+        layout::measure(inputs, |budget| {
+            let blocks =
+                agent_blocks_props(&self.agent, &self.agents, self.phase(), width, &self.theme);
+            self.agent_blocks
+                .borrow_mut()
+                .desired_height(&blocks, budget)
+        })
     }
 
     fn activity_visible(&self) -> bool {
         self.activity_row_props().visible()
     }
-
-    /// Rows that must stay free for the stream, its gap and the Activity Row; the
-    /// Composer's own minimum is reserved on top unless the Composer is hidden.
-    fn rows_above_composer(activity_visible: bool) -> u16 {
-        MIN_STREAM_HEIGHT
-            + STREAM_COMPOSER_GAP_HEIGHT
-            + if activity_visible { ACTIVITY_HEIGHT } else { 0 }
-    }
-
-    /// Heights of the Status Bar and Mode Line rows. In a short terminal they give way so the
-    /// Composer keeps its text row: the Mode Line first, then the Status Bar. An open picker
-    /// takes the Status Bar's place and always keeps at least one row. A Modal also pays for
-    /// its title row and, with the Composer hidden, keeps none of the Composer's minimum height.
-    fn footer_rows(
-        terminal_height: u16,
-        activity_visible: bool,
-        picker: Option<&ActivePicker>,
-    ) -> FooterRows {
-        let composer_hidden = picker.is_some_and(ActivePicker::is_modal);
-        let composer_reserve = if composer_hidden {
-            0
-        } else {
-            MIN_COMPOSER_HEIGHT
-        };
-        let fixed = Self::rows_above_composer(activity_visible) + composer_reserve;
-        let mode_line = if terminal_height >= fixed + STATUS_HEIGHT + MODE_LINE_HEIGHT {
-            MODE_LINE_HEIGHT
-        } else {
-            0
-        };
-        let status = match picker {
-            None if terminal_height >= fixed + STATUS_HEIGHT => STATUS_HEIGHT,
-            None => 0,
-            Some(active) => {
-                let picker = active.state();
-                let title_height = u16::from(composer_hidden);
-                let body_height = match picker.kind() {
-                    PickerKind::Help => 3,
-                    _ => u16::try_from(picker.visible_items().len().max(1)).unwrap_or(u16::MAX),
-                };
-                let desired_height = body_height
-                    .saturating_add(title_height)
-                    .min(MAX_PICKER_STATUS_HEIGHT);
-                let max_height = terminal_height
-                    .saturating_sub(fixed)
-                    .saturating_sub(mode_line)
-                    .max(STATUS_HEIGHT);
-                desired_height.min(max_height)
-            }
-        };
-        FooterRows { status, mode_line }
-    }
-
-    fn composer_height(
-        line_count: usize,
-        terminal_height: u16,
-        activity_visible: bool,
-        footer: FooterRows,
-    ) -> u16 {
-        let preferred_height = u16::try_from(line_count)
-            .unwrap_or(u16::MAX)
-            .saturating_add(COMPOSER_BORDER_HEIGHT)
-            .max(MIN_COMPOSER_HEIGHT);
-        let reserved_height =
-            Self::rows_above_composer(activity_visible) + footer.status + footer.mode_line;
-        let max_height = terminal_height
-            .saturating_sub(reserved_height)
-            .max(MIN_COMPOSER_HEIGHT);
-
-        preferred_height.min(max_height)
-    }
-
-    fn layout_metrics(
-        line_count: usize,
-        stream_line_count: usize,
-        terminal_height: u16,
-        activity_visible: bool,
-        picker: Option<&ActivePicker>,
-        desired_todo_height: u16,
-        prompt_shown: bool,
-    ) -> LayoutMetrics {
-        let composer_hidden = prompt_shown || picker.is_some_and(ActivePicker::is_modal);
-        let activity_height = if activity_visible { ACTIVITY_HEIGHT } else { 0 };
-        let footer = Self::footer_rows(terminal_height, activity_visible, picker);
-        let (status_height, mode_line_height) = (footer.status, footer.mode_line);
-        let composer_height = if composer_hidden {
-            0
-        } else {
-            Self::composer_height(line_count, terminal_height, activity_visible, footer)
-        };
-        let reserved_height = STREAM_COMPOSER_GAP_HEIGHT
-            + activity_height
-            + status_height
-            + mode_line_height
-            + composer_height;
-        // The Composer takes priority: long drafts may intentionally hide the checklist entirely.
-        let todo_height = desired_todo_height
-            .min(terminal_height.saturating_sub(reserved_height + MIN_STREAM_HEIGHT));
-        let reserved_height = reserved_height + todo_height;
-        let desired_stream_height = u16::try_from(stream_line_count)
-            .unwrap_or(u16::MAX)
-            .max(MIN_STREAM_HEIGHT);
-        let desired_height = reserved_height.saturating_add(desired_stream_height);
-        let viewport_height = desired_height.min(terminal_height);
-        let stream_height = viewport_height
-            .saturating_sub(status_height)
-            .saturating_sub(mode_line_height)
-            .saturating_sub(STREAM_COMPOSER_GAP_HEIGHT)
-            .saturating_sub(activity_height)
-            .saturating_sub(todo_height)
-            .saturating_sub(composer_height)
-            .max(MIN_STREAM_HEIGHT.min(viewport_height));
-
-        LayoutMetrics {
-            viewport_height,
-            stream_height,
-            stream_composer_gap_height: STREAM_COMPOSER_GAP_HEIGHT,
-            activity_height,
-            todo_height,
-            agents_height: 0,
-            prompt_height: 0,
-            composer_height,
-            status_height,
-            mode_line_height,
-        }
-    }
-
-    fn layout_areas(area: ratatui::layout::Rect, metrics: LayoutMetrics) -> LayoutAreas {
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(metrics.stream_height),
-                Constraint::Length(metrics.stream_composer_gap_height),
-                Constraint::Length(metrics.activity_height),
-                Constraint::Length(metrics.todo_height),
-                Constraint::Length(metrics.agents_height),
-                Constraint::Length(metrics.prompt_height),
-                Constraint::Length(metrics.composer_height),
-                Constraint::Length(metrics.status_height),
-                Constraint::Length(metrics.mode_line_height),
-            ])
-            .split(area);
-
-        LayoutAreas {
-            stream: chunks[0],
-            activity: chunks[2],
-            todos: chunks[3],
-            agents: chunks[4],
-            prompt: chunks[5],
-            composer: chunks[6],
-            status: chunks[7],
-            mode_line: chunks[8],
-        }
-    }
 }
 
-#[cfg(test)]
-impl<T: MisoTerminal> Model<T> {
-    /// Publishes `session` as the Agent would, without letting the UI observe it yet.
-    fn publish_unsynced(&mut self, session: Session) {
-        let publisher = self.publisher.as_mut().expect("test model has a publisher");
-        if publisher.live.session().id() != session.id() {
-            // A new Session starts without the previous one's live state, as `/clear` does.
-            publisher
-                .live
-                .update(|current| current.live_mut().reset_for_new_session());
-        }
-        publisher.live.publish(&session);
-        let view = publisher.view.clone();
-        self.agent.borrow_mut().attach_view(view);
-    }
-
-    /// The Agent goes away: its Live Session is dropped, so the view reports itself closed.
-    fn disconnect_agent(&mut self) {
-        let publisher = self.publisher.take().expect("test model has a publisher");
-        self.agent.borrow_mut().attach_view(publisher.view.clone());
-        drop(publisher.live);
-        self.observe_agent();
-    }
-
-    /// The root lists a new version of a child's Session in its published live state.
-    pub(crate) fn publish_child(&mut self, child: Session) {
-        self.update_published(|root| root.live_mut().put_child(child));
-    }
-
-    /// Runs the whole frame (`begin_frame`, `prepare_frame`, `view`): the test stand-in for one frame Tick.
-    pub(crate) fn draw(&mut self) {
-        self.draw_frame().unwrap();
-    }
-
-    /// Changes the published Session in place, as the Agent's `LiveSession::update` does, and
-    /// applies it.
-    pub(crate) fn update_published(&mut self, f: impl FnOnce(&mut Session)) {
-        self.update_published_unsynced(f);
-        self.read_terminal_size();
-        self.observe_agent();
-        self.prepare_frame();
-    }
-
-    /// Like `update_published`, without letting the UI observe the change yet.
-    fn update_published_unsynced(&mut self, f: impl FnOnce(&mut Session)) {
-        let publisher = self.publisher.as_mut().expect("test model has a publisher");
-        publisher.live.update(f);
-        let view = publisher.view.clone();
-        self.agent.borrow_mut().attach_view(view);
-    }
-
-    /// The Agent accepts a submission: records the outcome in the published Session.
-    pub(crate) fn accept_published(
-        &mut self,
-        id: uuid::Uuid,
-        accepted: crate::agent::protocol::AcceptedSubmission,
-    ) {
-        self.update_published(|session| session.live_mut().set_submission(id, Ok(accepted)));
-    }
-
-    /// The Agent rejects a submission: records the outcome in the published Session.
-    pub(crate) fn fail_published(
-        &mut self,
-        id: uuid::Uuid,
-        error: crate::agent::protocol::AgentError,
-    ) {
-        self.update_published(|session| session.live_mut().set_submission(id, Err(error)));
-    }
-
-    /// Publishes `session` and applies it, the way one loop iteration does.
-    pub(crate) fn publish(&mut self, session: Session) {
-        self.publish_unsynced(session);
-        self.read_terminal_size();
-        self.observe_agent();
-        self.prepare_frame();
-    }
-}
-
+mod layout;
+mod reported_failures;
+mod restorations;
 #[cfg(test)]
 mod tests;

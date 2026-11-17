@@ -3,6 +3,7 @@
 mod activity;
 mod agent_blocks;
 pub(crate) mod agent_header;
+pub(crate) mod banner;
 mod checklist;
 pub(crate) mod footer;
 mod inspector;

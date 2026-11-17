@@ -116,7 +116,7 @@ fn viewport_shrinks_tails_before_headers_and_protects_controls_on_small_screens(
     assert!(tiny[1].to_string().contains("+2 more agents"));
     for height in 1..=24 {
         model.terminal.as_mut().unwrap().screen_height = Some(height);
-        let metrics = model.todo_layout_metrics(80, height, 0);
+        let metrics = model.measure_layout(80, height, 0);
         assert!(
             metrics.agents_height
                 <= height.saturating_sub(metrics.composer_height + metrics.status_height) / 2

@@ -113,7 +113,7 @@ pub(super) fn finish_file_search<T: MisoTerminal>(model: &mut Model<T>, files: &
 /// Renders one frame and returns the todo view's header row plus its first
 /// content row (or fewer, if the view is empty/hidden) — the same area
 /// `Model::view` draws `TodoView::lines()` into. Reuses
-/// `Model::todo_layout_metrics`/`layout_areas` like `rendered_picker` does.
+/// `Model::measure_layout`/`Layout::areas` like `rendered_picker` does.
 /// The header alone (`· Full · PgUp/PgDn` for the expanded view vs `· N
 /// hidden` for the compact one) distinguishes full/compact; the first
 /// content row is what "scrolled" vs "back at the top" looks like from
@@ -129,11 +129,13 @@ pub(super) fn finish_file_search<T: MisoTerminal>(model: &mut Model<T>, files: &
 pub(super) fn rendered_todos(model: &mut Model<FakeTerminal>) -> Vec<String> {
     model.draw();
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let metrics = model.todo_layout_metrics(width, height, model.stream.borrow().live_line_count());
-    let areas = Model::<FakeTerminal>::layout_areas(
-        ratatui::layout::Rect::new(0, 0, width, metrics.viewport_height),
-        metrics,
-    );
+    let metrics = model.measure_layout(width, height, model.stream.borrow().live_line_count());
+    let areas = metrics.areas(ratatui::layout::Rect::new(
+        0,
+        0,
+        width,
+        metrics.viewport_height,
+    ));
     let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
     (areas.todos.y..areas.todos.y + areas.todos.height)
         .take(2)
@@ -583,4 +585,39 @@ pub(super) fn replace_turns<T: MisoTerminal>(model: &mut Model<T>, turns: Vec<Tu
             slot.push(turn);
         }
     });
+}
+
+pub(super) use crate::ui::realm::model::layout::{
+    ACTIVITY_HEIGHT, MIN_COMPOSER_HEIGHT, MIN_STREAM_HEIGHT, STATUS_HEIGHT,
+};
+use crate::ui::realm::model::layout::{Layout, LayoutInputs, PickerFooter};
+
+/// The layout of a `height`-row terminal with a draft of `composer_lines`, no stream, no
+/// checklist and no prompt, through the one entry point `layout::measure`.
+pub(super) fn measured(
+    height: u16,
+    composer_lines: usize,
+    activity_visible: bool,
+    picker: Option<PickerFooter>,
+) -> Layout {
+    crate::ui::realm::model::layout::measure(
+        LayoutInputs {
+            terminal_height: height,
+            composer_lines,
+            stream_lines: 0,
+            activity_visible,
+            picker,
+            todo_rows: 0,
+            prompt_rows: None,
+        },
+        |_| 0,
+    )
+}
+
+/// A non-modal picker with `items` rows, like the Command Picker.
+pub(super) fn picker_of(items: usize) -> PickerFooter {
+    PickerFooter {
+        modal: false,
+        body_rows: u16::try_from(items.max(1)).unwrap(),
+    }
 }

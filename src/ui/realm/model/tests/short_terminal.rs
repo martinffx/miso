@@ -1,8 +1,9 @@
 use super::*;
+use crate::ui::realm::model::layout::STREAM_COMPOSER_GAP_HEIGHT;
 
-/// (status, mode line) heights chosen by `layout_metrics` for a Composer-heavy draft.
+/// (status, mode line) heights chosen by `layout::measure` for a Composer-heavy draft.
 fn footer_heights(height: u16, activity: bool) -> (u16, u16) {
-    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, height, activity, None, 0, false);
+    let metrics = measured(height, 30, activity, None);
     (metrics.status_height, metrics.mode_line_height)
 }
 
@@ -22,12 +23,13 @@ fn short_terminals_keep_a_composer_text_row() {
     for activity in [false, true] {
         let fixed = 5 + u16::from(activity);
         for height in fixed..=10 {
-            let metrics =
-                Model::<RealmTerminal>::layout_metrics(30, 0, height, activity, None, 0, false);
-            let areas = Model::<RealmTerminal>::layout_areas(
-                ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
-                metrics,
-            );
+            let metrics = measured(height, 30, activity, None);
+            let areas = metrics.areas(ratatui::layout::Rect::new(
+                0,
+                0,
+                80,
+                metrics.viewport_height,
+            ));
 
             assert!(
                 areas.composer.height >= MIN_COMPOSER_HEIGHT,
@@ -42,46 +44,16 @@ fn short_terminals_keep_a_composer_text_row() {
 
 #[test]
 fn an_open_picker_keeps_its_row_in_a_short_terminal() {
-    let items = (0..3)
-        .map(|index| PickerItem::new(format!("cmd-{index}"), format!("/cmd-{index}"), "desc"))
-        .collect::<Vec<_>>();
-    let picker = PickerState::new(PickerKind::Commands, items);
-
-    let metrics = Model::<RealmTerminal>::layout_metrics(
-        1,
-        0,
-        5,
-        false,
-        Some(&ActivePicker::References(picker.clone())),
-        0,
-        false,
-    );
+    let metrics = measured(5, 1, false, Some(picker_of(3)));
 
     assert_eq!(metrics.status_height, 1);
     assert_eq!(metrics.mode_line_height, 0);
 }
 
-fn picker_with(items: usize) -> PickerState {
-    let items = (0..items)
-        .map(|index| PickerItem::new(format!("cmd-{index}"), format!("/cmd-{index}"), "desc"))
-        .collect::<Vec<_>>();
-    PickerState::new(PickerKind::Commands, items)
-}
-
 #[test]
 fn an_open_picker_keeps_a_composer_text_row_while_streaming() {
-    let picker = picker_with(3);
-
     // 7 rows: stream 1 + gap 1 + Activity 1 + Composer 3 leave one row for the picker.
-    let metrics = Model::<RealmTerminal>::layout_metrics(
-        1,
-        0,
-        7,
-        true,
-        Some(&ActivePicker::References(picker.clone())),
-        0,
-        false,
-    );
+    let metrics = measured(7, 1, true, Some(picker_of(3)));
 
     assert_eq!(metrics.status_height, 1);
     assert_eq!(metrics.mode_line_height, 0);
@@ -99,19 +71,9 @@ fn an_open_picker_keeps_a_composer_text_row_while_streaming() {
 
 #[test]
 fn a_tall_enough_terminal_shows_the_whole_picker() {
-    let picker = picker_with(5);
-
     // 10 rows: 1 + 1 + 3 + Mode Line 1 leave 4 rows, so a 5-item picker is capped at 4 and
     // the rows still add up to the terminal height.
-    let metrics = Model::<RealmTerminal>::layout_metrics(
-        1,
-        0,
-        10,
-        false,
-        Some(&ActivePicker::References(picker.clone())),
-        0,
-        false,
-    );
+    let metrics = measured(10, 1, false, Some(picker_of(5)));
 
     assert_eq!(metrics.status_height, 4);
     assert_eq!(
@@ -128,20 +90,14 @@ fn a_tall_enough_terminal_shows_the_whole_picker() {
 fn rows_never_exceed_the_terminal_with_a_picker_open() {
     for activity in [false, true] {
         for items in [1, 3, 5, 12] {
-            let picker = picker_with(items);
             // A picker always keeps one row, so the smallest fitting terminal has one more.
-            let smallest =
-                Model::<RealmTerminal>::rows_above_composer(activity) + MIN_COMPOSER_HEIGHT + 1;
+            let smallest = MIN_STREAM_HEIGHT
+                + STREAM_COMPOSER_GAP_HEIGHT
+                + if activity { ACTIVITY_HEIGHT } else { 0 }
+                + MIN_COMPOSER_HEIGHT
+                + 1;
             for height in smallest..=14 {
-                let m = Model::<RealmTerminal>::layout_metrics(
-                    30,
-                    0,
-                    height,
-                    activity,
-                    Some(&ActivePicker::References(picker.clone())),
-                    0,
-                    false,
-                );
+                let m = measured(height, 30, activity, Some(picker_of(items)));
                 let total = m.stream_height
                     + m.stream_composer_gap_height
                     + m.activity_height

@@ -770,13 +770,6 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                         let result = self.perform(Cmd::Delete);
                         let _ = self.changed_msg(result);
                         self.update_cursor_hint(&action, &previous_text);
-                        tracing::debug!(
-                            target: "miso::file_reference",
-                            trigger_removed = deleted_char == Some('@'),
-                            query_changed = deleted_char
-                                .is_some_and(|ch| ch != '@' && ch != '\n' && ch != '\r'),
-                            "[DEBUG-file-ref] composer file picker backspace"
-                        );
                         return Some(UiMsg::FilePickerBackspace {
                             line_count: self.line_count(),
                             trigger_removed: deleted_char == Some('@'),
@@ -793,10 +786,6 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                         let result = self.perform(Cmd::Type(*ch));
                         let _ = self.changed_msg(result);
                         self.update_cursor_hint(&action, &previous_text);
-                        tracing::debug!(
-                            target: "miso::file_reference",
-                            "[DEBUG-file-ref] composer file picker char"
-                        );
                         return Some(UiMsg::FilePickerAppend {
                             ch: *ch,
                             line_count: self.line_count(),
@@ -849,10 +838,6 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             let result = self.perform(Cmd::Type('@'));
             let _ = self.changed_msg(result);
             self.update_cursor_hint(&action, &previous_text);
-            tracing::debug!(
-                target: "miso::file_reference",
-                "[DEBUG-file-ref] composer opened file picker trigger"
-            );
             return Some(UiMsg::OpenPicker(PickerKind::Files));
         }
 

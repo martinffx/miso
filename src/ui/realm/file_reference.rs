@@ -68,18 +68,7 @@ pub(crate) fn discover_file_references_with_git_timeout_until(
     git_timeout: Duration,
     mut is_cancelled: impl FnMut() -> bool,
 ) -> Vec<FileReference> {
-    tracing::debug!(
-        target: "miso::file_reference",
-        max_walk_entries = options.max_walk_entries,
-        max_discovered = options.max_discovered,
-        "[DEBUG-file-ref] scan start"
-    );
-
     if options.max_walk_entries == 0 || options.max_discovered == 0 {
-        tracing::debug!(
-            target: "miso::file_reference",
-            "[DEBUG-file-ref] scan skipped because a limit is zero"
-        );
         return Vec::new();
     }
 
@@ -91,38 +80,22 @@ pub(crate) fn discover_file_references_with_git_timeout_until(
         .filter_entry(|entry| !is_vcs_metadata_dir(entry))
         .build();
 
-    let mut walked_entries = 0usize;
-    let mut walk_errors = 0usize;
-    let mut non_files = 0usize;
-    let mut rejected_relative_paths = 0usize;
     let mut files = Vec::new();
 
     for result in walker.take(options.max_walk_entries) {
         if is_cancelled() {
             return Vec::new();
         }
-        walked_entries += 1;
-        let entry = match result {
-            Ok(entry) => entry,
-            Err(error) => {
-                walk_errors += 1;
-                tracing::trace!(
-                    target: "miso::file_reference",
-                    error_kind = ?error.io_error().map(std::io::Error::kind),
-                    "[DEBUG-file-ref] walk error"
-                );
-                continue;
-            }
+        let Ok(entry) = result else {
+            continue;
         };
 
         let file_type = entry.file_type();
         if !file_type.is_some_and(|file_type| file_type.is_file()) {
-            non_files += 1;
             continue;
         }
 
         let Some(file) = relative_file_reference(root, &entry) else {
-            rejected_relative_paths += 1;
             continue;
         };
 
@@ -140,39 +113,17 @@ pub(crate) fn discover_file_references_with_git_timeout_until(
         file.git_changed = git_changed.contains(&file.path);
     }
     files.sort_by(compare_bare_file_references);
-    let discovered_before_truncate = files.len();
     files.truncate(options.max_discovered);
-
-    tracing::debug!(
-        target: "miso::file_reference",
-        walked_entries,
-        walk_errors,
-        non_files,
-        rejected_relative_paths,
-        discovered_before_truncate,
-        returned = files.len(),
-        "[DEBUG-file-ref] scan complete"
-    );
 
     files
 }
 
 pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<FileReference> {
     let query = query.trim();
-    tracing::trace!(
-        target: "miso::file_reference",
-        input_count = files.len(),
-        "[DEBUG-file-ref] rank start"
-    );
     if query.is_empty() {
         let mut ranked = files.to_vec();
         ranked.sort_by(compare_bare_file_references);
         ranked.truncate(MAX_RANKED_MATCHES);
-        tracing::trace!(
-            target: "miso::file_reference",
-            output_count = ranked.len(),
-            "[DEBUG-file-ref] rank complete for empty query"
-        );
         return ranked;
     }
 
@@ -199,19 +150,11 @@ pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<
             .then_with(|| right_score.cmp(left_score))
             .then_with(|| compare_file_reference_metadata(left_file, right_file))
     });
-    let ranked = ranked
+    ranked
         .into_iter()
         .take(MAX_RANKED_MATCHES)
         .map(|(file, _)| file)
-        .collect::<Vec<_>>();
-
-    tracing::trace!(
-        target: "miso::file_reference",
-        output_count = ranked.len(),
-        "[DEBUG-file-ref] rank complete"
-    );
-
-    ranked
+        .collect::<Vec<_>>()
 }
 
 fn basename_boost(path: &str, query: &str) -> u32 {

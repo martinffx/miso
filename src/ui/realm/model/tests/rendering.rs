@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::views::text::SafeText;
 
 /// One row of a mounted-style component, as drawn at 80 columns.
 pub(super) fn row_of(component: &mut impl tuirealm::component::Component) -> String {
@@ -90,7 +91,7 @@ pub(super) fn frame_text(model: &mut Model<FakeTerminal>) -> String {
 /// text, one row per line — the same area `render_picker_inline` draws to,
 /// and no more (the composer gutter and transcript print similar text
 /// elsewhere in the frame, so a whole-frame check would be ambiguous).
-/// Reuses `Model::todo_layout_metrics`/`layout_areas`, the same layout math
+/// Reuses `Model::measure_layout`/`Layout::areas`, the same layout math
 /// `Model::view` itself uses, instead of reimplementing it. A picker's kind
 /// is identified from its rows' content (`picker_title` is test-only and
 /// never rendered): `/help` for Commands, `? for help menu` for Help, file
@@ -101,17 +102,19 @@ pub(super) fn frame_text(model: &mut Model<FakeTerminal>) -> String {
 pub(super) fn rendered_picker(model: &mut Model<FakeTerminal>) -> Vec<String> {
     model.draw();
     // `terminal.size()` is the full terminal size `Model::view` itself feeds
-    // into `todo_layout_metrics` (here always the fixed `screen_height` a
+    // into `measure_layout` (here always the fixed `screen_height` a
     // `FakeTerminal` is built with). The drawn buffer's own area is smaller
     // — it's sized to the *computed* `viewport_height` — so using it as the
     // height input here would feed a shrunk height back into the same
     // metrics call and compute the wrong areas.
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let metrics = model.todo_layout_metrics(width, height, model.stream.borrow().live_line_count());
-    let areas = Model::<FakeTerminal>::layout_areas(
-        ratatui::layout::Rect::new(0, 0, width, metrics.viewport_height),
-        metrics,
-    );
+    let metrics = model.measure_layout(width, height, model.stream.borrow().live_line_count());
+    let areas = metrics.areas(ratatui::layout::Rect::new(
+        0,
+        0,
+        width,
+        metrics.viewport_height,
+    ));
     let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
     (areas.status.y..areas.status.y + areas.status.height)
         .map(|row| buffer_row_string(buffer, row))
@@ -152,9 +155,7 @@ pub(super) fn live_text<T: MisoTerminal>(model: &Model<T>) -> String {
     let remaining = model.stream.borrow().live_line_count();
     let height = model.terminal.as_ref().map_or(u16::MAX, |terminal| {
         let (width, height) = terminal.size().unwrap_or((80, 24));
-        model
-            .todo_layout_metrics(width, height, remaining)
-            .stream_height
+        model.measure_layout(width, height, remaining).stream_height
     });
     let tail = crate::ui::views::projection::visible_tail(
         model.stream.borrow().rendered(),

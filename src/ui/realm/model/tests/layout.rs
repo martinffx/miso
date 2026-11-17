@@ -51,12 +51,7 @@ fn composer_height_tracks_text_line_count() {
             .unwrap();
 
     assert_eq!(
-        Model::<RealmTerminal>::composer_height(
-            model.composer_line_count,
-            24,
-            false,
-            Model::<RealmTerminal>::footer_rows(24, false, None)
-        ),
+        measured(24, model.composer_line_count, false, None).composer_height,
         3
     );
     let msg =
@@ -85,45 +80,24 @@ fn composer_height_tracks_text_line_count() {
     model.process_realm_messages(msg.into_iter().collect());
 
     assert_eq!(
-        Model::<RealmTerminal>::composer_height(
-            model.composer_line_count,
-            24,
-            false,
-            Model::<RealmTerminal>::footer_rows(24, false, None)
-        ),
+        measured(24, model.composer_line_count, false, None).composer_height,
         4
     );
 }
 
 #[test]
 fn composer_height_uses_available_layout_space() {
-    assert_eq!(
-        Model::<RealmTerminal>::composer_height(
-            30,
-            24,
-            false,
-            Model::<RealmTerminal>::footer_rows(24, false, None)
-        ),
-        20
-    );
+    assert_eq!(measured(24, 30, false, None).composer_height, 20);
 }
 
 #[test]
 fn composer_height_keeps_minimum_for_small_viewports() {
-    assert_eq!(
-        Model::<RealmTerminal>::composer_height(
-            30,
-            4,
-            false,
-            Model::<RealmTerminal>::footer_rows(4, false, None)
-        ),
-        3
-    );
+    assert_eq!(measured(4, 30, false, None).composer_height, 3);
 }
 
 #[test]
 fn layout_metrics_use_full_terminal_height_cap() {
-    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None, 0, false);
+    let metrics = measured(10, 30, false, None);
 
     assert_eq!(metrics.viewport_height, 10);
     assert_eq!(metrics.stream_height, 1);
@@ -136,11 +110,13 @@ fn layout_metrics_use_full_terminal_height_cap() {
 
 #[test]
 fn layout_areas_order_stream_composer_status_mode_line() {
-    let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, false, None, 0, false);
-    let areas = Model::<RealmTerminal>::layout_areas(
-        ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
-        metrics,
-    );
+    let metrics = measured(10, 2, false, None);
+    let areas = metrics.areas(ratatui::layout::Rect::new(
+        0,
+        0,
+        80,
+        metrics.viewport_height,
+    ));
 
     assert_eq!(areas.stream.y, 0);
     assert_eq!(areas.activity.height, 0);
@@ -153,11 +129,13 @@ fn layout_areas_order_stream_composer_status_mode_line() {
 
 #[test]
 fn layout_areas_insert_activity_row_while_streaming() {
-    let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, true, None, 0, false);
-    let areas = Model::<RealmTerminal>::layout_areas(
-        ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
-        metrics,
-    );
+    let metrics = measured(10, 2, true, None);
+    let areas = metrics.areas(ratatui::layout::Rect::new(
+        0,
+        0,
+        80,
+        metrics.viewport_height,
+    ));
 
     assert_eq!(areas.stream.y, 0);
     assert_eq!(areas.activity.height, 1);

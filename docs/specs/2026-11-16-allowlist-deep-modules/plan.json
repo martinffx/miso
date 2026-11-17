@@ -830,9 +830,6 @@
               "none (report only)"
             ],
             "acceptance": [
-              "make lint passes (fmt, clippy both feature sets, file-size check)",
-              "make test passes",
-              "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
               "user decision recorded in design.md"
             ]
           }
@@ -845,14 +842,17 @@
           ],
           "bd": "miso-7zfa",
           "inputs": [
-            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3 dead and test-only code"
+            "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3 dead and test-only code",
+            "design.md Layer 3 'T15 sizing and decision'"
           ],
-          "description": "Remove unreachable PickerKind::Providers arms and the [DEBUG-file-ref] tracing (confirm with the user first); narrow pub methods with no outside caller.",
+          "description": "Delete all 22 [DEBUG-file-ref] tracing sites (model.rs, composer.rs, file_reference.rs) and the locals/counters that only feed them; replace the unreachable PickerKind::Providers arms with a narrower openable-kind type (no unreachable!()); narrow pub methods with no outside caller (send_agent_command, update, process_realm_messages, view; frozen_clock).",
           "files": {
             "reuse": [],
             "create": [],
             "modify": [
               "src/ui/realm/model.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/file_reference.rs",
               "scripts/file-size-allowlist"
             ],
             "delete": []
@@ -1187,7 +1187,7 @@
         },
         {
           "id": "T25",
-          "name": "Remaining Model seams chosen in T15; model.rs off the allowlist",
+          "name": "Seams A-C chosen in T15; model.rs allowlist entry lowered to measured size",
           "depends_on": [
             "T21",
             "T24",
@@ -1196,16 +1196,19 @@
           "bd": "miso-7zfa",
           "inputs": [
             "docs/specs/2026-11-16-allowlist-deep-modules/design.md Layer 3",
-            "T15 report and user decision"
+            "design.md Layer 3 'T15 sizing and decision'"
           ],
-          "description": "Implement the seams the user chose in T15, one commit each (expected: Submission owner over a typed Composer handle removing string attrs and composer_line_count; inspector draw into AgentInspector; theme as a shared fact). Remove model.rs from the allowlist; the guard stays with an empty list.",
+          "description": "Implement seams A-C, one commit each: (A) Submission owner over a typed Composer handle, removing string attrs and the composer_line_count mirror (and the Composer's picker mirror if the Composer reads Pickers through the handle); (B) inspector draw, keys and scroll reset into AgentInspector (components/inspector.rs); (C) theme as a UiStore fact so Model stops fanning set_theme out. Lower model.rs's allowlist entry to its measured size. No shallow child-file split.",
           "files": {
-            "reuse": [],
+            "reuse": [
+              "src/ui/realm/agents.rs"
+            ],
             "create": [],
             "modify": [
               "src/ui/realm/model.rs",
               "src/ui/realm/components/composer.rs",
-              "src/ui/realm/agents.rs",
+              "src/ui/realm/components/inspector.rs",
+              "src/ui/store/ui.rs",
               "scripts/file-size-allowlist"
             ],
             "delete": []
@@ -1219,8 +1222,7 @@
               "make lint passes (fmt, clippy both feature sets, file-size check)",
               "make test passes",
               "no test deleted, skipped or weakened; tests that drove private internals now drive the new interface",
-              "src/ui/realm/model.rs <= 1000 lines",
-              "scripts/file-size-allowlist empty",
+              "src/ui/realm/model.rs allowlist entry lowered to its measured size (projected about 1,700)",
               "PR 3 (Model) can open"
             ]
           }

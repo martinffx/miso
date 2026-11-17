@@ -29,9 +29,7 @@ fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
 fn stream_tail(model: &mut Model<FakeTerminal>) -> Arc<[Line<'static>]> {
     let remaining = model.stream.borrow().live_line_count();
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let height = model
-        .todo_layout_metrics(width, height, remaining)
-        .stream_height;
+    let height = model.measure_layout(width, height, remaining).stream_height;
     model
         .component_mut::<Stream>(Id::Stream)
         .unwrap()

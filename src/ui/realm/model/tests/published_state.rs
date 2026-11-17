@@ -498,21 +498,21 @@ fn the_layout_sizes_the_prompt_from_the_rows_published_for_the_frame() {
     harness.frame();
     let wanted = harness.model.prompt_desired_height(80);
     assert_eq!(
-        harness.model.todo_layout_metrics(80, 40, 0).prompt_height,
+        harness.model.measure_layout(80, 40, 0).prompt_height,
         wanted
     );
 
     // The draw reads the band `prepare_frame` published; it does not wrap the prompt again.
     harness.model.prompt_band.as_mut().unwrap().rows = wanted + 2;
     assert_eq!(
-        harness.model.todo_layout_metrics(80, 40, 0).prompt_height,
+        harness.model.measure_layout(80, 40, 0).prompt_height,
         wanted + 2
     );
 
     // The next frame publishes what the prompt wants again.
     harness.frame();
     assert_eq!(
-        harness.model.todo_layout_metrics(80, 40, 0).prompt_height,
+        harness.model.measure_layout(80, 40, 0).prompt_height,
         wanted
     );
 }
