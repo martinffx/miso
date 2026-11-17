@@ -157,7 +157,7 @@ pub(super) enum InspectAction {
     /// Esc: the inspector just closed. `Model` returns focus to the
     /// composer.
     Close,
-    /// Ctrl-C: stop the viewed child. `Model` sends the scoped cancel.
+    /// Ctrl-C: stop the viewed child. the inspector component sends the scoped cancel.
     Cancel(uuid::Uuid),
 }
 

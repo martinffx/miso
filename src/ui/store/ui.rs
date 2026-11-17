@@ -1,8 +1,8 @@
 //! The UI Store: a concrete reducer for the UI facts the root layout and several Components
 //! share. It holds the terminal size, whether the Checklist is expanded, and the facts the footer,
 //! the Activity Row and the Model act on (the frame's phase, the submission awaiting an answer, the
-//! Git Snapshot, the Model ID picked, the Exit Confirmation), each written by the event that
-//! changes it.
+//! Git Snapshot, the Model ID picked, the Exit Confirmation, the active theme), each written by the
+//! event that changes it.
 
 use crate::agent::types::ItemId;
 use crate::config::ModelId;
@@ -19,7 +19,7 @@ pub(crate) const FALLBACK_TERMINAL_SIZE: (u16, u16) = (0, 24);
 /// Component.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ActiveTheme {
-    pub name: String,
+    pub name: &'static str,
     pub theme: UiTheme,
 }
 
@@ -27,7 +27,7 @@ impl ActiveTheme {
     /// The theme `name` resolves to, under its canonical name.
     pub(crate) fn named(name: &str) -> Self {
         Self {
-            name: theme::canonical_name(name).to_string(),
+            name: theme::canonical_name(name),
             theme: theme::resolve(name),
         }
     }
@@ -281,11 +281,11 @@ mod tests {
     #[test]
     fn theme_defaults_then_is_replaced() {
         let mut store = UiStore::default();
-        assert_eq!(store.select(|ui| ui.theme.name.clone()), "default");
+        assert_eq!(store.select(|ui| ui.theme.name), "default");
         assert_eq!(store.select(theme), theme::resolve("default"));
         store.dispatch(UiAction::Theme(Box::new(ActiveTheme::named("dracula"))));
         store.dispatch(UiAction::Resized(10, 10));
-        assert_eq!(store.select(|ui| ui.theme.name.clone()), "dracula");
+        assert_eq!(store.select(|ui| ui.theme.name), "dracula");
         assert_eq!(store.select(theme), theme::resolve("dracula"));
     }
 }

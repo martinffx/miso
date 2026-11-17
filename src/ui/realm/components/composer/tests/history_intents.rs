@@ -30,7 +30,8 @@ fn up_in_a_multi_line_draft_moves_before_asking_for_an_older_entry() {
     let mut composer = Composer::new();
     type_two_lines(&mut composer);
 
-    assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::ComposerChanged(2)));
+    assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::ComposerChanged));
+    assert_eq!(composer.line_count(), 2);
     composer.on(&key(Key::Char('X')));
     assert_eq!(
         composer_text(&composer),
@@ -69,10 +70,8 @@ fn down_in_a_multi_line_draft_moves_before_asking_for_a_newer_entry() {
     type_two_lines(&mut composer);
     composer.on(&key(Key::Up));
 
-    assert_eq!(
-        composer.on(&key(Key::Down)),
-        Some(UiMsg::ComposerChanged(2))
-    );
+    assert_eq!(composer.on(&key(Key::Down)), Some(UiMsg::ComposerChanged));
+    assert_eq!(composer.line_count(), 2);
     composer.on(&key(Key::Char('X')));
     assert_eq!(
         composer_text(&composer),

@@ -18,8 +18,9 @@ fn typing_slash_inside_text_remains_normal_input() {
 
     assert_eq!(
         composer.on(&key(Key::Char('/'))),
-        Some(UiMsg::ComposerChanged(1))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 1);
     assert_eq!(composer_text(&composer), "a/");
 }
 
@@ -144,11 +145,11 @@ fn rejected_vertical_move_preserves_file_reference_trigger_position() {
     assert_eq!(
         composer.on(&key(Key::Backspace)),
         Some(UiMsg::FilePickerBackspace {
-            line_count: 2,
             trigger_removed: true,
             query_changed: false,
         })
     );
+    assert_eq!(composer.line_count(), 2);
 }
 
 #[test]
@@ -163,8 +164,9 @@ fn typing_at_inside_token_remains_normal_input() {
 
     assert_eq!(
         composer.on(&key(Key::Char('@'))),
-        Some(UiMsg::ComposerChanged(1))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 1);
     assert_eq!(composer_text(&composer), "a@");
 }
 
@@ -177,8 +179,9 @@ fn typing_email_address_does_not_open_file_picker() {
 
     assert_eq!(
         composer.on(&key(Key::Char('@'))),
-        Some(UiMsg::ComposerChanged(1))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 1);
     for ch in "example.com".chars() {
         composer.on(&key(Key::Char(ch)));
     }
@@ -194,8 +197,9 @@ fn modified_enter_still_inserts_newline_instead_of_selecting_file() {
 
     assert_eq!(
         composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
-        Some(UiMsg::ComposerChanged(2))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 2);
     assert_eq!(composer_text(&composer), "@\n");
 }
 
@@ -259,8 +263,9 @@ fn typing_question_mark_in_ordinary_text_remains_normal_input() {
 
     assert_eq!(
         composer.on(&key(Key::Char('?'))),
-        Some(UiMsg::ComposerChanged(1))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 1);
     assert_eq!(composer_text(&composer), "a?");
 }
 
@@ -293,18 +298,14 @@ fn active_file_picker_keeps_query_characters_in_composer_text() {
 
     assert_eq!(
         composer.on(&key(Key::Char('s'))),
-        Some(UiMsg::FilePickerAppend {
-            ch: 's',
-            line_count: 1
-        })
+        Some(UiMsg::FilePickerAppend { ch: 's' })
     );
+    assert_eq!(composer.line_count(), 1);
     assert_eq!(
         composer.on(&key(Key::Char('r'))),
-        Some(UiMsg::FilePickerAppend {
-            ch: 'r',
-            line_count: 1
-        })
+        Some(UiMsg::FilePickerAppend { ch: 'r' })
     );
+    assert_eq!(composer.line_count(), 1);
 
     assert_eq!(composer_text(&composer), "@sr");
 }
@@ -318,10 +319,10 @@ fn active_file_picker_paste_keeps_sanitized_query_in_composer_text() {
     assert_eq!(
         composer.on(&Event::Paste("tests\u{1b}[31m main".to_string())),
         Some(UiMsg::FilePickerPaste {
-            text: "tests main".to_string(),
-            line_count: 1,
+            text: "tests main".to_string()
         })
     );
+    assert_eq!(composer.line_count(), 1);
     assert_eq!(composer_text(&composer), "@tests main");
 }
 
@@ -357,11 +358,11 @@ fn active_file_picker_backspace_updates_composer_text() {
     assert_eq!(
         composer.on(&key(Key::Backspace)),
         Some(UiMsg::FilePickerBackspace {
-            line_count: 1,
             trigger_removed: false,
             query_changed: true,
         })
     );
+    assert_eq!(composer.line_count(), 1);
 
     assert_eq!(composer_text(&composer), "@");
 }

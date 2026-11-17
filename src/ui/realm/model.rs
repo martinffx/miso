@@ -42,7 +42,7 @@ use crate::ui::store::turn::{
 use crate::ui::store::turn::{TurnState, TurnSummary};
 use crate::ui::store::ui::{ActiveTheme, PromptAction, UiAction, phase, terminal_size, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::theme::UiTheme;
+use crate::ui::theme::{UiTheme, canonical_name, name_for};
 use crate::ui::views::agent_header::{SessionTurns, TickReprojectionMemo};
 use crate::ui::views::banner;
 use crate::ui::views::footer::GitSnapshot;
@@ -286,8 +286,8 @@ impl<T: MisoTerminal> Model<T> {
 
     /// The one place a Model is put together; `new` and `new_test` differ only in `parts`.
     fn build(opts: ModelOpts<T>, parts: ModelParts) -> ApplicationResult<Self> {
-        let theme_name =
-            crate::ui::theme::name_for(&opts.theme, &opts.selection_metadata.current_theme);
+        let configured = &opts.selection_metadata.current_theme;
+        let theme_name = canonical_name(&name_for(&opts.theme, configured));
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
         let ui = Shared::<UiStore>::default();
         ui.borrow_mut()
@@ -954,7 +954,7 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::ApplyTheme(name) => self.apply_theme(&name),
             UiMsg::Tick => {}
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
-            UiMsg::ComposerChanged(_) => self.composer_changed(),
+            UiMsg::ComposerChanged => self.composer_changed(),
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
             UiMsg::HistoryOlder => self.history_older(),
             UiMsg::HistoryNewer { agents_shortcut } => self.history_newer(agents_shortcut),
@@ -1696,7 +1696,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn current_theme_name(&self) -> String {
-        self.ui.borrow().select(|ui| ui.theme.name.clone())
+        self.ui.borrow().select(|ui| ui.theme.name.to_string())
     }
 
     /// The animation phase of the current frame, read once in `begin_frame`: whole `PHASE_PERIOD`s
