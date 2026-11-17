@@ -8,11 +8,36 @@ use crate::agent::types::ItemId;
 use crate::config::ModelId;
 use crate::ui::realm::types::{AppliedPrompt, AwaitingSubmission, PromptQueue, WaitingSession};
 use crate::ui::store::turn::{TurnAction, TurnState};
+use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
 use std::time::Instant;
 
 /// The size used until the terminal has been read, and when it cannot be.
 pub(crate) const FALLBACK_TERMINAL_SIZE: (u16, u16) = (0, 24);
+
+/// The active theme: its canonical name and the resolved colours, shared by every themed
+/// Component.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ActiveTheme {
+    pub name: String,
+    pub theme: UiTheme,
+}
+
+impl ActiveTheme {
+    /// The theme `name` resolves to, under its canonical name.
+    pub(crate) fn named(name: &str) -> Self {
+        Self {
+            name: theme::canonical_name(name).to_string(),
+            theme: theme::resolve(name),
+        }
+    }
+}
+
+impl Default for ActiveTheme {
+    fn default() -> Self {
+        Self::named("default")
+    }
+}
 
 /// What the UI Store knows.
 #[derive(Debug, Clone)]
@@ -41,6 +66,8 @@ pub(crate) struct UiState {
     pub prompts: PromptQueue,
     /// The prompt head last applied to the screen.
     pub applied_prompt: AppliedPrompt,
+    /// The active theme, written by `/theme`, the Themes picker and `/config`.
+    pub theme: ActiveTheme,
 }
 
 impl Default for UiState {
@@ -56,6 +83,7 @@ impl Default for UiState {
             turn: TurnState::default(),
             prompts: PromptQueue::default(),
             applied_prompt: AppliedPrompt::default(),
+            theme: ActiveTheme::default(),
         }
     }
 }
@@ -98,6 +126,8 @@ pub(crate) enum UiAction {
     Turn(TurnAction),
     /// The prompt queue changed.
     Prompts(PromptAction),
+    /// This theme is now active.
+    Theme(Box<ActiveTheme>),
 }
 
 /// The pure reducer: `fn(state, action) -> state`.
@@ -137,6 +167,10 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             turn: state.turn.reduce(action),
             ..state
         },
+        UiAction::Theme(theme) => UiState {
+            theme: *theme,
+            ..state
+        },
         UiAction::Prompts(action) => {
             let mut state = state;
             match action {
@@ -167,6 +201,11 @@ pub(crate) fn phase(state: &UiState) -> usize {
 /// Selector: whether the Checklist is expanded.
 pub(crate) fn checklist_expanded(state: &UiState) -> bool {
     state.checklist_expanded
+}
+
+/// Selector: the resolved theme.
+pub(crate) fn theme(state: &UiState) -> UiTheme {
+    state.theme.theme.clone()
 }
 
 #[derive(Debug, Default)]
@@ -237,5 +276,16 @@ mod tests {
         assert!(store.select(|ui| ui.exit.is_armed(now)));
         store.dispatch(UiAction::Exit(None));
         assert!(!store.select(|ui| ui.exit.is_armed(now)));
+    }
+
+    #[test]
+    fn theme_defaults_then_is_replaced() {
+        let mut store = UiStore::default();
+        assert_eq!(store.select(|ui| ui.theme.name.clone()), "default");
+        assert_eq!(store.select(theme), theme::resolve("default"));
+        store.dispatch(UiAction::Theme(Box::new(ActiveTheme::named("dracula"))));
+        store.dispatch(UiAction::Resized(10, 10));
+        assert_eq!(store.select(|ui| ui.theme.name.clone()), "dracula");
+        assert_eq!(store.select(theme), theme::resolve("dracula"));
     }
 }

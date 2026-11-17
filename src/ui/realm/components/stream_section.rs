@@ -7,8 +7,8 @@
 use crate::identity::Same;
 use crate::ui::component::Memo;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::Shared;
-use crate::ui::theme::UiTheme;
+use crate::ui::store::ui::theme;
+use crate::ui::store::{Shared, UiStore};
 use crate::ui::views::projection::visible_tail;
 use crate::ui::views::{StreamProps, StreamSection};
 use ratatui::text::{Line, Text};
@@ -40,22 +40,18 @@ impl Same for TailKey {
 /// uncommitted.
 pub(crate) struct Stream {
     section: Shared<StreamSection>,
-    theme: UiTheme,
+    ui: Shared<UiStore>,
     tail: Memo<TailKey, Arc<[Line<'static>]>>,
 }
 
 impl Stream {
     /// `section` is shared with the Model, which plans it and commits its stable lines.
-    pub fn new(section: Shared<StreamSection>, theme: UiTheme) -> Self {
+    pub fn new(section: Shared<StreamSection>, ui: Shared<UiStore>) -> Self {
         Self {
             section,
-            theme,
+            ui,
             tail: Memo::new(),
         }
-    }
-
-    pub fn set_theme(&mut self, theme: UiTheme) {
-        self.theme = theme;
     }
 
     /// The tail that fits `height` rows of the section as it is now, cut only when the rendering,
@@ -63,7 +59,7 @@ impl Stream {
     /// tail is the same `Arc`.
     pub(crate) fn tail(&mut self, height: u16) -> Arc<[Line<'static>]> {
         let key = TailKey {
-            props: self.section.borrow().props(&self.theme),
+            props: self.section.borrow().props(&self.ui.borrow().select(theme)),
             height,
         };
         Arc::clone(self.tail.get(key, |key| {
@@ -79,7 +75,7 @@ impl Stream {
 
 impl Component for Stream {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let style = self.theme.primary_bold;
+        let style = self.ui.borrow().select(theme).primary_bold;
         let tail = self.tail(area.height).to_vec();
         frame.render_widget(Paragraph::new(Text::from(tail)).style(style), area);
     }
@@ -108,6 +104,8 @@ impl AppComponent<UiMsg, NoUserEvent> for Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::store::ui::{ActiveTheme, UiAction};
+    use crate::ui::theme::UiTheme;
     use crate::ui::views::projection::RenderedSession;
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -121,10 +119,24 @@ mod tests {
     }
 
     fn component(rendered: Arc<RenderedSession>, cursor: usize, theme: UiTheme) -> Stream {
-        Stream::new(
+        let ui = Shared::<UiStore>::default();
+        let mut component = Stream::new(
             Shared::new(StreamSection::showing_for_test(rendered, cursor)),
-            theme,
-        )
+            ui,
+        );
+        component.set_theme(theme);
+        component
+    }
+
+    impl Stream {
+        fn set_theme(&mut self, theme: UiTheme) {
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::Theme(Box::new(ActiveTheme {
+                    name: "test".into(),
+                    theme,
+                })));
+        }
     }
 
     fn draw_buffer(component: &mut Stream, height: u16) -> ratatui::buffer::Buffer {

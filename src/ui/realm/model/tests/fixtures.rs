@@ -6,7 +6,6 @@ pub(super) fn status_bar_of<T: MisoTerminal>(model: &Model<T>) -> StatusBar {
         model.agent.clone(),
         model.ui.clone(),
         model.selection_metadata.current_model.clone(),
-        model.theme.clone(),
     )
 }
 
@@ -226,7 +225,7 @@ pub(super) fn sync_agent_blocks<T: MisoTerminal>(model: &mut Model<T>, width: u1
         &model.agents,
         model.phase(),
         width,
-        &model.theme,
+        &model.theme(),
     );
     model.agent_blocks.borrow_mut().desired_height(&props, 10);
 }

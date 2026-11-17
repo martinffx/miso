@@ -2,6 +2,7 @@
 
 use crate::ui::component::Memo;
 use crate::ui::realm::types::UiMsg;
+use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::StatusBarProps;
@@ -49,41 +50,35 @@ pub(crate) struct StatusBar {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     startup_model: String,
-    theme: UiTheme,
     line: Memo<StatusBarProps, Arc<Line<'static>>>,
 }
 
 impl StatusBar {
-    pub fn new(
-        agent: Shared<AgentStore>,
-        ui: Shared<UiStore>,
-        startup_model: String,
-        theme: UiTheme,
-    ) -> Self {
+    pub fn new(agent: Shared<AgentStore>, ui: Shared<UiStore>, startup_model: String) -> Self {
         Self {
             agent,
             ui,
             startup_model,
-            theme,
             line: Memo::new(),
         }
-    }
-
-    pub fn set_theme(&mut self, theme: UiTheme) {
-        self.theme = theme;
     }
 
     /// The line for the props the stores hold now, built only when they changed since the last
     /// call; an unchanged line is the same `Arc`.
     pub(crate) fn current_line(&mut self) -> Arc<Line<'static>> {
-        let props = status_bar_props(&self.agent, &self.ui, &self.startup_model, &self.theme);
+        let props = status_bar_props(
+            &self.agent,
+            &self.ui,
+            &self.startup_model,
+            &self.ui.borrow().select(theme),
+        );
         Arc::clone(self.line.get(props, |props| Arc::new(props.line())))
     }
 }
 
 impl Component for StatusBar {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let style = self.theme.secondary;
+        let style = self.ui.borrow().select(theme).secondary;
         let line = Line::clone(&self.current_line());
         frame.render_widget(Paragraph::new(line).style(style), area);
     }
@@ -113,7 +108,7 @@ impl AppComponent<UiMsg, NoUserEvent> for StatusBar {
 mod tests {
     use super::*;
     use crate::config::ModelId;
-    use crate::ui::store::ui::UiAction;
+    use crate::ui::store::ui::{ActiveTheme, UiAction};
     use crate::ui::views::footer::{DiffStat, GitSnapshot};
 
     fn branch(diff: Option<(u32, u32)>) -> GitSnapshot {
@@ -139,12 +134,7 @@ mod tests {
     fn row(model: &str, git: Option<GitSnapshot>) -> String {
         let ui = Shared::new(UiStore::default());
         set_footer(&ui, model, git);
-        let mut bar = StatusBar::new(
-            Shared::new(AgentStore::detached()),
-            ui,
-            "startup".into(),
-            UiTheme::default(),
-        );
+        let mut bar = StatusBar::new(Shared::new(AgentStore::detached()), ui, "startup".into());
         drawn(&mut bar)
     }
 
@@ -170,7 +160,6 @@ mod tests {
             Shared::new(AgentStore::detached()),
             ui.clone(),
             "startup".into(),
-            UiTheme::default(),
         );
         set_footer(&ui, "gpt-5", None);
         assert_eq!(drawn(&mut bar), "  Model: openai/gpt-5");
@@ -197,7 +186,8 @@ mod tests {
             "a new Git Snapshot rebuilds the line"
         );
 
-        bar.set_theme(crate::ui::theme::resolve("dracula"));
+        ui.borrow_mut()
+            .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("dracula"))));
         assert_eq!(drawn(&mut bar), "  Model: openai/gpt-6   ⎇ main  (+3,-1)");
         assert!(
             !Arc::ptr_eq(&bar.current_line(), &after_git),
@@ -234,7 +224,6 @@ mod tests {
             Shared::new(AgentStore::detached()),
             Shared::new(UiStore::default()),
             "startup".into(),
-            UiTheme::default(),
         );
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 1)).unwrap();

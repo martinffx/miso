@@ -1,6 +1,6 @@
 use crate::agent::todo::TodoStatus;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::checklist_expanded;
+use crate::ui::store::ui::{checklist_expanded, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{ChecklistProps, ChecklistView, lines_over};
@@ -95,7 +95,6 @@ pub(crate) struct Checklist {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     rows: Shared<ChecklistView>,
-    theme: UiTheme,
     state: ChecklistState,
 }
 
@@ -105,25 +104,19 @@ impl Checklist {
         agent: Shared<AgentStore>,
         ui: Shared<UiStore>,
         rows: Shared<ChecklistView>,
-        theme: UiTheme,
     ) -> Self {
         Self {
             agent,
             ui,
             rows,
-            theme,
             state: ChecklistState::default(),
         }
-    }
-
-    pub fn set_theme(&mut self, theme: UiTheme) {
-        self.theme = theme;
     }
 }
 
 impl Component for Checklist {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let props = checklist_props(&self.agent, &self.ui, &self.theme);
+        let props = checklist_props(&self.agent, &self.ui, &self.ui.borrow().select(theme));
         if !props.expanded {
             self.state.reset_scroll();
         }
@@ -219,12 +212,8 @@ mod tests {
             let (sink, _rx) = tokio::sync::mpsc::unbounded_channel();
             let agent = Shared::new(AgentStore::new(live.view.clone(), sink));
             let ui = Shared::<UiStore>::default();
-            let checklist = Checklist::new(
-                agent,
-                ui.clone(),
-                Shared::new(ChecklistView::default()),
-                UiTheme::default(),
-            );
+            let checklist =
+                Checklist::new(agent, ui.clone(), Shared::new(ChecklistView::default()));
             let mut fixture = Self {
                 checklist,
                 ui,

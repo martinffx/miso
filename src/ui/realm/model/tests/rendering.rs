@@ -22,7 +22,6 @@ pub(super) fn mode_line_of<T: MisoTerminal>(model: &Model<T>) -> ModeLine {
         model.ui.clone(),
         model.selection_metadata.current_mode.clone(),
         model.clock.clone(),
-        model.theme.clone(),
     )
 }
 

@@ -10,8 +10,8 @@
 use crate::agent::protocol::Command;
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::{AgentStore, Shared};
-use crate::ui::theme::UiTheme;
+use crate::ui::store::ui::theme;
+use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::{PermissionsData, PermissionsProps, PermissionsSources, PermissionsView};
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
@@ -27,7 +27,7 @@ pub(crate) struct PermissionsPanel {
     agent: Shared<AgentStore>,
     /// The startup Default and Config rules and paths, formatted once when the panel opens.
     sources: Arc<PermissionsSources>,
-    theme: UiTheme,
+    ui: Shared<UiStore>,
     /// Index into the Session rules; Config and Default rows are never selectable.
     selected: usize,
     /// The text being typed while adding a rule.
@@ -43,22 +43,18 @@ impl PermissionsPanel {
     pub(crate) fn new(
         agent: Shared<AgentStore>,
         sources: Arc<PermissionsSources>,
-        theme: UiTheme,
+        ui: Shared<UiStore>,
     ) -> Self {
         Self {
             agent,
             sources,
-            theme,
+            ui,
             selected: 0,
             adding: None,
             error: None,
             scroll: 0,
             rows: PermissionsView::default(),
         }
-    }
-
-    pub(crate) fn set_theme(&mut self, theme: UiTheme) {
-        self.theme = theme;
     }
 
     /// The Session rules of the root session as last published.
@@ -82,7 +78,7 @@ impl PermissionsPanel {
                 sources: Arc::clone(&self.sources),
                 session,
             },
-            theme: self.theme.clone(),
+            theme: self.ui.borrow().select(theme),
         }
     }
 
@@ -190,7 +186,6 @@ impl AppComponent<UiMsg, NoUserEvent> for PermissionsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::theme::UiTheme;
     use crate::ui::views::PermissionsSources;
     use std::sync::Arc;
 
@@ -245,7 +240,7 @@ mod tests {
             panel: PermissionsPanel::new(
                 Shared::new(AgentStore::detached().with_sink(tx)),
                 sources,
-                UiTheme::default(),
+                Shared::default(),
             ),
             session: ShellRules::default(),
             commands,
