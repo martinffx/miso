@@ -258,7 +258,7 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
         frame_text(&mut model).contains("working..."),
         "the Activity Row shows the pending submission"
     );
-    assert!(model.is_awaiting_any());
+    assert!(model.submission.is_awaiting_any());
     // The Agent drops its Live Session; no event announces it.
     let publisher = model.publisher.take().unwrap();
     drop(publisher.live);
@@ -270,7 +270,7 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
         model.agent.borrow().state()
     ));
     assert!(
-        !model.is_awaiting_any(),
+        !model.submission.is_awaiting_any(),
         "the submission is failed and the Composer unlocked"
     );
     assert!(!model.quit, "a draft is left to send, so Miso stays");

@@ -15,8 +15,7 @@ use crate::identity::Same;
 use crate::ui::realm::agents::InspectAction;
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
-use crate::ui::realm::components::composer::COMPOSER_CMD_RESET_CURSOR;
-use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
+use crate::ui::realm::components::composer::ComposerMount;
 use crate::ui::realm::components::config_prompt::{ConfigMount, ConfigPrompt};
 use crate::ui::realm::components::inspector::{AgentInspector, INSPECTOR_CMD_RESET_SCROLL};
 use crate::ui::realm::components::mode_line::ModeLine;
@@ -30,18 +29,12 @@ use crate::ui::realm::components::todos::{
     CHECKLIST_CMD_PAGE_DOWN, CHECKLIST_CMD_PAGE_UP, CHECKLIST_CMD_RESET_SCROLL, Checklist,
     checklist_props,
 };
-use crate::ui::realm::components::{
-    COMPOSER_CMD_CLEAR, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR, Composer,
-    GlobalEvents,
-};
-use crate::ui::realm::composer_history::ComposerHistory;
+use crate::ui::realm::components::{Composer, GlobalEvents};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
 use crate::ui::realm::prompts::{AppliedPrompt, ItemState, waiting_sessions};
 use crate::ui::realm::slash::{ModeCatalogEntry, PickerKind, render_modal, render_picker_inline};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
-use crate::ui::realm::types::{
-    AwaitingSubmission, Id, InterruptSource, RealmApp, SubmissionSource, UiMsg,
-};
+use crate::ui::realm::types::{Id, InterruptSource, RealmApp, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone};
 use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
 use crate::ui::store::turn::{
@@ -64,11 +57,11 @@ use pickers::{OpenSources, PickerEffect, PickerInput, Pickers, Preview};
 use ratatui::layout::Rect;
 use reported_failures::ReportedFailures;
 use restorations::Restorations;
+use submission::Submission;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::command::Cmd;
 use tuirealm::event::NoUserEvent;
 use tuirealm::listener::EventListenerCfg;
-use tuirealm::props::{AttrValue, Attribute, PropPayload, PropValue};
 use tuirealm::subscription::{EventClause, Sub, SubClause};
 
 /// The frame clock: the Tick that draws.
@@ -189,8 +182,11 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     agent_blocks: Shared<AgentBlocksView>,
     /// The Agent Inspector's view, shared with its Component, which owns the scroll.
     inspector: Shared<InspectorView>,
-    /// Accepted Composer submissions for this Miso run, across Sessions.
-    history: ComposerHistory,
+    /// The Composer, shared with its mounted component: the Model drives it through typed
+    /// methods and reads its text and line count from it.
+    composer: Shared<Composer>,
+    /// The submission lifecycle and Composer History over the Composer.
+    submission: Submission,
     restorations: Restorations,
     reported_failures: ReportedFailures,
     /// The Stream Section: the Model plans it and commits its stable lines to scrollback; its
@@ -204,7 +200,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     session_turn: Shared<SessionTurnMemo>,
     /// When the animation phase counts from; see `Model::phase`.
     animation_start: Instant,
-    composer_line_count: usize,
     git_probe: Option<GitProbeFn>,
     git_schedule: ProbeSchedule,
     clock: Clock,
@@ -301,9 +296,10 @@ impl<T: MisoTerminal> Model<T> {
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
         let ui = Shared::<UiStore>::default();
         let pickers = Pickers::new(parts.spawn_file_reference_search, background_tx.clone());
-        let composer = parts.composer.with_picker_route(pickers.route());
+        let composer = Shared::new(parts.composer.with_picker_route(pickers.route()));
+        let submission = Submission::new(composer.clone(), ui.clone());
         let mut model = Self {
-            app: Self::app_with_composer(composer, parts.listener_cfg)?,
+            app: Self::app_with_composer(composer.clone(), parts.listener_cfg)?,
             terminal: opts.terminal,
             agent: Shared::new(opts.agent),
             ui,
@@ -315,14 +311,14 @@ impl<T: MisoTerminal> Model<T> {
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             inspector: Shared::default(),
-            history: ComposerHistory::new(),
+            composer,
+            submission,
             restorations: Restorations::default(),
             reported_failures: ReportedFailures::default(),
             stream: Shared::default(),
             root_needs_tick: TickReprojectionMemo::default(),
             session_turn: Shared::default(),
             animation_start: (opts.clock)(),
-            composer_line_count: 1,
             git_probe: parts.git_probe,
             git_schedule: ProbeSchedule::Idle,
             clock: opts.clock.clone(),
@@ -436,11 +432,11 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn app_with_composer(
-        composer: Composer,
+        composer: Shared<Composer>,
         listener_cfg: EventListenerCfg<NoUserEvent>,
     ) -> ApplicationResult<RealmApp> {
         let mut app: RealmApp = Application::init(listener_cfg);
-        app.mount(Id::Composer, Box::new(composer), vec![])?;
+        app.mount(Id::Composer, Box::new(ComposerMount(composer)), vec![])?;
         app.mount(
             Id::GlobalEvents,
             Box::new(GlobalEvents),
@@ -575,18 +571,12 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn composer_text(&self) -> String {
-        self.app
-            .state(&Id::Composer)
-            .ok()
-            .and_then(Composer::text_from_state)
-            .unwrap_or_default()
+        self.composer.borrow().text()
     }
 
     fn clear_composer(&mut self) {
-        if let Some(composer) = self.app.get_component_mut(&Id::Composer) {
-            let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_CLEAR));
-        }
-        self.composer_changed(1);
+        self.submission.clear();
+        self.disarm_exit();
         self.sync_focus(true);
     }
 
@@ -847,7 +837,7 @@ impl<T: MisoTerminal> Model<T> {
     /// Settles the submission the UI is waiting on once its outcome is published.
     fn apply_submission(&mut self, session: &Session) {
         if let Some(outcome) = session.live().submission()
-            && self.is_awaiting(outcome.id)
+            && self.submission.is_awaiting(outcome.id)
         {
             match &outcome.result {
                 Ok(accepted) => self.finish_accepted_submission(accepted.clone()),
@@ -979,26 +969,26 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::ApplyTheme(name) => self.apply_theme(&name),
             UiMsg::Tick => {}
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
-            UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
+            UiMsg::ComposerChanged(_) => self.composer_changed(),
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
             UiMsg::HistoryOlder => self.history_older(),
             UiMsg::HistoryNewer { agents_shortcut } => self.history_newer(agents_shortcut),
             UiMsg::PickerAppend(ch) => self.picker_input(PickerInput::Append(ch)),
             UiMsg::PickerBackspace => self.picker_input(PickerInput::Backspace),
-            UiMsg::FilePickerAppend { ch, line_count } => {
-                self.composer_changed(line_count);
+            UiMsg::FilePickerAppend { ch, .. } => {
+                self.composer_changed();
                 self.picker_input(PickerInput::Append(ch));
             }
-            UiMsg::FilePickerPaste { text, line_count } => {
-                self.composer_changed(line_count);
+            UiMsg::FilePickerPaste { text, .. } => {
+                self.composer_changed();
                 self.picker_input(PickerInput::Paste(text));
             }
             UiMsg::FilePickerBackspace {
-                line_count,
                 trigger_removed,
                 query_changed,
+                ..
             } => {
-                self.composer_changed(line_count);
+                self.composer_changed();
                 if trigger_removed {
                     self.close_picker();
                 } else if query_changed {
@@ -1107,49 +1097,18 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    fn set_composer_locked(&mut self, locked: bool) {
-        let _ = self.app.attr(
-            &Id::Composer,
-            Attribute::Custom(COMPOSER_LOCKED_ATTR),
-            AttrValue::Flag(locked),
-        );
-    }
-
-    /// Whether any submission is awaiting the Agent's answer.
-    fn is_awaiting_any(&self) -> bool {
-        self.ui.borrow().select(|ui| ui.awaiting.is_some())
-    }
-
-    fn is_awaiting(&self, submission_id: uuid::Uuid) -> bool {
-        self.ui.borrow().select(|ui| {
-            ui.awaiting
-                .as_ref()
-                .is_some_and(|awaiting| awaiting.id == submission_id)
-        })
-    }
-
-    /// Ends the wait and unlocks the Composer.
-    fn take_awaiting(&mut self) -> Option<AwaitingSubmission> {
-        let awaiting = self.ui.borrow().select(|ui| ui.awaiting.clone())?;
-        self.ui.borrow_mut().dispatch(UiAction::Awaiting(None));
-        self.set_composer_locked(false);
-        Some(awaiting)
-    }
-
     fn finish_failed_submission(&mut self) {
-        self.take_awaiting();
+        self.submission.end();
         self.flush_restorations();
     }
 
     fn finish_accepted_submission(&mut self, accepted: AcceptedSubmission) {
-        let Some(awaiting) = self.take_awaiting() else {
+        let Some(awaiting) = self.submission.end() else {
             return;
         };
-        if let SubmissionSource::Composer { draft } = &awaiting.source {
-            self.history.record(draft);
-            if self.composer_text() == *draft {
-                self.clear_composer();
-            }
+        if self.submission.settle(&awaiting) {
+            self.disarm_exit();
+            self.sync_focus(true);
         }
         match accepted {
             AcceptedSubmission::UserTurn => {}
@@ -1186,7 +1145,7 @@ impl<T: MisoTerminal> Model<T> {
 
     // review-decision: restorations that arrive while Composer History is browsing are joined to the shown entry and the stashed draft is dropped — this only happens on Esc during a stream with queued steering turns. Reconsider if restorations can arrive outside that path.
     fn flush_restorations(&mut self) {
-        if self.is_awaiting_any() {
+        if self.submission.is_awaiting_any() {
             return;
         }
         let taken = self.restorations.take();
@@ -1196,10 +1155,7 @@ impl<T: MisoTerminal> Model<T> {
             if !draft.is_empty() {
                 text.push(draft);
             }
-            if !self.replace_composer(&text.join("\n\n"), CursorPlacement::End) {
-                self.restorations.undo(taken);
-                return;
-            }
+            self.replace_composer(&text.join("\n\n"), CursorPlacement::End);
         }
         for (session_id, turn_ids) in Restorations::done(taken) {
             self.agent
@@ -1214,14 +1170,14 @@ impl<T: MisoTerminal> Model<T> {
     /// History keys only apply to a free Composer: not while a submission is
     /// awaited, an approval or question owns the keys, or a picker is open.
     fn history_keys_enabled(&self) -> bool {
-        !self.is_awaiting_any() && !self.band.prompt_active() && !self.pickers.is_open()
+        !self.submission.is_awaiting_any() && !self.band.prompt_active() && !self.pickers.is_open()
     }
 
     fn history_older(&mut self) {
         if !self.history_keys_enabled() {
             return;
         }
-        if let Some(entry) = self.history.older(self.composer_text()) {
+        if let Some(entry) = self.submission.older() {
             self.show_history_text(&entry);
         }
     }
@@ -1230,7 +1186,7 @@ impl<T: MisoTerminal> Model<T> {
         if !self.history_keys_enabled() {
             return;
         }
-        match self.history.newer(&self.composer_text()) {
+        match self.submission.newer() {
             Some(text) => self.show_history_text(&text),
             None if agents_shortcut && self.composer_text().is_empty() => {
                 self.open_picker(PickerKind::Agents);
@@ -1254,7 +1210,7 @@ impl<T: MisoTerminal> Model<T> {
     /// Sends `text` to the Agent unchanged and locks the Composer until the
     /// matching result arrives.
     fn submit(&mut self, text: String, source: SubmissionSource) {
-        if self.is_awaiting_any() {
+        if self.submission.is_awaiting_any() {
             return;
         }
 
@@ -1286,14 +1242,8 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         self.close_picker();
-        self.ui
-            .borrow_mut()
-            .dispatch(UiAction::Awaiting(Some(AwaitingSubmission {
-                id: submission_id,
-                source,
-            })));
+        self.submission.begin(submission_id, source);
         self.dispatch_turn(TurnAction::Notice(None));
-        self.set_composer_locked(true);
     }
 
     /// Derives what is waiting on the user from the latest root and child snapshots and shows
@@ -1410,7 +1360,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn open_permissions(&mut self) {
-        if self.permissions_open() || self.is_awaiting_any() {
+        if self.permissions_open() || self.submission.is_awaiting_any() {
             return;
         }
         self.close_picker();
@@ -1523,30 +1473,18 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// Writes the Composer text and cursor on the user's behalf. Callers that are not
-    /// previewing go through `replace_composer`. False if the component rejected it.
-    fn write_composer(&mut self, text: &str, placement: CursorPlacement) -> bool {
-        let cursor = placement.offset(text);
-        let written = self
-            .app
-            .attr(
-                &Id::Composer,
-                Attribute::Custom(COMPOSER_SET_TEXT_CURSOR_ATTR),
-                AttrValue::Payload(PropPayload::Pair((
-                    PropValue::Str(text.to_string()),
-                    PropValue::Usize(cursor),
-                ))),
-            )
-            .is_ok();
-        self.composer_line_count = text.split('\n').count().max(1);
-        written
+    /// previewing go through `replace_composer`.
+    fn write_composer(&mut self, text: &str, placement: CursorPlacement) {
+        self.composer
+            .borrow_mut()
+            .write(text, placement.offset(text));
     }
 
     /// Replaces the Composer text and keeps everything derived from it (argument hint,
     /// Composer History, exit prompt, layout) in step. The only writer outside previews.
-    fn replace_composer(&mut self, text: &str, placement: CursorPlacement) -> bool {
-        let written = self.write_composer(text, placement);
-        self.composer_changed(self.composer_line_count);
-        written
+    fn replace_composer(&mut self, text: &str, placement: CursorPlacement) {
+        self.write_composer(text, placement);
+        self.composer_changed();
     }
 
     /// Carries out what a picker input asked for.
@@ -1622,7 +1560,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Opens `kind`. The Provider Picker needs the Agent's entries; `open_provider_picker` opens it.
     fn open_picker(&mut self, kind: PickerKind) {
-        if self.is_awaiting_any() {
+        if self.submission.is_awaiting_any() {
             return;
         }
         // Keys queued in the same frame behind the one that showed the prompt can still reach
@@ -1662,13 +1600,11 @@ impl<T: MisoTerminal> Model<T> {
     /// The Composer's side of a picker closing; the picker itself is already gone.
     fn finish_close_picker(&mut self) {
         self.sync_focus(true);
-        if let Some(composer) = self.app.get_component_mut(&Id::Composer) {
-            let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_RESET_CURSOR));
-        }
+        self.composer.borrow_mut().reset_cursor();
     }
 
     fn picker_select(&mut self) {
-        if self.is_awaiting_any() {
+        if self.submission.is_awaiting_any() {
             return;
         }
         self.picker_input(PickerInput::Select);
@@ -1701,17 +1637,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn insert_file_reference_selection(&mut self, path: &str) {
-        let _ = self.app.attr(
-            &Id::Composer,
-            Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR),
-            AttrValue::String(path.to_string()),
-        );
-        self.composer_line_count = self
-            .app
-            .state(&Id::Composer)
-            .ok()
-            .and_then(Composer::line_count_from_state)
-            .unwrap_or(self.composer_line_count);
+        self.composer.borrow_mut().insert_file_reference(path);
     }
 
     fn cycle_mode(&mut self) {
@@ -1762,11 +1688,7 @@ impl<T: MisoTerminal> Model<T> {
         if let Some(mode_line) = self.component_mut::<ModeLine>(Id::ModeLine) {
             mode_line.set_theme(theme);
         }
-        let _ = self.app.attr(
-            &Id::Composer,
-            Attribute::Custom(COMPOSER_THEME_ATTR),
-            AttrValue::String(theme_name),
-        );
+        self.composer.borrow_mut().set_theme_named(&theme_name);
     }
 
     fn apply_theme(&mut self, theme_name: &str) {
@@ -1831,24 +1753,10 @@ impl<T: MisoTerminal> Model<T> {
         (elapsed.as_millis() / PHASE_PERIOD.as_millis()) as usize
     }
 
-    fn composer_changed(&mut self, line_count: usize) {
-        let text = self.composer_text();
-        let skills = &self.selection_metadata.skills;
-        let hint = match crate::command::registry::skill_named_by(&text, skills) {
-            crate::command::registry::SkillLookup::Invocable { name, .. } => skills
-                .get(name)
-                .and_then(|skill| skill.metadata().argument_hint.clone())
-                .unwrap_or_default(),
-            _ => String::new(),
-        };
-        let _ = self.app.attr(
-            &Id::Composer,
-            Attribute::Custom(crate::ui::realm::components::composer::COMPOSER_ARGUMENT_HINT_ATTR),
-            AttrValue::String(hint),
-        );
-        self.history.reconcile(&self.composer_text());
+    /// The draft changed: bring what is derived from it in step.
+    fn composer_changed(&mut self) {
+        self.submission.edited(&self.selection_metadata.skills);
         self.disarm_exit();
-        self.composer_line_count = line_count.max(1);
     }
 
     fn interrupt(&mut self, source: InterruptSource) {
@@ -1867,7 +1775,7 @@ impl<T: MisoTerminal> Model<T> {
                 return;
             }
         }
-        let has_active_work = self.is_awaiting_any()
+        let has_active_work = self.submission.is_awaiting_any()
             || self.root().is_some_and(|session| {
                 matches!(
                     SessionTurn::of(&session).summary,
@@ -2172,7 +2080,7 @@ impl<T: MisoTerminal> Model<T> {
         let picker = self.pickers.shown().map(|shown| shown.footer());
         let inputs = LayoutInputs {
             terminal_height: height,
-            composer_lines: self.composer_line_count,
+            composer_lines: self.composer.borrow().line_count(),
             stream_lines: stream_line_count,
             activity_visible: self.activity_visible(),
             picker,
@@ -2200,5 +2108,6 @@ mod prompt_band;
 use prompt_band::{Band, BandChange, Interrupt, Shown};
 mod reported_failures;
 mod restorations;
+mod submission;
 #[cfg(test)]
 mod tests;

@@ -252,7 +252,7 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
     assert!(live_text(&model).contains("> last"));
 
     model.terminal.as_mut().unwrap().screen_height = Some(12);
-    model.composer_changed(3);
+    set_composer_lines(&mut model, 3);
     model.open_picker(PickerKind::Help);
     model.draw();
     assert_eq!(model.terminal.as_ref().unwrap().last_height, 12);
@@ -261,7 +261,7 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
     assert_eq!(model.stream.borrow().committed_line_cursor(), 1);
 
     model.close_picker();
-    model.composer_changed(1);
+    set_composer_lines(&mut model, 1);
     session.reject_user_turn(id).unwrap();
     model.publish(session);
     model.draw();

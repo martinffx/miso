@@ -14,10 +14,7 @@ fn textarea_has_no_status_bar() {
 #[test]
 fn input_limit_error_takes_priority_over_skill_hint_and_clear_resets_both() {
     let mut composer = Composer::new();
-    composer.attr(
-        Attribute::Custom(COMPOSER_ARGUMENT_HINT_ATTR),
-        AttrValue::String("<path>".into()),
-    );
+    composer.set_argument_hint("<path>");
     composer.limit_error = true;
     let buffer = render_composer_buffer(&mut composer, 60, 3);
     assert!(buffer_row_string(&buffer, 2).contains(INPUT_LIMIT_ERROR));
@@ -38,10 +35,7 @@ fn argument_hint_renders_sanitized_without_changing_submission() {
         Attribute::Custom(COMPOSER_TEXT_ATTR),
         AttrValue::String("/review ".into()),
     );
-    composer.attr(
-        Attribute::Custom(COMPOSER_ARGUMENT_HINT_ATTR),
-        AttrValue::String("<path>\u{1b}[31m\nfocus".into()),
-    );
+    composer.set_argument_hint("<path>\u{1b}[31m\nfocus");
     let buffer = render_composer_buffer(&mut composer, 30, 3);
     assert!(buffer_row_string(&buffer, 2).contains("<path> focus"));
     assert_eq!(composer.current_text(), "/review ");
@@ -63,10 +57,7 @@ fn composer_renders_separator_chrome() {
 #[test]
 fn theme_change_preserves_borderless_separator_chrome() {
     let mut composer = Composer::new();
-    composer.attr(
-        Attribute::Custom(COMPOSER_THEME_ATTR),
-        AttrValue::String("catppuccin".to_string()),
-    );
+    composer.set_theme_named("catppuccin");
 
     let buffer = render_composer_buffer(&mut composer, 12, 3);
 

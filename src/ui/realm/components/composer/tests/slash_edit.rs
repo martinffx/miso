@@ -1,13 +1,7 @@
 use super::*;
 
 fn slash_edit(composer: &mut Composer, text: &str, cursor: usize) {
-    composer.attr(
-        Attribute::Custom(COMPOSER_SET_TEXT_CURSOR_ATTR),
-        AttrValue::Payload(tuirealm::props::PropPayload::Pair((
-            tuirealm::props::PropValue::Str(text.into()),
-            tuirealm::props::PropValue::Usize(cursor),
-        ))),
-    );
+    composer.write(text, cursor);
 }
 
 #[test]

@@ -21,6 +21,7 @@ pub(super) struct Taken {
     /// The restored text, in order.
     pub(super) text: Vec<String>,
     batches: Vec<(Uuid, Vec<RestoredUserTurn>)>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "only `undo` reads it"))]
     newly_inserted: Vec<(Uuid, TurnId)>,
 }
 
@@ -69,7 +70,12 @@ impl Restorations {
         }
     }
 
-    /// The Composer refused the text: the turns are buffered again and not inserted.
+    /// The Composer refused the text: the turns are buffered again and not inserted. The typed
+    /// Composer handle never refuses, so only the tests reach this.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the Composer handle never refuses")
+    )]
     pub(super) fn undo(&mut self, taken: Taken) {
         for key in taken.newly_inserted {
             self.inserted.remove(&key);

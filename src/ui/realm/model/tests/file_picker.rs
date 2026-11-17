@@ -244,12 +244,13 @@ fn file_picker_append_message_updates_query_and_composer_line_count() {
 
     model.update(UiMsg::OpenPicker(PickerKind::Files));
     finish_file_search(&mut model, &["src/main.rs", "tests/main.rs"]);
+    model.composer.borrow_mut().write("@\n", 2);
     model.update(UiMsg::FilePickerAppend {
         ch: 't',
         line_count: 2,
     });
 
-    assert_eq!(model.composer_line_count, 2);
+    assert_eq!(model.composer.borrow().line_count(), 2);
     let rows = rendered_picker(&mut model);
     assert!(
         rows.iter().any(|row| {
@@ -278,7 +279,7 @@ fn file_picker_backspace_message_updates_query_and_composer_line_count() {
         query_changed: true,
     });
 
-    assert_eq!(model.composer_line_count, 1);
+    assert_eq!(model.composer.borrow().line_count(), 1);
     let rows = rendered_picker(&mut model);
     assert!(
         rows.iter().any(|row| {

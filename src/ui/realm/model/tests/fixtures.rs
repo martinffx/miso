@@ -99,6 +99,15 @@ pub(super) fn send_key_with_modifiers<T: MisoTerminal>(
     model.process_realm_messages(msg.into_iter().collect());
 }
 
+/// Gives the Composer a draft of `lines` lines and tells the Model it changed.
+pub(super) fn set_composer_lines<T: MisoTerminal>(model: &mut Model<T>, lines: usize) {
+    model
+        .composer
+        .borrow_mut()
+        .write(&"x\n".repeat(lines - 1), 0);
+    model.composer_changed();
+}
+
 pub(super) fn finish_file_search<T: MisoTerminal>(model: &mut Model<T>, files: &[&str]) {
     model.update(UiMsg::FileReferenceSearchFinished {
         generation: model.pickers.file_search().generation(),

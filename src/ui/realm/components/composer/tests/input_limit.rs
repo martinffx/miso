@@ -52,10 +52,7 @@ fn composer_limit_covers_sanitized_paste_tabs_and_file_replacements() {
         AttrValue::String(text.clone()),
     );
     let cursor = composer.cursor_index_hint;
-    composer.attr(
-        Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR),
-        AttrValue::String("longer.rs".into()),
-    );
+    composer.insert_file_reference("longer.rs");
     assert!(composer.current_text() == text);
     assert_eq!(composer.cursor_index_hint, cursor);
     assert!(composer.limit_error);

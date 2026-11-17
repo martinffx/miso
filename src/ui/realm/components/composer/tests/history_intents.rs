@@ -156,10 +156,7 @@ fn history_intents_are_not_sent_by_the_note_editor_or_a_locked_composer() {
     ));
 
     let mut locked = Composer::new();
-    locked.attr(
-        Attribute::Custom(COMPOSER_LOCKED_ATTR),
-        AttrValue::Flag(true),
-    );
+    locked.set_locked(true);
     assert_eq!(locked.on(&key(Key::Up)), None);
     assert_eq!(locked.on(&key(Key::Down)), None);
 }
