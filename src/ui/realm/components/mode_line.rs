@@ -3,6 +3,7 @@
 use crate::ui::component::Memo;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::types::UiMsg;
+use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::ModeLineProps;
@@ -48,7 +49,6 @@ pub(crate) struct ModeLine {
     ui: Shared<UiStore>,
     startup_mode: String,
     clock: Clock,
-    theme: UiTheme,
     line: Memo<ModeLineProps, Arc<Line<'static>>>,
 }
 
@@ -58,20 +58,14 @@ impl ModeLine {
         ui: Shared<UiStore>,
         startup_mode: String,
         clock: Clock,
-        theme: UiTheme,
     ) -> Self {
         Self {
             agent,
             ui,
             startup_mode,
             clock,
-            theme,
             line: Memo::new(),
         }
-    }
-
-    pub fn set_theme(&mut self, theme: UiTheme) {
-        self.theme = theme;
     }
 
     /// The line for the props the stores hold now, built only when they changed since the last
@@ -82,7 +76,7 @@ impl ModeLine {
             &self.ui,
             &self.startup_mode,
             (self.clock)(),
-            &self.theme,
+            &self.ui.borrow().select(theme),
         );
         Arc::clone(self.line.get(props, |props| Arc::new(props.line())))
     }
@@ -90,7 +84,7 @@ impl ModeLine {
 
 impl Component for ModeLine {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let style = self.theme.secondary;
+        let style = self.ui.borrow().select(theme).secondary;
         let line = Line::clone(&self.current_line());
         frame.render_widget(Paragraph::new(line).style(style), area);
     }
@@ -120,7 +114,7 @@ impl AppComponent<UiMsg, NoUserEvent> for ModeLine {
 mod tests {
     use super::*;
     use crate::ui::realm::components::prompt::system_clock;
-    use crate::ui::store::ui::UiAction;
+    use crate::ui::store::ui::{ActiveTheme, UiAction};
 
     fn row(mode: &str, exit_armed: bool) -> String {
         let ui = Shared::new(UiStore::default());
@@ -133,7 +127,6 @@ mod tests {
             ui,
             mode.into(),
             system_clock(),
-            UiTheme::default(),
         );
         drawn(&mut line)
     }
@@ -161,7 +154,6 @@ mod tests {
             ui.clone(),
             "code".into(),
             system_clock(),
-            UiTheme::default(),
         );
         assert_eq!(drawn(&mut line), "  ⏵⏵ code mode (shift+tab to cycle)");
         let first = line.current_line();
@@ -180,7 +172,8 @@ mod tests {
             "an armed exit rebuilds the line"
         );
 
-        line.set_theme(crate::ui::theme::resolve("dracula"));
+        ui.borrow_mut()
+            .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("dracula"))));
         assert_eq!(drawn(&mut line), "  Press Ctrl-C again to exit");
         assert!(
             !Arc::ptr_eq(&line.current_line(), &armed),

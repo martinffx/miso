@@ -1,9 +1,8 @@
 use crate::agent::protocol::Command;
 use crate::ui::realm::agents::{AgentViews, InspectAction, InspectorMsg, InspectorState};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{phase, terminal_size};
+use crate::ui::store::ui::{phase, terminal_size, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::theme::UiTheme;
 use crate::ui::views::InspectorView;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -28,28 +27,17 @@ pub(crate) struct AgentInspector {
     views: Shared<AgentViews>,
     view: Shared<InspectorView>,
     state: InspectorState,
-    theme: UiTheme,
 }
 
 impl AgentInspector {
-    pub fn new(
-        agent: Shared<AgentStore>,
-        ui: Shared<UiStore>,
-        views: Shared<AgentViews>,
-        theme: UiTheme,
-    ) -> Self {
+    pub fn new(agent: Shared<AgentStore>, ui: Shared<UiStore>, views: Shared<AgentViews>) -> Self {
         Self {
             agent,
             ui,
             views,
             view: Shared::default(),
             state: InspectorState::default(),
-            theme,
         }
-    }
-
-    pub fn set_theme(&mut self, theme: UiTheme) {
-        self.theme = theme;
     }
 
     /// Opens the inspector on `session_id`, scrolled to the top.
@@ -85,14 +73,11 @@ fn scroll_msg(key: Key) -> Option<InspectorMsg> {
 
 impl Component for AgentInspector {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let (tick, (width, _)) = {
+        let (tick, (width, _), theme) = {
             let ui = self.ui.borrow();
-            (ui.select(phase), ui.select(terminal_size))
+            (ui.select(phase), ui.select(terminal_size), ui.select(theme))
         };
-        let props = self
-            .views
-            .borrow()
-            .inspector_props(width, tick, &self.theme);
+        let props = self.views.borrow().inspector_props(width, tick, &theme);
         let mut view = self.view.borrow_mut();
         if let Some(props) = props {
             view.apply_props(props);
@@ -156,7 +141,6 @@ mod tests {
             Shared::new(AgentStore::detached()),
             Shared::default(),
             Shared::default(),
-            UiTheme::default(),
         )
     }
 

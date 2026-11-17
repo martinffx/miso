@@ -3,7 +3,7 @@
 
 use crate::ui::realm::agents::AgentViews;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{phase, terminal_size};
+use crate::ui::store::ui::{phase, terminal_size, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{AgentBlocksProps, AgentBlocksView};
@@ -48,7 +48,6 @@ pub(crate) struct AgentBlocks {
     ui: Shared<UiStore>,
     views: Shared<AgentViews>,
     view: Shared<AgentBlocksView>,
-    theme: UiTheme,
 }
 
 impl AgentBlocks {
@@ -57,29 +56,23 @@ impl AgentBlocks {
         ui: Shared<UiStore>,
         views: Shared<AgentViews>,
         view: Shared<AgentBlocksView>,
-        theme: UiTheme,
     ) -> Self {
         Self {
             agent,
             ui,
             views,
             view,
-            theme,
         }
-    }
-
-    pub fn set_theme(&mut self, theme: UiTheme) {
-        self.theme = theme;
     }
 }
 
 impl Component for AgentBlocks {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let (tick, (width, _)) = {
+        let (tick, (width, _), theme) = {
             let ui = self.ui.borrow();
-            (ui.select(phase), ui.select(terminal_size))
+            (ui.select(phase), ui.select(terminal_size), ui.select(theme))
         };
-        let props = agent_blocks_props(&self.agent, &self.views, tick, width, &self.theme);
+        let props = agent_blocks_props(&self.agent, &self.views, tick, width, &theme);
         self.view.borrow_mut().draw(&props, area, frame);
     }
 

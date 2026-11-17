@@ -59,7 +59,7 @@ fn theme_selection_changes_live_theme_state() {
     model.update(UiMsg::PickerMoveNext);
     model.update(UiMsg::PickerSelect);
 
-    assert_eq!(model.theme, crate::ui::theme::resolve("catppuccin"));
+    assert_eq!(model.theme(), crate::ui::theme::resolve("catppuccin"));
     assert!(
         !frame_text(&mut model).contains("Catppuccin Mocha theme"),
         "PickerSelect must close the theme picker"
@@ -112,7 +112,7 @@ fn theme_selection_does_not_send_an_agent_command() {
     model.update(UiMsg::PickerSelect);
 
     assert!(rx.try_recv().is_err());
-    assert_eq!(model.theme, crate::ui::theme::resolve("catppuccin"));
+    assert_eq!(model.theme(), crate::ui::theme::resolve("catppuccin"));
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn theme_selection_updates_live_component_styles() {
         .unwrap()
         .as_ref()
         .unwrap_borders();
-    assert_eq!(composer_borders.color, model.theme.accent);
+    assert_eq!(composer_borders.color, model.theme().accent);
 
     // The mounted Status Bar ("  Model: ", secondary) and Mode Line ("  ⏵⏵ code mode", accent)
     // carry the new theme's colours; column 2 is the first drawn cell after the indent.
@@ -146,9 +146,9 @@ fn theme_selection_updates_live_component_styles() {
     };
     assert_eq!(
         drawn_fg(Id::StatusBar, &mut model),
-        model.theme.secondary.fg.unwrap()
+        model.theme().secondary.fg.unwrap()
     );
-    assert_eq!(drawn_fg(Id::ModeLine, &mut model), model.theme.accent);
+    assert_eq!(drawn_fg(Id::ModeLine, &mut model), model.theme().accent);
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn theme_picker_select_preserves_current_selection_by_default() {
     model.update(UiMsg::OpenPicker(PickerKind::Themes));
     model.update(UiMsg::PickerSelect);
 
-    assert_eq!(model.theme, crate::ui::theme::resolve("catppuccin"));
+    assert_eq!(model.theme(), crate::ui::theme::resolve("catppuccin"));
 }
 
 #[test]

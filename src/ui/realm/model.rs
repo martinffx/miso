@@ -40,7 +40,7 @@ use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnInputs, TurnOverride, shown_turn,
 };
 use crate::ui::store::turn::{TurnState, TurnSummary};
-use crate::ui::store::ui::{PromptAction, UiAction, phase, terminal_size};
+use crate::ui::store::ui::{ActiveTheme, PromptAction, UiAction, phase, terminal_size, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::agent_header::{SessionTurns, TickReprojectionMemo};
@@ -206,8 +206,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     quit: bool,
     /// Set by the process when a signal ends the run; the UI then quits whatever is unsent.
     external_quit: Option<Arc<std::sync::atomic::AtomicBool>>,
-    theme: UiTheme,
-    theme_name: String,
     selection_metadata: StartupSelectionMetadata,
     pickers: Pickers,
     background_tx: tokio::sync::mpsc::UnboundedSender<UiMsg>,
@@ -292,6 +290,11 @@ impl<T: MisoTerminal> Model<T> {
             crate::ui::theme::name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
         let ui = Shared::<UiStore>::default();
+        ui.borrow_mut()
+            .dispatch(UiAction::Theme(Box::new(ActiveTheme {
+                name: theme_name,
+                theme: opts.theme.clone(),
+            })));
         let pickers = Pickers::new(parts.spawn_file_reference_search, background_tx.clone());
         let composer = Shared::new(parts.composer.with_picker_route(pickers.route()));
         let submission = Submission::new(composer.clone(), ui.clone());
@@ -321,8 +324,6 @@ impl<T: MisoTerminal> Model<T> {
             last_tick_frame: None,
             quit: false,
             external_quit: None,
-            theme: opts.theme.clone(),
-            theme_name,
             selection_metadata: opts.selection_metadata,
             pickers,
             background_tx,
@@ -333,7 +334,7 @@ impl<T: MisoTerminal> Model<T> {
         model.mount_inspector()?;
         model.mount_footer()?;
         model.mount_prompts()?;
-        model.refresh_themed_components();
+        model.restyle_prompts_and_composer();
         model.read_terminal_size();
         Ok(model)
     }
@@ -346,7 +347,6 @@ impl<T: MisoTerminal> Model<T> {
                 self.agent.clone(),
                 self.ui.clone(),
                 self.checklist_rows.clone(),
-                self.theme.clone(),
             )),
             Vec::new(),
         )
@@ -360,7 +360,6 @@ impl<T: MisoTerminal> Model<T> {
                 self.agent.clone(),
                 self.ui.clone(),
                 self.agents.clone(),
-                self.theme.clone(),
             )),
             Vec::new(),
         )
@@ -380,7 +379,7 @@ impl<T: MisoTerminal> Model<T> {
         )?;
         self.app.mount(
             Id::Stream,
-            Box::new(Stream::new(self.stream.clone(), self.theme.clone())),
+            Box::new(Stream::new(self.stream.clone(), self.ui.clone())),
             Vec::new(),
         )?;
         self.app.mount(
@@ -390,7 +389,6 @@ impl<T: MisoTerminal> Model<T> {
                 self.ui.clone(),
                 self.agents.clone(),
                 self.agent_blocks.clone(),
-                self.theme.clone(),
             )),
             Vec::new(),
         )?;
@@ -400,7 +398,6 @@ impl<T: MisoTerminal> Model<T> {
                 self.agent.clone(),
                 self.ui.clone(),
                 self.selection_metadata.current_model.clone(),
-                self.theme.clone(),
             )),
             Vec::new(),
         )?;
@@ -411,7 +408,6 @@ impl<T: MisoTerminal> Model<T> {
                 self.ui.clone(),
                 self.selection_metadata.current_mode.clone(),
                 self.clock.clone(),
-                self.theme.clone(),
             )),
             Vec::new(),
         )
@@ -893,9 +889,10 @@ impl<T: MisoTerminal> Model<T> {
             tracing::warn!(%error, "failed to leave agent inspector");
             return;
         }
+        let theme = self.theme();
         let inputs = SyncInputs {
             session,
-            theme: &self.theme,
+            theme: &theme,
             width: self.terminal_width(),
             thinking_tick: if *self.root_needs_tick.get(
                 SessionTurns::of(session),
@@ -1355,7 +1352,7 @@ impl<T: MisoTerminal> Model<T> {
         let panel = PermissionsPanel::new(
             self.agent.clone(),
             self.permissions_sources(),
-            self.theme.clone(),
+            self.ui.clone(),
         );
         if let Err(error) = self.app.mount(Id::Permissions, Box::new(panel), Vec::new()) {
             self.write_turn(TurnSummary::Error(error.to_string()));
@@ -1375,7 +1372,7 @@ impl<T: MisoTerminal> Model<T> {
             self.agent.clone(),
             providers,
             self.selection_metadata.modes.clone(),
-            self.theme.clone(),
+            self.theme(),
             self.clock.clone(),
         ));
         if let Err(error) = self.app.mount(
@@ -1536,6 +1533,7 @@ impl<T: MisoTerminal> Model<T> {
         if self.band.prompt_active() {
             return;
         }
+        let theme_name = self.current_theme_name();
         let (draft, provider, model, mode) = (
             self.composer_text(),
             self.current_provider(),
@@ -1552,7 +1550,7 @@ impl<T: MisoTerminal> Model<T> {
                     provider,
                     model,
                     mode,
-                    theme: &self.theme_name,
+                    theme: &theme_name,
                     draft,
                 },
             )
@@ -1634,38 +1632,27 @@ impl<T: MisoTerminal> Model<T> {
             .and_then(|component| component.as_any_mut().downcast_mut::<C>())
     }
 
-    fn refresh_themed_components(&mut self) {
-        let theme_name = self.current_theme_name().to_string();
-        self.band.set_theme(self.theme.clone());
-        let theme = self.theme.clone();
-        if let Some(checklist) = self.component_mut::<Checklist>(Id::Checklist) {
-            checklist.set_theme(theme.clone());
-        }
-        if let Some(panel) = self.component_mut::<PermissionsPanel>(Id::Permissions) {
-            panel.set_theme(theme.clone());
-        }
-        if let Some(stream) = self.component_mut::<Stream>(Id::Stream) {
-            stream.set_theme(theme.clone());
-        }
-        if let Some(blocks) = self.component_mut::<AgentBlocks>(Id::AgentBlocks) {
-            blocks.set_theme(theme.clone());
-        }
-        if let Some(inspector) = self.component_mut::<AgentInspector>(Id::AgentInspector) {
-            inspector.set_theme(theme.clone());
-        }
-        if let Some(status_bar) = self.component_mut::<StatusBar>(Id::StatusBar) {
-            status_bar.set_theme(theme.clone());
-        }
-        if let Some(mode_line) = self.component_mut::<ModeLine>(Id::ModeLine) {
-            mode_line.set_theme(theme);
-        }
-        self.composer.borrow_mut().set_theme_named(&theme_name);
+    /// Makes `theme_name` the active theme. The UI Store carries it to every Component that
+    /// selects it; the prompts and the Composer restyle from it here.
+    fn apply_theme(&mut self, theme_name: &str) {
+        let active = ActiveTheme::named(theme_name);
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::Theme(Box::new(active)));
+        self.restyle_prompts_and_composer();
     }
 
-    fn apply_theme(&mut self, theme_name: &str) {
-        self.theme = crate::ui::theme::resolve(theme_name);
-        self.theme_name = crate::ui::theme::canonical_name(theme_name).to_string();
-        self.refresh_themed_components();
+    /// The prompts and the Composer own editors and keep their theme; this is the one place
+    /// they are told it moved.
+    fn restyle_prompts_and_composer(&mut self) {
+        self.band.set_theme(self.theme());
+        self.composer
+            .borrow_mut()
+            .set_theme_named(&self.current_theme_name());
+    }
+
+    fn theme(&self) -> UiTheme {
+        self.ui.borrow().select(theme)
     }
 
     /// The provider of the snapshot's model; the profile only before the first snapshot.
@@ -1708,8 +1695,8 @@ impl<T: MisoTerminal> Model<T> {
             .unwrap_or_else(|| self.selection_metadata.current_model.clone())
     }
 
-    fn current_theme_name(&self) -> &str {
-        &self.theme_name
+    fn current_theme_name(&self) -> String {
+        self.ui.borrow().select(|ui| ui.theme.name.clone())
     }
 
     /// The animation phase of the current frame, read once in `begin_frame`: whole `PHASE_PERIOD`s
@@ -1907,7 +1894,7 @@ impl<T: MisoTerminal> Model<T> {
 
         let rendered = render_session_lines_with_style_and_tick(
             &session,
-            &self.theme,
+            &self.theme(),
             self.terminal_width(),
             self.phase(),
         );
@@ -1942,7 +1929,7 @@ impl<T: MisoTerminal> Model<T> {
         let shown_picker = self.pickers.shown();
         let modal = shown_picker.as_ref().is_some_and(|shown| shown.modal());
         let picker = shown_picker.as_ref().map(|shown| shown.state());
-        let theme = self.theme.clone();
+        let theme = self.theme();
         if self.terminal.is_none() {
             return Ok(());
         }
@@ -2043,7 +2030,7 @@ impl<T: MisoTerminal> Model<T> {
     /// The frame's layout at `width` by `height`: this Model's stores read into plain values for
     /// `layout::measure`.
     fn measure_layout(&self, width: u16, height: u16, stream_line_count: usize) -> Layout {
-        let props = checklist_props(&self.agent, &self.ui, &self.theme);
+        let props = checklist_props(&self.agent, &self.ui, &self.theme());
         let todo_rows = self
             .checklist_rows
             .borrow_mut()
@@ -2060,8 +2047,13 @@ impl<T: MisoTerminal> Model<T> {
             prompt_rows: self.band.published_rows(),
         };
         layout::measure(inputs, |budget| {
-            let blocks =
-                agent_blocks_props(&self.agent, &self.agents, self.phase(), width, &self.theme);
+            let blocks = agent_blocks_props(
+                &self.agent,
+                &self.agents,
+                self.phase(),
+                width,
+                &self.theme(),
+            );
             self.agent_blocks
                 .borrow_mut()
                 .desired_height(&blocks, budget)
