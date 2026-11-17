@@ -1,7 +1,7 @@
 //! Restored user turns on their way back to the Composer.
 //!
 //! The Model offers each published list, takes what is new when the Composer is free, and then
-//! either marks it done (acknowledging it to the Agent) or undoes the take. Turns are keyed by
+//! acknowledges it to the Agent. Turns are keyed by
 //! turn id, so a skipped or repeated version neither loses nor duplicates them.
 
 use std::collections::HashSet;
@@ -16,13 +16,12 @@ pub(super) struct Restorations {
     inserted: HashSet<(Uuid, TurnId)>,
 }
 
-/// What `take` handed out: the text to put in the Composer and the batches behind it.
+/// What `take` handed out: the text to put in the Composer and the turn ids to acknowledge.
 pub(super) struct Taken {
     /// The restored text, in order.
     pub(super) text: Vec<String>,
-    batches: Vec<(Uuid, Vec<RestoredUserTurn>)>,
-    #[cfg_attr(not(test), expect(dead_code, reason = "only `undo` reads it"))]
-    newly_inserted: Vec<(Uuid, TurnId)>,
+    /// The turn ids to acknowledge to the Agent, by Session.
+    pub(super) acknowledgements: Vec<(Uuid, Vec<TurnId>)>,
 }
 
 impl Restorations {
@@ -54,44 +53,23 @@ impl Restorations {
     pub(super) fn take(&mut self) -> Taken {
         let batches = std::mem::take(&mut self.buffered);
         let mut text = Vec::new();
-        let mut newly_inserted = Vec::new();
         for (session_id, turns) in &batches {
             for turn in turns {
                 if self.inserted.insert((*session_id, turn.turn_id)) {
-                    newly_inserted.push((*session_id, turn.turn_id));
                     text.extend(turn.items.iter().cloned());
                 }
             }
         }
-        Taken {
-            text,
-            batches,
-            newly_inserted,
-        }
-    }
-
-    /// The Composer refused the text: the turns are buffered again and not inserted. The typed
-    /// Composer handle never refuses, so only the tests reach this.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Composer handle never refuses")
-    )]
-    pub(super) fn undo(&mut self, taken: Taken) {
-        for key in taken.newly_inserted {
-            self.inserted.remove(&key);
-        }
-        self.buffered = taken.batches;
-    }
-
-    /// The turn ids to acknowledge to the Agent, by Session.
-    pub(super) fn done(taken: Taken) -> Vec<(Uuid, Vec<TurnId>)> {
-        taken
-            .batches
+        let acknowledgements = batches
             .into_iter()
             .map(|(session_id, turns)| {
                 (session_id, turns.iter().map(|turn| turn.turn_id).collect())
             })
-            .collect()
+            .collect();
+        Taken {
+            text,
+            acknowledgements,
+        }
     }
 }
 
@@ -115,7 +93,7 @@ mod tests {
         let taken = restorations.take();
         assert_eq!(taken.text, ["a"]);
         assert!(!restorations.offer(session, std::slice::from_ref(&a)));
-        assert_eq!(Restorations::done(taken), [(session, vec![a.turn_id])]);
+        assert_eq!(taken.acknowledgements, [(session, vec![a.turn_id])]);
     }
 
     #[test]
@@ -127,27 +105,15 @@ mod tests {
     }
 
     #[test]
-    fn undo_buffers_the_turns_again_for_the_next_take() {
-        let mut restorations = Restorations::default();
-        let (session, a) = (Uuid::new_v4(), turn("a"));
-        restorations.offer(session, std::slice::from_ref(&a));
-        let taken = restorations.take();
-        restorations.undo(taken);
-        let again = restorations.take();
-        assert_eq!(again.text, ["a"]);
-        assert_eq!(Restorations::done(again), [(session, vec![a.turn_id])]);
-    }
-
-    #[test]
     fn a_take_with_nothing_new_has_no_text_and_nothing_to_acknowledge() {
         let mut restorations = Restorations::default();
         let (session, a) = (Uuid::new_v4(), turn("a"));
         restorations.offer(session, std::slice::from_ref(&a));
         let first = restorations.take();
-        assert_eq!(Restorations::done(first), [(session, vec![a.turn_id])]);
+        assert_eq!(first.acknowledgements, [(session, vec![a.turn_id])]);
         assert!(!restorations.offer(session, std::slice::from_ref(&a)));
         let taken = restorations.take();
         assert!(taken.text.is_empty());
-        assert!(Restorations::done(taken).is_empty());
+        assert!(taken.acknowledgements.is_empty());
     }
 }
