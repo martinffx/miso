@@ -1134,15 +1134,15 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         let taken = self.restorations.take();
-        if !taken.text.is_empty() {
-            let mut text = taken.text.clone();
+        let mut text = taken.text;
+        if !text.is_empty() {
             let draft = self.composer_text();
             if !draft.is_empty() {
                 text.push(draft);
             }
             self.replace_composer(&text.join("\n\n"), CursorPlacement::End);
         }
-        for (session_id, turn_ids) in Restorations::done(taken) {
+        for (session_id, turn_ids) in taken.acknowledgements {
             self.agent
                 .borrow_mut()
                 .dispatch(Command::AcknowledgeRestoration {

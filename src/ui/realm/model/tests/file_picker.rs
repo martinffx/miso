@@ -265,11 +265,12 @@ fn file_picker_append_after_a_newline_keeps_the_draft_height_and_ranks_the_query
 fn file_picker_backspace_keeps_the_draft_height_and_reranks_the_query() {
     let temp = TempDir::new().unwrap();
     write_file(temp.path(), "src/main.rs");
+    write_file(temp.path(), "tests/main.rs");
     let mut model = model_with_cwd(temp.path());
 
     type_text(&mut model, "@");
-    finish_file_search(&mut model, &["src/main.rs"]);
-    type_text(&mut model, "s");
+    finish_file_search(&mut model, &["src/main.rs", "tests/main.rs"]);
+    type_text(&mut model, "t");
     let one_line_height = model.measure_layout(80, 24, 0).composer_height;
     send_key_with_modifiers(
         &mut model,
@@ -284,14 +285,25 @@ fn file_picker_backspace_keeps_the_draft_height_and_reranks_the_query() {
         model.measure_layout(80, 24, 0).composer_height,
         one_line_height
     );
-    assert_eq!(model.composer.borrow().line_count(), 1);
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("tests/main.rs")
+        }),
+        "the query must still rank tests/main.rs first:\n{rows:?}"
+    );
+
+    send_key(&mut model, tuirealm::event::Key::Backspace);
+
+    assert_eq!(model.composer_text(), "@");
     let rows = rendered_picker(&mut model);
     assert!(
         rows.iter().any(|row| {
             row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
                 && row.contains("src/main.rs")
         }),
-        "backspacing the query must re-select src/main.rs:\n{rows:?}"
+        "backspacing the query must rerank src/main.rs first:\n{rows:?}"
     );
 }
 
