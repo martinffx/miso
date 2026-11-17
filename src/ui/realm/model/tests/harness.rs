@@ -316,3 +316,156 @@ impl UiHarness {
         self.model.app.focus().copied()
     }
 }
+
+/// A clock that never moves, so the first spinner frame and the cursor are stable in tests.
+pub(super) fn frozen_clock() -> Clock {
+    let now = Instant::now();
+    Arc::new(move || now)
+}
+
+impl<T> ModelOpts<T> {
+    pub(super) fn test(theme: UiTheme) -> Self {
+        Self {
+            // Tests attach the Agent's view on their first publish.
+            agent: AgentStore::detached(),
+            terminal: None,
+            theme,
+            selection_metadata: StartupSelectionMetadata::default(),
+            clock: frozen_clock(),
+        }
+    }
+
+    pub(super) fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub(super) fn with_terminal(mut self, terminal: T) -> Self {
+        self.terminal = Some(terminal);
+        self
+    }
+
+    pub(super) fn with_command_sink(
+        mut self,
+        command_sink: crate::ui::store::agent::AgentCommandSink,
+    ) -> Self {
+        self.agent = self.agent.with_sink(command_sink);
+        self
+    }
+}
+
+impl<T: MisoTerminal> Model<T> {
+    pub(super) fn new_test(opts: ModelOpts<T>) -> ApplicationResult<Self> {
+        let parts = ModelParts {
+            composer: Composer::new().with_clock(opts.clock.clone()),
+            listener_cfg: EventListenerCfg::default(),
+            // The view is attached by the first `publish`, so a Model that never publishes
+            // sees no Session.
+            publisher: Some(crate::ui::store::test_support::LiveFixture::new()),
+            permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone())
+                .without_dwell(),
+            question_prompt: QuestionPrompt::new(opts.theme.clone(), opts.clock.clone())
+                .without_dwell(),
+            git_probe: None,
+            spawn_file_reference_search: false,
+        };
+        Self::build(opts, parts)
+    }
+
+    /// Gives both prompts a real dwell; a test Model starts with none.
+    pub(super) fn set_prompt_dwell(&mut self, dwell: std::time::Duration) {
+        self.permission_prompt.borrow_mut().set_dwell(dwell);
+        self.question_prompt.borrow_mut().set_dwell(dwell);
+    }
+
+    pub(super) fn validation_app() -> ApplicationResult<RealmApp> {
+        Self::app_with_composer(Composer::new(), EventListenerCfg::default())
+    }
+
+    pub(super) fn with_git_probe(mut self, probe: GitProbeFn) -> Self {
+        self.git_probe = Some(probe);
+        self
+    }
+
+    /// Sets the size directly, as a harness without a terminal does.
+    pub(super) fn set_terminal_size(&mut self, width: u16, height: u16) {
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::Resized(width, height));
+    }
+
+    /// Publishes `session` as the Agent would, without letting the UI observe it yet.
+    pub(super) fn publish_unsynced(&mut self, session: Session) {
+        let publisher = self.publisher.as_mut().expect("test model has a publisher");
+        if publisher.live.session().id() != session.id() {
+            // A new Session starts without the previous one's live state, as `/clear` does.
+            publisher
+                .live
+                .update(|current| current.live_mut().reset_for_new_session());
+        }
+        publisher.live.publish(&session);
+        let view = publisher.view.clone();
+        self.agent.borrow_mut().attach_view(view);
+    }
+
+    /// The Agent goes away: its Live Session is dropped, so the view reports itself closed.
+    pub(super) fn disconnect_agent(&mut self) {
+        let publisher = self.publisher.take().expect("test model has a publisher");
+        self.agent.borrow_mut().attach_view(publisher.view.clone());
+        drop(publisher.live);
+        self.observe_agent();
+    }
+
+    /// The root lists a new version of a child's Session in its published live state.
+    pub(super) fn publish_child(&mut self, child: Session) {
+        self.update_published(|root| root.live_mut().put_child(child));
+    }
+
+    /// Runs the whole frame (`begin_frame`, `prepare_frame`, `view`): the test stand-in for one frame Tick.
+    pub(super) fn draw(&mut self) {
+        self.draw_frame().unwrap();
+    }
+
+    /// Changes the published Session in place, as the Agent's `LiveSession::update` does, and
+    /// applies it.
+    pub(super) fn update_published(&mut self, f: impl FnOnce(&mut Session)) {
+        self.update_published_unsynced(f);
+        self.read_terminal_size();
+        self.observe_agent();
+        self.prepare_frame();
+    }
+
+    /// Like `update_published`, without letting the UI observe the change yet.
+    pub(super) fn update_published_unsynced(&mut self, f: impl FnOnce(&mut Session)) {
+        let publisher = self.publisher.as_mut().expect("test model has a publisher");
+        publisher.live.update(f);
+        let view = publisher.view.clone();
+        self.agent.borrow_mut().attach_view(view);
+    }
+
+    /// The Agent accepts a submission: records the outcome in the published Session.
+    pub(super) fn accept_published(
+        &mut self,
+        id: uuid::Uuid,
+        accepted: crate::agent::protocol::AcceptedSubmission,
+    ) {
+        self.update_published(|session| session.live_mut().set_submission(id, Ok(accepted)));
+    }
+
+    /// The Agent rejects a submission: records the outcome in the published Session.
+    pub(super) fn fail_published(
+        &mut self,
+        id: uuid::Uuid,
+        error: crate::agent::protocol::AgentError,
+    ) {
+        self.update_published(|session| session.live_mut().set_submission(id, Err(error)));
+    }
+
+    /// Publishes `session` and applies it, the way one loop iteration does.
+    pub(super) fn publish(&mut self, session: Session) {
+        self.publish_unsynced(session);
+        self.read_terminal_size();
+        self.observe_agent();
+        self.prepare_frame();
+    }
+}

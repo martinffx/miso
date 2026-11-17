@@ -8,7 +8,7 @@
 
 use crate::agent::protocol::AgentError;
 use crate::agent::types::{
-    PromptFailure, PromptKey, Session, SubmissionOutcome, Turn, UserTurnStatus,
+    PromptFailure, PromptKey, Session, SubmissionOutcome, Turn, TurnStatus, UserTurnStatus,
 };
 use crate::identity::{Same, same_map, same_vec_by};
 use crate::ui::store::AgentStore;
@@ -132,6 +132,42 @@ pub(crate) enum TurnAction {
 }
 
 impl TurnState {
+    /// Whether the cancelled turn at `ordinal` is still unsettled: absent from the Session or still open.
+    pub(crate) fn holds_interrupted(session: &Session, ordinal: usize) -> bool {
+        session
+            .turns()
+            .iter()
+            .filter_map(|turn| turn.as_assistant())
+            .nth(ordinal)
+            .is_none_or(|turn| Self::is_open(turn.status()))
+    }
+
+    fn is_open(status: TurnStatus) -> bool {
+        matches!(
+            status,
+            TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+        )
+    }
+
+    /// The hold ordinal for a Ctrl-C: the open assistant turn, else the next one to start.
+    pub(crate) fn hold_ordinal(session: Option<&Session>) -> usize {
+        let Some(session) = session else {
+            return 0;
+        };
+        let (mut count, mut open) = (0, None);
+        for turn in session
+            .turns()
+            .iter()
+            .filter_map(|turn| turn.as_assistant())
+        {
+            if Self::is_open(turn.status()) {
+                open = Some(count);
+            }
+            count += 1;
+        }
+        open.unwrap_or(count)
+    }
+
     pub(crate) fn reduce(mut self, action: TurnAction) -> Self {
         match action {
             TurnAction::Override(turn_override) => self.turn_override = Some(turn_override),

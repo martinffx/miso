@@ -277,29 +277,11 @@ fn picker_view_grows_status_area_height() {
 
 #[test]
 fn status_area_height_is_capped_and_clamped_by_terminal_space() {
-    let items = (0..20)
-        .map(|index| PickerItem::new(format!("cmd-{index}"), format!("/cmd-{index}"), "desc"))
-        .collect::<Vec<_>>();
-    let picker = PickerState::new(PickerKind::Commands, items);
-
     assert_eq!(
-        Model::<RealmTerminal>::footer_rows(
-            24,
-            false,
-            Some(&ActivePicker::References(picker.clone()))
-        )
-        .status,
+        measured(24, 1, false, Some(picker_of(20))).status_height,
         10
     );
-    assert_eq!(
-        Model::<RealmTerminal>::footer_rows(
-            5,
-            false,
-            Some(&ActivePicker::References(picker.clone()))
-        )
-        .status,
-        1
-    );
+    assert_eq!(measured(5, 1, false, Some(picker_of(20))).status_height, 1);
 }
 
 #[test]
@@ -376,7 +358,7 @@ fn mode_line_stays_visible_with_a_picker_open() {
 
 #[test]
 fn composer_height_cap_reserves_the_mode_line() {
-    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None, 0, false);
+    let metrics = measured(10, 30, false, None);
 
     assert_eq!(metrics.mode_line_height, 1);
     assert_eq!(
@@ -391,29 +373,8 @@ fn composer_height_cap_reserves_the_mode_line() {
 
 #[test]
 fn picker_height_leaves_room_for_the_composer_gap_and_mode_line() {
-    let items = (0..20)
-        .map(|index| PickerItem::new(format!("cmd-{index}"), format!("/cmd-{index}"), "desc"))
-        .collect::<Vec<_>>();
-    let picker = PickerState::new(PickerKind::Commands, items);
-
     // 8 rows: stream 1 + gap 1 + Composer 3 + Mode Line 1 leaves 2 for the picker.
-    assert_eq!(
-        Model::<RealmTerminal>::footer_rows(
-            8,
-            false,
-            Some(&ActivePicker::References(picker.clone()))
-        )
-        .status,
-        2
-    );
+    assert_eq!(measured(8, 1, false, Some(picker_of(20))).status_height, 2);
     // 6 rows: too short for the Mode Line, which gives way; stream + gap + Composer leave 1.
-    assert_eq!(
-        Model::<RealmTerminal>::footer_rows(
-            6,
-            false,
-            Some(&ActivePicker::References(picker.clone()))
-        )
-        .status,
-        1
-    );
+    assert_eq!(measured(6, 1, false, Some(picker_of(20))).status_height, 1);
 }

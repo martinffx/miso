@@ -176,11 +176,13 @@ fn a_draw_clamps_the_checklist_scroll_itself_so_a_resize_back_does_not_drift() {
 
 fn row_strings_of_todos(model: &Model<FakeTerminal>) -> Vec<String> {
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let metrics = model.todo_layout_metrics(width, height, model.stream.borrow().live_line_count());
-    let areas = Model::<FakeTerminal>::layout_areas(
-        ratatui::layout::Rect::new(0, 0, width, metrics.viewport_height),
-        metrics,
-    );
+    let metrics = model.measure_layout(width, height, model.stream.borrow().live_line_count());
+    let areas = metrics.areas(ratatui::layout::Rect::new(
+        0,
+        0,
+        width,
+        metrics.viewport_height,
+    ));
     let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
     (areas.todos.y..areas.todos.y + areas.todos.height)
         .take(2)
@@ -237,7 +239,7 @@ fn replaced_todos_reset_the_scroll_once_at_the_publish_not_at_the_draw() {
 /// The rows the checklist is given at the model's current size.
 fn todo_rows_given(model: &Model<FakeTerminal>) -> usize {
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    usize::from(model.todo_layout_metrics(width, height, 0).todo_height)
+    usize::from(model.measure_layout(width, height, 0).todo_height)
 }
 
 #[test]
@@ -527,11 +529,8 @@ fn todo_picker_precedence_and_resize_preserve_usable_layout() {
         model.draw();
         assert!(model.terminal.as_ref().unwrap().last_height <= height);
         assert_eq!(model.composer_text(), "first\nsecond\nthird");
-        let metrics = model.todo_layout_metrics(120, height, 100);
-        let areas = Model::<FakeTerminal>::layout_areas(
-            ratatui::layout::Rect::new(0, 0, 120, height),
-            metrics,
-        );
+        let metrics = model.measure_layout(120, height, 100);
+        let areas = metrics.areas(ratatui::layout::Rect::new(0, 0, 120, height));
         assert!(areas.todos.bottom() <= areas.composer.y);
         assert!(areas.composer.bottom() <= areas.status.y);
         if height >= 8 {

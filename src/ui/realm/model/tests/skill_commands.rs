@@ -54,8 +54,12 @@ fn skill_picker_inserts_without_submitting_and_shows_hints_and_diagnostics() {
         rx.try_recv().is_err(),
         "selecting a Skill only edits the Composer"
     );
-    let banner = line_texts(&Model::<RealmTerminal>::startup_banner_lines(
-        &model.selection_metadata,
+    let banner = line_texts(&crate::ui::views::banner::lines(
+        &model.selection_metadata.provider_profile,
+        &model.selection_metadata.current_model,
+        &model.selection_metadata.current_working_directory,
+        &model.selection_metadata.current_theme,
+        &model.selection_metadata.skills,
     ));
     assert!(
         banner

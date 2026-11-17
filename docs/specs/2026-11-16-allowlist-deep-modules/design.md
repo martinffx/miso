@@ -405,6 +405,29 @@ The rename touches `src/agent.rs`, `app.rs`, `subagents.rs`, 13 test files and t
   - the inspector draw moved into `AgentInspector`
   - the theme as a shared fact
 
+#### T15 sizing and decision (2026-11-17)
+
+T15 re-measured the arithmetic:
+
+- Candidates 1–4 plus cleanup leave about 1,966 lines, not 1,900. The `[DEBUG-file-ref]` lines and the Providers arms fall inside the Pickers range, so T16 saves nothing extra.
+- The further seams net:
+  - A1, a typed Composer handle: about −35, plus about −40 off the Pickers glue
+  - A2, a Submission owner: about −75
+  - B, the inspector into `AgentInspector` (`components/inspector.rs`): about −35
+  - C, the theme as a UiStore fact: about −50
+- With A–C, `model.rs` projects to about 1,700 lines.
+- Two options were sized and do not close the gap:
+  - Composer-owned Pickers save only about −60 more.
+  - Three further deep seams (layout placements, a pure interrupt decision, selection selectors) save about −250.
+- Reaching ≤950 would also need the frame steps, run loop and mounting moved into child files, which this design rejects as shallow.
+
+**Decision:**
+- Do candidates 1–4, the cleanup and seams A–C.
+- Do not split shallowly.
+- Lower the `model.rs` allowlist entry to its measured size. The guard keeps ratcheting it down.
+- T16 deletes all 22 `[DEBUG-file-ref]` sites (`model.rs`, `composer.rs`, `file_reference.rs`) and the counters that only feed them.
+- T16 replaces the unreachable `PickerKind::Providers` arms with a narrower type of the kinds that can actually be opened.
+
 #### Concern map
 
 | Concern | Existing solution | Decision | Current requirement |
@@ -423,7 +446,7 @@ The rename touches `src/agent.rs`, `app.rs`, `subagents.rs`, 13 test files and t
 | `new`/`new_test` duplication | 586–733 | modify | ≈−65 |
 | Test publish helpers | 3602–3678, 534–564 | modify | Into `harness.rs` |
 | Composer string attrs and mirrors | 1711–1717, 2221–2244, 2859–2874 | modify | The remaining gap to ≤1000 |
-| `[DEBUG-file-ref]` tracing | 12 sites, ≈70 lines | delete | Leftover diagnostics; confirm first |
+| `[DEBUG-file-ref]` tracing | 22 sites in 3 files | delete | Leftover diagnostics; confirmed in T15 |
 | Step predicates and order; stream, agents, stores, terminal | `steps.rs`, existing modules | reuse | ADR-0014 |
 | Run loop, mounting, startup types | `model.rs` | reuse | Moving them would be shallow |
 
@@ -432,4 +455,4 @@ The rename touches `src/agent.rs`, `app.rs`, `subagents.rs`, 13 test files and t
 - Unreachable `PickerKind::Providers` arms (2309, 2336, part of 2706).
 - `AgentViews::clear()`'s return value is ignored (1140).
 - Wider-than-needed visibility: `send_agent_command`, `update`, `process_realm_messages` and `view` are `pub`; `frozen_clock` is `pub(crate)`.
-- `[DEBUG-file-ref]` tracing at 12 sites (from 76a1ee3 and fdc0417).
+- `[DEBUG-file-ref]` tracing at 22 sites in `model.rs`, `composer.rs` and `file_reference.rs` (from 76a1ee3 and fdc0417).
