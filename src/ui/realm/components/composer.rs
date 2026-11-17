@@ -2,6 +2,7 @@ use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
 use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::types::{InterruptSource, UiMsg};
+use crate::ui::store::Shared;
 use crate::ui::theme::{UiTheme, default_theme, resolve};
 use crate::ui::views::text::sanitize_terminal_text;
 use std::time::{Duration, Instant};
@@ -14,9 +15,7 @@ use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::NoUserEvent;
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
-use tuirealm::props::{
-    AttrValue, Attribute, BorderSides, Borders, PropPayload, PropValue, QueryResult,
-};
+use tuirealm::props::{AttrValue, Attribute, BorderSides, Borders, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::ratatui::style::Style;
@@ -201,17 +200,44 @@ pub struct Composer {
     cursor_index_hint: Option<usize>,
 }
 
-pub const COMPOSER_ARGUMENT_HINT_ATTR: &str = "miso.composer.argument_hint";
-pub const COMPOSER_LOCKED_ATTR: &str = "miso.composer.locked";
+/// Replaces the text of a plain-text note editor (the Prompt Panel's), which has no typed handle.
 pub const COMPOSER_TEXT_ATTR: &str = "miso.composer.text";
-/// Replaces the text and sets the cursor: a `(text, char offset)` pair payload.
-pub const COMPOSER_SET_TEXT_CURSOR_ATTR: &str = "miso.composer.set_text_cursor";
-pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
-/// Shows the cursor and restarts its blink, as after a picker selection.
-pub const COMPOSER_CMD_RESET_CURSOR: &str = "miso.composer.reset_cursor";
-pub const COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR: &str =
-    "miso.composer.file_reference.replacement";
-pub const COMPOSER_THEME_ATTR: &str = "miso.composer.theme";
+
+/// The mounted component: the Composer on screen. The Model keeps the other end of the shared
+/// handle and drives the Composer through its typed methods; the application only draws it and
+/// feeds it events.
+pub(crate) struct ComposerMount(pub(crate) Shared<Composer>);
+
+impl Component for ComposerMount {
+    fn view(&mut self, frame: &mut Frame, area: Rect) {
+        self.0.borrow_mut().view(frame, area);
+    }
+
+    fn query<'a>(&'a self, attr: Attribute) -> Option<QueryResult<'a>> {
+        self.0
+            .borrow()
+            .query(attr)
+            .map(|found| QueryResult::Owned(found.into_attr()))
+    }
+
+    fn attr(&mut self, attr: Attribute, value: AttrValue) {
+        self.0.borrow_mut().attr(attr, value);
+    }
+
+    fn state(&self) -> State {
+        self.0.borrow().state()
+    }
+
+    fn perform(&mut self, cmd: Cmd) -> CmdResult {
+        self.0.borrow_mut().perform(cmd)
+    }
+}
+
+impl AppComponent<UiMsg, NoUserEvent> for ComposerMount {
+    fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
+        self.0.borrow_mut().on(ev)
+    }
+}
 
 impl Default for Composer {
     fn default() -> Self {
@@ -323,7 +349,7 @@ impl Composer {
         Some(lines.len())
     }
 
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.argument_hint.clear();
         self.limit_error = false;
         self.component = Self::textarea(self.theme.clone(), self.cursor_visible);
@@ -450,8 +476,47 @@ impl Composer {
         Self::text_from_state(self.state()).unwrap_or_default()
     }
 
-    fn line_count(&self) -> usize {
+    /// Lines in the draft, never fewer than one.
+    pub(crate) fn line_count(&self) -> usize {
         self.line_count.max(1)
+    }
+
+    /// The draft.
+    pub(crate) fn text(&self) -> String {
+        self.current_text()
+    }
+
+    /// Locks the Composer: it drops every key but an interrupt, and refuses a File Reference.
+    pub(crate) fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
+    }
+
+    /// Shows the hint for a Skill's arguments in the footer rule; empty hides it.
+    pub(crate) fn set_argument_hint(&mut self, hint: &str) {
+        self.argument_hint = sanitize_terminal_text(hint).replace(['\n', '\r'], " ");
+    }
+
+    /// Replaces the draft and puts the cursor at char offset `cursor`.
+    pub(crate) fn write(&mut self, text: &str, cursor: usize) {
+        self.set_text_with_cursor(text, cursor);
+    }
+
+    /// Switches to the named theme.
+    pub(crate) fn set_theme_named(&mut self, name: &str) {
+        self.apply_theme(resolve(name));
+    }
+
+    /// Replaces the `@` token at the cursor with `path`; a locked Composer ignores it.
+    pub(crate) fn insert_file_reference(&mut self, path: &str) {
+        if !self.locked {
+            self.replace_active_file_reference_token(path);
+        }
+    }
+
+    /// Shows the cursor and restarts its blink, as after a picker selection.
+    pub(crate) fn reset_cursor(&mut self) {
+        self.blink_origin = (self.clock)();
+        self.set_cursor_visible(true);
     }
 
     fn submit(&mut self) -> Option<UiMsg> {
@@ -594,28 +659,6 @@ impl Component for Composer {
     }
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
-        if attr == Attribute::Custom(COMPOSER_ARGUMENT_HINT_ATTR) {
-            if let AttrValue::String(hint) = value {
-                self.argument_hint = sanitize_terminal_text(&hint).replace(['\n', '\r'], " ");
-            }
-            return;
-        }
-        if attr == Attribute::Custom(COMPOSER_LOCKED_ATTR) {
-            if let AttrValue::Flag(locked) = value {
-                self.locked = locked;
-            }
-            return;
-        }
-        if attr == Attribute::Custom(COMPOSER_SET_TEXT_CURSOR_ATTR) {
-            if let AttrValue::Payload(PropPayload::Pair((
-                PropValue::Str(text),
-                PropValue::Usize(cursor),
-            ))) = value
-            {
-                self.set_text_with_cursor(&text, cursor);
-            }
-            return;
-        }
         if attr == Attribute::Custom(COMPOSER_TEXT_ATTR) {
             if let AttrValue::String(text) = value {
                 self.clear();
@@ -628,24 +671,6 @@ impl Component for Composer {
             }
             return;
         }
-        if self.locked && attr == Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR) {
-            return;
-        }
-
-        if attr == Attribute::Custom(COMPOSER_THEME_ATTR)
-            && let AttrValue::String(theme_name) = value
-        {
-            self.apply_theme(resolve(&theme_name));
-            return;
-        }
-
-        if attr == Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR)
-            && let AttrValue::String(path) = value
-        {
-            self.replace_active_file_reference_token(&path);
-            return;
-        }
-
         self.component.attr(attr, value);
     }
 
@@ -654,17 +679,6 @@ impl Component for Composer {
     }
 
     fn perform(&mut self, cmd: Cmd) -> CmdResult {
-        if cmd == Cmd::Custom(COMPOSER_CMD_CLEAR) {
-            self.clear();
-            return CmdResult::Changed(self.state());
-        }
-
-        if cmd == Cmd::Custom(COMPOSER_CMD_RESET_CURSOR) {
-            self.blink_origin = (self.clock)();
-            self.set_cursor_visible(true);
-            return CmdResult::NoChange;
-        }
-
         if let Some(added) = self.command_added_chars(&cmd)
             && !self.allow_insertion(added)
         {

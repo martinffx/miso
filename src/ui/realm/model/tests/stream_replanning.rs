@@ -293,6 +293,7 @@ fn composer_changed_replans_latest_session_without_new_snapshot() {
 
     model.terminal.as_mut().unwrap().fail_insert = false;
 
+    model.composer.borrow_mut().write("a\nb\nc\nd", 0);
     model.update(UiMsg::ComposerChanged(4));
     model.prepare_frame();
 
@@ -317,6 +318,7 @@ fn composer_changed_does_not_commit_streaming_partial_tail() {
             .unwrap();
 
     model.publish(session);
+    model.composer.borrow_mut().write("a\nb\nc", 0);
     model.update(UiMsg::ComposerChanged(3));
 
     assert_eq!(model.stream.borrow().committed_line_cursor(), 1);

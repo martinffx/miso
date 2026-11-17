@@ -332,10 +332,7 @@ fn file_reference_replacement_spans_multi_word_query() {
         composer.on(&key(Key::Char(ch)));
     }
 
-    composer.attr(
-        Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR),
-        AttrValue::String("tests/main.rs".to_string()),
-    );
+    composer.insert_file_reference("tests/main.rs");
 
     assert_eq!(composer_text(&composer), "@tests/main.rs ");
 }
@@ -345,10 +342,7 @@ fn file_reference_replacement_quotes_unquoted_path_terminators() {
     let mut composer = Composer::new();
     composer.on(&key(Key::Char('@')));
 
-    composer.attr(
-        Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR),
-        AttrValue::String("report,final.rs".to_string()),
-    );
+    composer.insert_file_reference("report,final.rs");
 
     assert_eq!(composer_text(&composer), "@\"report,final.rs\" ");
 }
@@ -389,10 +383,7 @@ fn theme_change_preserves_slash_picker_start_detection() {
     composer.on(&key(Key::Char('a')));
     composer.on(&ctrl_key(Key::Char('a')));
 
-    composer.attr(
-        Attribute::Custom(COMPOSER_THEME_ATTR),
-        AttrValue::String("catppuccin".to_string()),
-    );
+    composer.set_theme_named("catppuccin");
 
     assert_eq!(
         composer.on(&key(Key::Char('/'))),

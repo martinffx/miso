@@ -20,6 +20,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 use tempfile::TempDir;
+use tuirealm::props::Attribute;
 
 mod agent_blocks;
 mod agent_events;

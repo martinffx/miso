@@ -9,9 +9,7 @@ pub mod status_bar;
 pub mod stream_section;
 pub mod todos;
 
-pub use composer::{
-    COMPOSER_CMD_CLEAR, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR, Composer,
-};
+pub use composer::Composer;
 pub use global_events::GlobalEvents;
 
 pub mod permission_prompt;

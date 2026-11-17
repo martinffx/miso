@@ -4,10 +4,7 @@ use super::*;
 fn locked_composer_preserves_text_and_only_allows_interrupt() {
     let mut composer = Composer::new();
     composer.on(&Event::Paste("submitted".into()));
-    composer.attr(
-        Attribute::Custom(COMPOSER_LOCKED_ATTR),
-        AttrValue::Flag(true),
-    );
+    composer.set_locked(true);
     assert_eq!(composer.on(&Event::Paste("more".into())), None);
     assert_eq!(
         composer.on(&Event::Keyboard(KeyEvent {
@@ -30,10 +27,7 @@ fn locked_composer_preserves_text_and_only_allows_interrupt() {
         })),
         Some(UiMsg::Interrupt(InterruptSource::CtrlC))
     );
-    composer.attr(
-        Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR),
-        AttrValue::String("changed".into()),
-    );
+    composer.insert_file_reference("changed");
     assert_eq!(composer.current_text(), "submitted");
 }
 

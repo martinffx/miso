@@ -273,7 +273,7 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
         clock.advance(Duration::from_millis(250));
         model.draw();
     }
-    model.composer_changed(3);
+    set_composer_lines(&mut model, 3);
     model.terminal.as_mut().unwrap().screen_height = Some(12);
     model.draw();
     assert!(
