@@ -84,7 +84,7 @@ fn editing_the_composer_disarms_the_exit_prompt() {
     let mut model = idle_model();
     model.update(ctrl_c());
 
-    model.update(UiMsg::ComposerChanged(1));
+    model.update(UiMsg::ComposerChanged);
 
     assert_eq!(
         mode_line_text(&model),

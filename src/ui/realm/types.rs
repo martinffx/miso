@@ -64,7 +64,7 @@ pub enum UiMsg {
     ConfigClose,
     /// A theme chosen in the Config Prompt: show it now. The prompt saves it itself.
     ApplyTheme(String),
-    ComposerChanged(usize),
+    ComposerChanged,
     OpenPicker(PickerKind),
     /// Up at the first line of the draft.
     HistoryOlder,
@@ -77,14 +77,11 @@ pub enum UiMsg {
     PickerBackspace,
     FilePickerAppend {
         ch: char,
-        line_count: usize,
     },
     FilePickerPaste {
         text: String,
-        line_count: usize,
     },
     FilePickerBackspace {
-        line_count: usize,
         trigger_removed: bool,
         query_changed: bool,
     },

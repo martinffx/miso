@@ -143,7 +143,7 @@ fn a_streaming_run_draws_at_most_once_per_frame() {
         for _ in 0..5 {
             harness
                 .model
-                .frame_or_wake(vec![UiMsg::ComposerChanged(1)])
+                .frame_or_wake(vec![UiMsg::ComposerChanged])
                 .unwrap();
             harness.model.update_published_unsynced(|session| {
                 session

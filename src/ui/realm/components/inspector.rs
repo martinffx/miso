@@ -25,7 +25,7 @@ pub(crate) struct AgentInspector {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     views: Shared<AgentViews>,
-    view: Shared<InspectorView>,
+    view: InspectorView,
     state: InspectorState,
 }
 
@@ -35,7 +35,7 @@ impl AgentInspector {
             agent,
             ui,
             views,
-            view: Shared::default(),
+            view: InspectorView::default(),
             state: InspectorState::default(),
         }
     }
@@ -78,7 +78,7 @@ impl Component for AgentInspector {
             (ui.select(phase), ui.select(terminal_size), ui.select(theme))
         };
         let props = self.views.borrow().inspector_props(width, tick, &theme);
-        let mut view = self.view.borrow_mut();
+        let view = &mut self.view;
         if let Some(props) = props {
             view.apply_props(props);
         }

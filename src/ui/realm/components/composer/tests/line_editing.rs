@@ -8,15 +8,17 @@ fn control_a_and_e_move_to_line_boundaries() {
 
     assert_eq!(
         composer.on(&ctrl_key(Key::Char('a'))),
-        Some(UiMsg::ComposerChanged(1))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 1);
     composer.on(&key(Key::Char('X')));
     assert_eq!(composer_text(&composer), "Xhi");
 
     assert_eq!(
         composer.on(&ctrl_key(Key::Char('e'))),
-        Some(UiMsg::ComposerChanged(1))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 1);
     composer.on(&key(Key::Char('!')));
     assert_eq!(composer_text(&composer), "Xhi!");
 }
@@ -30,8 +32,9 @@ fn control_u_and_k_delete_to_line_boundaries() {
 
     assert_eq!(
         composer.on(&ctrl_key(Key::Char('u'))),
-        Some(UiMsg::ComposerChanged(1))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 1);
     assert!(composer_text(&composer).is_empty());
 
     for ch in "hello world".chars() {
@@ -41,8 +44,9 @@ fn control_u_and_k_delete_to_line_boundaries() {
 
     assert_eq!(
         composer.on(&ctrl_key(Key::Char('k'))),
-        Some(UiMsg::ComposerChanged(1))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 1);
     assert!(composer_text(&composer).is_empty());
 }
 
@@ -67,15 +71,17 @@ fn alt_word_bindings_move_and_delete_words() {
 
     assert_eq!(
         composer.on(&alt_key(Key::Char('b'))),
-        Some(UiMsg::ComposerChanged(1))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 1);
     composer.on(&key(Key::Char('X')));
     assert_eq!(composer_text(&composer), "hello Xworld");
 
     assert_eq!(
         composer.on(&alt_key(Key::Char('d'))),
-        Some(UiMsg::ComposerChanged(1))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 1);
     assert_eq!(composer_text(&composer), "hello X");
 }
 
@@ -85,8 +91,9 @@ fn paste_strips_terminal_control_sequences() {
 
     assert_eq!(
         composer.on(&Event::Paste("hi\u{1b}[31m!".to_string())),
-        Some(UiMsg::ComposerChanged(1))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 1);
 
     assert_eq!(composer_text(&composer), "hi!");
 }

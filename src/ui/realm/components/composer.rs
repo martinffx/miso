@@ -539,9 +539,9 @@ impl Composer {
         match result {
             CmdResult::Changed(state) => {
                 self.line_count = Self::line_count_from_state(state).unwrap_or(self.line_count());
-                Some(UiMsg::ComposerChanged(self.line_count()))
+                Some(UiMsg::ComposerChanged)
             }
-            CmdResult::Visual => Some(UiMsg::ComposerChanged(self.line_count())),
+            CmdResult::Visual => Some(UiMsg::ComposerChanged),
             _ => None,
         }
     }
@@ -721,12 +721,9 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             self.line_count =
                 Self::line_count_from_state(self.state()).unwrap_or(self.line_count());
             if picker.is_file() {
-                return Some(UiMsg::FilePickerPaste {
-                    text: sanitized,
-                    line_count: self.line_count(),
-                });
+                return Some(UiMsg::FilePickerPaste { text: sanitized });
             }
-            return Some(UiMsg::ComposerChanged(self.line_count()));
+            return Some(UiMsg::ComposerChanged);
         }
 
         let key = ev.as_keyboard()?;
@@ -775,7 +772,6 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                         let _ = self.changed_msg(result);
                         self.update_cursor_hint(&action, &previous_text);
                         return Some(UiMsg::FilePickerBackspace {
-                            line_count: self.line_count(),
                             trigger_removed: deleted_char == Some('@'),
                             query_changed: deleted_char
                                 .is_some_and(|ch| ch != '@' && ch != '\n' && ch != '\r'),
@@ -790,10 +786,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                         let result = self.perform(Cmd::Type(*ch));
                         let _ = self.changed_msg(result);
                         self.update_cursor_hint(&action, &previous_text);
-                        return Some(UiMsg::FilePickerAppend {
-                            ch: *ch,
-                            line_count: self.line_count(),
-                        });
+                        return Some(UiMsg::FilePickerAppend { ch: *ch });
                     }
                     _ => {}
                 }

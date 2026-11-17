@@ -428,6 +428,14 @@ T15 re-measured the arithmetic:
 - T16 deletes all 22 `[DEBUG-file-ref]` sites (`model.rs`, `composer.rs`, `file_reference.rs`) and the counters that only feed them.
 - T16 replaces the unreachable `PickerKind::Providers` arms with a narrower type of the kinds that can actually be opened.
 
+**Outcome (P3):**
+- `model.rs` went from 3,681 to about 2,076 lines. That beats the T15 baseline estimate for the planned seams, but A–C saved less than projected:
+  - A: −91
+  - B: −29
+  - C: −8. The prompts and the Composer are still restyled from one Model method.
+- The allowlist entry now holds the measured size.
+- Seams with real depth that are left: the layout returns placements, a pure interrupt decision, selection selectors, and the prompts and Composer reading the theme from the UiStore.
+
 #### Concern map
 
 | Concern | Existing solution | Decision | Current requirement |

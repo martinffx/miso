@@ -133,7 +133,7 @@ mod tests {
             self.ui
                 .borrow_mut()
                 .dispatch(UiAction::Theme(Box::new(ActiveTheme {
-                    name: "test".into(),
+                    name: "test",
                     theme,
                 })));
         }

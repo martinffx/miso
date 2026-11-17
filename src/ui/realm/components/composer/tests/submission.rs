@@ -6,12 +6,14 @@ fn typing_changes_composer_state() {
 
     assert_eq!(
         composer.on(&key(Key::Char('h'))),
-        Some(UiMsg::ComposerChanged(1))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 1);
     assert_eq!(
         composer.on(&key(Key::Char('i'))),
-        Some(UiMsg::ComposerChanged(1))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 1);
 
     assert_eq!(composer_lines(&composer), vec!["hi".to_string()]);
 }
@@ -20,7 +22,8 @@ fn typing_changes_composer_state() {
 fn plain_tab_inserts_indentation_text() {
     let mut composer = Composer::new();
 
-    assert_eq!(composer.on(&key(Key::Tab)), Some(UiMsg::ComposerChanged(1)));
+    assert_eq!(composer.on(&key(Key::Tab)), Some(UiMsg::ComposerChanged));
+    assert_eq!(composer.line_count(), 1);
     assert_eq!(composer_text(&composer), "    ");
 }
 
@@ -39,8 +42,9 @@ fn modified_enter_inserts_newline_for_multiline_text() {
     composer.on(&key(Key::Char('h')));
     assert_eq!(
         composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
-        Some(UiMsg::ComposerChanged(2))
+        Some(UiMsg::ComposerChanged)
     );
+    assert_eq!(composer.line_count(), 2);
     composer.on(&key(Key::Char('i')));
 
     assert_eq!(

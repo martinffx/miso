@@ -105,10 +105,7 @@ fn search_completion_preserves_current_file_query() {
     let mut model = model_with_cwd(temp.path());
 
     model.update(UiMsg::OpenPicker(PickerKind::Files));
-    model.update(UiMsg::FilePickerAppend {
-        ch: 't',
-        line_count: 1,
-    });
+    model.update(UiMsg::FilePickerAppend { ch: 't' });
     model.update(UiMsg::FileReferenceSearchFinished {
         generation: 1,
         files: vec![
@@ -133,10 +130,7 @@ fn stale_file_reference_search_generation_is_ignored() {
     let mut model = model_with_cwd(temp.path());
 
     model.update(UiMsg::OpenPicker(PickerKind::Files));
-    model.update(UiMsg::FilePickerAppend {
-        ch: 't',
-        line_count: 1,
-    });
+    model.update(UiMsg::FilePickerAppend { ch: 't' });
     model.update(UiMsg::FileReferenceSearchFinished {
         generation: 0,
         files: vec![FileReference::from_path("tests/main.rs")],
@@ -236,21 +230,27 @@ fn pasting_file_reference_query_updates_picker_query_and_results() {
 }
 
 #[test]
-fn file_picker_append_message_updates_query_and_composer_line_count() {
+fn file_picker_append_after_a_newline_keeps_the_draft_height_and_ranks_the_query() {
     let temp = TempDir::new().unwrap();
     write_file(temp.path(), "src/main.rs");
     write_file(temp.path(), "tests/main.rs");
     let mut model = model_with_cwd(temp.path());
 
-    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    type_text(&mut model, "@");
     finish_file_search(&mut model, &["src/main.rs", "tests/main.rs"]);
-    model.composer.borrow_mut().write("@\n", 2);
-    model.update(UiMsg::FilePickerAppend {
-        ch: 't',
-        line_count: 2,
-    });
+    let one_line_height = model.measure_layout(80, 24, 0).composer_height;
+    send_key_with_modifiers(
+        &mut model,
+        tuirealm::event::Key::Enter,
+        tuirealm::event::KeyModifiers::SHIFT,
+    );
+    type_text(&mut model, "t");
 
     assert_eq!(model.composer.borrow().line_count(), 2);
+    assert_eq!(
+        model.measure_layout(80, 24, 0).composer_height,
+        one_line_height + 1
+    );
     let rows = rendered_picker(&mut model);
     assert!(
         rows.iter().any(|row| {
@@ -262,23 +262,28 @@ fn file_picker_append_message_updates_query_and_composer_line_count() {
 }
 
 #[test]
-fn file_picker_backspace_message_updates_query_and_composer_line_count() {
+fn file_picker_backspace_keeps_the_draft_height_and_reranks_the_query() {
     let temp = TempDir::new().unwrap();
     write_file(temp.path(), "src/main.rs");
     let mut model = model_with_cwd(temp.path());
 
-    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    type_text(&mut model, "@");
     finish_file_search(&mut model, &["src/main.rs"]);
-    model.update(UiMsg::FilePickerAppend {
-        ch: 's',
-        line_count: 1,
-    });
-    model.update(UiMsg::FilePickerBackspace {
-        line_count: 1,
-        trigger_removed: false,
-        query_changed: true,
-    });
+    type_text(&mut model, "s");
+    let one_line_height = model.measure_layout(80, 24, 0).composer_height;
+    send_key_with_modifiers(
+        &mut model,
+        tuirealm::event::Key::Enter,
+        tuirealm::event::KeyModifiers::SHIFT,
+    );
+    assert_eq!(model.composer.borrow().line_count(), 2);
+    send_key(&mut model, tuirealm::event::Key::Backspace);
 
+    assert_eq!(model.composer.borrow().line_count(), 1);
+    assert_eq!(
+        model.measure_layout(80, 24, 0).composer_height,
+        one_line_height
+    );
     assert_eq!(model.composer.borrow().line_count(), 1);
     let rows = rendered_picker(&mut model);
     assert!(
