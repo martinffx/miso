@@ -1,18 +1,7 @@
 use super::*;
-use crate::agent::agent_loop::prompt_decisions::Ruling;
 use crate::agent::protocol::Decision;
 use crate::agent::protocol::DecisionRejection;
-use crate::agent::types::ApprovalNote;
 
-#[test]
-fn a_denial_tells_the_model_the_users_note_when_there_is_one() {
-    let note = ApprovalNote::parse("too risky").unwrap();
-    assert_eq!(
-        Ruling::denial_message(Some(&note)),
-        "denied by user: too risky"
-    );
-    assert_eq!(Ruling::denial_message(None), "denied by user");
-}
 #[tokio::test]
 async fn a_decision_while_the_response_streams_is_rejected_as_not_waiting() {
     let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));

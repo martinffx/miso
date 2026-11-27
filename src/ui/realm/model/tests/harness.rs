@@ -15,7 +15,7 @@ pub(super) struct UiHarness {
     pub(super) commands_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
     // The most recently applied root session id, so `approval()` can decide
     // whether a batch is the root's own (sent unscoped, matching
-    // `send_approval_batch` in `agent_loop.rs`) or a child's (sent scoped via
+    // `route_command` / `root_scoped_command` in `agent_loop/root_subagents.rs`) or a child's (sent scoped via
     // nested in the root's live state) without the caller having
     // to repeat it on every call.
     pub(super) root: Option<uuid::Uuid>,

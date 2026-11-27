@@ -307,23 +307,18 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
     );
     let (_commands, input) = mpsc::unbounded_channel();
     let result = run_agent_loop(LoopConfig {
-        commands: input,
-        provider: RootProvider(AtomicUsize::new(0), false),
-        settings: CallSettings::default(),
-        session: child,
-        live: runtime,
-        prompt_modes: PromptModeRegistry::built_in(),
-        mode_id: "code".into(),
-        instructions: InstructionSet::default(),
-        registry: Arc::new(ToolRegistry::default()),
-        limits: ToolLimits::default(),
-        skills: Arc::default(),
         wiring: LoopWiring {
             catalog: Some(catalog),
             subagents: Some(children),
-            rules: crate::agent::shell_permissions::LoopRules::None,
             ..LoopWiring::default()
         },
+        ..LoopConfig::new(
+            input,
+            RootProvider(AtomicUsize::new(0), false),
+            child,
+            runtime,
+            Arc::new(ToolRegistry::default()),
+        )
     })
     .await;
     assert!(matches!(result, Err(AgentError::Config(_))));
@@ -353,5 +348,81 @@ async fn child_launch_records_the_provider_it_was_asked_for() {
     assert_eq!(
         harness.requested_providers(),
         vec!["openrouter".to_string()]
+    );
+}
+
+/// `/clear` with a coordinator whose channel is closed: signalling the children fails and is
+/// published as the Session's error, then draining them fails on the same channel and the loop
+/// returns that error instead of starting a new Session.
+#[tokio::test]
+async fn new_session_with_a_dead_coordinator_publishes_the_error_and_fails_the_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let (runtime, session_view) =
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let session = session_view.observe();
+    let root = session.id();
+    let catalog = Arc::new(AgentCatalog::default());
+    let children = RootSubagents::new(
+        root,
+        Box::new(move |id| {
+            // The coordinator runs on a runtime that never polls it and is then shut down, which
+            // drops its request receiver and closes the channel.
+            let dead = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let coordinator = {
+                let _entered = dead.enter();
+                SubagentCoordinator::start_with(
+                    CoordinatorConfig {
+                        delegating_session_id: id,
+                        store: store.clone(),
+                        catalog: Arc::new(AgentCatalog::default()),
+                        limits: ToolLimits::default(),
+                        admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+                        max_concurrent: 1,
+                        shell_rules:
+                            crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                    },
+                    |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
+                )
+            };
+            dead.shutdown_background();
+            coordinator
+        }),
+    );
+    let (commands, input) = mpsc::unbounded_channel();
+    commands
+        .send(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        run_agent_loop(LoopConfig {
+            wiring: LoopWiring {
+                catalog: Some(catalog),
+                subagents: Some(children),
+                ..LoopWiring::default()
+            },
+            ..LoopConfig::new(
+                input,
+                RootProvider(AtomicUsize::new(0), false),
+                session,
+                runtime,
+                Arc::new(ToolRegistry::default()),
+            )
+        }),
+    )
+    .await
+    .expect("the loop ends");
+
+    assert!(matches!(&result, Err(AgentError::Other(message)) if message.contains("closed")));
+    let published = session_view.observe();
+    assert_eq!(published.id(), root, "no new Session began");
+    assert!(
+        matches!(published.live().error().map(|e| &**e), Some(AgentError::Other(message)) if message.contains("closed")),
+        "the failed cancel is published as the Session's error"
     );
 }

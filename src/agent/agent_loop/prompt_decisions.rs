@@ -3,8 +3,9 @@
 //! waiting. Each entry point commits one prepared clone (nothing is published on refusal,
 //! ADR-0012) and returns what the loop must still hand the scheduler.
 
-use super::work::Work;
-use super::{ProviderCall, send_error};
+use super::provider_call::ProviderCall;
+use super::send_error;
+use super::work::{Settling, Work};
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{AgentError, Command, Decision, DecisionRejection, QuestionResponse};
 use crate::agent::shell_permissions::{LoopRules, Verdict};
@@ -27,12 +28,12 @@ impl Applied {
         for tool_item_id in self.released {
             work.release_approval(tool_item_id, self.approved);
         }
-        live.update(|session| work.after_settle(session, call));
+        work.settle_calls(live, call, Settling::NoOpenToolItem);
     }
 }
 
 /// How `decide` settles the calls it is given.
-pub(super) enum Ruling {
+enum Ruling {
     Approve(Approver),
     Deny(Option<ApprovalNote>),
     /// Approve manually and add the call's own offered rules.
@@ -41,7 +42,7 @@ pub(super) enum Ruling {
 
 impl Ruling {
     /// What the model reads when a call is denied, with the user's note if they gave one.
-    pub(super) fn denial_message(note: Option<&ApprovalNote>) -> String {
+    fn denial_message(note: Option<&ApprovalNote>) -> String {
         match note {
             Some(note) => format!("denied by user: {}", note.as_str()),
             None => "denied by user".to_owned(),
@@ -66,11 +67,7 @@ impl From<Decision> for Ruling {
 
 /// Tells the UI that its decision for `tool_item_id` was not applied, in the live state of the
 /// Session that owns the call (a child's reaches the UI nested in the root's).
-pub(super) fn reject_decision(
-    live: &mut LiveSession,
-    tool_item_id: ItemId,
-    reason: DecisionRejection,
-) {
+fn reject_decision(live: &mut LiveSession, tool_item_id: ItemId, reason: DecisionRejection) {
     let key = PromptKey {
         session_id: live.session().id(),
         tool_item_id,
@@ -83,7 +80,7 @@ pub(super) fn reject_decision(
 }
 
 /// Tells the UI that its reply to question `id` was not applied, in the Session's live state.
-pub(super) fn send_question_failed(
+fn send_question_failed(
     live: &mut LiveSession,
     id: crate::agent::protocol::QuestionId,
     message: impl Into<String>,
@@ -286,4 +283,19 @@ pub(super) fn answer(live: &mut LiveSession, response: QuestionResponse) -> Opti
         released: Vec::new(),
         approved: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_denial_tells_the_model_the_users_note_when_there_is_one() {
+        let note = ApprovalNote::parse("too risky").unwrap();
+        assert_eq!(
+            Ruling::denial_message(Some(&note)),
+            "denied by user: too risky"
+        );
+        assert_eq!(Ruling::denial_message(None), "denied by user");
+    }
 }

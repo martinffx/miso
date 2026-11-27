@@ -1,82 +1,31 @@
-//! Work: the tools and file-reference reads a loop has in flight, and the latch that says whether
-//! its next provider call may start.
+//! Work: the tools and file-reference reads a loop has in flight, and the start latch that says
+//! whether its next provider call may start.
 //!
 //! Callers feed it scheduler events and provider-call outcomes and stop it at a named
-//! `StopPoint`; the scheduler, the materialization coordinator and the latch are private. The
-//! latch moves only through five transitions: closed (`close`), opened on a child Wake (`wake`),
-//! read back from the queued User Turns after an interrupt (`after_interrupt`) or at a start
-//! (`resync`), and opened, never closed, by a settled call (`open_if`). A provider call names the
-//! transition it wants as a `CallEnd`; it never writes the latch.
+//! `StopPoint`; the scheduler, the materialization coordinator and the start latch are private.
+//! The start latch moves only through five transitions: closed (`close`), opened on a child Wake
+//! (`wake`), read back from the queued User Turns after an interrupt (`after_interrupt`) or at a
+//! start (`resync`), and opened, never closed, by a settled call (`open_if`). A provider call
+//! names the transition it wants as a `LatchMove`; it never writes the latch.
 
-use super::provider_call::{CallEnd, CallOutcome, ProviderCall};
-use super::{LoopEnv, send_error};
+use super::provider_call::{CallOutcome, CallStage, LatchMove, ProviderCall};
+use super::{
+    LoopEnv, fresh_child_assignment, revert_submitting_user_turns, send_error, settle_turn,
+};
 use crate::agent::live_session::LiveSession;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::protocol::AgentError;
 use crate::agent::types::{ItemId, Session, ToolItemStatus, TurnId, UserTurnStatus};
 use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation};
 
-/// The loop phase a stop happens in.
-pub(super) enum StopPhase {
-    /// The startup call is pending; the caller already dropped the provider future.
-    StartupGap { continuation_start: bool },
-    /// No provider stream is open.
-    Idle,
-    /// A provider stream is open; the caller then abandons the stream.
-    Stream,
-}
-
 /// Where a loop stops its work, and so which recovery follows the drain.
 pub(super) enum StopPoint {
-    /// Cancel in `phase`. The idle phase drains only if a turn or read is in flight.
-    Cancel(StopPhase),
+    /// Cancel in `stage`. The idle stage drains only if a turn or read is in flight.
+    Cancel(CallStage),
     /// The loop is ending. Durable Materializing text is kept for activation recovery.
     Shutdown,
-    /// `/clear` replaces the Session in `phase`. Like `Shutdown`, it keeps Materializing text.
-    NewSession(StopPhase),
-}
-
-/// What the loop does once the calls of a response have all settled.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Settled {
-    /// A call is still open, or nothing is ready to continue.
-    Waiting,
-    /// A queued User Turn ended the turn, so the loop may start its call.
-    Interrupted,
-    /// Every call has a result and the turn can continue.
-    Continue,
-}
-
-impl Settled {
-    /// True when the loop may start its next provider call.
-    pub(super) fn allows_startup_call(&self) -> bool {
-        *self != Self::Waiting
-    }
-}
-
-/// The one rule for what follows a settled call, read from Session state alone: a queued User
-/// Turn interrupts the turn once no call is open, otherwise the turn continues when its
-/// continuation is ready. Every settle path (a scheduler result, a decision, an answer, the end
-/// of a response) goes through here.
-pub(super) fn settle_turn(session: &mut Session) -> Settled {
-    if session.has_open_tool_item() {
-        return Settled::Waiting;
-    }
-    if session.has_ready_user_turn() {
-        session.interrupt_assistant_turn();
-        Settled::Interrupted
-    } else if session.has_assistant_continuation_ready() {
-        Settled::Continue
-    } else {
-        Settled::Waiting
-    }
-}
-
-pub(super) fn fresh_child_assignment(session: &Session) -> bool {
-    session
-        .delegation()
-        .is_some_and(|metadata| !metadata.is_settled())
-        && session.turns().is_empty()
+    /// `/clear` replaces the Session in `stage`. Like `Shutdown`, it keeps Materializing text.
+    NewSession(CallStage),
 }
 
 /// Whether a provider call has something to run on: a fresh assignment, a queued User Turn or
@@ -94,12 +43,6 @@ fn has_user_turn_provider_start(session: &Session) -> bool {
     fresh_child_assignment(session)
         || session.has_ready_user_turn()
         || session.has_submitting_user_turn()
-}
-
-pub(super) fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError> {
-    session
-        .revert_submitting_user_turns_to_ready(&session.submitting_user_turn_ids())
-        .map_err(AgentError::from)
 }
 
 fn recover_startup_gap_user_turn(session: &mut Session) -> Result<(), AgentError> {
@@ -166,50 +109,60 @@ fn restore_cancelled_materialization(
     Ok(true)
 }
 
-/// The tool and materialization machinery a loop drives, plus the latch saying whether the next
-/// provider call may start.
+/// What a caller of `Work::settle_calls` knows has settled.
+pub(super) enum Settling {
+    /// A scheduler result arrived; the scheduler may now be idle.
+    SchedulerIdle,
+    /// A decision or an answer settled a call.
+    NoOpenToolItem,
+    /// A command arrived while idle.
+    Dropped,
+}
+
+/// The tool and materialization machinery a loop drives, plus the start latch saying whether the
+/// next provider call may start.
 pub(super) struct Work {
     scheduler: Scheduler,
     materialization: Option<MaterializationCoordinator>,
-    allow_startup_call: bool,
+    start_latch: bool,
 }
 
 impl Work {
-    /// Work with nothing in flight; the latch is open when `session` already has a User Turn (or
+    /// Work with nothing in flight; the start latch is open when `session` already has a User Turn (or
     /// a fresh assignment) to start.
     pub(super) fn new(scheduler: Scheduler, session: &Session) -> Self {
         Self {
             scheduler,
             materialization: None,
-            allow_startup_call: has_user_turn_provider_start(session),
+            start_latch: has_user_turn_provider_start(session),
         }
     }
 
-    // --- the latch: five transitions ---
+    // --- the start latch: five transitions ---
 
     /// Closed: nothing is waiting to start.
     fn close(&mut self) {
-        self.allow_startup_call = false;
+        self.start_latch = false;
     }
 
     /// A child's result is waiting.
     pub(super) fn wake(&mut self) {
-        self.allow_startup_call = true;
+        self.start_latch = true;
     }
 
     /// Open exactly when a queued User Turn follows an interrupt.
     fn after_interrupt(&mut self, session: &Session) {
-        self.allow_startup_call = session.has_ready_user_turn();
+        self.start_latch = session.has_ready_user_turn();
     }
 
     /// Re-read from the Session: open when a User Turn is ready to start.
     pub(super) fn resync(&mut self, session: &Session) {
-        self.allow_startup_call = has_user_turn_provider_start(session);
+        self.start_latch = has_user_turn_provider_start(session);
     }
 
     /// Opened by a settled call; never closed by one.
     fn open_if(&mut self, allow: bool) {
-        self.allow_startup_call |= allow;
+        self.start_latch |= allow;
     }
 
     // --- reading ---
@@ -224,14 +177,14 @@ impl Work {
         self.materialization.is_some()
     }
 
-    /// Whether the latch is open, whatever the Session holds.
-    pub(super) fn start_requested(&self) -> bool {
-        self.allow_startup_call
+    /// Whether the start latch is open, whatever the Session holds.
+    pub(super) fn start_latched(&self) -> bool {
+        self.start_latch
     }
 
     /// Whether the loop may start a provider call now.
     pub(super) fn may_start(&self, session: &Session) -> bool {
-        self.allow_startup_call && can_start_provider_call(session)
+        self.start_latch && can_start_provider_call(session)
     }
 
     // --- running ---
@@ -252,7 +205,7 @@ impl Work {
     }
 
     /// Carries out what a provider event asks beyond the Session: admit the calls that became
-    /// ready and move the latch.
+    /// ready and move the start latch.
     pub(super) async fn settle_call(
         &mut self,
         live: &mut LiveSession,
@@ -261,12 +214,12 @@ impl Work {
         for invocation in outcome.admit {
             self.admit(invocation);
         }
-        match outcome.settled {
-            CallEnd::Unchanged => {}
-            CallEnd::Close => self.close(),
-            CallEnd::AfterInterrupt => self.after_interrupt(live.session()),
-            CallEnd::OpenIf(allow) => self.open_if(allow),
-            CallEnd::DrainThenFail(error) => {
+        match outcome.latch {
+            LatchMove::Unchanged => {}
+            LatchMove::Close => self.close(),
+            LatchMove::AfterInterrupt => self.after_interrupt(live.session()),
+            LatchMove::OpenIf(allow) => self.open_if(allow),
+            LatchMove::DrainThenFail(error) => {
                 self.drain_provider_tools(live).await?;
                 live.update(|session| session.interrupt_assistant_turn());
                 self.after_interrupt(live.session());
@@ -278,31 +231,57 @@ impl Work {
         Ok(())
     }
 
-    /// Opens the latch if settling the turn lets it continue, or a queued User Turn interrupts it.
+    /// Opens the start latch if settling the turn lets it continue, or a queued User Turn
+    /// interrupts it.
     pub(super) fn settle(&mut self, live: &mut LiveSession) {
-        self.open_if(live.update(settle_turn).allows_startup_call());
+        self.open_if(live.update(settle_turn).opens_latch());
     }
 
-    /// Runs the interrupt that was deferred until the response's calls settled (a response that
-    /// overflowed its limits ends its turn once the calls it did admit have results).
-    pub(super) fn interrupt(&mut self, session: &mut Session, call: &mut ProviderCall) {
-        call.clear_interrupt();
+    /// The one place a response's settled calls end or continue its turn: runs the interrupt
+    /// deferred until they settled (a response that overflowed its limits ends its turn once the
+    /// calls it did admit have results), or else continues the turn (see `settle_turn`). `by` says
+    /// what the caller knows has settled.
+    pub(super) fn settle_calls(
+        &mut self,
+        live: &mut LiveSession,
+        call: &mut ProviderCall,
+        by: Settling,
+    ) {
+        match by {
+            // A scheduler result settled calls the Session may still hold open (a call awaiting a
+            // tool response), so the scheduler going idle is what runs the interrupt.
+            Settling::SchedulerIdle => {
+                if self.is_idle() && call.take_interrupt() {
+                    live.update(|session| self.interrupt(session));
+                }
+            }
+            // A decision or an answer settled a call: the response is settled once no tool item
+            // is open.
+            Settling::NoOpenToolItem => {
+                live.update(|session| {
+                    if session.has_open_tool_item() {
+                        return;
+                    }
+                    if call.take_interrupt() {
+                        self.interrupt(session);
+                    } else {
+                        self.open_if(settle_turn(session).opens_latch());
+                    }
+                });
+            }
+            // A command while idle with no work in flight: nothing is left for a deferred
+            // interrupt to wait on, so it is dropped.
+            Settling::Dropped => {
+                if self.is_idle() {
+                    call.take_interrupt();
+                }
+            }
+        }
+    }
+
+    fn interrupt(&mut self, session: &mut Session) {
         session.interrupt_assistant_turn();
         self.after_interrupt(session);
-    }
-
-    /// Reopens the loop after a call settled by a decision or an answer: runs a deferred
-    /// interrupt, or continues the turn (see `settle_turn`). The caller's `live.update`
-    /// publishes the change.
-    pub(super) fn after_settle(&mut self, session: &mut Session, call: &mut ProviderCall) {
-        if session.has_open_tool_item() {
-            return;
-        }
-        if call.interrupt_pending() {
-            self.interrupt(session, call);
-            return;
-        }
-        self.open_if(settle_turn(session).allows_startup_call());
     }
 
     /// Settles one scheduler event into the Session.
@@ -409,7 +388,7 @@ impl Work {
                             }
                         }
                         candidate.settle_provider_tool(item_id, result)?;
-                        let allow = settle_turn(&mut candidate).allows_startup_call();
+                        let allow = settle_turn(&mut candidate).opens_latch();
                         live.update(|session| {
                             *session = candidate;
                             session.live_mut().prune_tool_progress(item_id);
@@ -418,7 +397,7 @@ impl Work {
                     } else {
                         live.update(|session| {
                             session.settle_provider_tool(item_id, result)?;
-                            let allow = settle_turn(session).allows_startup_call();
+                            let allow = settle_turn(session).opens_latch();
                             session.live_mut().prune_tool_progress(item_id);
                             Ok::<_, AgentError>(allow)
                         })?
@@ -534,7 +513,9 @@ impl Work {
     /// Stops the work at `at`. Every stop reverts delivered child results first, then restores a
     /// cancelled materialization (the cancels, not `Shutdown` or `NewSession`, which keep the
     /// durable text), drains the scheduler, and recovers or interrupts the turn. The caller
-    /// drops the provider stream before calling, and stops child loops before a `NewSession`.
+    /// has already dropped a pending startup. Only `Cancel` also drops the provider stream first;
+    /// `Shutdown` and `NewSession` may run with a stream still open, which the caller then
+    /// abandons. Child loops stop before a `NewSession`.
     pub(super) async fn stop(
         &mut self,
         live: &mut LiveSession,
@@ -542,7 +523,7 @@ impl Work {
     ) -> Result<(), AgentError> {
         live.update(|session| session.revert_child_results());
         match at {
-            StopPoint::Cancel(StopPhase::StartupGap { continuation_start }) => {
+            StopPoint::Cancel(CallStage::Starting { continuation_start }) => {
                 restore_cancelled_materialization(live, &mut self.materialization)?;
                 self.drain(live).await?;
                 if continuation_start {
@@ -555,7 +536,7 @@ impl Work {
                     self.close();
                 }
             }
-            StopPoint::Cancel(StopPhase::Idle) => {
+            StopPoint::Cancel(CallStage::Idle) => {
                 let had_materialization =
                     restore_cancelled_materialization(live, &mut self.materialization)?;
                 if live.session().has_active_assistant_turn() || had_materialization {
@@ -564,7 +545,7 @@ impl Work {
                     self.after_interrupt(live.session());
                 }
             }
-            StopPoint::Cancel(StopPhase::Stream) => {
+            StopPoint::Cancel(CallStage::Streaming) => {
                 restore_cancelled_materialization(live, &mut self.materialization)?;
                 self.drain(live).await?;
                 if recover_or_interrupt(live)? {
@@ -577,16 +558,16 @@ impl Work {
                 self.drain(live).await?;
                 recover_or_interrupt(live)?;
             }
-            StopPoint::NewSession(phase) => {
+            StopPoint::NewSession(stage) => {
                 self.drain(live).await?;
-                match phase {
-                    StopPhase::StartupGap {
+                match stage {
+                    CallStage::Starting {
                         continuation_start: false,
                     } => live.update(recover_startup_gap_user_turn)?,
-                    StopPhase::Stream => {
+                    CallStage::Streaming => {
                         recover_or_interrupt(live)?;
                     }
-                    StopPhase::StartupGap { .. } | StopPhase::Idle => {
+                    CallStage::Starting { .. } | CallStage::Idle => {
                         live.update(|session| session.interrupt_assistant_turn())
                     }
                 }

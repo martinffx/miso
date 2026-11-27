@@ -93,24 +93,19 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
             })
             .unwrap();
         let run = tokio::spawn(run_agent_loop(LoopConfig {
-            commands: input,
-            provider: RootProvider(AtomicUsize::new(0), false),
-            settings: CallSettings::default(),
-            session,
-            live: runtime,
-            prompt_modes: PromptModeRegistry::built_in(),
-            mode_id: "code".into(),
-            instructions: InstructionSet::default(),
-            registry: Arc::new(registry),
-            limits,
-            skills: Arc::default(),
             wiring: LoopWiring {
                 admission: Some(admission),
                 catalog: Some(catalog),
                 subagents: Some(children),
-                rules: crate::agent::shell_permissions::LoopRules::None,
                 ..LoopWiring::default()
             },
+            ..LoopConfig::new(
+                input,
+                RootProvider(AtomicUsize::new(0), false),
+                session,
+                runtime,
+                Arc::new(registry),
+            )
         }));
         if action == "cancel" {
             assert!(
@@ -335,23 +330,18 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     let (commands, input) = mpsc::unbounded_channel();
 
     let run = tokio::spawn(run_agent_loop(LoopConfig {
-        commands: input,
-        provider: DeliveryProvider(calls),
-        settings: CallSettings::default(),
-        session,
-        live: runtime,
-        prompt_modes: PromptModeRegistry::built_in(),
-        mode_id: "code".into(),
-        instructions: InstructionSet::default(),
-        registry: Arc::new(ToolRegistry::default()),
-        limits: ToolLimits::default(),
-        skills: Arc::default(),
         wiring: LoopWiring {
             catalog: Some(Arc::new(AgentCatalog::default())),
             subagents: Some(children),
-            rules: crate::agent::shell_permissions::LoopRules::None,
             ..LoopWiring::default()
         },
+        ..LoopConfig::new(
+            input,
+            DeliveryProvider(calls),
+            session,
+            runtime,
+            Arc::new(ToolRegistry::default()),
+        )
     }));
     commands
         .send(Command::SubmitComposer {

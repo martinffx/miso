@@ -93,24 +93,19 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
         })
         .unwrap();
     let run = tokio::spawn(run_agent_loop(LoopConfig {
-        commands: input,
-        provider: RootProvider(AtomicUsize::new(0), true),
-        settings: CallSettings::default(),
-        session,
-        live: runtime,
-        prompt_modes: PromptModeRegistry::built_in(),
-        mode_id: "code".into(),
-        instructions: InstructionSet::default(),
-        registry: Arc::new(registry),
-        limits: ToolLimits::default(),
-        skills: Arc::default(),
         wiring: LoopWiring {
             admission: Some(admission),
             catalog: Some(catalog),
             subagents: Some(children),
-            rules: crate::agent::shell_permissions::LoopRules::None,
             ..LoopWiring::default()
         },
+        ..LoopConfig::new(
+            input,
+            RootProvider(AtomicUsize::new(0), true),
+            session,
+            runtime,
+            Arc::new(registry),
+        )
     }));
     tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
         .await
@@ -202,32 +197,24 @@ async fn a_finished_child_is_listed_and_its_result_imported_exactly_once() {
     assert_eq!(live.session().live().children().len(), 1);
 }
 
-/// Counts the provider calls the root makes: the first spawns a child, every later one waits.
-struct CountedRoot(Arc<AtomicUsize>);
-impl Provider for CountedRoot {
-    async fn stream(
-        &self,
-        id: uuid::Uuid,
-        prompt: &PromptProjection,
-        settings: &CallSettings,
-    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
-        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
-            RootProvider(AtomicUsize::new(0), false)
-                .stream(id, prompt, settings)
-                .await
-        } else {
-            Box::pin(futures::stream::pending())
-        }
-    }
+/// A root that delegates on its first message to a child that never finishes by itself. The test
+/// delivers child events itself through `child_tx`, so it controls when a completion arrives.
+struct RunningRoot {
+    _dir: tempfile::TempDir,
+    store: SessionStore,
+    session_view: crate::agent::live_session::SessionView,
+    root: uuid::Uuid,
+    commands: mpsc::UnboundedSender<Command>,
+    child_tx: mpsc::UnboundedSender<ChildEvent>,
+    child_started: Arc<tokio::sync::Notify>,
+    child_dropped: Arc<tokio::sync::Notify>,
+    run: tokio::task::JoinHandle<Result<Session, AgentError>>,
 }
 
-/// A Cancel and a child completion that are both ready when the loop next selects: the command is
-/// served first, so the root cancels its children and the completion starts no new call.
-#[tokio::test]
-async fn cancel_arriving_with_a_child_completion_cancels_children_and_starts_no_call() {
+fn start_delegating_root<P: Provider + Send + Sync + 'static>(provider: P) -> RunningRoot {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, mut session_view) =
+    let (runtime, session_view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let session = session_view.observe();
     let root = session.id();
@@ -261,14 +248,12 @@ async fn cancel_arriving_with_a_child_completion_cancels_children_and_starts_no_
             )
         }),
     );
-    // The test delivers the completion itself, so it controls when it arrives.
     let (child_tx, child_rx) = mpsc::unbounded_channel();
     children.replace_events(child_rx);
     let mut registry = ToolRegistry::default();
     registry
         .register_all(delegation_tools(&catalog, children.binding()))
         .unwrap();
-    let calls = Arc::new(AtomicUsize::new(0));
     let (commands, input) = mpsc::unbounded_channel();
     commands
         .send(Command::SubmitComposer {
@@ -277,67 +262,114 @@ async fn cancel_arriving_with_a_child_completion_cancels_children_and_starts_no_
         })
         .unwrap();
     let run = tokio::spawn(run_agent_loop(LoopConfig {
-        commands: input,
-        provider: CountedRoot(calls.clone()),
-        settings: CallSettings::default(),
-        session,
-        live: runtime,
-        prompt_modes: PromptModeRegistry::built_in(),
-        mode_id: "code".into(),
-        instructions: InstructionSet::default(),
-        registry: Arc::new(registry),
-        limits: ToolLimits::default(),
-        skills: Arc::default(),
         wiring: LoopWiring {
             admission: Some(admission),
             catalog: Some(catalog),
             subagents: Some(children),
-            rules: crate::agent::shell_permissions::LoopRules::None,
             ..LoopWiring::default()
         },
+        ..LoopConfig::new(input, provider, session, runtime, Arc::new(registry))
     }));
-    // The child runs and the root's continuation call is streaming.
-    tokio::time::timeout(std::time::Duration::from_secs(3), child_started.notified())
-        .await
-        .unwrap();
+    RunningRoot {
+        _dir: dir,
+        store,
+        session_view,
+        root,
+        commands,
+        child_tx,
+        child_started,
+        child_dropped,
+        run,
+    }
+}
+
+/// A finished child of `root`, saved so the root can list it.
+fn finished_child(
+    root: uuid::Uuid,
+    store: &SessionStore,
+    response: &str,
+) -> (uuid::Uuid, ChildEvent) {
+    let finished = terminal_child(
+        root,
+        RunOutcome::Completed {
+            response: response.into(),
+        },
+    );
+    let id = finished.id();
+    seed(store, &finished);
+    let event = ChildEvent::Finished {
+        delegating_session_id: root,
+        child_session_id: id,
+        result: Ok(finished),
+    };
+    (id, event)
+}
+
+/// Waits until `calls` reaches `n`.
+async fn calls_reach(calls: &AtomicUsize, n: usize) {
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while calls.load(Ordering::SeqCst) < 2 {
+        while calls.load(Ordering::SeqCst) < n {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
     })
     .await
     .unwrap();
+}
 
-    let finished = terminal_child(
-        root,
-        RunOutcome::Completed {
-            response: "answer".into(),
-        },
-    );
-    let finished_id = finished.id();
-    seed(&store, &finished);
+/// Counts the provider calls the root makes: the first spawns a child, every later one waits.
+struct CountedRoot(Arc<AtomicUsize>);
+impl Provider for CountedRoot {
+    async fn stream(
+        &self,
+        id: uuid::Uuid,
+        prompt: &PromptProjection,
+        settings: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            RootProvider(AtomicUsize::new(0), false)
+                .stream(id, prompt, settings)
+                .await
+        } else {
+            Box::pin(futures::stream::pending())
+        }
+    }
+}
+
+/// A Cancel and a child completion that are both ready when the loop next selects: the command is
+/// served first, so the root cancels its children and the completion starts no new call.
+#[tokio::test]
+async fn cancel_arriving_with_a_child_completion_cancels_children_and_starts_no_call() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut root = start_delegating_root(CountedRoot(calls.clone()));
+    // The child runs and the root's continuation call is streaming.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        root.child_started.notified(),
+    )
+    .await
+    .unwrap();
+    calls_reach(&calls, 2).await;
+
+    let (finished_id, finished) = finished_child(root.root, &root.store, "answer");
     // Neither send yields, so both are ready the next time the loop selects.
-    commands.send(Command::Cancel).unwrap();
-    child_tx
-        .send(ChildEvent::Finished {
-            delegating_session_id: root,
-            child_session_id: finished_id,
-            result: Ok(finished),
-        })
-        .unwrap();
+    root.commands.send(Command::Cancel).unwrap();
+    root.child_tx.send(finished).unwrap();
 
-    tokio::time::timeout(std::time::Duration::from_secs(3), child_dropped.notified())
-        .await
-        .expect("the root cancelled its running child");
-    child_listed(&mut session_view, finished_id).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        root.child_dropped.notified(),
+    )
+    .await
+    .expect("the root cancelled its running child");
+    child_listed(&mut root.session_view, finished_id).await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(
         calls.load(Ordering::SeqCst),
         2,
         "the completion started no new provider call"
     );
-    commands.send(Command::Shutdown).unwrap();
-    run.await.unwrap().unwrap();
+    root.commands.send(Command::Shutdown).unwrap();
+    root.run.await.unwrap().unwrap();
 }
 
 /// Spawns a child on the first call, ends the second call at once so the root goes idle with
@@ -376,113 +408,28 @@ impl Provider for IdleRoot {
 /// message, which would be queued as Steering behind it.)
 #[tokio::test]
 async fn message_arriving_with_a_child_completion_in_idle_starts_the_call_with_the_message() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let session = session_view.observe();
-    let root = session.id();
-    seed(&store, &session);
-    let catalog = Arc::new(AgentCatalog::default());
-    let admission = crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap());
-    let child_dropped = Arc::new(tokio::sync::Notify::new());
-    let child_started = Arc::new(tokio::sync::Notify::new());
-    let child_provider = Arc::new(ObservedChild(child_dropped, child_started.clone()));
-    let factory_store = store.clone();
-    let factory_catalog = catalog.clone();
-    let factory_admission = admission.clone();
-    let mut children = RootSubagents::new(
-        root,
-        Box::new(move |id| {
-            let provider = child_provider.clone();
-            SubagentCoordinator::start_with(
-                CoordinatorConfig {
-                    delegating_session_id: id,
-                    store: factory_store.clone(),
-                    catalog: factory_catalog.clone(),
-                    limits: ToolLimits::default(),
-                    admission: factory_admission.clone(),
-                    max_concurrent: 4,
-                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                },
-                move |_| {
-                    let provider = provider.clone();
-                    async move { Ok(provider) }
-                },
-            )
-        }),
-    );
-    // The test delivers the completion itself, so it controls when it arrives.
-    let (child_tx, child_rx) = mpsc::unbounded_channel();
-    children.replace_events(child_rx);
-    let mut registry = ToolRegistry::default();
-    registry
-        .register_all(delegation_tools(&catalog, children.binding()))
-        .unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let (prompts, mut prompt_rx) = mpsc::unbounded_channel();
-    let (commands, input) = mpsc::unbounded_channel();
-    commands
-        .send(Command::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "delegate".into(),
-        })
-        .unwrap();
-    let run = tokio::spawn(run_agent_loop(LoopConfig {
-        commands: input,
-        provider: IdleRoot(calls.clone(), prompts),
-        settings: CallSettings::default(),
-        session,
-        live: runtime,
-        prompt_modes: PromptModeRegistry::built_in(),
-        mode_id: "code".into(),
-        instructions: InstructionSet::default(),
-        registry: Arc::new(registry),
-        limits: ToolLimits::default(),
-        skills: Arc::default(),
-        wiring: LoopWiring {
-            admission: Some(admission),
-            catalog: Some(catalog),
-            subagents: Some(children),
-            rules: crate::agent::shell_permissions::LoopRules::None,
-            ..LoopWiring::default()
-        },
-    }));
+    let root = start_delegating_root(IdleRoot(calls.clone(), prompts));
     // The child runs and the root's second call has ended: the root is idle.
-    tokio::time::timeout(std::time::Duration::from_secs(3), child_started.notified())
-        .await
-        .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while calls.load(Ordering::SeqCst) < 2 {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        root.child_started.notified(),
+    )
     .await
     .unwrap();
+    calls_reach(&calls, 2).await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-    let finished = terminal_child(
-        root,
-        RunOutcome::Completed {
-            response: "child answer".into(),
-        },
-    );
-    let finished_id = finished.id();
-    seed(&store, &finished);
+    let (_, finished) = finished_child(root.root, &root.store, "child answer");
     // Neither send yields, so both are ready the next time the loop selects.
-    commands
+    root.commands
         .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "hello there".into(),
         })
         .unwrap();
-    child_tx
-        .send(ChildEvent::Finished {
-            delegating_session_id: root,
-            child_session_id: finished_id,
-            result: Ok(finished),
-        })
-        .unwrap();
+    root.child_tx.send(finished).unwrap();
 
     let prompt = tokio::time::timeout(std::time::Duration::from_secs(3), prompt_rx.recv())
         .await
@@ -497,6 +444,40 @@ async fn message_arriving_with_a_child_completion_in_idle_starts_the_call_with_t
         carries("hello there"),
         "the call started by the message is not the completion's"
     );
-    commands.send(Command::Shutdown).unwrap();
-    run.await.unwrap().unwrap();
+    root.commands.send(Command::Shutdown).unwrap();
+    root.run.await.unwrap().unwrap();
+}
+
+/// A Cancel and a child completion that are both ready while the root is idle: the command is
+/// served first, so the Cancel is handled and the completion starts no call. The idle select
+/// once ran closed, child event, saves, command, so the completion woke the root and started a
+/// call (a third one here) before the Cancel was read.
+#[tokio::test]
+async fn cancel_arriving_with_a_child_completion_in_idle_starts_no_call() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (prompts, mut prompt_rx) = mpsc::unbounded_channel();
+    let root = start_delegating_root(IdleRoot(calls.clone(), prompts));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        root.child_started.notified(),
+    )
+    .await
+    .unwrap();
+    calls_reach(&calls, 2).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let (_, finished) = finished_child(root.root, &root.store, "child answer");
+    // Neither send yields, so both are ready the next time the loop selects.
+    root.commands.send(Command::Cancel).unwrap();
+    root.child_tx.send(finished).unwrap();
+
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(300), prompt_rx.recv())
+            .await
+            .is_err(),
+        "no call started after the Cancel"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    root.commands.send(Command::Shutdown).unwrap();
+    root.run.await.unwrap().unwrap();
 }

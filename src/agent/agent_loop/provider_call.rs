@@ -1,7 +1,7 @@
 use super::tool_call_assembly::{TOOL_CALL_LIMIT_ERROR, ToolCallAssembly};
-use super::work::fresh_child_assignment;
-use super::work::{revert_submitting_user_turns, settle_turn};
-use super::{AgentError, send_error};
+use super::{
+    AgentError, fresh_child_assignment, revert_submitting_user_turns, send_error, settle_turn,
+};
 use crate::agent::live_session::LiveSession;
 use crate::agent::types::{ItemId, Session};
 use crate::config::ToolLimits;
@@ -112,27 +112,28 @@ impl CallPhase {
 pub(super) struct CallOutcome {
     /// Tool calls that became admissible, for the scheduler.
     pub(super) admit: Vec<ToolInvocation>,
-    /// How the event settled the turn, as the loop's startup gate.
-    pub(super) settled: CallEnd,
+    /// How the event moves the start latch.
+    pub(super) latch: LatchMove,
     /// The stream failure this event revealed: a stream error, an unterminated
     /// stream or a tool-call-limit overflow.
     pub(super) failure: Option<String>,
 }
 
-/// The effect of an event on whether the loop may start its next provider call.
+/// How an event moves the start latch, which says whether the loop may start its next provider
+/// call. The call names the move; `Work` makes it.
 #[derive(Default)]
-pub(super) enum CallEnd {
-    /// The event does not change the gate.
+pub(super) enum LatchMove {
+    /// The event does not change the latch.
     #[default]
     Unchanged,
-    /// Close the gate.
+    /// Close the latch.
     Close,
-    /// Read the gate back from the queued User Turns: the turn just ended.
+    /// Read the latch back from the queued User Turns: the turn just ended.
     AfterInterrupt,
-    /// Open the gate if true, never close it.
+    /// Open the latch if true, never close it.
     OpenIf(bool),
     /// The stream failed with provider work still running: cancel and drain
-    /// that work, then interrupt the turn, set the gate from the queued User
+    /// that work, then interrupt the turn, set the latch from the queued User
     /// Turns and report the error, if any.
     DrainThenFail(Option<ProviderError>),
 }
@@ -152,10 +153,6 @@ impl ProviderCall {
             phase: CallPhase::Idle,
             calls_this_turn: 0,
         }
-    }
-
-    pub(super) fn is_streaming(&self) -> bool {
-        matches!(self.phase, CallPhase::Streaming { .. })
     }
 
     pub(super) fn stage(&self) -> CallStage {
@@ -207,7 +204,7 @@ impl ProviderCall {
 
     /// Begin consuming `stream`. A call that is not a continuation of the turn's previous
     /// stream starts the turn's call count afresh.
-    pub(super) fn open(
+    fn open(
         &mut self,
         stream: EventStream,
         registry: Arc<ToolRegistry>,
@@ -224,6 +221,10 @@ impl ProviderCall {
 
     /// The next thing the call yields: its stream opening, then the stream's events. Pends
     /// forever when the call is neither starting nor streaming.
+    ///
+    /// Cancel-safe: the startup is polled in place and the phase changes only after it resolves,
+    /// so dropping the future (a `select!` arm that lost) loses nothing. The `unreachable!` below
+    /// relies on this.
     pub(super) async fn next(&mut self) -> CallEvent {
         match &mut self.phase {
             CallPhase::Starting { startup, .. } => {
@@ -272,7 +273,7 @@ impl ProviderCall {
     /// Apply one event (`None` is the stream ending) to the Session. A
     /// terminal event ends the stream, keeping the assembly for tools still
     /// settling and remembering how many calls the turn has seen.
-    pub(super) async fn apply(
+    pub(super) fn apply(
         &mut self,
         live: &mut LiveSession,
         event: Option<ProviderEvent>,
@@ -306,28 +307,19 @@ impl ProviderCall {
         };
     }
 
-    /// Drop the stream, the assembly and any pending interrupt.
+    /// Drop the stream, the assembly and any deferred interrupt.
     pub(super) fn abandon(&mut self) {
         self.phase = CallPhase::Idle;
     }
 
-    pub(super) fn interrupt_pending(&self) -> bool {
-        matches!(
-            self.phase,
+    /// Takes the interrupt deferred until the response's tools settle, if one is waiting.
+    pub(super) fn take_interrupt(&mut self) -> bool {
+        match &mut self.phase {
             CallPhase::DrainingTools {
-                interrupt_after_tools_settle: true,
+                interrupt_after_tools_settle,
                 ..
-            }
-        )
-    }
-
-    pub(super) fn clear_interrupt(&mut self) {
-        if let CallPhase::DrainingTools {
-            interrupt_after_tools_settle,
-            ..
-        } = &mut self.phase
-        {
-            *interrupt_after_tools_settle = false;
+            } => std::mem::take(interrupt_after_tools_settle),
+            _ => false,
         }
     }
 }
@@ -441,37 +433,37 @@ fn apply_event(
                 Ok::<(), AgentError>(())
             })?;
             outcome.admit = tool_calls.take_admissible();
-            outcome.settled = if overflowed {
+            outcome.latch = if overflowed {
                 let _ = live.update(|session| session.await_tool_response());
                 // The turn ends once its executable calls settle; a question that is still
                 // waiting is withdrawn rather than offered.
                 live.update(|session| session.withdraw_asked_questions());
                 if live.session().has_open_tool_item() {
                     interrupt_after_tools_settle = true;
-                    CallEnd::Close
+                    LatchMove::Close
                 } else {
                     live.update(|session| session.interrupt_assistant_turn());
-                    CallEnd::AfterInterrupt
+                    LatchMove::AfterInterrupt
                 }
             } else if live.session().has_open_tool_item() || had_tool_calls {
                 let _ = live.update(|session| session.await_tool_response());
-                CallEnd::OpenIf(live.update(settle_turn).allows_startup_call())
+                LatchMove::OpenIf(live.update(settle_turn).opens_latch())
             } else {
                 live.update(|session| session.finalize_assistant_turn())?;
-                CallEnd::AfterInterrupt
+                LatchMove::AfterInterrupt
             };
             true
         }
         Some(ProviderEvent::Error(err)) => {
             outcome.failure = Some(err.to_string());
             live.update(|session| tool_calls.fail_incomplete(session));
-            outcome.settled = stream_failed(live, rejected_children, Some(err))?;
+            outcome.latch = stream_failed(live, rejected_children, Some(err))?;
             true
         }
         None => {
             outcome.failure = Some("provider stream ended without a terminal event".into());
             live.update(|session| tool_calls.fail_incomplete(session));
-            outcome.settled = stream_failed(live, rejected_children, None)?;
+            outcome.latch = stream_failed(live, rejected_children, None)?;
             true
         }
     };
@@ -483,13 +475,13 @@ fn apply_event(
 
 /// The stream failed (`error`) or ended without a terminal event (`None`).
 /// A failure before the turn was accepted reverts its User Turns and gives
-/// up the startup gate; otherwise provider tool work is left for the loop to
+/// up the start latch; otherwise provider tool work is left for the loop to
 /// drain.
 fn stream_failed(
     live: &mut LiveSession,
     rejected_children: bool,
     error: Option<ProviderError>,
-) -> Result<CallEnd, AgentError> {
+) -> Result<LatchMove, AgentError> {
     if (live.session().has_submitting_user_turn() || rejected_children)
         && !live.session().is_in_flight()
     {
@@ -499,9 +491,9 @@ fn stream_failed(
         if let Some(error) = error {
             send_error(live, AgentError::Provider(error));
         }
-        return Ok(CallEnd::Close);
+        return Ok(LatchMove::Close);
     }
-    Ok(CallEnd::DrainThenFail(error))
+    Ok(LatchMove::DrainThenFail(error))
 }
 
 fn accept_submitting_turn_on_first_provider_event(session: &mut Session) -> Result<(), AgentError> {

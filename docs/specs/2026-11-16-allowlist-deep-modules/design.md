@@ -17,7 +17,7 @@ Who has the problem: anyone changing the Agent loop, recovery, the Session model
 ## Scope (agreed)
 
 - **In:** one spec, delivered as a three-layer stacked PR: Session, then the Agent loop on top, then Model on top. Each layer takes its file to 1000 lines or fewer and off the allowlist by finding deep modules, not by moving `impl` blocks. Callers may change.
-- **Out:** the Session Record format, config, and user-visible behaviour of the UI and the Agent.
+- **Out:** the Session Record format, config, and user-visible behaviour of the UI and the Agent, except the select order recorded under Layer 2 (a command now beats a child event or a finished save that becomes ready at the same moment) and the /clear failure path below.
 
 ## Constraints
 
@@ -257,7 +257,7 @@ The rename touches `src/agent.rs`, `app.rs`, `subagents.rs`, 13 test files and t
 - `after_settle`'s doc promises a return value it doesn't have.
 - Pass-throughs and single-caller functions: `start_save` is a pass-through, and `publish_mode` and `set_active_mode` each have one caller.
 - `root_scoped_command`'s `root == owner` check is always true at its only production call.
-- `signal_child_cancellation` duplicates `cancel_children`.
+- `signal_child_cancellation` nearly duplicates `cancel_children`, but they differed: the former propagated a failed `request_cancel_all` with `?`. Replacing it publishes that error to the Session and lets /clear drain work before `drain_children` fails with the same error.
 - `Ruling` has two impl blocks.
 - `can_start_provider_call` and `has_user_turn_provider_start` overlap.
 - The four wrapper entry points have no production caller.

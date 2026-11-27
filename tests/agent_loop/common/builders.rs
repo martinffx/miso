@@ -59,7 +59,7 @@ fn config_in<P>(
     }
 }
 
-pub(crate) async fn agent_task<P: Provider + Send + 'static>(
+pub(crate) async fn agent_task<P: Provider + Send + Sync + 'static>(
     command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
     provider: P,
     initial_settings: CallSettings,

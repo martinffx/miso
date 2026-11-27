@@ -1,41 +1,15 @@
 //! Composer Submission: resolves one raw submission, records its answer where the UI reads it,
 //! and accepts ordinary input as a Pending User Turn.
 
-use super::LoopEnv;
 use super::active_choice::ActiveChoice;
-use super::provider_call::ProviderCall;
 use super::work::Work;
+use super::{LoopEnv, TurnActivity, record_submission};
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, SubmissionId};
+use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, SubmissionId, UiPicker};
 use crate::agent::types::{Session, SessionKind, TurnId, UserItem, UserMessage, UserTurnStatus};
-
-/// Whether a turn is in progress, as the calling phase knows it. Background
-/// children do not count: they never hold the loop's provider.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum TurnActivity {
-    Idle,
-    Running,
-}
-
-impl TurnActivity {
-    /// Running while a provider stream, tool, approval, question or file-reference
-    /// read belongs to the current turn. A drained call phase left behind by a
-    /// finished stream is not activity: the open turn and the scheduler say so.
-    pub(super) fn of(session: &Session, work: &Work, call: &ProviderCall) -> Self {
-        if work.is_idle()
-            && !work.is_materializing()
-            && !session.has_active_assistant_turn()
-            && !call.is_streaming()
-        {
-            Self::Idle
-        } else {
-            Self::Running
-        }
-    }
-}
 
 /// What the calling phase does after one raw submission was handled.
 pub(super) enum SubmissionStep {
@@ -83,7 +57,14 @@ pub(super) async fn handle_submission<P>(
             );
         }
         Ok(ResolvedSubmission::Builtin(Builtin::ChooseProvider)) => {
-            choice.choose_provider(live, submission_id, activity);
+            let current = live.session().settings().model.provider();
+            let picker = choice
+                .choose_provider(current, activity)
+                .map(|entries| {
+                    AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Providers(entries)))
+                })
+                .map_err(|message| AgentError::Other(message.into()));
+            record_submission(live, submission_id, picker);
         }
         Ok(ResolvedSubmission::Builtin(command)) => {
             record_submission(
@@ -94,15 +75,6 @@ pub(super) async fn handle_submission<P>(
         }
     }
     Ok(SubmissionStep::Handled)
-}
-
-/// Records the answer to a submission where the UI reads it.
-pub(super) fn record_submission(
-    live: &mut LiveSession,
-    submission_id: SubmissionId,
-    result: Result<AcceptedSubmission, AgentError>,
-) {
-    live.update(|session| session.live_mut().set_submission(submission_id, result));
 }
 
 // Recovered Pending input has never been submitted, so it can still accumulate

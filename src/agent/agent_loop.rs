@@ -36,11 +36,9 @@ use root_subagents::{
 use rule_watch::RuleWatch;
 use std::path::PathBuf;
 use std::sync::Arc;
-use submission::{
-    SubmissionStep, TurnActivity, handle_submission, prepare_activated_session, record_submission,
-};
+use submission::{SubmissionStep, handle_submission, prepare_activated_session};
 use tokio::sync::mpsc;
-use work::{StopPhase, StopPoint, Work};
+use work::{Settling, StopPoint, Work};
 
 /// Everything one agent loop needs to run. Tests build it with `LoopConfig::new` and override
 /// fields; production builds the root's through `agent_task_with_subagents` and a child's
@@ -254,7 +252,7 @@ fn forward_and_wake(
 /// Spawned once when the session starts. It owns the session as a stack local and runs until
 /// the command channel closes, using `tokio::select!` to process commands and stream events
 /// concurrently, so cancellation can be handled mid-stream.
-pub async fn run_agent_loop<P: Provider + Send + 'static>(
+pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     config: LoopConfig<P>,
 ) -> Result<Session, AgentError> {
     let LoopConfig {
@@ -292,7 +290,6 @@ pub async fn run_agent_loop<P: Provider + Send + 'static>(
         }
         SessionKind::Delegated(_) => LoopRole::Child(ChildRun::default()),
     };
-    let finished = async {
     let choice = ActiveChoice::new(
         provider,
         initial_settings,
@@ -324,18 +321,47 @@ pub async fn run_agent_loop<P: Provider + Send + 'static>(
         rules: &rules,
     };
 
-    let result: Result<(), AgentError> = async {
-    prepare_activated_session(env, &mut live, &mut state.work).await?;
+    let result = drive_loop(&mut role, env, &mut live, &mut state, &mut command_rx).await;
+
+    // Both cleanup steps must run even if one fails, and neither may replace `result`:
+    // the loop's own outcome is what the caller (and delegated-settlement below) needs.
+    let drain_result = drain_children(role.root_subagents_mut(), &mut live, &rules).await;
+    let shutdown_result = match &mut role {
+        LoopRole::Root(subagents) => match subagents.take() {
+            Some(children) => children.shutdown().await,
+            None => Ok(()),
+        },
+        LoopRole::Child(_) => Ok(()),
+    };
+    let cleanup = drain_result.and(shutdown_result);
+
+    let finished = match &role {
+        LoopRole::Child(child_run) => child_run.finish(&mut live, &mut state.work, &result).await,
+        LoopRole::Root(_) => result.and(cleanup),
+    };
+    finished.map(|()| live.session().clone())
+}
+
+/// The loop itself: serves commands, the provider call, children, rules, the scheduler and config
+/// saves until the command channel closes, a Shutdown arrives or a child has nothing left to do.
+async fn drive_loop<P: Provider + Send + Sync + 'static>(
+    role: &mut LoopRole,
+    env: LoopEnv<'_>,
+    live: &mut LiveSession,
+    state: &mut LoopState<P>,
+    command_rx: &mut mpsc::UnboundedReceiver<Command>,
+) -> Result<(), AgentError> {
+    prepare_activated_session(env, live, &mut state.work).await?;
 
     let mut had_awaiting = false;
     let mut rule_watch = RuleWatch::new(env.rules.reader());
     loop {
         // While the provider opens its stream the loop only serves events: the signals, the
-        // launch refresh and the startup gate below were decided before it began.
+        // launch refresh and the start latch below were decided before it began.
         if !matches!(state.call.stage(), CallStage::Starting { .. }) {
             match role.root_subagents().map(RootSubagents::signal) {
                 Some(ChildSignal::Cancel) => {
-                    drain_children(role.root_subagents_mut(), &mut live, env.rules).await?;
+                    drain_children(role.root_subagents_mut(), live, env.rules).await?;
                 }
                 Some(ChildSignal::Wake) => state.work.wake(),
                 Some(ChildSignal::Idle) | None => {}
@@ -350,16 +376,20 @@ pub async fn run_agent_loop<P: Provider + Send + 'static>(
                     )
                     .await?;
             }
-            if matches!(role, LoopRole::Child(_)) && !state.call.is_streaming() && state.work.is_idle()
-                && !live.session().has_active_assistant_turn() && !state.work.start_requested() {
+            if matches!(role, LoopRole::Child(_))
+                && state.call.stage() != CallStage::Streaming
+                && state.work.is_idle()
+                && !live.session().has_active_assistant_turn()
+                && !state.work.start_latched()
+            {
                 break;
             }
             let awaiting = !live.session().awaiting_approvals().is_empty();
             if awaiting && !had_awaiting {
                 // Approvals cannot be decided while the response streams, so a rule added meanwhile
                 // has not reached these calls yet. Apply the current rules as the calls first appear.
-                if let Some(applied) = recheck(&mut live, env.rules) {
-                    applied.settle(&mut live, &mut state.work, &mut state.call);
+                if let Some(applied) = recheck(live, env.rules) {
+                    applied.settle(live, &mut state.work, &mut state.call);
                 }
             }
             had_awaiting = awaiting;
@@ -367,7 +397,7 @@ pub async fn run_agent_loop<P: Provider + Send + 'static>(
                 && state.work.may_start(live.session())
                 && !live.session().is_in_flight()
             {
-                request_stream(&mut role, env, &mut live, &mut state);
+                request_stream(role, env, live, state);
             }
         }
 
@@ -376,19 +406,14 @@ pub async fn run_agent_loop<P: Provider + Send + 'static>(
             biased;
             () = live.closed() => Next::Shutdown,
             cmd = command_rx.recv() => {
-                if stage == CallStage::Streaming && cmd.as_ref().is_some_and(|cmd| cmd.is_cancel(live.session().id())) {
+                if stage == CallStage::Streaming
+                    && cmd.as_ref().is_some_and(|cmd| is_cancel(cmd, live.session().id()))
+                {
                     state.call.cancel();
                 }
-                let phase = match stage {
-                    CallStage::Idle => Phase::Idle(&mut command_rx),
-                    CallStage::Streaming => Phase::Stream,
-                    CallStage::Starting { continuation_start } => {
-                        Phase::StartupGap { continuation_start }
-                    }
-                };
-                let next = dispatch_command(&mut role, env, &mut live, cmd, &mut state, phase).await?;
-                if stage == CallStage::Idle && state.work.is_idle() {
-                    state.call.clear_interrupt();
+                let next = dispatch_command(role, env, live, cmd, state, stage, command_rx).await?;
+                if stage == CallStage::Idle {
+                    state.work.settle_calls(live, &mut state.call, Settling::Dropped);
                 }
                 next
             }
@@ -403,43 +428,38 @@ pub async fn run_agent_loop<P: Provider + Send + 'static>(
                         }
                     }
                     CallEvent::Event(maybe_event) => {
-                        let outcome = state.call.apply(&mut live, maybe_event).await?;
-                        if let LoopRole::Child(child_run) = &mut role {
+                        let outcome = state.call.apply(live, maybe_event)?;
+                        if let LoopRole::Child(child_run) = &mut *role {
                             child_run.observe(&outcome);
                         }
-                        state.work.settle_call(&mut live, outcome).await?;
+                        state.work.settle_call(live, outcome).await?;
                     }
                 }
                 Next::Continue
             }
             child_event = role.next_child_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut role, event, &mut live, env.rules)?;
+                    forward_and_wake(role, event, live, env.rules)?;
                 }
                 Next::Continue
             }
             rules_changed = rule_watch.changed(),
                 if stage == CallStage::Idle && !state.work.is_idle() && rule_watch.is_active() => {
                 if rules_changed
-                    && let Some(applied) = recheck(&mut live, env.rules)
+                    && let Some(applied) = recheck(live, env.rules)
                 {
-                    applied.settle(&mut live, &mut state.work, &mut state.call);
+                    applied.settle(live, &mut state.work, &mut state.call);
                 }
                 Next::Continue
             }
             scheduler_event = state.work.next_event(), if !state.work.is_idle() => {
-                state.work.reduce(&mut live, scheduler_event)?;
-                // Keyed to the scheduler being idle, not to `has_open_tool_item`: the
-                // `Work::reduce` settles calls without access to the Provider Call, so
-                // this is where the deferred interrupt runs after a scheduler result.
-                if state.call.interrupt_pending() && state.work.is_idle() {
-                    live.update(|session| state.work.interrupt(session, &mut state.call));
-                }
+                state.work.reduce(live, scheduler_event)?;
+                state.work.settle_calls(live, &mut state.call, Settling::SchedulerIdle);
                 Next::Continue
             }
             saved = state.saves.next(), if !state.saves.is_empty() => {
                 if let Some(joined) = saved {
-                    config_saves::publish(&mut live, joined);
+                    config_saves::publish(live, joined);
                 }
                 Next::Continue
             }
@@ -454,38 +474,13 @@ pub async fn run_agent_loop<P: Provider + Send + 'static>(
             }
             Next::Shutdown => {
                 state.call.drop_startup();
-                state.work.stop(&mut live, StopPoint::Shutdown).await?;
+                state.work.stop(live, StopPoint::Shutdown).await?;
                 break;
             }
         }
     }
 
     Ok(())
-    }.await;
-
-    // Both cleanup steps must run even if one fails, and neither may replace `result`:
-    // the loop's own outcome is what the caller (and delegated-settlement below) needs.
-    let drain_result = drain_children(
-        role.root_subagents_mut(),
-        &mut live,
-        &rules,
-    )
-    .await;
-    let shutdown_result = match &mut role {
-        LoopRole::Root(subagents) => match subagents.take() {
-            Some(children) => children.shutdown().await,
-            None => Ok(()),
-        },
-        LoopRole::Child(_) => Ok(()),
-    };
-    let cleanup = drain_result.and(shutdown_result);
-
-    if let LoopRole::Child(child_run) = &role {
-        return child_run.finish(&mut live, &mut state.work, &result).await;
-    }
-    result.and(cleanup)
-    }.await;
-    finished.map(|_| live.session().clone())
 }
 
 /// Makes the live rule handle reflect `session`'s stored shell rules. Only the root loop holds a
@@ -529,6 +524,18 @@ fn apply_session_rule_change(rules: &LoopRules, live: &mut LiveSession, change: 
     writer.replace(live.session().shell_rules().clone());
 }
 
+/// Whether `command` is `Cancel`, bare or addressed to the Session `session_id`.
+fn is_cancel(command: &Command, session_id: uuid::Uuid) -> bool {
+    match command {
+        Command::Cancel => true,
+        Command::SessionCommand {
+            session_id: target,
+            command,
+        } => *target == session_id && matches!(**command, Command::Cancel),
+        _ => false,
+    }
+}
+
 fn child_command_allowed(session: &Session, command: &Command) -> bool {
     matches!(session.kind(), SessionKind::Root { .. })
         || matches!(
@@ -542,7 +549,7 @@ fn child_command_allowed(session: &Session, command: &Command) -> bool {
 
 /// Asks the provider for the next stream: selects the turns and child results the call will
 /// carry, projects the prompt and puts the call in its `Starting` phase.
-fn request_stream<P: Provider + Send + 'static>(
+fn request_stream<P: Provider + Send + Sync + 'static>(
     role: &mut LoopRole,
     env: LoopEnv<'_>,
     live: &mut LiveSession,
@@ -581,10 +588,9 @@ fn request_stream<P: Provider + Send + 'static>(
     let session_id = live.session().id();
     let settings = state.choice.settings().clone();
     let provider = state.choice.provider();
-    // The startup owns its provider handle so the call can hold it. Locking costs nothing: the
-    // provider is only replaced while no call is open, and a dropped startup releases it.
+    // The startup owns its provider handle so the call can hold it; the choice swaps in a new
+    // handle only while no call is open.
     let startup = Box::pin(async move {
-        let provider = provider.lock_owned().await;
         provider
             .stream(session_id, &startup_prompt, &settings)
             .await
@@ -598,25 +604,20 @@ fn request_stream<P: Provider + Send + 'static>(
     );
 }
 
-/// The `/clear` submission and the phase it arrived in.
-struct FreshSession {
-    requester: SubmissionId,
-    phase: StopPhase,
-}
-
-/// Replaces the Session for `/clear`: cancels and drains work, recovers the old Session (its
-/// final state is saved as the switch happens), then starts the new one and acknowledges the requester under the new root.
+/// Replaces the Session for `/clear` arriving in `stage`: cancels and drains work, recovers the
+/// old Session (its final state is saved as the switch happens), then starts the new one and
+/// acknowledges `requester` under the new root.
 async fn begin_fresh_session(
     role: &mut LoopRole,
     live: &mut LiveSession,
     work: &mut Work,
     settings: &CallSettings,
     rules: &LoopRules,
-    fresh: FreshSession,
+    requester: SubmissionId,
+    stage: CallStage,
 ) -> Result<(), AgentError> {
-    let FreshSession { requester, phase } = fresh;
     cancel_children(role.root_subagents_mut(), live);
-    work.stop(live, StopPoint::NewSession(phase)).await?;
+    work.stop(live, StopPoint::NewSession(stage)).await?;
     drain_children(role.root_subagents_mut(), live, rules).await?;
     live.begin_new_session(settings.clone());
     activate_session_rules(rules, live.session());
@@ -631,66 +632,43 @@ async fn begin_fresh_session(
 /// What the loop does after a command.
 enum Next {
     Continue,
-    /// Stream and startup gap: the provider call was cancelled or replaced, so the caller
-    /// drops it.
+    /// A provider stream was cancelled or replaced, so the caller abandons it. A startup is
+    /// already dropped by the command (`drop_startup`).
     Abandon,
     Shutdown,
 }
 
-/// The loop phase a command arrives in. Most commands behave the same in every phase; the
-/// arms of `dispatch_command` branch on the phase where they differ.
-enum Phase<'a> {
-    /// No provider call is open; the command channel lets a Model change stay responsive while
-    /// it swaps the provider.
-    Idle(&'a mut mpsc::UnboundedReceiver<Command>),
-    /// A provider stream is open.
-    Stream,
-    /// The provider call is starting; the caller drops it on `Next::Abandon`.
-    StartupGap { continuation_start: bool },
-}
-
-impl Phase<'_> {
-    /// The phase a stop happens in.
-    fn stop_phase(&self) -> StopPhase {
-        match *self {
-            Phase::Idle(_) => StopPhase::Idle,
-            Phase::Stream => StopPhase::Stream,
-            Phase::StartupGap { continuation_start } => {
-                StopPhase::StartupGap { continuation_start }
-            }
-        }
-    }
-}
-
-/// What a Model change needs to resolve a provider switch: only the idle phase can switch.
+/// What a Model change needs to resolve a provider switch: only the idle stage can switch.
 fn switch_wait<'a>(
-    phase: Phase<'a>,
+    stage: CallStage,
+    commands: &'a mut mpsc::UnboundedReceiver<Command>,
     role: &'a mut LoopRole,
     skills: &'a crate::skills::SkillCatalog,
     live: &LiveSession,
     work: &Work,
     call: &ProviderCall,
 ) -> Option<SwitchWait<'a>> {
-    match phase {
-        Phase::Idle(commands) => Some(SwitchWait::new(
+    (stage == CallStage::Idle).then(|| {
+        SwitchWait::new(
             TurnActivity::of(live.session(), work, call),
             commands,
             role.root_subagents_mut(),
             skills,
-        )),
-        Phase::Stream | Phase::StartupGap { .. } => None,
-    }
+        )
+    })
 }
 
-/// The one command dispatcher. `None` means the command channel closed. `route_command` runs
-/// before `child_command_allowed`.
+/// The one command dispatcher, given the `stage` of the Provider Call the command arrives in
+/// and the command channel (a Model change serves it while it swaps the provider). `None` means
+/// the command channel closed. `route_command` runs before `child_command_allowed`.
 async fn dispatch_command<P>(
     role: &mut LoopRole,
     env: LoopEnv<'_>,
     live: &mut LiveSession,
     cmd: Option<Command>,
     state: &mut LoopState<P>,
-    phase: Phase<'_>,
+    stage: CallStage,
+    command_rx: &mut mpsc::UnboundedReceiver<Command>,
 ) -> Result<Next, AgentError> {
     let LoopState {
         work,
@@ -717,7 +695,7 @@ async fn dispatch_command<P>(
     if !child_command_allowed(live.session(), &cmd) {
         return Ok(Next::Continue);
     }
-    let idle = matches!(phase, Phase::Idle(_));
+    let idle = stage == CallStage::Idle;
     // Replies are only taken while idle: a question is offered, and a paused turn waits, once
     // the response is complete.
     if !idle
@@ -750,22 +728,26 @@ async fn dispatch_command<P>(
             submission_id,
             text,
         } => {
-            let activity = match &phase {
-                Phase::Idle(_) => TurnActivity::of(live.session(), work, call),
-                Phase::Stream | Phase::StartupGap { .. } => TurnActivity::Running,
+            let activity = if idle {
+                TurnActivity::of(live.session(), work, call)
+            } else {
+                TurnActivity::Running
             };
-            let stop_phase = phase.stop_phase();
             match handle_submission(env, choice, live, work, submission_id, &text, activity).await?
             {
                 SubmissionStep::Handled => {}
                 SubmissionStep::NewSession => {
-                    let fresh = FreshSession {
-                        requester: submission_id,
-                        phase: stop_phase,
-                    };
                     call.drop_startup();
-                    begin_fresh_session(role, live, work, choice.settings(), env.rules, fresh)
-                        .await?;
+                    begin_fresh_session(
+                        role,
+                        live,
+                        work,
+                        choice.settings(),
+                        env.rules,
+                        submission_id,
+                        stage,
+                    )
+                    .await?;
                     if !idle {
                         return Ok(Next::Abandon);
                     }
@@ -793,7 +775,7 @@ async fn dispatch_command<P>(
             }
         }
         Command::Cancel => {
-            let point = StopPoint::Cancel(phase.stop_phase());
+            let point = StopPoint::Cancel(stage);
             call.drop_startup();
             work.stop(live, point).await?;
             if !idle {
@@ -808,7 +790,7 @@ async fn dispatch_command<P>(
             apply_session_rule_change(env.rules, live, SessionRuleChange::Remove(rule));
         }
         Command::SetModel(model) => {
-            let wait = switch_wait(phase, role, env.skills, live, work, call);
+            let wait = switch_wait(stage, command_rx, role, env.skills, live, work, call);
             if choice.set_model(model, wait, live).await == Change::Shutdown {
                 return Ok(Next::Shutdown);
             }
@@ -820,7 +802,7 @@ async fn dispatch_command<P>(
             let Some(request) = config_saves::request(setting, live) else {
                 return Ok(Next::Continue);
             };
-            let wait = switch_wait(phase, role, env.skills, live, work, call);
+            let wait = switch_wait(stage, command_rx, role, env.skills, live, work, call);
             match choice.apply_setting(request.setting(), wait, live).await {
                 Change::Applied => saves.commit(request),
                 Change::Unchanged => {}
@@ -844,6 +826,91 @@ fn acknowledge_restorations(
             AgentError::Other(format!("restoration acknowledgment failed: {err}")),
         );
     }
+}
+
+/// Whether a turn is in progress, as the calling stage knows it. Background
+/// children do not count: they never hold the loop's provider.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnActivity {
+    Idle,
+    Running,
+}
+
+impl TurnActivity {
+    /// Running while a provider stream, tool, approval, question or file-reference
+    /// read belongs to the current turn. A drained call stage left behind by a
+    /// finished stream is not activity: the open turn and the scheduler say so.
+    fn of(session: &Session, work: &Work, call: &ProviderCall) -> Self {
+        if work.is_idle()
+            && !work.is_materializing()
+            && !session.has_active_assistant_turn()
+            && call.stage() != CallStage::Streaming
+        {
+            Self::Idle
+        } else {
+            Self::Running
+        }
+    }
+}
+
+/// Records the answer to a submission where the UI reads it.
+fn record_submission(
+    live: &mut LiveSession,
+    submission_id: SubmissionId,
+    result: Result<AcceptedSubmission, AgentError>,
+) {
+    live.update(|session| session.live_mut().set_submission(submission_id, result));
+}
+
+/// What the loop does once the calls of a response have all settled.
+#[derive(Debug, PartialEq, Eq)]
+enum Settled {
+    /// A call is still open, or nothing is ready to continue.
+    Waiting,
+    /// A queued User Turn ended the turn, so the loop may start its call.
+    Interrupted,
+    /// Every call has a result and the turn can continue.
+    Continue,
+}
+
+impl Settled {
+    /// True when the loop may start its next provider call.
+    fn opens_latch(&self) -> bool {
+        *self != Self::Waiting
+    }
+}
+
+/// The one rule for what follows a settled call, read from Session state alone: a queued User
+/// Turn interrupts the turn once no call is open, otherwise the turn continues when its
+/// continuation is ready. Every settle path (a scheduler result, a decision, an answer, the end
+/// of a response) goes through here.
+fn settle_turn(session: &mut Session) -> Settled {
+    if session.has_open_tool_item() {
+        return Settled::Waiting;
+    }
+    if session.has_ready_user_turn() {
+        session.interrupt_assistant_turn();
+        Settled::Interrupted
+    } else if session.has_assistant_continuation_ready() {
+        Settled::Continue
+    } else {
+        Settled::Waiting
+    }
+}
+
+/// A delegated child's assignment that no turn has begun.
+fn fresh_child_assignment(session: &Session) -> bool {
+    session
+        .delegation()
+        .is_some_and(|metadata| !metadata.is_settled())
+        && session.turns().is_empty()
+}
+
+/// Puts the submitting User Turns back to Ready, after a call that never accepted them.
+fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError> {
+    session
+        .revert_submitting_user_turns_to_ready(&session.submitting_user_turn_ids())
+        .map_err(AgentError::from)
 }
 
 /// Records an error in the Session's live state, where the UI (root) or the root (child) reads it.

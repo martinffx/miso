@@ -24,15 +24,16 @@ fn shell_assembly(allowed_tool_names: Vec<String>, limits: ToolLimits) -> ToolCa
 }
 
 /// A Provider Call consuming a stream that never yields, for driving `apply` by hand.
-fn streaming_call(allowed_tool_names: Vec<String>) -> ProviderCall {
+async fn streaming_call(allowed_tool_names: Vec<String>) -> ProviderCall {
     let mut call = ProviderCall::new();
-    call.open(
-        Box::pin(futures::stream::pending()),
+    call.start(
+        Box::pin(std::future::ready(Box::pin(futures::stream::pending()) as _)),
         Arc::new(crate::agent::projection::test_registry()),
         allowed_tool_names,
         ToolLimits::default(),
         false,
     );
+    call.next().await;
     call
 }
 

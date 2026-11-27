@@ -99,20 +99,6 @@ pub enum Command {
     // Approve(ApprovalId, Decision) is stubbed for v2
 }
 
-impl Command {
-    /// Whether this is `Cancel`, bare or addressed to the Session `session_id`.
-    pub fn is_cancel(&self, session_id: Uuid) -> bool {
-        match self {
-            Command::Cancel => true,
-            Command::SessionCommand {
-                session_id: target,
-                command,
-            } => *target == session_id && matches!(**command, Command::Cancel),
-            _ => false,
-        }
-    }
-}
-
 /// What the user decides for one waiting call. The optional note is delivered to the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
