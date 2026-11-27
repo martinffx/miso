@@ -1,0 +1,953 @@
+{
+  "feature": "model-god-object",
+  "spec": "docs/specs/2026-11-27-model-god-object/design.md",
+  "goal": "Delete the root Model: components own their state, leaf stores hold shared state, and a Runtime, App view and step functions replace it, with no visible behaviour change.",
+  "preserved_behavior": [
+    "Prompt precedence: question over approval over Config",
+    "A prompt appearing where none was closes the picker (stays closed); an approval replacing a non-approval collapses the Checklist",
+    "Accepted submit clears an unchanged draft and records history; restorations merge ahead of the draft after settle or failure, once, and are acknowledged",
+    "Interrupt order: prompt, active work, draft, exit; a prompt not yet drawn acts like the Composer",
+    "A question declined after the Agent is gone stays hidden and Ctrl-C reaches exit",
+    "Prompt tabs, scroll and arming survive republishes; question drafts drop on a new Session",
+    "Exit arm and confirm; any draft edit cancels it; Checklist toggle, paging and scroll reset",
+    "Built-ins open Config, Permissions or a picker, or quit; /quit with the Agent gone quits",
+    "Agent blocks order, hide, delivered results surviving compaction; inspector open, switch, Esc, Ctrl-C",
+    "Pending model pick survives a handled error; preparation-failure and error notices; hold release",
+    "Scrollback commits each stable line once; layout heights; fill-frame prompt; Tick merging",
+    "Every deleted test maps to a new test or 'merged into X' in its task's ledger"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Agent Store as agent client (stacked PR 1, based on main)",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Amend ADR-0014 for leaf stores and no root Model",
+          "depends_on": [],
+          "inputs": [
+            "docs/specs/2026-11-27-model-god-object/design.md",
+            "docs/adr/0014-react-style-components-stores-and-a-frame-tick.md"
+          ],
+          "description": "Add a dated amendment: stores are leaves and never call stores; state goes in a store only if someone besides its owner reads it; no root Model (Runtime, App view, step functions); the Composer is a controlled input over the Composer Store; the Agent Store is the agent client; the AgentViews decision (miso-n7i6.45) is reversed; UiMsg narrows to Tick and background results; inline pickers keep Composer focus, modal pickers take it. Replace the Consequences bullets about Model-owned state. Link the spec.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "docs/adr/0014-react-style-components-stores-and-a-frame-tick.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "none (docs)"
+            ],
+            "acceptance": [
+              "Amendment covers every decision listed in the design's Architecture rule and Delivery item 1",
+              "No Consequences bullet still describes Model-owned picker, history, Composer or prompt queue state"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Submissions, pending model and quit live in the stores",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "docs/specs/2026-11-27-model-god-object/design.md (Agent Store row)",
+            "src/ui/store/agent.rs",
+            "src/ui/store/ui.rs (awaiting, pending_model)",
+            "src/ui/realm/model/submission.rs",
+            "src/ui/realm/model.rs (submit, set_model, observe_error, on_agent_closed, quit)"
+          ],
+          "description": "Move awaiting and pending_model from UiState into the Agent Store with actions submit(text, source) (sends Command::SubmitComposer, records awaiting) and set_model(id), selectors awaiting, is_awaiting(id), pending_model, and settle matching by id; pending-model reconcile follows the existing level-triggered rule. Quit becomes a UI Store flag the run loop reads. Split the Agent Store into src/ui/store/agent/ by slice. Callers in the Model, ActivityRow and StatusBar switch to the new selectors.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/types.rs (AwaitingSubmission, SubmissionSource)"
+            ],
+            "create": [
+              "src/ui/store/agent/submission.rs"
+            ],
+            "modify": [
+              "src/ui/store/agent.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/submission.rs",
+              "src/ui/realm/components/activity.rs",
+              "src/ui/realm/components/status_bar.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "store: submit sends SubmitComposer and sets awaiting",
+              "store: a settled submission clears awaiting only for its id",
+              "store: pending model clears when the Session carries it and survives a handled error",
+              "store: quit flag",
+              "wiring: model/tests/submission.rs, status_bar.rs stay green"
+            ],
+            "acceptance": [
+              "make lint and make test green",
+              "UiState has no awaiting or pending_model field"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Focus is re-derived after every polled event",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "src/ui/realm/model.rs (frame_or_wake, update, sync_focus)",
+            "src/ui/store/screen.rs"
+          ],
+          "description": "After each polled event, even when no component message came back, re-derive the Screen and set focus, so later tasks can let components act on stores without returning messages.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "wiring: a key arriving after a decision but before the next draw reaches the newly focused component"
+            ],
+            "acceptance": [
+              "make lint and make test green"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Child agents move into the stores; AgentViews is deleted",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "src/ui/realm/agents.rs (AgentViews, ChildView)",
+            "src/ui/realm/components/agent_blocks.rs",
+            "src/ui/realm/components/inspector.rs",
+            "src/ui/realm/steps.rs (agents, new_session)",
+            "src/ui/realm/model/pickers.rs (agents rows)"
+          ],
+          "description": "Children, launch order and delivered results become an Agent Store slice updated by the gated agents step (not on every pin). Hidden children and the inspected child become UI Store facts; inspector scroll becomes Inspector-local. AgentBlocks, Inspector and the agents picker rows select from the stores. The new-Session step clears the Agent Store slice and the UI Store hidden and inspected children. Keep ChildView rendering helpers where they are used.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/ui/store/agent/children.rs"
+            ],
+            "modify": [
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/components/agent_blocks.rs",
+              "src/ui/realm/components/inspector.rs",
+              "src/ui/realm/model/pickers.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/store/screen.rs",
+              "src/ui/realm/steps.rs",
+              "src/ui/realm/model.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Agent Store children slice",
+              "requirement": "Child agent history the Session no longer states (launch order, delivered)",
+              "consumers": [
+                "AgentBlocks",
+                "Inspector",
+                "agents picker"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "store: launch order is stable across publishes",
+              "store: delivered result survives root compaction",
+              "store: new Session clears children; an unchanged Session runs no update",
+              "ledger: src/ui/realm/agents/tests.rs -> store tests",
+              "wiring: agent_blocks.rs, child_inspector.rs green"
+            ],
+            "acceptance": [
+              "make lint and make test green",
+              "AgentViews type no longer exists"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Checklist, Config and Permissions read store facts instead of Model pushes",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "src/ui/realm/components/todos.rs",
+            "src/ui/realm/components/config_prompt.rs",
+            "src/ui/realm/components/permissions.rs",
+            "src/ui/realm/model.rs (checklist_command, open/close_config, open/close_permissions)"
+          ],
+          "description": "The Checklist resets its own scroll when the todos, settled count or expansion change; paging becomes a UI Store request; UiMsg ToggleTodos and PageTodos go (the Composer dispatches). Config and Permissions are mounted once; the UI Store holds config: Option<providers> and permissions_open; each panel resets its drafts when opened.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/todos.rs",
+              "src/ui/realm/components/config_prompt.rs",
+              "src/ui/realm/components/permissions.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "component: Checklist scroll resets on todo change",
+              "component: Config reopened shows fresh providers and no stale draft",
+              "ledger: todo_checklist.rs, permissions_panel.rs drive keys instead of UiMsg"
+            ],
+            "acceptance": [
+              "make lint and make test green",
+              "No Model call into the Checklist, Config or Permissions components remains"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "The prompt queue lives in the Agent Store",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "src/ui/realm/prompts.rs (PromptQueue, WaitingSession)",
+            "src/ui/store/ui.rs (Prompts actions)",
+            "src/ui/realm/model/prompt_band.rs (decide, accepts_reply, fail_question, dismiss)",
+            "src/ui/realm/model/reported_failures.rs (prompt half)"
+          ],
+          "description": "Move the queue, sent set, a dismissed-question set and per-item failure text (including failures the UI makes when the Agent is gone) into the Agent Store, observed by the gated prompts step. decide accepts only open calls of the head and scopes the Command to the head's owner; reply accepts only the open question. A rejection or failure in the Session clears the sent mark. Remove UiAction::Prompts and UiState.prompts.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/prompts.rs (pure queue type)"
+            ],
+            "create": [
+              "src/ui/store/agent/prompts.rs"
+            ],
+            "modify": [
+              "src/ui/realm/prompts.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/reported_failures.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Agent Store prompts slice",
+              "requirement": "Prompt order and in-flight decisions the Session does not state",
+              "consumers": [
+                "Approval prompt",
+                "Question prompt",
+                "Screen",
+                "interrupt"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "store: order across roots is first-waited",
+              "store: a sent decision hides the call at once; a rejection un-marks it",
+              "store: decide on a closed or non-head call is refused; child calls are scoped",
+              "store: a dismissed question stays hidden until a new Session",
+              "ledger: approval_queue.rs, prompt_rejection.rs rules -> store tests"
+            ],
+            "acceptance": [
+              "make lint and make test green",
+              "UiState has no prompts field"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Prompts select their payload and dispatch directly",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "src/ui/realm/components/permission_prompt.rs",
+            "src/ui/realm/components/question_prompt.rs",
+            "src/ui/realm/components/prompt.rs",
+            "src/ui/realm/model/prompt_band.rs (interrupt, drawn)"
+          ],
+          "description": "Approval and Question select their head from the Agent Store through a value memo and call their setters only when it changes; Question reads its failure text and drops drafts when the root Session id changes; theme is selected from the UI Store. They dispatch decide, reply and cancel to the Agent Store. Band::interrupt becomes a free function in realm/prompts.rs taking the head and the drawn state, used by Model::interrupt until T18. The test harness drives decisions by keys.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/permission_prompt.rs",
+              "src/ui/realm/components/question_prompt.rs",
+              "src/ui/realm/components/prompt.rs",
+              "src/ui/realm/prompts.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests/harness.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "component: a key sends the decision through the Agent Store",
+              "component: a republish with the same head keeps tabs, scroll and arming",
+              "component: Question shows its failure text",
+              "ledger: prompt_panel.rs, question_panel.rs, shell_approval.rs, publish_sync.rs:86 green"
+            ],
+            "acceptance": [
+              "make lint and make test green",
+              "No set_calls, set_question or set_theme calls from the Model"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Derive the shown prompt and delete Band",
+          "depends_on": [
+            "T5",
+            "T7"
+          ],
+          "inputs": [
+            "src/ui/realm/model/prompt_band.rs",
+            "src/ui/store/screen.rs",
+            "src/ui/realm/model/layout.rs",
+            "src/ui/realm/model.rs (show_prompt, refresh_prompts)"
+          ],
+          "description": "The Screen derives the shown prompt: waiting head (question over approval), else Config if open. Prompt rows come from each prompt's desired_height at view time. A gated step closes the picker when a prompt appears where none was and collapses the Checklist when an approval replaces a non-approval. Delete Band, AppliedPrompt and UiMsg Decide, QuestionReply, ConfigClose, PermissionsClose and InspectKey.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/store/screen.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/realm/model/layout.rs",
+              "src/ui/realm/steps.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model.rs"
+            ],
+            "delete": [
+              "src/ui/realm/model/prompt_band.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "selector: Screen table including approval arriving while Config is open",
+              "step: question never collapses the Checklist; question then approval does",
+              "ledger: prompt_band.rs unit tests -> Screen selector and step tests"
+            ],
+            "acceptance": [
+              "make lint and make test green",
+              "Band no longer exists"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Every remaining Command goes through Agent Store actions",
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "src/ui/realm/model.rs (send_agent_command, cycle_mode, current_mode, current_model_name)",
+            "src/ui/realm/components/permissions.rs",
+            "src/ui/realm/components/config_prompt.rs",
+            "src/ui/realm/components/inspector.rs",
+            "src/ui/realm/components/mode_line.rs",
+            "src/ui/realm/components/status_bar.rs"
+          ],
+          "description": "cancel, set_mode, ack_restoration, permission rule edits and SetSetting become Agent Store actions; raw send is private to the store. Shared selectors mode(agent, startup) and model_name(agent, ui, startup) replace the Model getters and the ModeLine/StatusBar duplicates. Update the Agent Store entry in src/ui/CONTEXT.md.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/store/agent.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/components/permissions.rs",
+              "src/ui/realm/components/config_prompt.rs",
+              "src/ui/realm/components/inspector.rs",
+              "src/ui/realm/components/mode_line.rs",
+              "src/ui/realm/components/status_bar.rs",
+              "src/ui/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "store: each action sends its Command and reports a closed link",
+              "selector: mode and model_name fallbacks"
+            ],
+            "acceptance": [
+              "make lint and make test green",
+              "No Command:: value is built outside src/ui/store/agent*"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Composer Store (stacked PR 2, based on P1)",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "Extract a plain text editor shared by the Composer and prompt notes",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "src/ui/realm/components/composer.rs (note_editor, plain_text, allow_insertion)",
+            "src/ui/realm/components/composer/cursor.rs",
+            "src/ui/realm/components/prompt.rs (editor)"
+          ],
+          "description": "Move the editing core (TextArea, cursor hints, paste cleaning and input limits) into a plain text editor. Prompt notes use it directly and stay plain text with no pickers; the Composer wraps it and adds triggers.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/ui/realm/components/text_editor.rs"
+            ],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/composer/cursor.rs",
+              "src/ui/realm/components/prompt.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "TextEditor",
+              "requirement": "Prompt notes need editing without Composer Store or pickers",
+              "consumers": [
+                "Composer",
+                "Approval and Question notes"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "existing composer and prompt note tests green",
+              "editor: paste over the limit is refused"
+            ],
+            "acceptance": [
+              "make lint and make test green",
+              "Composer::note_editor and plain_text are gone"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Composer Store",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "docs/specs/2026-11-27-model-god-object/design.md (Composer Store row)",
+            "src/ui/realm/composer_history.rs",
+            "src/ui/realm/model/submission.rs (settle, edited)"
+          ],
+          "description": "New leaf store: draft Arc<str> and cursor, Composer History, argument hint (SkillCatalog given at construction), line_count selector; actions edit, write(text, placement), clear, older, newer, settle(accepted), restore(text).",
+          "files": {
+            "reuse": [
+              "src/ui/realm/composer_history.rs"
+            ],
+            "create": [
+              "src/ui/store/composer.rs",
+              "src/ui/store/composer/tests.rs"
+            ],
+            "modify": [
+              "src/ui/store.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ComposerStore",
+              "requirement": "The draft has six writers",
+              "consumers": [
+                "Composer",
+                "Picker",
+                "settle and restore steps",
+                "interrupt"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "store: settle clears only an unchanged draft and records history",
+              "store: older/newer browse and reconcile",
+              "store: restore merges ahead of the draft",
+              "store: hint follows a skill command",
+              "ledger: model/tests/composer_history.rs rules -> store tests"
+            ],
+            "acceptance": [
+              "make lint and make test green"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "The Composer is a controlled input",
+          "depends_on": [
+            "T11"
+          ],
+          "inputs": [
+            "src/ui/realm/components/composer.rs",
+            "src/ui/realm/model.rs (write_composer, replace_composer, composer_changed, history_*, submit, restyle_prompts_and_composer)",
+            "src/ui/store/ui.rs (exit)"
+          ],
+          "description": "The Composer dispatches edit per keystroke and resyncs its editor when the store's draft Arc is not ptr_eq to the last synced, checked at the start of key handling and in draw, keeping focus. locked is derived from awaiting; theme and hint are selected; Up/Down and Enter (Agent Store submit then Composer Store) are handled by the Composer. Exit confirmation records the draft Arc it was armed on and is armed only while the draft is still that Arc. Delete the Model's Composer writers and UiMsg SubmitComposer, ComposerChanged, HistoryOlder, HistoryNewer. The harness drives submission by keys.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/realm/components/mode_line.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/pickers.rs",
+              "src/ui/realm/model/tests/harness.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "component: a keystroke updates the store draft",
+              "component: an outside write replaces the editor text before the next key",
+              "component: locked while awaiting",
+              "selector: exit is disarmed after any draft change",
+              "ledger: input_edge_cases.rs, skill_commands.rs, mode_line.rs, frame_tick.rs:146 green"
+            ],
+            "acceptance": [
+              "make lint and make test green",
+              "restyle_prompts_and_composer, write_composer and replace_composer are gone"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Settle and restorations are steps; delete Submission and Restorations",
+          "depends_on": [
+            "T12"
+          ],
+          "inputs": [
+            "src/ui/realm/model/submission.rs",
+            "src/ui/realm/model/restorations.rs",
+            "src/ui/realm/steps.rs (submission, restorations)",
+            "src/ui/realm/model.rs (finish_*_submission, flush_restorations, on_agent_closed)"
+          ],
+          "description": "The settle step calls Composer Store settle; built-in outcome routing stays on the Model until T20. The restore step runs when restorations moved, a submission settled or failed this frame, or the Agent closed; it calls Composer Store restore then Agent Store ack_restoration. Restoration bookkeeping (buffered while awaiting, inserted set) lives in the Agent Store.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/steps.rs",
+              "src/ui/store/agent.rs",
+              "src/ui/realm/model.rs"
+            ],
+            "delete": [
+              "src/ui/realm/model/submission.rs",
+              "src/ui/realm/model/restorations.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "store: a restoration is inserted once",
+              "wiring: restoration buffered while awaiting lands after the settle",
+              "ledger: model/tests/submission.rs -> store tests plus one wiring test"
+            ],
+            "acceptance": [
+              "make lint and make test green"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Picker component (stacked PR 3, based on P2)",
+      "tasks": [
+        {
+          "id": "T14",
+          "name": "Picker component and the command picker",
+          "depends_on": [
+            "T13"
+          ],
+          "inputs": [
+            "src/ui/realm/model/pickers.rs",
+            "src/ui/realm/slash/picker.rs",
+            "src/ui/realm/slash/catalog.rs",
+            "src/ui/realm/slash/render.rs",
+            "src/ui/realm/components/composer.rs (PickerRoute, picker messages)"
+          ],
+          "description": "Add a UI Store picker slice: an open request (kind, optional provider list, counter) and navigation requests from the Composer. Mount a Picker that owns query, selection and rows, sets itself up in on when it sees a new request, draws itself with the existing render functions, and reports desired_height. For the inline / picker the Composer keeps focus and forwards Up, Down, Enter, Esc, Ctrl-N and Ctrl-P; the Picker reads its query from the draft token. Selection effects fan out to the Composer, Agent and UI Stores. Delete PickerRoute, the / path of apply_picker_effect and render_picker_* in Model::view.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/slash/picker.rs",
+              "src/ui/realm/slash/catalog.rs",
+              "src/ui/realm/slash/render.rs"
+            ],
+            "create": [
+              "src/ui/realm/components/picker.rs",
+              "src/ui/realm/components/picker/tests.rs"
+            ],
+            "modify": [
+              "src/ui/store/ui.rs",
+              "src/ui/store/screen.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/model/layout.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/pickers.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Picker component",
+              "requirement": "A picker is a component drawn by itself",
+              "consumers": [
+                "root layout"
+              ]
+            },
+            {
+              "name": "UI Store picker slice",
+              "requirement": "Layout, Screen and the Composer read whether a picker is open",
+              "consumers": [
+                "App view",
+                "Screen",
+                "Composer"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "component: typing /mo filters by the draft token",
+              "component: Enter on a command writes the draft through the Composer Store",
+              "ledger: command_picker.rs, picker_state.rs, pickers/tests.rs (command part), builtin_commands.rs"
+            ],
+            "acceptance": [
+              "make lint and make test green"
+            ]
+          }
+        },
+        {
+          "id": "T15",
+          "name": "File picker and file search owned by the Picker",
+          "depends_on": [
+            "T14"
+          ],
+          "inputs": [
+            "src/ui/realm/file_reference.rs",
+            "src/ui/realm/model/pickers.rs (file references)",
+            "src/ui/realm/components/composer.rs (@ trigger)"
+          ],
+          "description": "The @ picker reads its query from the draft token; the Composer keeps editing (newlines, Backspace over @ closes it, cleaned paste). The Picker holds FileSearch and its receiver and drains results on Tick in on. Delete UiMsg::FileReferenceSearchFinished and the Model's file paths.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/file_reference.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/picker.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/pickers.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "component: results from a fake search fill the list on Tick",
+              "component: Backspace over @ closes the picker",
+              "ledger: file_picker.rs, file_reference.rs"
+            ],
+            "acceptance": [
+              "make lint and make test green"
+            ]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "Modal pickers take focus; delete Pickers",
+          "depends_on": [
+            "T15"
+          ],
+          "inputs": [
+            "src/ui/realm/model/pickers.rs (models, modes, themes, agents, providers)",
+            "src/ui/store/screen.rs"
+          ],
+          "description": "Model, mode, theme, agents and providers pickers take focus through the Screen and fan out their effects (set_model, set_mode, theme, hidden, inspected). Delete model/pickers.rs, PickerEffect handling and UiMsg OpenPicker and Picker*. Add the Picker to src/ui/CONTEXT.md.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/picker.rs",
+              "src/ui/store/screen.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/CONTEXT.md"
+            ],
+            "delete": [
+              "src/ui/realm/model/pickers.rs",
+              "src/ui/realm/model/pickers/tests.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "component: selecting a model sends set_model and closes",
+              "ledger: mode_picker.rs, provider_picker.rs, model_theme_picker.rs, rest of pickers/tests.rs"
+            ],
+            "acceptance": [
+              "make lint and make test green",
+              "Pickers type no longer exists"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "No Model (stacked PR 4, based on P3)",
+      "tasks": [
+        {
+          "id": "T17",
+          "name": "Stream Section becomes the UI Store transcript slice",
+          "depends_on": [
+            "T16"
+          ],
+          "inputs": [
+            "src/ui/views/stream_section.rs",
+            "src/ui/realm/model.rs (commit_transcript, flush_stable_uncommitted_lines, root_needs_tick)",
+            "src/ui/realm/components/stream_section.rs"
+          ],
+          "description": "Hold StreamSection beside the UI Store reducer state (UiStore gets a hand-written Debug) with commit(session, insert), live_tail and live_line_count as store methods; fold root_needs_tick into its memo; move the restore-time flush too. The StreamSection component selects the tail.",
+          "files": {
+            "reuse": [
+              "src/ui/views/stream_section.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/store/ui.rs",
+              "src/ui/realm/components/stream_section.rs",
+              "src/ui/realm/model.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "store: commit hands each stable line to insert once",
+              "store: width change replans",
+              "ledger: stream_projection.rs, stream_replanning.rs, scrollback.rs, live_tool_progress.rs, agent_viewport.rs, agent_events.rs"
+            ],
+            "acceptance": [
+              "make lint and make test green"
+            ]
+          }
+        },
+        {
+          "id": "T18",
+          "name": "Pure interrupt_action",
+          "depends_on": [
+            "T16"
+          ],
+          "inputs": [
+            "src/ui/realm/model.rs (interrupt)",
+            "src/ui/realm/prompts.rs (prompt interrupt fn)"
+          ],
+          "description": "interrupt_action(&AgentStore, &UiStore, &ComposerStore, focus) -> InterruptAction; the Composer, prompts and Inspector call it and carry out the result. Delete Model::interrupt and UiMsg::Interrupt.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/ui/realm/interrupt.rs",
+              "src/ui/realm/interrupt/tests.rs"
+            ],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/permission_prompt.rs",
+              "src/ui/realm/components/question_prompt.rs",
+              "src/ui/realm/components/inspector.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "InterruptAction",
+              "requirement": "One interrupt order shared by every focused component",
+              "consumers": [
+                "Composer",
+                "Approval",
+                "Question",
+                "Inspector"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "table: every ordering case incl. prompt not yet drawn and hold",
+              "ledger: interrupt_hold.rs -> table rows plus wiring"
+            ],
+            "acceptance": [
+              "make lint and make test green"
+            ]
+          }
+        },
+        {
+          "id": "T19",
+          "name": "Measure trait and the App view",
+          "depends_on": [
+            "T17"
+          ],
+          "inputs": [
+            "src/ui/realm/model.rs (view, view_inspector, measure_layout)",
+            "src/ui/realm/model/layout.rs"
+          ],
+          "description": "Add trait Measure (desired_height(width, budget)) on the Composer, prompts, Picker, StreamSection, Checklist and AgentBlocks. app.rs is a pure layout over the Screen and measured heights, reached through typed component access; layout.rs moves to realm/layout.rs; drop the Shared ChecklistView and AgentBlocksView handles.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/ui/realm/app.rs"
+            ],
+            "modify": [
+              "src/ui/realm/components/todos.rs",
+              "src/ui/realm/components/agent_blocks.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/picker.rs",
+              "src/ui/realm/components/stream_section.rs",
+              "src/ui/realm/model.rs"
+            ],
+            "delete": [
+              "src/ui/realm/model/layout.rs"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "Measure",
+              "requirement": "Layout needs heights from component-local state",
+              "consumers": [
+                "App view"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "ledger: layout.rs, footer_rows.rs, short_terminal.rs, view_render.rs, rendering.rs, terminals.rs green against the App view"
+            ],
+            "acceptance": [
+              "make lint and make test green"
+            ]
+          }
+        },
+        {
+          "id": "T20",
+          "name": "Steps as free functions; delete Model::handle",
+          "depends_on": [
+            "T18",
+            "T19"
+          ],
+          "inputs": [
+            "src/ui/realm/steps.rs",
+            "src/ui/realm/model.rs (observe_session, observe_error, release_hold, finish_accepted_submission)",
+            "src/ui/realm/model/reported_failures.rs"
+          ],
+          "description": "Step bodies move into steps.rs as functions over (previous, &Session, &stores) in the design's order: new Session reset, settle and built-in outcomes (to the UI Store), restorations, prompt appearance, error and pending-model reconcile with preparation-failure notices, hold release. Delete reported_failures.rs and Model::handle.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/steps.rs",
+              "src/ui/realm/model.rs"
+            ],
+            "delete": [
+              "src/ui/realm/model/reported_failures.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "step: each step with real stores; unchanged Session runs nothing",
+              "ledger: publish_sync.rs, published_state.rs, builtin_commands.rs (wiring)"
+            ],
+            "acceptance": [
+              "make lint and make test green",
+              "UiMsg has only Tick and background variants"
+            ]
+          }
+        },
+        {
+          "id": "T21",
+          "name": "Runtime replaces the Model; delete model.rs",
+          "depends_on": [
+            "T20"
+          ],
+          "inputs": [
+            "src/ui/realm/model.rs (run, run_loop, frame_or_wake, build, mount_*)",
+            "src/ui/realm/model/tests/fixtures.rs",
+            "src/ui/realm/model/tests/harness.rs"
+          ],
+          "description": "run.rs owns the terminal, Application, store handles, clock, previous Session, git schedule and the 16 ms loop with Tick merging and focus after every event; mount wiring moves from Model::build. Remaining wiring tests and their fixtures move to realm/run/tests/. Delete model.rs and model/, remove the allowlist entry, update docs/ui-architecture.md and src/ui/CONTEXT.md (Runtime).",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/ui/realm/run.rs",
+              "src/ui/realm/run/tests.rs"
+            ],
+            "modify": [
+              "src/ui/realm.rs",
+              "scripts/file-size-allowlist",
+              "docs/ui-architecture.md",
+              "src/ui/CONTEXT.md"
+            ],
+            "delete": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "Runtime",
+              "requirement": "Something must own the terminal and frame loop once the Model is gone",
+              "consumers": [
+                "main entry point"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "ledger: frame_tick.rs, model_lifecycle.rs -> run/tests",
+              "all remaining wiring tests green"
+            ],
+            "acceptance": [
+              "make lint and make test green",
+              "src/ui/realm/model.rs does not exist",
+              "Every new file under 500 lines; none over 1000",
+              "Manual run: submit, approval, question, /model, @file, Ctrl-C twice, inspector, /config"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
