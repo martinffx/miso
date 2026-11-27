@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 /// Starts one fresh delegated assignment and returns only after its terminal outcome is applied
 /// to its Session. The child's record is saved by its Live Session, last when that is dropped.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn child_task<P: Provider + Send + 'static>(
+pub(crate) async fn child_task<P: Provider + Send + Sync + 'static>(
     command_rx: mpsc::UnboundedReceiver<Command>,
     provider: P,
     session: Session,

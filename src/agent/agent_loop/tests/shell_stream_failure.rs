@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::agent_loop::active_choice::ActiveChoice;
-use crate::agent::agent_loop::submission::{TurnActivity, handle_submission};
+use crate::agent::agent_loop::submission::handle_submission;
 use crate::agent::types::ToolItemStatus;
 use crate::agent::types::Turn;
 use crate::agent::types::UserTurnStatus;

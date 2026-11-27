@@ -4,13 +4,10 @@
 
 use super::prompt_decisions::refuse_reply;
 use super::root_subagents::{RootSubagents, route_command};
-use super::send_error;
-use super::submission::{TurnActivity, record_submission};
+use super::{TurnActivity, record_submission, send_error};
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{
-    AcceptedSubmission, AgentError, Builtin, Command, ProviderEntry, SubmissionId, UiPicker,
-};
+use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, Command, ProviderEntry};
 use crate::agent::types::CallSettings;
 use crate::auth::{CredentialStatus, credential_status};
 use crate::config::{ModelId, ProviderKind, Setting};
@@ -121,7 +118,7 @@ pub(super) struct ActiveChoice<P> {
     settings: CallSettings,
     modes: PromptModeRegistry,
     mode: PromptMode,
-    provider: Arc<tokio::sync::Mutex<P>>,
+    provider: Arc<P>,
     switch: Option<ProviderSwitch<P>>,
 }
 
@@ -142,7 +139,7 @@ impl<P> ActiveChoice<P> {
             settings,
             modes,
             mode,
-            provider: Arc::new(tokio::sync::Mutex::new(provider)),
+            provider: Arc::new(provider),
             switch,
         })
     }
@@ -157,7 +154,7 @@ impl<P> ActiveChoice<P> {
 
     /// The provider the next call streams from. A call owns its handle, so a later swap never
     /// reaches a call that is open: the swap only happens while none is.
-    pub(super) fn provider(&self) -> Arc<tokio::sync::Mutex<P>> {
+    pub(super) fn provider(&self) -> Arc<P> {
         self.provider.clone()
     }
 
@@ -177,26 +174,17 @@ impl<P> ActiveChoice<P> {
         )
     }
 
-    /// Answers `/provider`: the Providers picker when idle, otherwise a failure.
+    /// Answers `/provider`: the providers for the picker when idle, otherwise why not.
     pub(super) fn choose_provider(
         &self,
-        live: &mut LiveSession,
-        submission_id: SubmissionId,
+        current: ProviderKind,
         activity: TurnActivity,
-    ) {
-        let current = live.session().settings().model.provider();
-        let result = match (self.provider_entries(current), activity) {
+    ) -> Result<Vec<ProviderEntry>, &'static str> {
+        match (self.provider_entries(current), activity) {
             (None, _) => Err("provider switching is unavailable"),
             (Some(_), TurnActivity::Running) => Err(TURN_ACTIVE_REFUSAL),
-            (Some(entries), TurnActivity::Idle) => Ok(AcceptedSubmission::Builtin(
-                Builtin::OpenPicker(UiPicker::Providers(entries)),
-            )),
-        };
-        record_submission(
-            live,
-            submission_id,
-            result.map_err(|message| AgentError::Other(message.into())),
-        );
+            (Some(entries), TurnActivity::Idle) => Ok(entries),
+        }
     }
 
     /// Switches the Mode Prompt for future provider calls and publishes it; an unknown mode is
@@ -303,7 +291,7 @@ impl<P> ActiveChoice<P> {
         match resolved {
             Ok(new_provider) => {
                 tracing::info!(from = %self.settings.model, to = %model, "switched provider");
-                self.provider = Arc::new(tokio::sync::Mutex::new(new_provider));
+                self.provider = Arc::new(new_provider);
                 self.apply_model(model, live)
             }
             Err(error) => {

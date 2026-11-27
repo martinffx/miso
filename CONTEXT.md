@@ -37,7 +37,7 @@ A conversation context, owned and written only by the Agent and read by the UI, 
 _Avoid_: Transcript, chat log when the resumable scope matters.
 
 **Agent loop**:
-The Agent's single task that receives Commands, drives Provider calls and tools, and publishes the Session.
+The task that owns one Live Session: it receives Commands, drives Provider Calls and tools, and publishes that Session. The root and each Subagent Run have their own.
 _Avoid_: Loop task, run loop.
 
 **Live Session**:

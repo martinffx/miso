@@ -57,8 +57,16 @@ One user-authored message inside a User Turn.
 _Avoid_: Command payload, raw input line.
 
 **Provider Call**:
-One model request: its provider stream, the tool calls the stream assembles and the count of calls its turn has seen across continuation streams.
+One model request: its provider stream and the tool calls the stream assembles.
 _Avoid_: Call state, stream state.
+
+**Work**:
+The tool calls and file-reference reads an Agent loop has in flight, and the Start latch that says whether the loop may start the next Provider Call.
+_Avoid_: Pending work, in-flight state.
+
+**Start latch**:
+The flag in Work that says whether the Agent loop may start the next Provider Call.
+_Avoid_: Start flag, provider gate.
 
 **Active Choice**:
 The Provider, Model, reasoning effort and Mode the next Provider Call uses. Only the Agent changes it, and a change to the Model may swap the Provider.

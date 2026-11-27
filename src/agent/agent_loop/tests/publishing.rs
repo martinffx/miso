@@ -129,7 +129,7 @@ async fn each_streamed_delta_is_published_once() {
         session.select_ready_user_turns();
         session.start_assistant_turn().unwrap();
     });
-    let mut call = streaming_call(Vec::new());
+    let mut call = streaming_call(Vec::new()).await;
     for event in [
         ProviderEvent::TextDelta("a".into()),
         ProviderEvent::ReasoningSummaryDelta {
@@ -138,7 +138,7 @@ async fn each_streamed_delta_is_published_once() {
         },
     ] {
         let before = view.observe();
-        call.apply(&mut runtime, Some(event)).await.unwrap();
+        call.apply(&mut runtime, Some(event)).unwrap();
         assert!(!before.same(&view.observe()), "the delta is published");
     }
 }
@@ -161,7 +161,7 @@ async fn tool_argument_and_reasoning_text_deltas_under_the_limit_publish_nothing
         session.select_ready_user_turns();
         session.start_assistant_turn().unwrap();
     });
-    let mut call = streaming_call(vec!["shell".into()]);
+    let mut call = streaming_call(vec!["shell".into()]).await;
     call.apply(
         &mut runtime,
         Some(ProviderEvent::ToolCallStarted {
@@ -170,7 +170,6 @@ async fn tool_argument_and_reasoning_text_deltas_under_the_limit_publish_nothing
             name: "shell".into(),
         }),
     )
-    .await
     .unwrap();
     let published = view.observe();
     for event in [
@@ -183,7 +182,7 @@ async fn tool_argument_and_reasoning_text_deltas_under_the_limit_publish_nothing
             delta: "thinking".into(),
         },
     ] {
-        call.apply(&mut runtime, Some(event)).await.unwrap();
+        call.apply(&mut runtime, Some(event)).unwrap();
         assert!(
             published.same(&view.observe()),
             "a delta that changes nothing publishes nothing"

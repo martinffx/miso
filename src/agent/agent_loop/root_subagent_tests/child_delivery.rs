@@ -84,23 +84,18 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         let (calls, mut prompts) = mpsc::unbounded_channel();
         let (commands, input) = mpsc::unbounded_channel();
         let run = tokio::spawn(run_agent_loop(LoopConfig {
-            commands: input,
-            provider: DeliveryProvider(calls),
-            settings: CallSettings::default(),
-            session,
-            live: runtime,
-            prompt_modes: PromptModeRegistry::built_in(),
-            mode_id: "code".into(),
-            instructions: InstructionSet::default(),
-            registry: Arc::new(ToolRegistry::default()),
-            limits: ToolLimits::default(),
-            skills: Arc::default(),
             wiring: LoopWiring {
                 catalog: Some(catalog),
                 subagents: Some(children),
-                rules: crate::agent::shell_permissions::LoopRules::None,
                 ..LoopWiring::default()
             },
+            ..LoopConfig::new(
+                input,
+                DeliveryProvider(calls),
+                session,
+                runtime,
+                Arc::new(ToolRegistry::default()),
+            )
         }));
         let busy_stream = if scenario.starts_with("busy") {
             commands
@@ -384,23 +379,18 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
 
     let flush = runtime.flush_handle();
     let run = tokio::spawn(run_agent_loop(LoopConfig {
-        commands: input,
-        provider: DeliveryProvider(calls),
-        settings: CallSettings::default(),
-        session,
-        live: runtime,
-        prompt_modes: PromptModeRegistry::built_in(),
-        mode_id: "code".into(),
-        instructions: InstructionSet::default(),
-        registry: Arc::new(registry),
-        limits: ToolLimits::default(),
-        skills: Arc::default(),
         wiring: LoopWiring {
             catalog: Some(Arc::new(AgentCatalog::default())),
             subagents: Some(children),
-            rules: crate::agent::shell_permissions::LoopRules::None,
             ..LoopWiring::default()
         },
+        ..LoopConfig::new(
+            input,
+            DeliveryProvider(calls),
+            session,
+            runtime,
+            Arc::new(registry),
+        )
     }));
     commands
         .send(Command::SubmitComposer {
