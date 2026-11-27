@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Fails when a tracked .rs file is over the hard limit and not allowlisted; warns over the target.
 # See ADR-0003. Each allowlist line is "<max lines> <path>": a listed file may not grow past its
-# recorded size, and the list only shrinks. Remove a file once it is under the limit.
+# recorded size, and the list only shrinks: a file under its recorded size fails until the entry
+# is lowered, so headroom from a shrink cannot be spent on growth. Remove a file once it is under
+# the limit.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,6 +20,9 @@ while read -r lines file; do
       fail=1
     elif (( lines > max )); then
       echo "error: $file grew to $lines lines (allowlisted at $max)" >&2
+      fail=1
+    elif (( lines < max )); then
+      echo "error: $file shrank to $lines lines; lower its entry in $allowlist from $max" >&2
       fail=1
     else
       echo "allowlisted: $file ($lines of $max lines)"
