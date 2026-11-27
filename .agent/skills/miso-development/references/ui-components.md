@@ -22,26 +22,34 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | Child sessions and the inspector's state | `src/ui/realm/agents.rs` (`AgentViews`, Model-held behind a `Shared` handle that the agent blocks select from) |
 | Theme | `src/ui/theme.rs`; the active theme is a UI Store fact (`ActiveTheme`) that components read in their draw; the prompts and the Composer are the exception: `Model::restyle_prompts_and_composer` restyles them when the theme moves |
 
+## The Model is frozen
+
+`src/ui/realm/model.rs` is being deleted (`docs/specs/2026-11-27-model-god-object/`). Add no
+`Model` fields, no Model-held modules, no `UiMsg` variants and no `Model::update`/`handle` arms.
+State lives in the component that reads it, or in a store (the Agent Store, the UI Store) when the
+layout, the Screen, a step or another component reads it too. The Model gets mount and step wiring
+only.
+
 ## Checklist: add a component
 
 1. Write the Selector: an O(1) `fn foo_props(agent, ui, ..) -> FooProps` that clones `imbl` vectors and `Arc`s and never walks the transcript; a scan goes through a `Memo` it is handed (as `activity_props` does with `SessionTurnMemo`). Implement `Same` for `FooProps` (`src/identity.rs` has `same_vec`, `same_vec_by`, `same_map`).
 2. Put derived rows in a `Memo` keyed by the props (and the width). Model it on `src/ui/views/checklist.rs`; `src/ui/realm/components/mode_line.rs` is the smallest component.
 3. Write the tuirealm `Component`: it holds `Shared<AgentStore>` / `Shared<UiStore>` handles, selects in `view`, and writes nothing in a draw except its own clamped state.
 4. Lift a fact into the UI Store (a `UiState` field and a `UiAction`) only when the root layout or another component needs it. Otherwise keep it local.
-5. Mount it in `Model` and register its `Id` in `src/ui/realm/types.rs`; draw it from `Model::view`.
+5. Register its `Id` in `src/ui/realm/types.rs`, mount it, and draw it from `Model::view`: wiring only, no new Model field.
 6. Test with injected stores, a frozen clock and a ratatui buffer (see testing.md), plus "equal props do no rebuild".
 7. Add any new term to `src/ui/CONTEXT.md`.
 
 ## Checklist: add a Session-reacting step
 
 1. Add a function to `src/ui/realm/steps.rs` that takes the previous root (`Option<&Session>`) and the new one and says whether the slice moved. Use `moved` with `Same`; use `PartialEq` for a reset key.
-2. Call it from `Model::observe_session` in the right order, and make the step idempotent.
+2. Call it from `Model::observe_session` in the right order, and make the step idempotent. The step acts by dispatching to stores; it adds no Model field.
 3. Add a `UiHarness` test: publish, assert the step ran; publish an unrelated change and assert it did not run again.
 
 ## Checklist: add a key handler
 
-1. The component whose Screen `keys` match handles the key in its `on` and changes its own state. Return a `UiMsg` only for an effect the Model still owns, and add the variant in `src/ui/realm/types.rs` only then.
-2. Handle that `UiMsg` in `Model::update`. The handler must be idempotent.
+1. The component whose Screen `keys` match handles the key in its `on`: it changes its own state or dispatches to the store it holds. Do not add a `UiMsg` variant or a `Model::update` arm; existing ones are being removed.
+2. If the effect needs state another component owns, lift that state into a store both can reach instead of routing through the Model.
 3. If the Agent must act, call `AgentStore::dispatch(Command)`; read the returned state's error where a draft must be kept. Never touch the Session.
 4. Test through `UiHarness::key` and assert on commands sent and frames.
 
