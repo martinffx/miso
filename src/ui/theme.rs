@@ -102,19 +102,19 @@ pub fn canonical_name(theme_name: &str) -> &'static str {
 }
 
 /// The built-in theme name `theme` is, falling back to the configured name's, then `default`.
-pub fn name_for(theme: &UiTheme, configured_name: &str) -> String {
+pub fn name_for(theme: &UiTheme, configured_name: &str) -> &'static str {
     let canonical = canonical_name(configured_name);
     if *theme == resolve(canonical) {
-        return canonical.to_string();
+        return canonical;
     }
 
     for candidate in ["catppuccin", "dracula", "gruvbox", "solarized"] {
         if *theme == resolve(candidate) {
-            return candidate.to_string();
+            return candidate;
         }
     }
 
-    "default".to_string()
+    "default"
 }
 
 /// Parse a user-provided `#RRGGBB` color for custom themes.
