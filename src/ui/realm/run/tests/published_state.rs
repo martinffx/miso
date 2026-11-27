@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::types::apply_certain_decider;
+use crate::agent::types::apply_decider;
 
 #[test]
 fn the_terminal_size_is_read_once_per_draw_and_stays_until_the_next() {
@@ -107,10 +109,11 @@ fn submit_draft(
 }
 
 fn reject_restored_user_turn(session: &mut Session, text: &str) {
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new(text))
-        .unwrap();
-    session.reject_user_turn(turn_id).unwrap();
+    let turn_id = apply_decider(session, |s| {
+        s.create_pending_user_turn(UserMessage::new(text))
+    })
+    .unwrap();
+    apply_decider(session, |s| s.reject_user_turn(turn_id)).unwrap();
 }
 
 fn sink_realm_model() -> (
@@ -347,14 +350,16 @@ fn a_root_compaction_keeps_the_prompt_order_and_the_delivered_outcomes() {
     // One child finished and its result reached the root's turns: it is delivered.
     let mut done = viewport_child_labeled(&root, "Finished", None, "Finished Task".into());
     harness.child(root_id, done.clone());
-    done.settle_delegation(RunOutcome::Completed {
-        response: "done".into(),
+    apply_decider(&mut done, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "done".into(),
+        })
     })
     .unwrap();
     harness.child(root_id, done.clone());
-    root.import_child_result(&done);
-    root.test_select_child_results(true);
-    root.test_accept_child_results();
+    apply_certain_decider(&mut root, |s| s.import_child_result(&done));
+    apply_certain_decider(&mut root, |s| s.select_child_results(true));
+    apply_certain_decider(&mut root, Session::accept_child_results);
     harness.root(root.clone());
     assert!(
         !agent_viewport_text(&mut harness.model).contains("Finished"),

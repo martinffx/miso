@@ -251,7 +251,9 @@ impl PromptQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::types::Approver;
+    use crate::agent::types::{
+        Approver, apply_certain_decider, apply_decider, apply_start_assistant_turn,
+    };
 
     fn gate_request() -> crate::tool::GateRequest {
         crate::tool::GateRequest {
@@ -268,22 +270,26 @@ mod tests {
     /// A session whose response is complete with `calls` calls waiting for approval.
     fn waiting_session(calls: usize) -> (Session, Vec<ItemId>) {
         let mut session = Session::default();
-        session.start_assistant_turn().unwrap();
+        apply_start_assistant_turn(&mut session).unwrap();
         let ids: Vec<ItemId> = (0..calls)
             .map(|index| {
-                let id = session
-                    .append_provider_tool_call(
+                let id = apply_decider(&mut session, |s| {
+                    s.append_provider_tool_call(
                         format!("fc_{index}"),
                         format!("call_{index}"),
                         "shell",
                         r#"{"command":"pwd"}"#,
                     )
-                    .unwrap();
-                session.prepare_provider_tool(id, gate_request()).unwrap();
+                })
+                .unwrap();
+                apply_decider(&mut session, |s| {
+                    s.prepare_provider_tool(id, gate_request())
+                })
+                .unwrap();
                 id
             })
             .collect();
-        assert!(session.await_tool_response());
+        assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
         (session, ids)
     }
 
@@ -317,7 +323,10 @@ mod tests {
         };
         assert_eq!(waiting(&root), 1);
 
-        child.approve_provider_tool(ids[0], Approver::Auto).unwrap();
+        apply_decider(&mut child, |s| {
+            s.approve_provider_tool(ids[0], Approver::Auto)
+        })
+        .unwrap();
         root.live_mut().put_child(child);
 
         assert_eq!(waiting(&root), 0);
@@ -326,11 +335,12 @@ mod tests {
     #[test]
     fn a_streaming_turn_has_nothing_waiting() {
         let mut root = Session::default();
-        root.start_assistant_turn().unwrap();
-        let id = root
-            .append_provider_tool_call("fc", "call", "shell", "{}")
-            .unwrap();
-        root.prepare_provider_tool(id, gate_request()).unwrap();
+        apply_start_assistant_turn(&mut root).unwrap();
+        let id = apply_decider(&mut root, |s| {
+            s.append_provider_tool_call("fc", "call", "shell", "{}")
+        })
+        .unwrap();
+        apply_decider(&mut root, |s| s.prepare_provider_tool(id, gate_request())).unwrap();
         assert!(waiting_sessions(&root, []).is_empty());
     }
 
@@ -344,9 +354,15 @@ mod tests {
                 .collect()
         };
         assert_eq!(waiting_ids(&root), ids);
-        root.approve_provider_tool(ids[0], Approver::Auto).unwrap();
+        apply_decider(&mut root, |s| {
+            s.approve_provider_tool(ids[0], Approver::Auto)
+        })
+        .unwrap();
         assert_eq!(waiting_ids(&root), vec![ids[1]]);
-        root.approve_provider_tool(ids[1], Approver::Auto).unwrap();
+        apply_decider(&mut root, |s| {
+            s.approve_provider_tool(ids[1], Approver::Auto)
+        })
+        .unwrap();
         assert!(waiting_sessions(&root, []).is_empty());
     }
 
@@ -369,24 +385,25 @@ mod tests {
 
     /// Appends an asked question call to the session's open turn.
     fn ask(session: &mut Session, index: usize) -> ItemId {
-        let id = session
-            .append_provider_tool_call(
+        let id = apply_decider(session, |s| {
+            s.append_provider_tool_call(
                 format!("fc_q{index}"),
                 format!("call_q{index}"),
                 "question",
                 QUESTION_INPUT,
             )
-            .unwrap();
-        session.ask_provider_question(id).unwrap();
+        })
+        .unwrap();
+        apply_decider(session, |s| s.ask_provider_question(id)).unwrap();
         id
     }
 
     /// A session whose response is complete with `questions` asked questions.
     fn asking_session(questions: usize) -> (Session, Vec<ItemId>) {
         let mut session = Session::default();
-        session.start_assistant_turn().unwrap();
+        apply_start_assistant_turn(&mut session).unwrap();
         let ids = (0..questions).map(|i| ask(&mut session, i)).collect();
-        assert!(session.await_tool_response());
+        assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
         (session, ids)
     }
 
@@ -414,14 +431,15 @@ mod tests {
     #[test]
     fn a_session_lists_its_approvals_first_then_every_asked_question() {
         let mut root = Session::default();
-        root.start_assistant_turn().unwrap();
-        let call = root
-            .append_provider_tool_call("fc_s", "call_s", "shell", r#"{"command":"pwd"}"#)
-            .unwrap();
-        root.prepare_provider_tool(call, gate_request()).unwrap();
+        apply_start_assistant_turn(&mut root).unwrap();
+        let call = apply_decider(&mut root, |s| {
+            s.append_provider_tool_call("fc_s", "call_s", "shell", r#"{"command":"pwd"}"#)
+        })
+        .unwrap();
+        apply_decider(&mut root, |s| s.prepare_provider_tool(call, gate_request())).unwrap();
         let first = ask(&mut root, 0);
         let second = ask(&mut root, 1);
-        assert!(root.await_tool_response());
+        assert!(apply_certain_decider(&mut root, |s| s.await_tool_response()));
         let mut queue = PromptQueue::default();
         observe(&mut queue, &root, &[]);
 
@@ -451,8 +469,10 @@ mod tests {
         );
 
         // The snapshot stops listing the call, so the overlay entry goes with it.
-        root.approve_provider_tool(ids[0], Approver::Manual { note: None })
-            .unwrap();
+        apply_decider(&mut root, |s| {
+            s.approve_provider_tool(ids[0], Approver::Manual { note: None })
+        })
+        .unwrap();
         observe(&mut queue, &root, &[]);
         assert_eq!(
             head_items(&queue),

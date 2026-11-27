@@ -17,10 +17,10 @@ async fn plain_text_turn_completes_as_user_and_assistant_turns() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -82,9 +82,9 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -178,9 +178,9 @@ async fn settled_provider_tool_calls_start_one_native_continuation() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {

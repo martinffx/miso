@@ -3,8 +3,9 @@
 //! after the `Session` representation changes.
 
 use super::*;
+use crate::agent::types::{apply_certain_decider, apply_decider};
 use crate::project::Project;
-use crate::session_store::{SessionRecord, SessionStore};
+use crate::session_store::{SessionStore, StoredSession};
 use std::time::Instant;
 
 const TURNS: usize = 300;
@@ -17,19 +18,23 @@ const RUNS: u32 = 50;
 fn long_session() -> Session {
     let mut session = Session::default();
     for index in 0..TURNS / 2 {
-        session
-            .create_pending_user_turn(UserMessage::new(format!("question {index}")))
-            .unwrap();
+        apply_decider(&mut session, |s| {
+            s.create_pending_user_turn(UserMessage::new(format!("question {index}")))
+        })
+        .unwrap();
         let ready = session.pending_user_turn_id().unwrap();
-        session.mark_user_turn_ready(ready).unwrap();
-        let selected = session.select_ready_user_turns();
-        session.mark_submitting_user_turns_done(&selected).unwrap();
-        session.start_assistant_turn().unwrap();
+        apply_decider(&mut session, |s| s.mark_user_turn_ready(ready)).unwrap();
+        let selected = apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
+        apply_decider(&mut session, |s| {
+            s.mark_submitting_user_turns_done(&selected)
+        })
+        .unwrap();
+        apply_start_assistant_turn(&mut session).unwrap();
         for _ in 0..DELTAS_PER_TURN {
-            session.append_response_text(DELTA);
+            apply_response_text(&mut session, DELTA).unwrap();
         }
         if index + 1 < TURNS / 2 {
-            session.finalize_assistant_turn().unwrap();
+            apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
         }
     }
     assert_eq!(session.turns().len(), TURNS);
@@ -55,7 +60,7 @@ fn baseline_clone_append_and_write_on_a_300_turn_session() {
     });
     let clone_and_append = average(|| {
         let mut copy = session.clone();
-        copy.append_response_text(DELTA);
+        apply_response_text(&mut copy, DELTA).unwrap();
         std::hint::black_box(copy);
     });
 
@@ -65,25 +70,26 @@ fn baseline_clone_append_and_write_on_a_300_turn_session() {
         Project::from_cwd(state.path()).unwrap(),
     );
     let now = Utc::now();
-    let record = SessionRecord::new(
-        crate::session_store::test_origin(),
-        None,
-        now,
-        now,
-        session.durable_snapshot(),
-    );
-    let write = average(|| store.write(&record).unwrap());
+    // The log equivalent of a record write: the `Created` line of a first commit, holding the
+    // whole durable snapshot, written and synced to a new log.
+    let snapshot = session.durable_snapshot();
+    let write = average(|| {
+        let mut fresh = snapshot.clone();
+        fresh.set_id_for_test(uuid::Uuid::new_v4());
+        let record = StoredSession::new(crate::session_store::test_origin(), None, now, now, fresh);
+        crate::session_store::seed_record(&store, &record);
+    });
 
     // One long reply (5000 deltas, ~300 KB) in a one-turn Session: the append
     // delta in isolation, without the cost of cloning 300 turns.
     let mut long_reply = Session::default();
-    long_reply.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut long_reply).unwrap();
     for _ in 0..5000 {
-        long_reply.append_response_text(DELTA);
+        apply_response_text(&mut long_reply, DELTA).unwrap();
     }
     let long_clone_and_append = average(|| {
         let mut copy = long_reply.clone();
-        copy.append_response_text(DELTA);
+        apply_response_text(&mut copy, DELTA).unwrap();
         std::hint::black_box(copy);
     });
 
@@ -100,5 +106,5 @@ fn baseline_clone_append_and_write_on_a_300_turn_session() {
     println!("  clone + one text delta:    {clone_and_append:?}");
     println!("  clone + delta, 300 KB reply: {long_clone_and_append:?}");
     println!("  same, as a String:           {string_clone_and_append:?}");
-    println!("  SessionStore::write:       {write:?} (durable snapshot, 299 turns)");
+    println!("  first-commit Created line: {write:?} (durable snapshot, 299 turns)");
 }

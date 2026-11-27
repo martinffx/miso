@@ -117,6 +117,8 @@ pub(super) enum Resolution {
     Fails,
     /// Never completes.
     Stalls,
+    /// Succeeds once the gate is notified.
+    Gated(&'static tokio::sync::Notify, Behaviour),
 }
 
 pub(super) struct Switching {
@@ -154,6 +156,10 @@ pub(super) fn switching_with_tools(
                         }
                         Resolution::Fails => Err(AgentError::Other("refresh failed".into())),
                         Resolution::Stalls => futures::future::pending().await,
+                        Resolution::Gated(gate, behaviour) => {
+                            gate.notified().await;
+                            Ok(Tagged::new("switched", &log, behaviour))
+                        }
                     }
                 })
             }
@@ -545,4 +551,95 @@ async fn a_switch_on_an_empty_session_with_no_record_writes_nothing() {
     snapshot_with_model(&mut s.harness, &picked).await;
     s.harness.flush().await;
     assert!(s.harness.store.latest().unwrap().is_none());
+}
+
+/// Sends `SetModel(model)` as a request and returns the receiver of its reply.
+fn request_switch(
+    harness: &LoopHarness,
+    model: ModelId,
+) -> tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply> {
+    let (reply, receiver) = crate::agent::protocol::ReplySender::channel();
+    harness.send(Command::Request {
+        request_id: uuid::Uuid::new_v4(),
+        reply,
+        command: Box::new(Command::SetModel(model)),
+    });
+    receiver
+}
+
+async fn reply_of(
+    receiver: tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply>,
+) -> crate::agent::protocol::Reply {
+    tokio::time::timeout(WAIT, receiver)
+        .await
+        .expect("a reply arrives")
+        .expect("the reply is sent")
+}
+
+#[tokio::test]
+async fn a_cancelled_switch_request_is_rejected() {
+    let s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    let receiver = request_switch(&s.harness, model("openrouter/moonshotai/kimi-k3"));
+    resolution_started(&s).await;
+    s.harness.send(Command::Cancel);
+
+    assert_eq!(
+        reply_of(receiver).await,
+        crate::agent::protocol::Reply::Rejected {
+            reason: crate::agent::types::event::Rejection::SwitchCancelled
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_switch_request_abandoned_by_shutdown_is_rejected() {
+    let s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    let receiver = request_switch(&s.harness, model("openrouter/moonshotai/kimi-k3"));
+    resolution_started(&s).await;
+    s.harness.send(Command::Shutdown);
+
+    assert_eq!(
+        reply_of(receiver).await,
+        crate::agent::protocol::Reply::Rejected {
+            reason: crate::agent::types::event::Rejection::SwitchCancelled
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_failed_switch_request_is_rejected_with_the_reason() {
+    let mut s = switching(Behaviour::Answer, Resolution::Fails, inert_child());
+    let receiver = request_switch(&s.harness, model("openrouter/moonshotai/kimi-k3"));
+
+    assert_eq!(
+        reply_of(receiver).await,
+        crate::agent::protocol::Reply::Rejected {
+            reason: crate::agent::types::event::Rejection::SwitchFailed(
+                "could not switch to openrouter: credentials unavailable".into()
+            )
+        }
+    );
+    assert_eq!(
+        error_text(&mut s.harness).await,
+        "could not switch to openrouter: credentials unavailable"
+    );
+}
+
+#[tokio::test]
+async fn a_switch_request_refused_as_unavailable_is_rejected() {
+    let harness = LoopHarness::root(
+        Tagged::new("initial", &CallLog::default(), Behaviour::Answer),
+        inert_child(),
+        Vec::new(),
+    );
+    let receiver = request_switch(&harness, model("openrouter/moonshotai/kimi-k3"));
+
+    assert_eq!(
+        reply_of(receiver).await,
+        crate::agent::protocol::Reply::Rejected {
+            reason: crate::agent::types::event::Rejection::SwitchFailed(
+                "provider switching is unavailable".into()
+            )
+        }
+    );
 }

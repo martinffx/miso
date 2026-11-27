@@ -4,10 +4,12 @@ use crate::config::ProviderKind;
 use chrono::Duration;
 
 mod asked_questions;
+mod assistant_turn_deciders;
 mod assistant_turns;
 mod delegation_transitions;
 mod reasoning_settling;
 mod session_basics;
+mod session_deciders;
 mod session_settings;
 mod session_validation;
 mod shell_lifecycle;
@@ -16,8 +18,11 @@ mod skill_requests;
 mod streamed_text_and_reasoning;
 mod structural_sharing;
 mod tool_approvals;
+mod tool_deciders;
 mod tool_items;
+mod turn_order_replay;
 mod user_turn_batches;
+mod user_turn_deciders;
 mod user_turn_transitions;
 
 fn arcs<T: Clone>(values: Vec<T>) -> imbl::Vector<Arc<T>> {
@@ -147,10 +152,11 @@ const QUESTION_INPUT: &str =
 
 fn session_asking(input: &str) -> (Session, ItemId) {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let id = session
-        .append_provider_tool_call("fc_q", "call_q", "question", input)
-        .unwrap();
-    session.ask_provider_question(id).unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_q", "call_q", "question", input)
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.ask_provider_question(id)).unwrap();
     (session, id)
 }

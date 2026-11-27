@@ -124,8 +124,8 @@ pub(crate) struct SubagentCoordinator {
     pub delegating_session_id: Uuid,
     handle: SubagentHandle,
     task: Option<JoinHandle<()>>,
-    /// Test support: a barrier on each child's background saver, so a test can wait for a
-    /// child's record to be written before reading it.
+    /// Test support: a barrier on each child's log writer, so a test can wait for a child's
+    /// log lines to be written before reading them.
     #[cfg(test)]
     flushers: ChildFlushers,
 }
@@ -489,12 +489,14 @@ where
     #[cfg(test)]
     flushers.lock().unwrap().push(live.flush_handle());
     if reply.send(Ok(receipt)).is_err() {
-        // Settle through the Live Session and drop it on the blocking pool: its Drop writes the
-        // record, so the outcome is on disk before the root imports it. A failed write is only
+        // Settle through the Live Session and drop it on the blocking pool: its Drop syncs the
+        // log, so the outcome is on disk before the root imports it. A failed write is only
         // logged (ADR-0011), so the outcome stays Cancelled.
-        let settled = live.update(|session| {
-            session.settle_delegation(crate::agent::types::RunOutcome::Cancelled {
-                incomplete_response: String::new(),
+        let settled = live.change(|draft| {
+            draft.apply_decider(|s| {
+                s.settle_delegation(crate::agent::types::RunOutcome::Cancelled {
+                    incomplete_response: String::new(),
+                })
             })
         });
         if let Err(error) = settled {
@@ -514,7 +516,6 @@ where
     let task = crate::agent::agent_loop::child_task(
         commands,
         provider,
-        session,
         live,
         settings,
         limits,

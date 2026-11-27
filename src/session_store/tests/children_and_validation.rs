@@ -7,8 +7,8 @@ fn children_skips_unreadable_siblings_and_keeps_valid_records() {
     let parent = Uuid::new_v4();
     let now = Utc::now();
     let session = delegated_session(parent);
-    let child = SessionRecord::new(crate::session_store::test_origin(), None, now, now, session);
-    store.write(&child).unwrap();
+    let child = StoredSession::new(crate::session_store::test_origin(), None, now, now, session);
+    seed_record(&store, &child);
 
     // A corrupt file inside this parent's own children/ directory (a true
     // sibling under the new nested layout) must be skipped, not fail the scan.
@@ -40,24 +40,24 @@ fn children_are_isolated_per_root_and_unaffected_by_other_roots_children() {
     let now = Utc::now();
 
     let session_a = delegated_session(root_a);
-    let child_a = SessionRecord::new(
+    let child_a = StoredSession::new(
         crate::session_store::test_origin(),
         None,
         now,
         now,
         session_a,
     );
-    store.write(&child_a).unwrap();
+    seed_record(&store, &child_a);
 
     let session_b = delegated_session(root_b);
-    let child_b = SessionRecord::new(
+    let child_b = StoredSession::new(
         crate::session_store::test_origin(),
         None,
         now,
         now,
         session_b,
     );
-    store.write(&child_b).unwrap();
+    seed_record(&store, &child_b);
 
     // Each root only ever sees its own children.
     assert_eq!(store.children(root_a).unwrap(), vec![child_a.clone()]);
@@ -72,7 +72,7 @@ fn children_are_isolated_per_root_and_unaffected_by_other_roots_children() {
     assert_eq!(store.children(root_b).unwrap(), vec![child_b]);
 }
 
-fn record_with_two_pending_user_turns() -> SessionRecord {
+fn record_with_two_pending_user_turns() -> StoredSession {
     let now = Utc::now();
     let pending = || {
         Turn::User(UserTurn::for_test(
@@ -82,7 +82,7 @@ fn record_with_two_pending_user_turns() -> SessionRecord {
             UserTurnStatus::Pending,
         ))
     };
-    SessionRecord::new(
+    StoredSession::new(
         crate::session_store::test_origin(),
         None,
         now,
@@ -120,4 +120,35 @@ fn session_deserialization_rejects_rule_violations_at_the_parse_boundary() {
             .contains("session contains multiple pending user turns"),
         "{err}"
     );
+}
+
+#[test]
+fn children_from_logs_replays_each_child_log_and_read_child_log_returns_a_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().to_path_buf(), project());
+    let parent = Uuid::new_v4();
+    let child = delegated_session(parent);
+    crate::session_store::log::seed_log(&store, &child);
+    crate::session_store::log::seed_log(&store, &delegated_session(Uuid::new_v4()));
+    std::fs::write(
+        store
+            .child_session_path(parent, Uuid::new_v4())
+            .with_extension("jsonl"),
+        "{not-json\n",
+    )
+    .unwrap();
+
+    let children = store.children(parent).unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].id(), child.id());
+    assert!(matches!(
+        children[0].session.kind(),
+        crate::agent::types::SessionKind::Delegated(_)
+    ));
+    let read = store.read_child(parent, child.id()).unwrap();
+    assert_eq!(read.session.kind(), child.kind());
+    assert!(matches!(
+        store.read_child(parent, Uuid::new_v4()),
+        Err(SessionStoreError::NotFound { .. })
+    ));
 }

@@ -9,12 +9,11 @@ async fn idle_command_channel_closure_cancels_open_tool_items_before_exit() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, _session) =
-        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let (session, tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Running);
+    let runtime = start_runtime_with_session(store.clone(), session);
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 
@@ -67,12 +66,11 @@ async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promo
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, _session) =
-        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let (session, tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Running);
+    let runtime = start_runtime_with_session(store.clone(), session);
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 
@@ -123,12 +121,11 @@ async fn cancel_during_pending_tool_marks_the_tool_item_cancelled() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, _session) =
-        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let (session, tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Pending);
+    let runtime = start_runtime_with_session(store.clone(), session);
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 
@@ -179,14 +176,13 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
     let settings = CallSettings::default();
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits {
@@ -271,10 +267,10 @@ async fn cancel_when_idle_is_no_op() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx.send(Command::Cancel).unwrap();
     cmd_tx

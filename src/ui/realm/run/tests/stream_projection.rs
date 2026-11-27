@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::{apply_certain_decider, apply_decider};
 
 #[test]
 fn streaming_snapshot_updates_live_projection_without_committed_history() {
@@ -155,11 +156,12 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
     model.draw();
     let minimum = model.terminal.as_ref().unwrap().last_height;
     let committed = model.ui.borrow().live_tail().committed_line_cursor;
-    let id = session
-        .create_pending_user_turn(UserMessage::new("k"))
-        .unwrap();
-    session.mark_user_turn_ready(id).unwrap();
-    session.select_ready_user_turns();
+    let id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("k"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(id)).unwrap();
+    apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
     model.publish(session.clone());
     model.draw();
     let terminal = model.terminal.as_ref().unwrap();
@@ -214,7 +216,7 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
         committed
     );
 
-    session.mark_submitting_user_turns_done(&[id]).unwrap();
+    apply_decider(&mut session, |s| s.mark_submitting_user_turns_done(&[id])).unwrap();
     model.publish(session);
     model.draw();
     let terminal = model.terminal.as_ref().unwrap();
@@ -249,12 +251,13 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
     .unwrap();
     let mut session = Session::default();
     session.turns_mut_for_test().push(user_turn("ok"));
-    let id = session
-        .create_pending_user_turn(UserMessage::new(
+    let id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new(
             "a long message that must wrap across several rows in a narrow terminal\nlast",
         ))
-        .unwrap();
-    session.start_user_turn_materialization(id).unwrap();
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_user_turn_materialization(id)).unwrap();
     model.publish(session.clone());
     model.draw();
     let wide_height = model.terminal.as_ref().unwrap().last_height;
@@ -274,7 +277,7 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
 
     model.close_picker();
     set_composer_lines(&mut model, 1);
-    session.reject_user_turn(id).unwrap();
+    apply_decider(&mut session, |s| s.reject_user_turn(id)).unwrap();
     model.publish(session);
     model.draw();
     assert!(model.terminal.as_ref().unwrap().last_height < 12);

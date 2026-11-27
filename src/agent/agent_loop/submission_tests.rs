@@ -312,7 +312,6 @@ fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded
         let _ = run_agent_loop(LoopConfig::new(
             input,
             provider,
-            session,
             runtime,
             Arc::new(ToolRegistry::default()),
         ))

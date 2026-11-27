@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_decider;
 
 #[test]
 fn prompt_projection_contains_rendered_system_context() {
@@ -172,15 +173,18 @@ fn projection_preserves_skills_limits_and_current_todos_together() {
         "args",
         true,
     );
-    let mut session = Session::with_turns_for_test(vec![skill]);
-    session
-        .replace_todos(
+    // The staged skill history is not a valid Session, so the checklist is decided before it.
+    let mut session = Session::default();
+    apply_decider(&mut session, |s| {
+        s.replace_todos(
             serde_json::from_value(serde_json::json!([
                 {"content": "Current task", "status": "in_progress"}
             ]))
             .unwrap(),
         )
-        .unwrap();
+    })
+    .unwrap();
+    session.turns_mut_for_test().push(skill);
     let before = session.clone();
     let limits = ToolLimits {
         projection_tool_output_chars: NonZeroUsize::new(3).unwrap(),

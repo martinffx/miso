@@ -5,6 +5,7 @@ use crate::agent::protocol::{
 use crate::agent::todo::TodoItem;
 use crate::agent::todo::TodoStatus;
 use crate::agent::types::{PromptFailure, PromptKey, UserMessage};
+use crate::agent::types::{apply_decider, apply_model};
 
 fn failure() -> Vec<PreparationFailure> {
     vec![PreparationFailure {
@@ -198,7 +199,7 @@ fn a_child_publish_moves_the_children_but_not_the_turn_inputs() {
 fn a_new_turn_moves_the_turns_and_the_turn_inputs() {
     let old = Session::default();
     let new = moved(&old, |s| {
-        s.create_pending_user_turn(UserMessage::new("hi")).unwrap();
+        apply_decider(s, |s| s.create_pending_user_turn(UserMessage::new("hi"))).unwrap();
     });
     let moved = between(Some(&old), &new);
     assert!(moved.agents.delivery);
@@ -212,8 +213,8 @@ fn a_new_turn_moves_the_turns_and_the_turn_inputs() {
 fn a_rejected_turn_moves_the_restorations() {
     let old = Session::default();
     let new = moved(&old, |s| {
-        let id = s.create_pending_user_turn(UserMessage::new("hi")).unwrap();
-        s.reject_user_turn(id).unwrap();
+        let id = apply_decider(s, |s| s.create_pending_user_turn(UserMessage::new("hi"))).unwrap();
+        apply_decider(s, |s| s.reject_user_turn(id)).unwrap();
     });
     let moved = between(Some(&old), &new);
     assert!(moved.restorations);
@@ -225,8 +226,8 @@ fn a_rejected_turn_moves_the_restorations() {
 fn the_restore_step_runs_when_restorations_moved_or_a_submission_settled() {
     let old = Session::default();
     let new = moved(&old, |s| {
-        let id = s.create_pending_user_turn(UserMessage::new("hi")).unwrap();
-        s.reject_user_turn(id).unwrap();
+        let id = apply_decider(s, |s| s.create_pending_user_turn(UserMessage::new("hi"))).unwrap();
+        apply_decider(s, |s| s.reject_user_turn(id)).unwrap();
     });
     assert!(restore(Some(&old), &new, false));
     assert!(restore(Some(&old), &old, true));
@@ -269,7 +270,7 @@ fn a_root_prompt_failure_moves_the_prompt_failures_and_the_turn_inputs() {
 #[test]
 fn a_model_change_moves_no_cursor() {
     let old = Session::default();
-    let new = moved(&old, |s| s.set_model("openai/other".parse().unwrap()));
+    let new = moved(&old, |s| apply_model(s, "openai/other".parse().unwrap()));
     assert!(between(Some(&old), &new).nothing());
 }
 
@@ -279,7 +280,7 @@ fn replaced_todos_do_not_collapse_the_checklist_and_neither_do_a_first_session_o
     let new = moved(&old, |s| s.todos_mut_for_test().push_back(todo("write")));
     assert!(!checklist_collapses(Some(&old), &new));
     // The same list again, in a new version of the Session: nothing to reset.
-    let other = moved(&new, |s| s.set_model("openai/other".parse().unwrap()));
+    let other = moved(&new, |s| apply_model(s, "openai/other".parse().unwrap()));
     assert!(!checklist_collapses(Some(&new), &other));
     // A first Session with todos replaces nothing.
     assert!(!checklist_collapses(None, &new));

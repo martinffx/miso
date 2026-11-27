@@ -280,13 +280,13 @@ async fn new_session_signals_drains_persists_then_drains_children() {
 async fn delegated_session_refuses_a_subagent_coordinator() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let child = terminal_child(
         uuid::Uuid::new_v4(),
         RunOutcome::Completed {
             response: "done".into(),
         },
     );
+    let (runtime, _) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
     let catalog = Arc::new(AgentCatalog::default());
     let children = RootSubagents::new(
         child.id(),
@@ -315,7 +315,6 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
         ..LoopConfig::new(
             input,
             RootProvider(AtomicUsize::new(0), false),
-            child,
             runtime,
             Arc::new(ToolRegistry::default()),
         )
@@ -409,7 +408,6 @@ async fn new_session_with_a_dead_coordinator_publishes_the_error_and_fails_the_l
             ..LoopConfig::new(
                 input,
                 RootProvider(AtomicUsize::new(0), false),
-                session,
                 runtime,
                 Arc::new(ToolRegistry::default()),
             )

@@ -2,6 +2,8 @@ use crate::common::*;
 use chrono::Utc;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::protocol::Command;
+use miso::agent::types::apply_decider;
+use miso::agent::types::apply_settings;
 use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus, UserMessage};
 use miso::config::ToolLimits;
 use miso::provider::types::{ProviderEvent, StopReason};
@@ -19,7 +21,7 @@ async fn resumed_startup_emits_initial_session_snapshot() {
     let store = session_store(dir.path());
     let session = finalized_session("saved", "history");
     let record = stored_record(session.clone(), Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
     flush_store(&store).await;
     let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id()));
 
@@ -27,7 +29,6 @@ async fn resumed_startup_emits_initial_session_snapshot() {
         cmd_rx,
         provider,
         CallSettings::default(),
-        session.clone(),
         runtime,
     ));
 
@@ -38,7 +39,7 @@ async fn resumed_startup_emits_initial_session_snapshot() {
 
     // Startup stamps the initial settings' Model ID onto the resumed session.
     let mut expected = session;
-    expected.replace_settings(CallSettings::default());
+    apply_settings(&mut expected, CallSettings::default());
     assert_eq!(snapshot.durable_snapshot(), expected.durable_snapshot());
 }
 
@@ -50,15 +51,14 @@ async fn resumed_startup_emits_cleaned_snapshot_before_restored_turn() {
     let store = session_store(dir.path());
     let (session, turn_id) = materializing_session(&["first", "second"]);
     let record = stored_record(session, Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
     flush_store(&store).await;
-    let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id()));
+    let (runtime, _session) = start_runtime(store, StartupSessionMode::Resume(record.id()));
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         provider,
         CallSettings::default(),
-        session,
         runtime,
     ));
 
@@ -90,15 +90,14 @@ async fn resumed_session_id_is_reused_for_subsequent_provider_calls() {
     let store = session_store(dir.path());
     let session = finalized_session("saved", "history");
     let resumed_id = session.id();
-    store.write(&stored_record(session, Utc::now())).unwrap();
+    seed_record(&store, &stored_record(session, Utc::now()));
     flush_store(&store).await;
-    let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(resumed_id));
+    let (runtime, _session) = start_runtime(store, StartupSessionMode::Resume(resumed_id));
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         provider,
         CallSettings::default(),
-        session,
         runtime,
     ));
 
@@ -126,19 +125,19 @@ async fn resumed_startup_with_pending_turns_calls_provider_without_new_input() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let mut session = Session::default();
-    session
-        .create_pending_user_turn(UserMessage::new("saved"))
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("saved"))
+    })
+    .unwrap();
     let record = stored_record(session, Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
     flush_store(&store).await;
-    let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id()));
+    let (runtime, _session) = start_runtime(store, StartupSessionMode::Resume(record.id()));
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         provider,
         CallSettings::default(),
-        session,
         runtime,
     ));
 
@@ -161,10 +160,10 @@ async fn first_user_turn_persists_before_provider_completion() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -206,10 +205,10 @@ async fn streaming_deltas_do_not_write_on_every_token() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -266,10 +265,10 @@ async fn finalized_assistant_turn_persists() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -312,10 +311,10 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -362,17 +361,15 @@ async fn event_receiver_closure_while_idle_exits_without_another_command() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let session = finalized_session("saved", "history");
-    store
-        .write(&stored_record(session.clone(), Utc::now()))
-        .unwrap();
+    seed_record(&store, &stored_record(session.clone(), Utc::now()));
     let settings = CallSettings::default();
     flush_store(&store).await;
-    let (runtime, session) = start_runtime_with_settings(
+    let (runtime, _session) = start_runtime_with_settings(
         store,
         StartupSessionMode::Resume(session.id()),
         settings.clone(),
     );
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
     drop_view();
@@ -397,9 +394,9 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -454,9 +451,9 @@ async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() 
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -500,14 +497,13 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits {
@@ -555,14 +551,13 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits {
@@ -615,7 +610,7 @@ async fn answered_session(
     let (runtime, session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let id = session.id();
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
     cmd_tx
         .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
@@ -645,9 +640,8 @@ fn answer_script() -> StreamScript {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn new_session_during_a_save_keeps_the_old_sessions_last_turn_on_disk() {
-    // The answer was just published, so the saver may be mid-write when /clear arrives. The
-    // switch waits for that write and then writes the outgoing Session itself, so no flush is
-    // needed before reading the old record.
+    // The answer was just published, so the log writer may be mid-write when /clear arrives. The
+    // switch syncs and releases the outgoing log itself, so no flush is needed before reading it.
     for _ in 0..10 {
         let dir = tempfile::tempdir().unwrap();
         let store = session_store(dir.path());
@@ -738,8 +732,8 @@ async fn resuming_from_a_copy_of_the_store_taken_mid_run_interrupts_in_flight_wo
     })
     .await;
 
-    // A kill -9 leaves exactly what the saver already wrote. Copy the store as it is now and
-    // resume from the copy, so the loop's save-on-drop cannot add anything to it.
+    // A kill -9 leaves exactly what the log writer already wrote. Copy the store as it is now
+    // and resume from the copy, so the loop's sync on drop cannot add anything to it.
     flush_store(&store).await;
     let killed = tempfile::tempdir().unwrap();
     copy_dir(state.path(), killed.path());
@@ -819,8 +813,8 @@ async fn approving_a_shell_call_starts_it_without_waiting_for_a_save() {
     .expect("the approved call started although nothing could be saved");
 
     fs::remove_file(&directory).unwrap();
-    // The saver retries on its own and may recreate the directory first: clear what it made
-    // and put the original back.
+    // The next commit may recreate the directory first: clear what it made and put the original
+    // back.
     let mut restored = false;
     for _ in 0..100 {
         if fs::rename(&backup, &directory).is_ok() {
@@ -878,16 +872,15 @@ async fn resume_after_only_a_model_pick_restores_that_model() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let record = stored_record(finalized_session("saved", "history"), Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
     let mode = StartupSessionMode::Resume(record.id());
 
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (runtime, session, settings) = startup_settings(store.clone(), mode, &config);
+    let (runtime, _session, settings) = startup_settings(store.clone(), mode, &config);
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         ScriptedProvider::new(vec![], ProviderObservations::default()),
         settings,
-        session,
         runtime,
     ));
     cmd_tx
@@ -920,20 +913,20 @@ async fn clear_keeps_the_resumed_provider_and_model() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let mut saved = finalized_session("saved", "history");
-    saved.replace_settings(CallSettings::with_model(
-        "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
-    ));
+    apply_settings(
+        &mut saved,
+        CallSettings::with_model("openrouter/moonshotai/kimi-k2.6".parse().unwrap()),
+    );
     let record = stored_record(saved, Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (runtime, session, settings) =
+    let (runtime, _session, settings) =
         startup_settings(store, StartupSessionMode::Resume(record.id()), &config);
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         ScriptedProvider::new(vec![], ProviderObservations::default()),
         settings,
-        session,
         runtime,
     ));
     cmd_tx

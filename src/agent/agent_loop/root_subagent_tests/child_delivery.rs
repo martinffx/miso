@@ -52,12 +52,16 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, mut session_view) =
+        let (fresh, view) =
             LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        let session = session_view.observe();
-        let flush = runtime.flush_handle();
+        let session = view.observe();
         let root = session.id();
         seed(&store, &session);
+        drop((fresh, view));
+        // The stored root's log is opened for appending, not made again.
+        let (runtime, mut session_view) =
+            LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(root)).unwrap();
+        let flush = runtime.flush_handle();
         let catalog = Arc::new(AgentCatalog::default());
         let factory_store = store.clone();
         let factory_catalog = catalog.clone();
@@ -92,7 +96,6 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             ..LoopConfig::new(
                 input,
                 DeliveryProvider(calls),
-                session,
                 runtime,
                 Arc::new(ToolRegistry::default()),
             )
@@ -384,13 +387,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
             subagents: Some(children),
             ..LoopWiring::default()
         },
-        ..LoopConfig::new(
-            input,
-            DeliveryProvider(calls),
-            session,
-            runtime,
-            Arc::new(registry),
-        )
+        ..LoopConfig::new(input, DeliveryProvider(calls), runtime, Arc::new(registry))
     }));
     commands
         .send(Command::SubmitComposer {

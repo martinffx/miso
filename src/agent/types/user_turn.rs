@@ -4,21 +4,25 @@ use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::TurnId;
+use super::decider::Decided;
+use super::event::{ApplyError, SessionEvent, SessionField};
 use super::tool_item::ToolItem;
+use super::{Item, Session, TurnHeader, TurnId, end_time_after};
+use std::collections::HashSet;
 
 mod intake;
+pub(crate) use intake::Accumulation;
 pub(super) use intake::UserTurnIntake;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserTurn {
-    id: TurnId,
-    started_at: DateTime<Utc>,
-    ended_at: DateTime<Utc>,
-    items: imbl::Vector<Arc<UserItem>>,
+    pub(super) id: TurnId,
+    pub(super) started_at: DateTime<Utc>,
+    pub(super) ended_at: DateTime<Utc>,
+    pub(super) items: imbl::Vector<Arc<UserItem>>,
     #[serde(default)]
-    tool_items: imbl::Vector<Arc<ToolItem>>,
-    status: UserTurnStatus,
+    pub(super) tool_items: imbl::Vector<Arc<ToolItem>>,
+    pub(super) status: UserTurnStatus,
 }
 
 impl UserTurn {
@@ -46,6 +50,13 @@ impl UserTurn {
         self.status
     }
 
+    pub(super) fn with_status(&self, status: UserTurnStatus) -> Self {
+        Self {
+            status,
+            ..self.clone()
+        }
+    }
+
     pub fn tool_items(&self) -> &imbl::Vector<Arc<ToolItem>> {
         &self.tool_items
     }
@@ -57,135 +68,16 @@ impl UserTurn {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserItem {
-    text: String,
+    pub(super) text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    skill_request: Option<SkillRequest>,
+    pub(super) skill_request: Option<SkillRequest>,
 }
 
 /// The status rules. A transition checks its status first and changes nothing when it refuses,
 /// so the Session can apply it to a copy and swap that in only on `Ok`.
 impl UserTurn {
-    /// A new Pending turn holding `message`.
-    fn pending(message: UserMessage) -> Self {
-        let now = Utc::now();
-        Self {
-            id: Uuid::new_v4(),
-            started_at: now,
-            ended_at: now,
-            items: imbl::Vector::unit(Arc::new(UserItem::from(message))),
-            tool_items: imbl::Vector::new(),
-            status: UserTurnStatus::Pending,
-        }
-    }
-
-    /// Adds `message` while the turn is still open to input: not yet submitted.
-    fn append(&mut self, message: UserMessage) -> Result<(), UserTurnUpdateError> {
-        self.require(|status| {
-            matches!(
-                status,
-                UserTurnStatus::Pending | UserTurnStatus::Materializing | UserTurnStatus::Ready
-            )
-        })?;
-        self.items.push_back(Arc::new(UserItem::from(message)));
-        self.ended_at = super::end_time_after(self.started_at);
-        Ok(())
-    }
-
-    fn start_materialization(&mut self) -> Result<(), UserTurnUpdateError> {
-        self.transition(
-            |status| matches!(status, UserTurnStatus::Pending | UserTurnStatus::Ready),
-            UserTurnStatus::Materializing,
-        )
-    }
-
-    /// Stores the prepared context and marks the turn Ready; only a Materializing turn takes it.
-    fn attach_snapshots(&mut self, snapshots: Vec<ToolItem>) -> Result<(), UserTurnUpdateError> {
-        self.require(|status| status == UserTurnStatus::Materializing)?;
-        self.tool_items.extend(snapshots.into_iter().map(Arc::new));
-        self.status = UserTurnStatus::Ready;
-        Ok(())
-    }
-
-    fn mark_ready(&mut self) -> Result<(), UserTurnUpdateError> {
-        self.transition(
-            |status| {
-                matches!(
-                    status,
-                    UserTurnStatus::Pending | UserTurnStatus::Materializing
-                )
-            },
-            UserTurnStatus::Ready,
-        )
-    }
-
-    /// The restoration that replaces this turn if it is rejected: a Pending or Materializing
-    /// turn only.
-    fn rejection(&self) -> Result<RestoredUserTurn, UserTurnUpdateError> {
-        self.require(|status| {
-            matches!(
-                status,
-                UserTurnStatus::Pending | UserTurnStatus::Materializing
-            )
-        })?;
-        Ok(self.restoration())
-    }
-
-    /// The restoration that replaces this turn when activation finds it Materializing.
-    fn interrupted_materialization(&self) -> Option<RestoredUserTurn> {
-        (self.status == UserTurnStatus::Materializing).then(|| self.restoration())
-    }
-
-    fn into_items(self) -> Vec<UserItem> {
-        self.items.into_iter().map(Arc::unwrap_or_clone).collect()
-    }
-
-    /// Ready to Submitting. Callers pick Ready turns only.
-    fn submit(&mut self) {
-        debug_assert_eq!(self.status, UserTurnStatus::Ready);
-        self.status = UserTurnStatus::Submitting;
-    }
-
-    /// Submitting to Done. Callers pick Submitting turns only.
-    fn finish_submission(&mut self) {
-        debug_assert_eq!(self.status, UserTurnStatus::Submitting);
-        self.status = UserTurnStatus::Done;
-    }
-
-    /// Submitting back to Ready: a rolled-back submission, or a Session found mid-submission.
-    /// Callers pick Submitting turns only.
-    fn revert_submission(&mut self) {
-        debug_assert_eq!(self.status, UserTurnStatus::Submitting);
-        self.status = UserTurnStatus::Ready;
-    }
-
     pub(super) fn has_tool_call_id(&self, call_id: &str) -> bool {
         self.tool_items.iter().any(|tool| tool.call_id() == call_id)
-    }
-
-    fn restoration(&self) -> RestoredUserTurn {
-        RestoredUserTurn {
-            turn_id: self.id,
-            items: self.items.iter().map(|item| item.text.clone()).collect(),
-        }
-    }
-
-    fn require(
-        &self,
-        accepts: impl FnOnce(UserTurnStatus) -> bool,
-    ) -> Result<(), UserTurnUpdateError> {
-        accepts(self.status)
-            .then_some(())
-            .ok_or(UserTurnUpdateError::InvalidUserTurnStatus)
-    }
-
-    fn transition(
-        &mut self,
-        accepts: impl FnOnce(UserTurnStatus) -> bool,
-        to: UserTurnStatus,
-    ) -> Result<(), UserTurnUpdateError> {
-        self.require(accepts)?;
-        self.status = to;
-        Ok(())
     }
 }
 
@@ -361,4 +253,271 @@ pub enum UserTurnUpdateError {
     InvalidUserSnapshot,
     #[error("user turn batch does not match the current submission")]
     InvalidUserTurnBatch,
+    #[error("the decided events do not apply: {0}")]
+    Apply(String),
+}
+
+impl From<ApplyError> for UserTurnUpdateError {
+    fn from(error: ApplyError) -> Self {
+        Self::Apply(error.to_string())
+    }
+}
+
+/// The deciders for user turns: each reads the Session and returns the Session Events that make
+/// the change durable. A user turn is upserted as a header without its snapshot tool items, which
+/// are upserted once each.
+impl Session {
+    /// Queues a new Pending user turn. A session holds at most one; callers
+    /// wanting to add to it use `append_to_user_turn`.
+    pub fn create_pending_user_turn(
+        &self,
+        message: UserMessage,
+    ) -> Result<Decided<TurnId>, UserTurnUpdateError> {
+        if self.has_pending_user_turn() {
+            return Err(UserTurnUpdateError::PendingUserTurnExists);
+        }
+        let id = Uuid::new_v4();
+        let now = chrono::Utc::now();
+        let turn = UserTurn {
+            id,
+            started_at: now,
+            ended_at: now,
+            items: imbl::Vector::unit(Arc::new(UserItem {
+                skill_request: message.skill_request,
+                text: message.content,
+            })),
+            tool_items: imbl::Vector::new(),
+            status: UserTurnStatus::Pending,
+        };
+        Ok(Decided {
+            value: id,
+            events: vec![user_header(self, turn)],
+            accumulation: Some(Accumulation::Open(id)),
+        })
+    }
+
+    pub fn append_to_user_turn(
+        &self,
+        turn_id: TurnId,
+        message: UserMessage,
+    ) -> Result<Decided<()>, UserTurnUpdateError> {
+        if !self.intake.accumulation.is_open_for(turn_id) {
+            return Err(UserTurnUpdateError::ClosedUserTurn);
+        }
+        let mut user = self
+            .user_turn_where(turn_id, |user| {
+                matches!(
+                    user.status,
+                    UserTurnStatus::Pending | UserTurnStatus::Materializing | UserTurnStatus::Ready
+                )
+            })?
+            .clone();
+        user.items.push_back(Arc::new(UserItem {
+            skill_request: message.skill_request,
+            text: message.content,
+        }));
+        user.ended_at = end_time_after(user.started_at);
+        Ok(Decided::new((), vec![user_header(self, user)]))
+    }
+
+    pub fn start_user_turn_materialization(
+        &self,
+        turn_id: TurnId,
+    ) -> Result<Decided<()>, UserTurnUpdateError> {
+        self.decide_user_status(turn_id, UserTurnStatus::Materializing, |user| {
+            matches!(user.status, UserTurnStatus::Pending | UserTurnStatus::Ready)
+        })
+    }
+
+    pub fn attach_user_turn_snapshots(
+        &self,
+        turn_id: TurnId,
+        snapshots: Vec<ToolItem>,
+    ) -> Result<Decided<()>, UserTurnUpdateError> {
+        if snapshots.is_empty() {
+            return Err(UserTurnUpdateError::EmptySnapshotBatch);
+        }
+        if snapshots.iter().any(|tool| !is_user_context_result(tool)) {
+            return Err(UserTurnUpdateError::InvalidUserSnapshot);
+        }
+        let mut call_ids = HashSet::new();
+        if snapshots
+            .iter()
+            .map(|tool| tool.call_id())
+            .any(|call_id| !call_ids.insert(call_id) || self.has_tool_call_id(call_id))
+        {
+            return Err(UserTurnUpdateError::InvalidUserSnapshot);
+        }
+        let mut user = self
+            .user_turn_where(turn_id, |user| user.status == UserTurnStatus::Materializing)?
+            .clone();
+        let mut after = user.tool_items.back().map(|tool| tool.id);
+        let mut events = Vec::with_capacity(snapshots.len() + 1);
+        for tool in snapshots {
+            let id = tool.id;
+            events.push(SessionEvent::ItemUpserted {
+                turn_id,
+                after,
+                item: Box::new(Item::Tool(tool)),
+            });
+            after = Some(id);
+        }
+        user.status = UserTurnStatus::Ready;
+        events.push(user_header(self, user));
+        Ok(Decided::new((), events))
+    }
+
+    pub fn mark_user_turn_ready(
+        &self,
+        turn_id: TurnId,
+    ) -> Result<Decided<()>, UserTurnUpdateError> {
+        self.decide_user_status(turn_id, UserTurnStatus::Ready, |user| {
+            matches!(
+                user.status,
+                UserTurnStatus::Pending | UserTurnStatus::Materializing
+            )
+        })
+    }
+
+    /// Removes a Pending or Materializing turn and records its text for restoration.
+    pub fn reject_user_turn(
+        &self,
+        turn_id: TurnId,
+    ) -> Result<Decided<Vec<UserItem>>, UserTurnUpdateError> {
+        let user = self.user_turn_where(turn_id, |user| {
+            matches!(
+                user.status,
+                UserTurnStatus::Pending | UserTurnStatus::Materializing
+            )
+        })?;
+        let mut restorations = self.intake.pending_restorations.clone();
+        restorations.push_back(RestoredUserTurn {
+            turn_id,
+            items: user.items.iter().map(|item| item.text.clone()).collect(),
+        });
+        Ok(Decided {
+            value: user.items.iter().map(|item| (**item).clone()).collect(),
+            events: vec![
+                SessionEvent::TurnRemoved { turn_id },
+                SessionEvent::SessionSet(SessionField::Restorations(restorations)),
+            ],
+            // Folding `TurnRemoved` closes accumulation on the turn.
+            accumulation: None,
+        })
+    }
+
+    pub fn select_ready_user_turns(&self) -> Decided<Vec<TurnId>> {
+        if self.has_submitting_user_turn() {
+            return Decided::new(Vec::new(), Vec::new());
+        }
+        let ready: Vec<&UserTurn> = self
+            .turns
+            .iter()
+            .filter_map(|turn| turn.as_user())
+            .filter(|user| user.status == UserTurnStatus::Ready)
+            .collect();
+        let selected: Vec<TurnId> = ready.iter().map(|user| user.id).collect();
+        let events = ready
+            .into_iter()
+            .map(|user| user_header(self, user.with_status(UserTurnStatus::Submitting)))
+            .collect();
+        let mut accumulation = self.intake.accumulation;
+        accumulation.close_if_any(&selected);
+        Decided {
+            value: selected,
+            events,
+            accumulation: Some(accumulation),
+        }
+    }
+
+    pub fn mark_submitting_user_turns_done(
+        &self,
+        turn_ids: &[TurnId],
+    ) -> Result<Decided<()>, UserTurnUpdateError> {
+        self.decide_submitting_batch(turn_ids, UserTurnStatus::Done)
+    }
+
+    pub fn revert_submitting_user_turns_to_ready(
+        &self,
+        turn_ids: &[TurnId],
+    ) -> Result<Decided<()>, UserTurnUpdateError> {
+        self.decide_submitting_batch(turn_ids, UserTurnStatus::Ready)
+    }
+
+    /// Reopens accumulation on an existing turn (e.g. a `Pending` turn found
+    /// again after session restore, where the runtime-only pointer was
+    /// reset). Creating a turn opens accumulation itself; use this only to
+    /// reopen a turn that already exists.
+    pub(crate) fn reopen_accumulation(&self, turn_id: TurnId) -> Decided<()> {
+        Decided {
+            value: (),
+            events: Vec::new(),
+            accumulation: Some(Accumulation::Open(turn_id)),
+        }
+    }
+
+    /// The user turn `turn_id`, if its status is one `accepts`.
+    fn user_turn_where(
+        &self,
+        turn_id: TurnId,
+        accepts: impl FnOnce(&UserTurn) -> bool,
+    ) -> Result<&UserTurn, UserTurnUpdateError> {
+        let user = self
+            .turns
+            .iter()
+            .filter_map(|turn| turn.as_user())
+            .find(|user| user.id == turn_id)
+            .ok_or(UserTurnUpdateError::UnknownUserTurn)?;
+        if accepts(user) {
+            Ok(user)
+        } else {
+            Err(UserTurnUpdateError::InvalidUserTurnStatus)
+        }
+    }
+
+    fn decide_user_status(
+        &self,
+        turn_id: TurnId,
+        to: UserTurnStatus,
+        accepts: impl FnOnce(&UserTurn) -> bool,
+    ) -> Result<Decided<()>, UserTurnUpdateError> {
+        let user = self.user_turn_where(turn_id, accepts)?;
+        Ok(Decided::new(
+            (),
+            vec![user_header(self, user.with_status(to))],
+        ))
+    }
+
+    /// `turn_ids` must be exactly the caller's snapshot of
+    /// `submitting_user_turn_ids()` at the moment `select_ready_user_turns`
+    /// handed it out; that status is recomputed here from `self.turns`
+    /// rather than cached, so a batch requested against stale state is
+    /// rejected instead of silently transitioning the wrong turns.
+    fn decide_submitting_batch(
+        &self,
+        turn_ids: &[TurnId],
+        to: UserTurnStatus,
+    ) -> Result<Decided<()>, UserTurnUpdateError> {
+        if turn_ids.is_empty() || self.submitting_user_turn_ids() != turn_ids {
+            return Err(UserTurnUpdateError::InvalidUserTurnBatch);
+        }
+        let events = self
+            .turns
+            .iter()
+            .filter_map(|turn| turn.as_user())
+            .filter(|user| turn_ids.contains(&user.id))
+            .map(|user| user_header(self, user.with_status(to)))
+            .collect();
+        Ok(Decided::new((), events))
+    }
+}
+
+/// The event for a user turn: its header, never its snapshot tool items, which are upserted once
+/// each.
+pub(super) fn user_header(session: &Session, turn: UserTurn) -> SessionEvent {
+    let after = session.logged_predecessor(Some(turn.id));
+    SessionEvent::TurnUpserted {
+        turn: TurnHeader::from(&turn),
+        after,
+    }
 }

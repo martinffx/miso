@@ -102,7 +102,6 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
             ..LoopConfig::new(
                 input,
                 RootProvider(AtomicUsize::new(0), false),
-                session,
                 runtime,
                 Arc::new(registry),
             )
@@ -338,7 +337,6 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
         ..LoopConfig::new(
             input,
             DeliveryProvider(calls),
-            session,
             runtime,
             Arc::new(ToolRegistry::default()),
         )

@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::types::{apply_certain_decider, apply_decider};
+use crate::agent::types::{apply_response_text, apply_start_assistant_turn};
 
 #[test]
 fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
@@ -51,8 +53,8 @@ fn a_child_only_publish_does_not_re_plan_or_re_cut_the_root_stream_section() {
     let tail = stream_tail(&mut model);
 
     let mut updated = child;
-    updated.start_assistant_turn().unwrap();
-    updated.append_response_text("distinctive marker text");
+    apply_start_assistant_turn(&mut updated).unwrap();
+    apply_response_text(&mut updated, "distinctive marker text").unwrap();
     model.publish_child(updated);
     let after = frame_text(&mut model);
 
@@ -306,11 +308,12 @@ fn completed_child_of(root: &Session, response: &str) -> Session {
     // A one-character name and label: the result header truncates its label to
     // the width, and scrollback comparisons across widths must not see that.
     let mut child = viewport_child_labeled(root, "R", None, "L".into());
-    child
-        .settle_delegation(crate::agent::types::RunOutcome::Completed {
+    apply_decider(&mut child, |s| {
+        s.settle_delegation(crate::agent::types::RunOutcome::Completed {
             response: response.into(),
         })
-        .unwrap();
+    })
+    .unwrap();
     child
 }
 
@@ -336,14 +339,14 @@ fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_or
     model.publish(root.clone());
 
     let child = completed_child_of(&root, "REVIEW");
-    assert!(root.import_child_result(&child));
+    assert!(apply_certain_decider(&mut root, |s| s.import_child_result(&child)));
     model.publish(root.clone());
 
     // Narrow, then a later prompt delivers the result: it moves behind the new turn.
     model.terminal.as_mut().unwrap().width = 16;
     root.turns_mut_for_test().push(user_turn("ask q2"));
-    root.test_select_child_results(true);
-    root.test_accept_child_results();
+    apply_certain_decider(&mut root, |s| s.select_child_results(true));
+    apply_certain_decider(&mut root, Session::accept_child_results);
     model.publish(root.clone());
     root.turns_mut_for_test()
         .push(assistant_turn("second answer", TurnStatus::Finalized));
@@ -387,8 +390,8 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
     root.turns_mut_for_test()
         .push(assistant_turn("answer a1", TurnStatus::Finalized));
     let child = completed_child_of(&root, "REVIEW");
-    assert!(root.import_child_result(&child));
-    root.test_select_child_results(true);
+    assert!(apply_certain_decider(&mut root, |s| s.import_child_result(&child)));
+    apply_certain_decider(&mut root, |s| s.select_child_results(true));
     model.publish(root.clone());
     let history = inserted_text(&model);
     assert!(
@@ -397,11 +400,11 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
     );
 
     // Delivery fails and reverts; a later turn arrives before redelivery.
-    root.test_revert_child_results();
+    apply_certain_decider(&mut root, Session::revert_child_results);
     root.turns_mut_for_test().push(user_turn("ask q2"));
     model.publish(root.clone());
-    root.test_select_child_results(true);
-    root.test_accept_child_results();
+    apply_certain_decider(&mut root, |s| s.select_child_results(true));
+    apply_certain_decider(&mut root, Session::accept_child_results);
     root.turns_mut_for_test()
         .push(assistant_turn("answer a2", TurnStatus::Finalized));
     model.publish(root.clone());
@@ -488,16 +491,16 @@ fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback(
     model.publish(root.clone());
 
     let child = completed_child_of(&root, "Z9");
-    assert!(root.import_child_result(&child));
+    assert!(apply_certain_decider(&mut root, |s| s.import_child_result(&child)));
     model.terminal.as_mut().unwrap().width = 16;
     model.publish(root.clone());
 
     root.turns_mut_for_test()
         .push(user_turn("ask q2 alpha beta gamma delta epsilon"));
-    root.test_select_child_results(true);
+    apply_certain_decider(&mut root, |s| s.select_child_results(true));
     model.terminal.as_mut().unwrap().width = 70;
     model.publish(root.clone());
-    root.test_accept_child_results();
+    apply_certain_decider(&mut root, Session::accept_child_results);
     model.terminal.as_mut().unwrap().width = 18;
     model.publish(root.clone());
     root.turns_mut_for_test().push(assistant_turn(

@@ -29,7 +29,7 @@ async fn plan_mode_rejects_unadvertised_write_without_filesystem_effects() {
     );
     let settings = CallSettings::default();
     let state = tempfile::tempdir().unwrap();
-    let (runtime, session) = start_runtime_with_settings(
+    let (runtime, _session) = start_runtime_with_settings(
         session_store(state.path()),
         StartupSessionMode::New,
         settings.clone(),
@@ -41,7 +41,6 @@ async fn plan_mode_rejects_unadvertised_write_without_filesystem_effects() {
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits::default(),
@@ -114,12 +113,12 @@ async fn aborted_tool_stream_does_not_affect_a_later_tool_free_response() {
     );
     let settings = CallSettings::default();
     let state = tempfile::tempdir().unwrap();
-    let (runtime, session) = start_runtime_with_settings(
+    let (runtime, _session) = start_runtime_with_settings(
         session_store(state.path()),
         StartupSessionMode::New,
         settings.clone(),
     );
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -203,7 +202,7 @@ async fn out_of_order_tool_completions_execute_in_readiness_order() {
     );
     let settings = CallSettings::default();
     let state = tempfile::tempdir().unwrap();
-    let (runtime, session) = start_runtime_with_settings(
+    let (runtime, _session) = start_runtime_with_settings(
         session_store(state.path()),
         StartupSessionMode::New,
         settings.clone(),
@@ -213,7 +212,6 @@ async fn out_of_order_tool_completions_execute_in_readiness_order() {
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits::default(),
@@ -276,7 +274,7 @@ async fn oversized_fragmented_tool_arguments_fail_without_filesystem_effects() {
     );
     let settings = CallSettings::default();
     let state = tempfile::tempdir().unwrap();
-    let (runtime, session) = start_runtime_with_settings(
+    let (runtime, _session) = start_runtime_with_settings(
         session_store(state.path()),
         StartupSessionMode::New,
         settings.clone(),
@@ -286,7 +284,6 @@ async fn oversized_fragmented_tool_arguments_fail_without_filesystem_effects() {
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits::default(),
@@ -349,7 +346,7 @@ async fn configured_argument_limit_rejects_fragmented_and_direct_payloads() {
     );
     let settings = CallSettings::default();
     let state = tempfile::tempdir().unwrap();
-    let (runtime, session) = start_runtime_with_settings(
+    let (runtime, _session) = start_runtime_with_settings(
         session_store(state.path()),
         StartupSessionMode::New,
         settings.clone(),
@@ -359,7 +356,6 @@ async fn configured_argument_limit_rejects_fragmented_and_direct_payloads() {
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits {
@@ -421,7 +417,7 @@ async fn configured_call_limit_rejects_excess_calls_without_stalling_ordered_adm
     );
     let settings = CallSettings::default();
     let state = tempfile::tempdir().unwrap();
-    let (runtime, session) = start_runtime_with_settings(
+    let (runtime, _session) = start_runtime_with_settings(
         session_store(state.path()),
         StartupSessionMode::New,
         settings.clone(),
@@ -431,7 +427,6 @@ async fn configured_call_limit_rejects_excess_calls_without_stalling_ordered_adm
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits {

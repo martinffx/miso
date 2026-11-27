@@ -22,7 +22,6 @@ use tokio::sync::mpsc;
 pub(crate) async fn child_task<P: Provider + Send + Sync + 'static>(
     command_rx: mpsc::UnboundedReceiver<Command>,
     provider: P,
-    session: Session,
     live: LiveSession,
     settings: ChildSettings,
     limits: ToolLimits,
@@ -30,7 +29,7 @@ pub(crate) async fn child_task<P: Provider + Send + Sync + 'static>(
     shell_rules: ShellPermissions,
     remember: Option<RememberSink>,
 ) -> Result<Session, AgentError> {
-    if !fresh_child_assignment(&session) {
+    if !fresh_child_assignment(live.session()) {
         return Err(AgentError::Config(
             "child execution requires a fresh delegated Session".into(),
         ));
@@ -40,7 +39,6 @@ pub(crate) async fn child_task<P: Provider + Send + Sync + 'static>(
         commands: command_rx,
         provider,
         settings: settings.call_settings,
-        session,
         live,
         prompt_modes: PromptModeRegistry::with_configured(vec![settings.mode]),
         mode_id,
@@ -86,11 +84,13 @@ impl ChildRun {
         let drained = work.drain(live).await;
         let failure = result.as_ref().err().or(drained.as_ref().err());
         let outcome = self.settle(live.session(), failure);
-        live.update(|session| {
-            session.interrupt_assistant_turn();
-            session.settle_delegation(outcome)
+        live.change(|draft| {
+            super::assistant_turns::interrupt(draft);
+            draft.apply_decider(|s| s.settle_delegation(outcome))
         })
         .map_err(|error| AgentError::Other(error.to_string()))?;
+        // The outcome is on disk before the root imports it.
+        live.flush().await;
         Ok(())
     }
 

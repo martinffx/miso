@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::{apply_certain_decider, apply_decider};
 
 fn first_span_style(line: &Line<'static>) -> ratatui::style::Style {
     line.spans
@@ -404,9 +405,10 @@ fn interrupted_session_snapshot_sets_interrupted_status() {
 #[test]
 fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
     let mut session = Session::default();
-    session
-        .create_pending_user_turn(UserMessage::new("hello"))
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("hello"))
+    })
+    .unwrap();
 
     let mut model =
         Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
@@ -421,11 +423,12 @@ fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
 #[test]
 fn submitting_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
     let mut session = Session::default();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("hello"))
-        .unwrap();
-    session.mark_user_turn_ready(turn_id).unwrap();
-    session.select_ready_user_turns();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("hello"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(turn_id)).unwrap();
+    apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
 
     let mut model =
         Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))

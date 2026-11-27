@@ -79,10 +79,9 @@ fn latest_skips_old_format_roots_and_returns_the_current_one() {
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     write_old_format_root(&store);
     let current = session_record(Utc::now() - Duration::hours(1));
-    store.write(&current).unwrap();
+    seed_record(&store, &current);
 
     assert_eq!(store.latest().unwrap(), Some(current.clone()));
-    assert_eq!(store.roots().unwrap(), vec![current]);
 }
 
 #[test]
@@ -105,9 +104,10 @@ fn latest_reports_only_unsupported_when_the_readable_roots_belong_to_another_wor
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     write_old_format_root(&store);
-    store
-        .write(&record_with_origin(origin_at("/work/other"), Utc::now()))
-        .unwrap();
+    seed_record(
+        &store,
+        &record_with_origin(origin_at("/work/other"), Utc::now()),
+    );
 
     let err = store.latest().unwrap_err();
 
@@ -122,7 +122,7 @@ fn latest_still_fails_strictly_on_a_corrupt_file_next_to_an_old_format_root() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     write_old_format_root(&store);
-    store.write(&session_record(Utc::now())).unwrap();
+    seed_record(&store, &session_record(Utc::now()));
     std::fs::write(store.session_path(Uuid::new_v4()), "{not-json").unwrap();
 
     let err = store.latest().unwrap_err();
@@ -136,14 +136,14 @@ fn children_skip_old_format_files() {
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let parent = Uuid::new_v4();
     let now = Utc::now();
-    let child = SessionRecord::new(
+    let child = StoredSession::new(
         crate::session_store::test_origin(),
         None,
         now,
         now,
         delegated_session(parent),
     );
-    store.write(&child).unwrap();
+    seed_record(&store, &child);
     let old_id = Uuid::new_v4();
     let mut value: serde_json::Value = serde_json::from_str(OLD_FORMAT_SESSION).unwrap();
     value["session"]["id"] = serde_json::json!(old_id);

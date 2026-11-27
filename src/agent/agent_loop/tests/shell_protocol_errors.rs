@@ -19,13 +19,13 @@ fn shell_error(session: &Session, item_id: ItemId) -> serde_json::Value {
 
 #[test]
 fn correlated_shell_protocol_failures_persist_structured_errors() {
-    let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    let mut draft = SessionDraft::new(Session::default());
+    assistant_turns::start(&mut draft).unwrap();
     let mut assembly = shell_assembly(vec!["shell".to_string()], ToolLimits::default());
 
     assembly
         .start(
-            &mut session,
+            &mut draft,
             "invalid".to_string(),
             "call_invalid".to_string(),
             "shell".to_string(),
@@ -33,23 +33,23 @@ fn correlated_shell_protocol_failures_persist_structured_errors() {
         .unwrap();
     let invalid_id = assembly.item_id("invalid").unwrap();
     assembly
-        .complete(&mut session, "invalid", "{}".to_string())
+        .complete(&mut draft, "invalid", "{}".to_string())
         .unwrap();
 
     assembly
         .start(
-            &mut session,
+            &mut draft,
             "incomplete".to_string(),
             "call_incomplete".to_string(),
             "shell".to_string(),
         )
         .unwrap();
     let incomplete_id = assembly.item_id("incomplete").unwrap();
-    assembly.fail_incomplete(&mut session);
+    assembly.fail_incomplete(&mut draft);
 
     assembly
         .start(
-            &mut session,
+            &mut draft,
             "duplicate".to_string(),
             "call_duplicate".to_string(),
             "shell".to_string(),
@@ -59,7 +59,7 @@ fn correlated_shell_protocol_failures_persist_structured_errors() {
     assert!(
         assembly
             .start(
-                &mut session,
+                &mut draft,
                 "duplicate".to_string(),
                 "call_duplicate".to_string(),
                 "shell".to_string(),
@@ -69,17 +69,17 @@ fn correlated_shell_protocol_failures_persist_structured_errors() {
 
     for item_id in [invalid_id, incomplete_id, duplicate_id] {
         assert_eq!(
-            session.tool_item_status(item_id),
+            draft.session().tool_item_status(item_id),
             Some(ToolItemStatus::Failed)
         );
-        assert_eq!(shell_error(&session, item_id)["status"], "failed");
+        assert_eq!(shell_error(draft.session(), item_id)["status"], "failed");
     }
 }
 
 #[test]
 fn oversized_and_ineligible_shell_calls_persist_structured_errors() {
-    let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    let mut draft = SessionDraft::new(Session::default());
+    assistant_turns::start(&mut draft).unwrap();
     let mut oversized = shell_assembly(
         vec!["shell".to_string()],
         ToolLimits {
@@ -89,7 +89,7 @@ fn oversized_and_ineligible_shell_calls_persist_structured_errors() {
     );
     oversized
         .start(
-            &mut session,
+            &mut draft,
             "oversized".to_string(),
             "call_oversized".to_string(),
             "shell".to_string(),
@@ -97,13 +97,13 @@ fn oversized_and_ineligible_shell_calls_persist_structured_errors() {
         .unwrap();
     let oversized_id = oversized.item_id("oversized").unwrap();
     oversized
-        .append_delta(&mut session, "oversized", "xx".to_string())
+        .append_delta(&mut draft, "oversized", "xx".to_string())
         .unwrap();
 
     let mut ineligible = shell_assembly(Vec::new(), ToolLimits::default());
     ineligible
         .start(
-            &mut session,
+            &mut draft,
             "ineligible".to_string(),
             "call_ineligible".to_string(),
             "shell".to_string(),
@@ -111,19 +111,15 @@ fn oversized_and_ineligible_shell_calls_persist_structured_errors() {
         .unwrap();
     let ineligible_id = ineligible.item_id("ineligible").unwrap();
     ineligible
-        .complete(
-            &mut session,
-            "ineligible",
-            r#"{"command":"pwd"}"#.to_string(),
-        )
+        .complete(&mut draft, "ineligible", r#"{"command":"pwd"}"#.to_string())
         .unwrap();
 
     for item_id in [oversized_id, ineligible_id] {
         assert_eq!(
-            session.tool_item_status(item_id),
+            draft.session().tool_item_status(item_id),
             Some(ToolItemStatus::Failed)
         );
-        assert_eq!(shell_error(&session, item_id)["status"], "failed");
+        assert_eq!(shell_error(draft.session(), item_id)["status"], "failed");
     }
 }
 #[tokio::test]
@@ -243,6 +239,9 @@ async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_sh
         assert!(!saved.has_ready_user_turn());
         assert_eq!(shell.executions(), 1);
         assert_eq!(read.executions(), 1);
+        // The loop releases the Session's log when it ends, so recovery can open it.
+        harness.drop_view();
+        let _ = harness.run_ended().await;
         let (_, recovered) = LiveSession::start_mode(
             harness.store.clone(),
             StartupSessionMode::Resume(harness.id),

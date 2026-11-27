@@ -16,18 +16,21 @@ fn tool_items_serialize_provider_call_ids_and_shell_lifecycle_states() {
 #[test]
 fn approving_a_shell_call_creates_a_durable_approved_state() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let tool_id = session
-        .append_provider_tool_call("fc_shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
-        .unwrap();
-    session
-        .prepare_provider_tool(
+    apply_start_assistant_turn(&mut session).unwrap();
+    let tool_id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
+    })
+    .unwrap();
+    let input = session
+        .provider_tool_item(tool_id)
+        .unwrap()
+        .input()
+        .to_string();
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(
             tool_id,
             crate::tool::GateRequest {
-                arguments: serde_json::from_str(
-                    session.provider_tool_item(tool_id).unwrap().input(),
-                )
-                .unwrap(),
+                arguments: serde_json::from_str(&input).unwrap(),
                 approval: Some(crate::tool::ApprovalRequest {
                     shell: None,
                     title: "Run shell command".into(),
@@ -36,11 +39,13 @@ fn approving_a_shell_call_creates_a_durable_approved_state() {
                 exclusive_resource: None,
             },
         )
-        .unwrap();
+    })
+    .unwrap();
 
-    session
-        .approve_provider_tool(tool_id, Approver::Auto)
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.approve_provider_tool(tool_id, Approver::Auto)
+    })
+    .unwrap();
 
     assert_eq!(
         session.tool_item_status(tool_id),
@@ -56,18 +61,21 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
         ToolItemStatus::Running,
     ] {
         let mut session = Session::default();
-        session.start_assistant_turn().unwrap();
-        let tool_id = session
-            .append_provider_tool_call("fc_shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
-            .unwrap();
-        session
-            .prepare_provider_tool(
+        apply_start_assistant_turn(&mut session).unwrap();
+        let tool_id = apply_decider(&mut session, |s| {
+            s.append_provider_tool_call("fc_shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
+        })
+        .unwrap();
+        let input = session
+            .provider_tool_item(tool_id)
+            .unwrap()
+            .input()
+            .to_string();
+        apply_decider(&mut session, |s| {
+            s.prepare_provider_tool(
                 tool_id,
                 crate::tool::GateRequest {
-                    arguments: serde_json::from_str(
-                        session.provider_tool_item(tool_id).unwrap().input(),
-                    )
-                    .unwrap(),
+                    arguments: serde_json::from_str(&input).unwrap(),
                     approval: Some(crate::tool::ApprovalRequest {
                         shell: None,
                         title: "Run shell command".into(),
@@ -76,26 +84,29 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
                     exclusive_resource: None,
                 },
             )
-            .unwrap();
+        })
+        .unwrap();
         if source_status != ToolItemStatus::AwaitingApproval {
-            session
-                .approve_provider_tool(tool_id, Approver::Auto)
-                .unwrap();
+            apply_decider(&mut session, |s| {
+                s.approve_provider_tool(tool_id, Approver::Auto)
+            })
+            .unwrap();
         }
         if source_status == ToolItemStatus::Running {
-            session.start_provider_tool_item(tool_id).unwrap();
+            apply_decider(&mut session, |s| s.start_provider_tool_item(tool_id)).unwrap();
         }
 
         let running = source_status == ToolItemStatus::Running;
-        session
-            .settle_provider_tool(
+        apply_decider(&mut session, |s| {
+            s.settle_provider_tool(
                 tool_id,
                 crate::tool::ToolResult::from_execution(
                     Err(crate::tool::ToolError::cancelled()),
                     running,
                 ),
             )
-            .unwrap();
+        })
+        .unwrap();
         assert_eq!(
             session.tool_item_status(tool_id),
             Some(if running {
@@ -123,40 +134,45 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
 #[test]
 fn interrupting_shell_items_settles_each_open_shell_state() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let awaiting_id = session
-        .append_provider_tool_call(
+    apply_start_assistant_turn(&mut session).unwrap();
+    let awaiting_id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call(
             "fc_awaiting",
             "call_awaiting",
             "shell",
             r#"{"command":"pwd"}"#,
         )
-        .unwrap();
-    let approved_id = session
-        .append_provider_tool_call(
+    })
+    .unwrap();
+    let approved_id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call(
             "fc_approved",
             "call_approved",
             "shell",
             r#"{"command":"pwd"}"#,
         )
-        .unwrap();
-    let running_id = session
-        .append_provider_tool_call(
+    })
+    .unwrap();
+    let running_id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call(
             "fc_running",
             "call_running",
             "shell",
             r#"{"command":"pwd"}"#,
         )
-        .unwrap();
+    })
+    .unwrap();
     for tool_id in [awaiting_id, approved_id, running_id] {
-        session
-            .prepare_provider_tool(
+        let input = session
+            .provider_tool_item(tool_id)
+            .unwrap()
+            .input()
+            .to_string();
+        apply_decider(&mut session, |s| {
+            s.prepare_provider_tool(
                 tool_id,
                 crate::tool::GateRequest {
-                    arguments: serde_json::from_str(
-                        session.provider_tool_item(tool_id).unwrap().input(),
-                    )
-                    .unwrap(),
+                    arguments: serde_json::from_str(&input).unwrap(),
                     approval: Some(crate::tool::ApprovalRequest {
                         shell: None,
                         title: "Run shell command".into(),
@@ -165,17 +181,20 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
                     exclusive_resource: None,
                 },
             )
-            .unwrap();
+        })
+        .unwrap();
     }
-    session
-        .approve_provider_tool(approved_id, Approver::Auto)
-        .unwrap();
-    session
-        .approve_provider_tool(running_id, Approver::Auto)
-        .unwrap();
-    session.start_provider_tool_item(running_id).unwrap();
+    apply_decider(&mut session, |s| {
+        s.approve_provider_tool(approved_id, Approver::Auto)
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.approve_provider_tool(running_id, Approver::Auto)
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_provider_tool_item(running_id)).unwrap();
 
-    assert!(session.cancel_running_tool_items());
+    assert!(apply_certain_decider(&mut session, |s| s.cancel_running_tool_items()));
 
     for (tool_id, expected) in [
         (awaiting_id, ToolItemStatus::Cancelled),

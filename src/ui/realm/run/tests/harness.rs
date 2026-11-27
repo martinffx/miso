@@ -527,9 +527,9 @@ impl<T: MisoTerminal> Runtime<T> {
             // A new Session starts without the previous one's live state, as `/clear` does.
             publisher
                 .live
-                .update(|current| current.live_mut().reset_for_new_session());
+                .edit_for_test(|current| current.live_mut().reset_for_new_session());
         }
-        publisher.live.publish(&session);
+        publisher.live.publish_for_test(&session);
         let view = publisher.view.clone();
         self.agent.borrow_mut().attach_view(view);
     }
@@ -552,7 +552,7 @@ impl<T: MisoTerminal> Runtime<T> {
         self.draw_frame().unwrap();
     }
 
-    /// Changes the published Session in place, as the Agent's `LiveSession::update` does, and
+    /// Changes the published Session in place, as the Agent's `LiveSession` does, and
     /// applies it.
     pub(super) fn update_published(&mut self, f: impl FnOnce(&mut Session)) {
         self.update_published_unsynced(f);
@@ -564,7 +564,7 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Like `update_published`, without letting the UI observe the change yet.
     pub(super) fn update_published_unsynced(&mut self, f: impl FnOnce(&mut Session)) {
         let publisher = self.publisher.as_mut().expect("test model has a publisher");
-        publisher.live.update(f);
+        publisher.live.edit_for_test(f);
         let view = publisher.view.clone();
         self.agent.borrow_mut().attach_view(view);
     }

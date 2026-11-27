@@ -1,8 +1,10 @@
+use super::assistant_turns;
 use super::tool_call_assembly::{TOOL_CALL_LIMIT_ERROR, ToolCallAssembly};
 use super::{
     AgentError, fresh_child_assignment, revert_submitting_user_turns, send_error, settle_turn,
 };
 use crate::agent::live_session::LiveSession;
+use crate::agent::types::event::SessionDraft;
 use crate::agent::types::{ItemId, Session};
 use crate::config::ToolLimits;
 use crate::provider::types::{ProviderError, ProviderEvent};
@@ -335,58 +337,44 @@ fn apply_event(
     if live.session().has_submitting_child_results()
         && matches!(&maybe_event, Some(event) if !matches!(event, ProviderEvent::Error(_)))
     {
-        live.update(accept_submitting_turn_on_first_provider_event)?;
+        live.change(accept_submitting_turn_on_first_provider_event)?;
     }
     let rejected_children = live.session().has_submitting_child_results()
         && matches!(&maybe_event, None | Some(ProviderEvent::Error(_)));
     if rejected_children {
-        live.update(|session| session.revert_child_results());
+        live.change(|draft| draft.apply_certain_decider(Session::revert_child_results));
     }
     let mut outcome = CallOutcome::default();
     let mut interrupt_after_tools_settle = false;
     let ended = match maybe_event {
         Some(ProviderEvent::TextDelta(delta)) => {
-            live.update(|session| {
-                accept_submitting_turn_on_first_provider_event(session)?;
-                session.append_response_text(&delta);
-                Ok::<(), AgentError>(())
-            })?;
+            live.change(|draft| assistant_turns::accept_and_stream_text(draft, &delta))?;
             false
         }
         Some(ProviderEvent::ReasoningSummaryDelta { provider_id, delta }) => {
-            live.update(|session| {
-                accept_submitting_turn_on_first_provider_event(session)?;
-                session.append_reasoning_summary_delta(provider_id, &delta);
-                Ok::<(), AgentError>(())
-            })?;
+            live.change(accept_submitting_turn_on_first_provider_event)?;
+            assistant_turns::stream_reasoning(live, provider_id, &delta)?;
             false
         }
         Some(ProviderEvent::ReasoningStarted { provider_id }) => {
-            live.update(|session| {
-                accept_submitting_turn_on_first_provider_event(session)?;
-                session.start_reasoning_item(provider_id);
-                Ok::<(), AgentError>(())
-            })?;
+            live.change(accept_submitting_turn_on_first_provider_event)?;
+            assistant_turns::start_reasoning(live, provider_id)?;
             false
         }
         Some(ProviderEvent::ReasoningDone(reasoning)) => {
-            live.update(|session| {
-                accept_submitting_turn_on_first_provider_event(session)?;
-                let provider = session.settings().model.provider();
-                session.complete_reasoning_item(
-                    provider,
-                    reasoning.provider_id,
-                    reasoning.summaries,
-                    reasoning.content,
-                    reasoning.encrypted_content,
-                );
-                Ok::<(), AgentError>(())
-            })?;
+            live.change(accept_submitting_turn_on_first_provider_event)?;
+            assistant_turns::complete_reasoning(
+                live,
+                reasoning.provider_id,
+                reasoning.summaries,
+                reasoning.content,
+                reasoning.encrypted_content,
+            )?;
             false
         }
         Some(ProviderEvent::ReasoningTextDelta { .. }) => {
             // Provider-only event support is intentionally ahead of Agent persistence and rendering.
-            live.update(accept_submitting_turn_on_first_provider_event)?;
+            live.change(accept_submitting_turn_on_first_provider_event)?;
             false
         }
         Some(ProviderEvent::ToolCallStarted {
@@ -394,9 +382,9 @@ fn apply_event(
             call_id,
             name,
         }) => {
-            let assembled = live.update(|session| {
-                accept_submitting_turn_on_first_provider_event(session)?;
-                Ok::<_, AgentError>(tool_calls.start(session, item_id, call_id, name))
+            let assembled = live.change(|draft| {
+                accept_submitting_turn_on_first_provider_event(draft)?;
+                Ok::<_, AgentError>(tool_calls.start(draft, item_id, call_id, name))
             })?;
             if let Err(error) = assembled {
                 send_error(live, AgentError::Other(error));
@@ -404,9 +392,9 @@ fn apply_event(
             false
         }
         Some(ProviderEvent::ToolCallArgumentsDelta { item_id, delta }) => {
-            let assembled = live.update(|session| {
-                accept_submitting_turn_on_first_provider_event(session)?;
-                Ok::<_, AgentError>(tool_calls.append_delta(session, &item_id, delta))
+            let assembled = live.change(|draft| {
+                accept_submitting_turn_on_first_provider_event(draft)?;
+                Ok::<_, AgentError>(tool_calls.append_delta(draft, &item_id, delta))
             })?;
             if let Err(error) = assembled {
                 send_error(live, AgentError::Other(error));
@@ -415,9 +403,9 @@ fn apply_event(
             false
         }
         Some(ProviderEvent::ToolCallArgumentsDone { item_id, arguments }) => {
-            let assembled = live.update(|session| {
-                accept_submitting_turn_on_first_provider_event(session)?;
-                Ok::<_, AgentError>(tool_calls.complete(session, &item_id, arguments))
+            let assembled = live.change(|draft| {
+                accept_submitting_turn_on_first_provider_event(draft)?;
+                Ok::<_, AgentError>(tool_calls.complete(draft, &item_id, arguments))
             })?;
             if let Err(error) = assembled {
                 send_error(live, AgentError::Other(error));
@@ -428,42 +416,42 @@ fn apply_event(
         Some(ProviderEvent::Done { .. }) => {
             let had_tool_calls = tool_calls.has_calls();
             let overflowed = tool_calls.overflowed();
-            live.update(|session| {
-                accept_submitting_turn_on_first_provider_event(session)?;
-                tool_calls.fail_incomplete(session);
+            live.change(|draft| {
+                accept_submitting_turn_on_first_provider_event(draft)?;
+                tool_calls.fail_incomplete(draft);
                 Ok::<(), AgentError>(())
             })?;
             outcome.admit = tool_calls.take_admissible();
             outcome.after = if overflowed {
-                let _ = live.update(|session| session.await_tool_response());
+                let _ = live.change(assistant_turns::await_tools);
                 // The turn ends once its executable calls settle; a question that is still
                 // waiting is withdrawn rather than offered.
-                live.update(|session| session.withdraw_asked_questions());
+                live.change(|draft| draft.apply_certain_decider(|s| s.withdraw_asked_questions()));
                 if live.session().has_open_tool_item() {
                     interrupt_after_tools_settle = true;
                     AfterEvent::Close
                 } else {
-                    live.update(|session| session.interrupt_assistant_turn());
+                    live.change(assistant_turns::interrupt);
                     AfterEvent::AfterInterrupt
                 }
             } else if live.session().has_open_tool_item() || had_tool_calls {
-                let _ = live.update(|session| session.await_tool_response());
-                AfterEvent::OpenIf(live.update(settle_turn).opens_latch())
+                let _ = live.change(assistant_turns::await_tools);
+                AfterEvent::OpenIf(live.change(settle_turn).opens_latch())
             } else {
-                live.update(|session| session.finalize_assistant_turn())?;
+                live.change(assistant_turns::finalize)?;
                 AfterEvent::AfterInterrupt
             };
             true
         }
         Some(ProviderEvent::Error(err)) => {
             outcome.failure = Some(err.to_string());
-            live.update(|session| tool_calls.fail_incomplete(session));
+            live.change(|draft| tool_calls.fail_incomplete(draft));
             outcome.after = stream_failed(live, rejected_children, Some(err))?;
             true
         }
         None => {
             outcome.failure = Some("provider stream ended without a terminal event".into());
-            live.update(|session| tool_calls.fail_incomplete(session));
+            live.change(|draft| tool_calls.fail_incomplete(draft));
             outcome.after = stream_failed(live, rejected_children, None)?;
             true
         }
@@ -487,7 +475,7 @@ fn stream_failed(
         && !live.session().is_in_flight()
     {
         if live.session().has_submitting_user_turn() {
-            live.update(revert_submitting_user_turns)?;
+            live.change(revert_submitting_user_turns)?;
         }
         if let Some(error) = error {
             send_error(live, AgentError::Provider(error));
@@ -497,19 +485,24 @@ fn stream_failed(
     Ok(AfterEvent::DrainThenFail(error))
 }
 
-fn accept_submitting_turn_on_first_provider_event(session: &mut Session) -> Result<(), AgentError> {
-    let accepted_child_results = session.accept_child_results();
+pub(super) fn accept_submitting_turn_on_first_provider_event(
+    draft: &mut SessionDraft,
+) -> Result<(), AgentError> {
+    let accepted_child_results = draft.apply_certain_decider(Session::accept_child_results);
+    let session = draft.session();
     if fresh_child_assignment(session)
         || (accepted_child_results && !session.has_active_assistant_turn())
     {
-        session.start_assistant_turn()?;
+        assistant_turns::start(draft)?;
     }
+    let session = draft.session();
     if session.has_submitting_user_turn()
         && (!session.has_active_assistant_turn() || accepted_child_results)
     {
-        session.mark_submitting_user_turns_done(&session.submitting_user_turn_ids())?;
-        if !session.has_active_assistant_turn() {
-            session.start_assistant_turn()?;
+        draft
+            .apply_decider(|s| s.mark_submitting_user_turns_done(&s.submitting_user_turn_ids()))?;
+        if !draft.session().has_active_assistant_turn() {
+            assistant_turns::start(draft)?;
         }
     }
     Ok(())

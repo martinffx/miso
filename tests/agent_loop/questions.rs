@@ -339,9 +339,7 @@ async fn a_new_session_withdraws_the_question_and_rejects_late_replies() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
     let replacement = finalized_session("other", "done");
-    store
-        .write(&stored_record(replacement.clone(), Utc::now()))
-        .unwrap();
+    seed_record(&store, &stored_record(replacement.clone(), Utc::now()));
     let agent = ShellTestAgent::start(
         &store,
         root.path(),
@@ -533,7 +531,7 @@ async fn question_supports_injected_custom_registry_in_custom_mode() {
     use miso::agent::tools::question::QuestionTool;
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
-    let (runtime, session) = start_runtime(store, StartupSessionMode::New);
+    let (runtime, _session) = start_runtime(store, StartupSessionMode::New);
     let mut registry = miso::tool::ToolRegistry::default();
     registry.register(Arc::new(QuestionTool::new())).unwrap();
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -546,7 +544,6 @@ async fn question_supports_injected_custom_registry_in_custom_mode() {
         ..LoopConfig::new(
             command_rx,
             ScriptedProvider::new(vec![question_calls(1, false), done()], observations.clone()),
-            session,
             runtime,
             Arc::new(registry),
         )
@@ -666,14 +663,13 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
 
         // A later run replays the stored result with no `question` tool registered.
         flush_store(&store).await;
-        let (runtime, recovered) =
+        let (runtime, _recovered) =
             start_runtime(store.clone(), StartupSessionMode::Resume(id.session_id));
         let observations = ProviderObservations::default();
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(run_agent_loop(LoopConfig::new(
             command_rx,
             ScriptedProvider::new(vec![done()], observations.clone()),
-            recovered,
             runtime,
             Arc::new(miso::tool::ToolRegistry::default()),
         )));

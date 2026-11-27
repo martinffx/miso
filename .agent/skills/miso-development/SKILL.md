@@ -12,7 +12,7 @@ Miso is a minimal, terminal-only, plugin-free coding agent (ADR-0007). Binding d
 1. Agent (`src/agent/`): owns the Session through `LiveSession`, runs the loop (`agent_loop.rs`), receives `Command`s, publishes Sessions.
 2. UI (`src/ui/`): a 16 ms frame tick over tuirealm components. `component/` miso-free kit (`Memo`, `ScrollList`), `store/` Agent Store, UI Store, Screen, `views/` typed props, `realm/` Runtime, App view, steps and components.
 3. Provider and Auth (`src/provider/`, `src/auth/`): models behind `trait Provider`; credentials and OAuth.
-4. Tools and storage (`src/tool/`, `src/agent/tools/`, `src/session_store.rs`): `trait Tool`, scheduler, Session Records.
+4. Tools and storage (`src/tool/`, `src/agent/tools/`, `src/session_store.rs`): `trait Tool`, scheduler, Session Logs.
 5. Composition root `src/app.rs` (`MisoApp`) wires channels, Agent, UI and provider; `src/main.rs` and `src/cli.rs` are the entry points.
 
 ## Commands
@@ -36,7 +36,7 @@ make fmt    # fix formatting
 | Touching `LiveSession`, the loop, `Command`, cancel or steering, subagents, projection or materialization | [agent](references/agent.md) |
 | Adding or changing a provider, a model, the Responses client or credentials | [providers-and-auth](references/providers-and-auth.md) |
 | Adding or changing a tool, shell permission rules or the workspace boundary | [tools-and-permissions](references/tools-and-permissions.md) |
-| Changing session records, `miso.toml`, themes, modes, instructions, skills or slash commands | [session-store-and-config](references/session-store-and-config.md) |
+| Changing the Session Log or stored session format, `miso.toml`, themes, modes, instructions, skills or slash commands | [session-store-and-config](references/session-store-and-config.md) |
 | Tracking work with `bd`, writing a spec or commit, closing a session, or releasing | [workflow-and-release](references/workflow-and-release.md) |
 
 ## Workflow

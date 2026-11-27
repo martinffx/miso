@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_decider;
 
 /// A `sink_model` whose clock the test moves, so successive frame Ticks each draw.
 fn sink_model_with_clock() -> (
@@ -289,10 +290,11 @@ fn restorations_buffered_while_awaiting_land_ahead_of_the_draft_when_the_agent_c
     model.publish(Session::default());
     submit_pasted(&mut model, &mut rx, "keep me");
     let mut restored = Session::default();
-    let turn_id = restored
-        .create_pending_user_turn(UserMessage::new("old"))
-        .unwrap();
-    restored.reject_user_turn(turn_id).unwrap();
+    let turn_id = apply_decider(&mut restored, |s| {
+        s.create_pending_user_turn(UserMessage::new("old"))
+    })
+    .unwrap();
+    apply_decider(&mut restored, |s| s.reject_user_turn(turn_id)).unwrap();
     model.publish(restored);
     assert_eq!(model.composer_text(), "keep me", "held while awaiting");
     let publisher = model.publisher.take().unwrap();
@@ -391,8 +393,8 @@ fn toggling_the_checklist_between_a_publish_and_the_tick_draws_both_from_one_roo
     let mut model = todo_model();
     model.publish(todo_session(20));
     model.update_published_unsynced(|session| {
-        session
-            .replace_todos(
+        apply_decider(session, |s| {
+            s.replace_todos(
                 (0..20)
                     .map(|index| crate::agent::todo::TodoItem {
                         content: format!("Fresh {index:02}"),
@@ -400,7 +402,8 @@ fn toggling_the_checklist_between_a_publish_and_the_tick_draws_both_from_one_roo
                     })
                     .collect(),
             )
-            .unwrap();
+        })
+        .unwrap();
     });
 
     toggle_todos(&mut model);

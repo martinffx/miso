@@ -4,6 +4,7 @@ use crate::agent::protocol::Decision;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::ApprovalNote;
 use crate::agent::types::Session;
+use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
 use crate::tool::{ApprovalRequest, ShellApproval};
 use crate::ui::realm::components::prompt::test_support::{self, shows};
 use crate::ui::realm::interrupt::Interrupter;
@@ -85,21 +86,22 @@ fn waiting(calls: &[ApprovalCall]) -> Waiting {
 fn waiting_undrawn(calls: &[ApprovalCall]) -> Waiting {
     let live = LiveFixture::new();
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
     let ids = calls
         .iter()
         .enumerate()
         .map(|(index, call)| {
-            let id = session
-                .append_provider_tool_call(
+            let id = apply_decider(&mut session, |s| {
+                s.append_provider_tool_call(
                     format!("fc_{index}"),
                     format!("call_{index}"),
                     "shell",
                     r#"{"command":"pwd"}"#,
                 )
-                .unwrap();
-            session
-                .prepare_provider_tool(
+            })
+            .unwrap();
+            apply_decider(&mut session, |s| {
+                s.prepare_provider_tool(
                     id,
                     crate::tool::GateRequest {
                         arguments: serde_json::json!({"command": "pwd"}),
@@ -107,16 +109,17 @@ fn waiting_undrawn(calls: &[ApprovalCall]) -> Waiting {
                         exclusive_resource: None,
                     },
                 )
-                .unwrap();
+            })
+            .unwrap();
             id
         })
         .collect();
-    assert!(session.await_tool_response());
+    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
     session.set_id_for_test(live.live.session().id());
     let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
     let mut store = AgentStore::new(live.view.clone(), tx);
     let mut live = live;
-    live.live.update(|root| *root = session);
+    live.live.edit_for_test(|root| *root = session);
     store.pin_root();
     store.observe_prompts();
     let agent = Shared::new(store);
@@ -483,7 +486,7 @@ fn j_and_k_are_not_bound() {
 
 /// The Agent publishes the same waiting calls again, and the store reads them.
 fn republish(waiting: &mut Waiting) {
-    waiting.live.live.update(|_| {});
+    waiting.live.live.edit_for_test(|_| {});
     let mut agent = waiting.agent.borrow_mut();
     agent.pin_root();
     let before = prompt_head(agent.state());

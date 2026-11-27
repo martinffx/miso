@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::types::apply_decider;
+use crate::agent::types::apply_model;
 
 #[test]
 fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer() {
@@ -124,10 +126,11 @@ fn an_accepted_submission_clears_the_composer_once_when_the_same_session_is_publ
 fn a_restoration_is_inserted_once_across_later_publishes() {
     let (mut model, mut rx) = sink_model();
     let mut restored = Session::default();
-    let turn_id = restored
-        .create_pending_user_turn(UserMessage::new("again"))
-        .unwrap();
-    restored.reject_user_turn(turn_id).unwrap();
+    let turn_id = apply_decider(&mut restored, |s| {
+        s.create_pending_user_turn(UserMessage::new("again"))
+    })
+    .unwrap();
+    apply_decider(&mut restored, |s| s.reject_user_turn(turn_id)).unwrap();
     let session_id = restored.id();
 
     model.publish(restored.clone());
@@ -286,7 +289,7 @@ fn published_error_shows_until_it_is_cleared_by_the_next_submit() {
     assert_eq!(model.turn_summary(), TurnSummary::Error("boom".into()));
 
     // Later publishes do not wipe it.
-    model.update_published(|session| session.set_model("openai/other".parse().unwrap()));
+    model.update_published(|session| apply_model(session, "openai/other".parse().unwrap()));
     assert_eq!(model.turn_summary(), TurnSummary::Error("boom".into()));
 
     model.update_published(|session| session.live_mut().clear_submit_outcome());
@@ -314,7 +317,7 @@ fn published_preparation_failures_are_shown_once() {
     // Dismissed (the next submit does this): the same batch is not reported again.
     model.dispatch_turn(TurnAction::Notice(None));
     model.write_turn(TurnSummary::Idle);
-    model.update_published(|session| session.set_model("openai/other".parse().unwrap()));
+    model.update_published(|session| apply_model(session, "openai/other".parse().unwrap()));
     assert_eq!(model.turn_summary(), TurnSummary::Idle);
 }
 
@@ -335,7 +338,7 @@ fn a_published_failure_stays_shown_when_the_session_changes() {
     assert_eq!(model.turn_summary(), shown);
 
     // Unrelated publishes (progress, an acknowledgment, a model change) do not wipe it.
-    model.update_published(|session| session.set_model("openai/other".parse().unwrap()));
+    model.update_published(|session| apply_model(session, "openai/other".parse().unwrap()));
     publish_unrelated_change(&mut model);
     assert_eq!(model.turn_summary(), shown);
 }

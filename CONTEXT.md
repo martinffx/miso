@@ -33,7 +33,7 @@ The contract between Clients and the Daemon: requests with replies, and Session 
 _Avoid_: ACP (an external protocol Miso adapts to); Command when referring to the wire.
 
 **Session**:
-A conversation context, owned and written only by the Agent and read by the UI, that the user can later continue or resume. Only its durable part goes into a Session Record.
+A conversation context, owned and written only by the Agent and read by the UI, that the user can later continue or resume. Only its durable part goes into its Session Log.
 _Avoid_: Transcript, chat log when the resumable scope matters.
 
 **Agent loop**:
@@ -41,7 +41,7 @@ The task that owns one Live Session: it receives Commands, drives Provider Calls
 _Avoid_: Loop task, run loop.
 
 **Live Session**:
-The single writable instance of a Session during a run, held by the Agent loop that owns it. Every change to it is published to the UI and saved to the Session Store in the background.
+The single writable instance of a Session during a run, held by the Agent loop that owns it. Only one Miso process may hold a Session's Live Session; a second one that opens it fails, naming the Session. Every change to it is published to the UI, and every durable change is appended to its Session Log.
 _Avoid_: Session runtime, session service.
 
 **Client Environment**:
@@ -147,12 +147,15 @@ Open a specific existing Session in the current `Project`.
 _Avoid_: Continue when the user is selecting by identity.
 
 **Session Store**:
-The local durable storage boundary for `Session` records, scoped by `Project`.
+The local durable storage boundary for Session Logs, scoped by `Project`.
 _Avoid_: Auth store, config file.
 
-**Session Record**:
-The serialized durable representation of one `Session` stored in the `Session Store`.
-_Avoid_: Session when the stored form matters.
+**Session Log**:
+The append-only, numbered sequence of Session Events that is a Session's stored form in the `Session Store`, one per Session, child Sessions included.
+_Avoid_: Session Record (retired: the whole-file form it replaced), save file, transcript.
+
+**Stored Session**:
+A `Session` as found in the `Session Store`, replayed from its `Session Log` (or imported from an old whole-file record), with its origin, branch and times.
 
 **Branch**:
 The source control branch captured as session metadata when a `Session` is created. It may be unknown when no branch can be resolved.
@@ -227,7 +230,7 @@ sequenceDiagram
 
 Developer: "If the user resumes work tomorrow, do we reopen the same app state?"
 
-Domain expert: "No. `MisoApp` is the runtime coordinator for one run. The resumable thing is the `Session`: the `Agent` writes it through its `Live Session`, the `UI` reads it through a `Session View`, and its durable part is what the `Session Store` keeps."
+Domain expert: "No. `MisoApp` is the runtime coordinator for one run. The resumable thing is the `Session`: the `Agent` writes it through its `Live Session`, the `UI` reads it through a `Session View`, and its durable part is what the `Session Store` keeps, as the Session's `Session Log`."
 
 Developer: "When a new user message arrives, do we rebuild the whole prompt?"
 

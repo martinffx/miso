@@ -4,6 +4,7 @@
 use super::*;
 use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, Command, UiPicker};
 use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus, UserMessage};
+use crate::agent::types::{apply_decider, apply_model};
 use crate::ui::realm::types::SubmissionSource;
 use crate::ui::store::agent::{awaiting, pending_model};
 use crate::ui::store::test_support::LiveFixture;
@@ -38,7 +39,7 @@ impl Rig {
     /// The Agent changes its Session, the UI pins it and runs the steps once; returns whether
     /// the keyboard is to be given again.
     fn publish(&mut self, change: impl FnOnce(&mut Session)) -> bool {
-        self.fixture.live.update(change);
+        self.fixture.live.edit_for_test(change);
         self.observe()
     }
 
@@ -47,8 +48,8 @@ impl Rig {
         let fresh = Session::default();
         self.fixture
             .live
-            .update(|current| current.live_mut().reset_for_new_session());
-        self.fixture.live.publish(&fresh);
+            .edit_for_test(|current| current.live_mut().reset_for_new_session());
+        self.fixture.live.publish_for_test(&fresh);
         self.observe()
     }
 
@@ -87,10 +88,11 @@ impl Rig {
 }
 
 fn rejected_turn(session: &mut Session, text: &str) {
-    let id = session
-        .create_pending_user_turn(UserMessage::new(text))
-        .unwrap();
-    session.reject_user_turn(id).unwrap();
+    let id = apply_decider(session, |s| {
+        s.create_pending_user_turn(UserMessage::new(text))
+    })
+    .unwrap();
+    apply_decider(session, |s| s.reject_user_turn(id)).unwrap();
 }
 
 fn asking(session: &mut Session) {
@@ -290,7 +292,7 @@ fn a_prompt_appearing_closes_the_picker_once() {
 
     // The prompt on screen is not a new appearance: a picker asked for now stays.
     rig.dispatch(UiAction::OpenPicker(PickerRequest::Themes));
-    rig.publish(|session| session.set_model("openai/other".parse().unwrap()));
+    rig.publish(|session| apply_model(session, "openai/other".parse().unwrap()));
     assert!(rig.ui.borrow().select(picker_open).is_some());
 }
 
@@ -309,7 +311,7 @@ fn a_preparation_failure_is_shown_once_per_batch() {
     assert_eq!(rig.notice().as_deref(), Some("@missing: file not found"));
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
-    rig.publish(|session| session.set_model("openai/other".parse().unwrap()));
+    rig.publish(|session| apply_model(session, "openai/other".parse().unwrap()));
     assert_eq!(rig.notice(), None, "the same batch is not reported again");
 
     rig.publish(|session| session.live_mut().set_preparation_failures(failures()));

@@ -37,7 +37,10 @@ fn miso_agent_publishes_the_loaded_config_on_the_first_root_session() {
     let state = config_state();
     let agent = launched.agent();
 
-    assert_eq!(**agent.initial_session.live().config().unwrap(), state);
+    assert_eq!(
+        **agent.live_session.session().live().config().unwrap(),
+        state
+    );
     assert_eq!(**agent.view.observe().live().config().unwrap(), state);
 }
 
@@ -257,7 +260,7 @@ async fn app_runtime_handles_root_question_and_delivers_two_children() {
         config_state: config_state(),
     })
     .unwrap();
-    let root_id = app.agent.initial_session.id();
+    let root_id = app.agent.live_session.session().id();
     let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
     let (view, task) = app.agent.spawn(command_rx);
     command_tx
@@ -519,7 +522,7 @@ fn miso_agent_uses_configured_call_settings() {
         "openai/o3-mini".parse().unwrap()
     );
     assert_eq!(
-        agent.initial_session.settings().model,
+        agent.live_session.session().settings().model,
         "openai/o3-mini".parse().unwrap()
     );
     assert_eq!(
@@ -580,9 +583,10 @@ async fn a_resumed_session_runs_in_its_stored_root_not_the_launch_directory() {
     let (created_store, created_target, _) =
         resolve(&base, &a, StartupSessionMode::New).into_parts();
     let (mut live, _view) = LiveSession::start(created_store, created_target.session).unwrap();
-    live.update(|session| crate::agent::live_session::add_turn(session, "hi"));
+    live.change(|draft| crate::agent::live_session::add_turn(draft, "hi"));
     live.flush().await;
     let id = live.session().id();
+    drop(live);
 
     let resumed = resolve(&base, &b, StartupSessionMode::Resume(id));
     let agent = MisoAgent::new(

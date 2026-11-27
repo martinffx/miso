@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_decider;
 
 #[test]
 fn user_turn_text_joins_user_items_with_blank_lines() {
@@ -21,11 +22,12 @@ fn append_response_text_updates_streaming_assistant_before_later_user_turns() {
         )]),
         ..Session::default()
     };
-    session
-        .create_pending_user_turn(UserMessage::new("follow up"))
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("follow up"))
+    })
+    .unwrap();
 
-    session.append_response_text(" world");
+    apply_response_text(&mut session, " world").unwrap();
 
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
@@ -54,7 +56,7 @@ fn append_response_text_creates_new_response_after_non_response_items() {
         ..Session::default()
     };
 
-    session.append_response_text(" world");
+    apply_response_text(&mut session, " world").unwrap();
 
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
@@ -77,11 +79,11 @@ fn append_response_text_creates_new_response_after_non_response_items() {
 #[test]
 fn append_reasoning_summary_delta_creates_and_appends_distinct_reasoning_item() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
 
-    session.append_reasoning_summary_delta(Some("rs_1".to_string()), "I ");
-    session.append_response_text("answer");
-    session.append_reasoning_summary_delta(Some("rs_2".to_string()), "think");
+    apply_reasoning_summary(&mut session, Some("rs_1".to_string()), "I ").unwrap();
+    apply_response_text(&mut session, "answer").unwrap();
+    apply_reasoning_summary(&mut session, Some("rs_2".to_string()), "think").unwrap();
 
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
@@ -112,11 +114,12 @@ fn append_reasoning_summary_delta_updates_streaming_assistant_before_later_user_
         )]),
         ..Session::default()
     };
-    session
-        .create_pending_user_turn(UserMessage::new("follow up"))
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("follow up"))
+    })
+    .unwrap();
 
-    session.append_reasoning_summary_delta(None, " think");
+    apply_reasoning_summary(&mut session, None, " think").unwrap();
 
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
@@ -131,9 +134,9 @@ fn append_reasoning_summary_delta_updates_streaming_assistant_before_later_user_
 #[test]
 fn start_reasoning_item_creates_empty_running_reasoning_item() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
 
-    session.start_reasoning_item(Some("rs_1".to_string()));
+    apply_start_reasoning(&mut session, Some("rs_1".to_string())).unwrap();
 
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
@@ -150,10 +153,10 @@ fn start_reasoning_item_creates_empty_running_reasoning_item() {
 #[test]
 fn start_reasoning_item_deduplicates_running_provider_id() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
 
-    session.start_reasoning_item(Some("rs_1".to_string()));
-    session.start_reasoning_item(Some("rs_1".to_string()));
+    apply_start_reasoning(&mut session, Some("rs_1".to_string())).unwrap();
+    apply_start_reasoning(&mut session, Some("rs_1".to_string())).unwrap();
 
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
@@ -165,11 +168,11 @@ fn start_reasoning_item_deduplicates_running_provider_id() {
 #[test]
 fn append_reasoning_summary_delta_updates_started_reasoning_by_provider_id() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
 
-    session.start_reasoning_item(Some("rs_1".to_string()));
-    session.append_response_text("answer");
-    session.append_reasoning_summary_delta(Some("rs_1".to_string()), "checked");
+    apply_start_reasoning(&mut session, Some("rs_1".to_string())).unwrap();
+    apply_response_text(&mut session, "answer").unwrap();
+    apply_reasoning_summary(&mut session, Some("rs_1".to_string()), "checked").unwrap();
 
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
@@ -185,16 +188,16 @@ fn append_reasoning_summary_delta_updates_started_reasoning_by_provider_id() {
 #[test]
 fn complete_reasoning_item_stores_encrypted_content_for_replay() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
 
-    let provider = session.settings.model.provider();
-    session.complete_reasoning_item(
-        provider,
+    apply_complete_reasoning(
+        &mut session,
         Some("rs_1".to_string()),
         vec!["summary".to_string()],
         vec!["visible".to_string()],
         Some("encrypted".to_string()),
-    );
+    )
+    .unwrap();
 
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
@@ -222,34 +225,42 @@ fn same_after(session: &Session, act: impl FnOnce(&mut Session)) -> bool {
 fn deltas_without_a_streaming_turn_leave_the_session_same() {
     let session = Session::default();
 
-    assert!(same_after(&session, |s| s.append_response_text("x")));
     assert!(same_after(&session, |s| {
-        s.append_reasoning_summary_delta(None, "x")
+        let _ = apply_response_text(s, "x");
     }));
-    assert!(same_after(&session, |s| s.start_reasoning_item(None)));
+    assert!(same_after(&session, |s| {
+        let _ = apply_reasoning_summary(s, None, "x");
+    }));
+    assert!(same_after(&session, |s| {
+        let _ = apply_start_reasoning(s, None);
+    }));
 }
 
 #[test]
 fn empty_or_repeated_deltas_leave_the_session_same() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    session.append_reasoning_summary_delta(Some("rs".into()), "thinking");
+    apply_start_assistant_turn(&mut session).unwrap();
+    apply_reasoning_summary(&mut session, Some("rs".into()), "thinking").unwrap();
 
-    assert!(same_after(&session, |s| s.append_response_text("")));
     assert!(same_after(&session, |s| {
-        s.append_reasoning_summary_delta(Some("rs".into()), "")
+        let _ = apply_response_text(s, "");
     }));
     assert!(same_after(&session, |s| {
-        s.start_reasoning_item(Some("rs".into()))
+        let _ = apply_reasoning_summary(s, Some("rs".into()), "");
+    }));
+    assert!(same_after(&session, |s| {
+        let _ = apply_start_reasoning(s, Some("rs".into()));
     }));
 }
 
 #[test]
 fn a_late_delta_after_the_turn_awaits_tools_is_dropped() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    session.append_response_text("hi");
-    session.await_tool_response();
+    apply_start_assistant_turn(&mut session).unwrap();
+    apply_response_text(&mut session, "hi").unwrap();
+    apply_certain_decider(&mut session, |s| s.await_tool_response());
 
-    assert!(same_after(&session, |s| s.append_response_text(" late")));
+    assert!(same_after(&session, |s| {
+        let _ = apply_response_text(s, " late");
+    }));
 }

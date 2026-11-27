@@ -112,5 +112,5 @@ pub(super) fn publish(live: &mut LiveSession, joined: Result<SaveOutcome, JoinEr
         }
         Err(message) => next.save_error = Some(Arc::new((key, message))),
     }
-    live.update(|session| session.live_mut().set_config(Arc::new(next)));
+    live.change(|draft| draft.live_mut().set_config(Arc::new(next)));
 }

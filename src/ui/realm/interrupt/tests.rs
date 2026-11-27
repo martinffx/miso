@@ -3,6 +3,7 @@ use crate::agent::protocol::Command;
 use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::question::QuestionReply;
 use crate::agent::types::Session;
+use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
 use crate::tool::{ApprovalRequest, GateRequest};
 use crate::ui::realm::types::SubmissionSource;
 use crate::ui::store::Shared;
@@ -19,23 +20,24 @@ const ASKED: &str =
 /// A Session whose assistant turn is streaming.
 fn streaming() -> Session {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
     session
 }
 
 /// A Session whose response is complete with one shell call waiting for approval.
 fn approving() -> Session {
     let mut session = streaming();
-    let id = session
-        .append_provider_tool_call(
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call(
             "fc_0".to_owned(),
             "call_0".to_owned(),
             "shell",
             r#"{"command":"pwd"}"#,
         )
-        .unwrap();
-    session
-        .prepare_provider_tool(
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(
             id,
             GateRequest {
                 arguments: serde_json::json!({"command": "pwd"}),
@@ -47,19 +49,21 @@ fn approving() -> Session {
                 exclusive_resource: None,
             },
         )
-        .unwrap();
-    assert!(session.await_tool_response());
+    })
+    .unwrap();
+    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
     session
 }
 
 /// A Session whose response is complete with one question asked.
 fn asking() -> Session {
     let mut session = streaming();
-    let id = session
-        .append_provider_tool_call("fq_0".to_owned(), "call_q0".to_owned(), "question", ASKED)
-        .unwrap();
-    session.ask_provider_question(id).unwrap();
-    assert!(session.await_tool_response());
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fq_0".to_owned(), "call_q0".to_owned(), "question", ASKED)
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.ask_provider_question(id)).unwrap();
+    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
     session
 }
 
@@ -85,7 +89,7 @@ impl Scene {
         session.set_id_for_test(live.live.session().id());
         let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
         let mut agent = AgentStore::new(live.view.clone(), tx);
-        live.live.update(|root| *root = session);
+        live.live.edit_for_test(|root| *root = session);
         agent.pin_root();
         agent.observe_prompts();
         Self {

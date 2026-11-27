@@ -4,7 +4,8 @@ use futures::stream;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::{PromptProjection, PromptTurn};
 use miso::agent::protocol::Command;
-use miso::agent::types::{CallSettings, Turn, TurnStatus, UserMessage, UserTurnStatus};
+use miso::agent::types::apply_decider;
+use miso::agent::types::{CallSettings, Session, Turn, TurnStatus, UserMessage, UserTurnStatus};
 use miso::config::ToolLimits;
 use miso::provider::trait_def::Provider;
 use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
@@ -22,14 +23,13 @@ async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
             cmd_rx,
             BlockingStartupProvider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits::default(),
@@ -88,14 +88,13 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
             cmd_rx,
             BlockingStartupProvider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits::default(),
@@ -152,14 +151,13 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
             cmd_rx,
             BlockingStartupProvider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits::default(),
@@ -215,9 +213,9 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
     let submission_id = Uuid::new_v4();
 
     cmd_tx
@@ -268,14 +266,13 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits::default(),
@@ -419,7 +416,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     let settings = CallSettings::with_model("openai/gpt-before".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
@@ -429,7 +426,6 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
             stream_count: stream_count.clone(),
         },
         settings,
-        session,
         runtime,
     ));
 
@@ -510,7 +506,7 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
     fs::write(workspace.path().join("context.txt"), "context").unwrap();
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let (runtime, session) = start_runtime_with_settings(
+    let (runtime, _session) = start_runtime_with_settings(
         store.clone(),
         StartupSessionMode::New,
         CallSettings::default(),
@@ -528,7 +524,6 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
     let handle = tokio::spawn(run_agent_loop(workspace_config(
         cmd_rx,
         BlockingStartupProvider,
-        session,
         runtime,
         workspace.path().to_path_buf(),
         ToolLimits::default(),
@@ -579,7 +574,6 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     run_agent_loop(workspace_config(
         cmd_rx,
         BlockingStartupProvider,
-        session,
         runtime,
         workspace.path().to_path_buf(),
         ToolLimits::default(),
@@ -617,7 +611,6 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
         resume_rx,
         BlockingStartupProvider,
         CallSettings::default(),
-        recovered,
         recovered_runtime,
     )
     .await
@@ -664,15 +657,17 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
     fs::write(workspace.path().join("context.txt"), "context").unwrap();
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let (runtime, mut session) = start_runtime(store.clone(), StartupSessionMode::New);
+    let mut session = Session::default();
     let mut selected = Vec::new();
     for text in ["first", "second"] {
-        let id = session
-            .create_pending_user_turn(UserMessage::new(text))
-            .unwrap();
-        session.mark_user_turn_ready(id).unwrap();
+        let id = apply_decider(&mut session, |s| {
+            s.create_pending_user_turn(UserMessage::new(text))
+        })
+        .unwrap();
+        apply_decider(&mut session, |s| s.mark_user_turn_ready(id)).unwrap();
         selected.push(id);
     }
+    let runtime = start_runtime_with_session(store.clone(), session.clone());
     let observations = ProviderObservations::default();
     let release = Arc::new(Notify::new());
     let handle = tokio::spawn(run_agent_loop(workspace_config(
@@ -682,7 +677,6 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
             release: release.clone(),
             first_event: ProviderEvent::TextDelta("accepted".to_string()),
         },
-        session,
         runtime,
         workspace.path().to_path_buf(),
         ToolLimits::default(),
@@ -764,15 +758,18 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
     fs::write(workspace.path().join("context.txt"), "context").unwrap();
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let (runtime, mut session) = start_runtime(store, StartupSessionMode::New);
-    let first = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
-    session.mark_user_turn_ready(first).unwrap();
-    let second = session
-        .create_pending_user_turn(UserMessage::new("second"))
-        .unwrap();
-    session.mark_user_turn_ready(second).unwrap();
+    let mut session = Session::default();
+    let first = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(first)).unwrap();
+    let second = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("second"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(second)).unwrap();
+    let runtime = start_runtime_with_session(store, session.clone());
     let observations = ProviderObservations::default();
     let release = Arc::new(Notify::new());
     let handle = tokio::spawn(run_agent_loop(workspace_config(
@@ -784,7 +781,6 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
                 "startup failed".to_string(),
             )),
         },
-        session,
         runtime,
         workspace.path().to_path_buf(),
         ToolLimits::default(),

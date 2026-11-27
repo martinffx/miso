@@ -1,4 +1,7 @@
 use super::*;
+use crate::agent::types::apply_decider;
+use crate::agent::types::apply_start_assistant_turn;
+use std::io::Write;
 
 #[test]
 fn session_store_resolves_paths_under_config_home() {
@@ -21,7 +24,7 @@ fn session_record_json_round_trips_with_metadata_and_session_content() {
     let record = session_record(Utc::now());
 
     let json = serde_json::to_string(&record).unwrap();
-    let round_trip: SessionRecord = serde_json::from_str(&json).unwrap();
+    let round_trip: StoredSession = serde_json::from_str(&json).unwrap();
 
     assert_eq!(round_trip, record);
 }
@@ -40,7 +43,7 @@ fn record_carries_the_format_marker_and_no_redundant_id() {
 fn session_record_deserializes_legacy_user_turns_without_tool_items() {
     let now = Utc::now();
     let session_id = Uuid::new_v4();
-    let record: SessionRecord = serde_json::from_value(serde_json::json!({
+    let record: StoredSession = serde_json::from_value(serde_json::json!({
         "format": "miso-session-v5",
         "origin": test_origin(),
         "branch": null,
@@ -73,13 +76,14 @@ fn explicit_and_latest_loading_reject_a_stale_tool_key_without_rewriting_records
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), project());
     let mut record = session_record(Utc::now());
-    record.session.start_assistant_turn().unwrap();
-    record
-        .session
-        .append_provider_tool_call("p", "c", "retired_tool", "{}")
-        .unwrap();
-    store.write(&record).unwrap();
+    apply_start_assistant_turn(&mut record.session).unwrap();
+    apply_decider(&mut record.session, |s| {
+        s.append_provider_tool_call("p", "c", "retired_tool", "{}")
+    })
+    .unwrap();
+    // A v5 record not imported yet: its parse is the validation under test.
     let path = store.session_path(record.id());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut value = serde_json::to_value(&record).unwrap();
     let turns = value["session"]["turns"].as_array_mut().unwrap();
     let tool = &mut turns.last_mut().unwrap()["Assistant"]["items"][0]["Tool"];
@@ -105,8 +109,8 @@ fn latest_session_lookup_uses_updated_at_rather_than_filesystem_mtime() {
     let older = session_record(Utc::now());
     let newer = session_record(Utc::now() + Duration::seconds(10));
 
-    store.write(&newer).unwrap();
-    store.write(&older).unwrap();
+    seed_record(&store, &newer);
+    seed_record(&store, &older);
 
     let latest = store.latest().unwrap().unwrap();
     assert_eq!(latest.id(), newer.id());
@@ -117,7 +121,7 @@ fn resume_lookup_requires_exact_full_uuid_within_one_project() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let record = session_record(Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
     let loaded = store.read(record.id()).unwrap();
     assert_eq!(loaded.id(), record.id());
@@ -129,7 +133,7 @@ fn read_reports_missing_session_files_as_not_found() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let record = session_record(Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
     assert!(matches!(
         store.read(Uuid::new_v4()),
@@ -154,7 +158,125 @@ fn session_store_creates_parent_directories_as_needed() {
     let store = SessionStore::for_test(dir.path().join("missing").join("root"), project());
     let record = session_record(Utc::now());
 
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
-    assert!(store.session_path(record.id()).exists());
+    assert!(store.log_path(record.id()).exists());
+}
+
+fn seeded_at(store: &SessionStore, session: &Session) {
+    crate::session_store::log::seed_log(store, session);
+}
+
+fn log_store(dir: &tempfile::TempDir, root: &str) -> SessionStore {
+    SessionStore::new(dir.path().to_path_buf(), project(), origin_at(root))
+}
+
+fn append_at(store: &SessionStore, session: &Session, at: DateTime<Utc>) {
+    use crate::agent::types::event::{SessionEvent, SessionField};
+    let path = store.session_path(session.id()).with_extension("jsonl");
+    let mut line = crate::session_store::log::read_log(&path)
+        .unwrap()
+        .remove(0);
+    line.seq = 2;
+    line.at = at;
+    line.event = SessionEvent::SessionSet(SessionField::Todos(imbl::Vector::new()));
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{}", serde_json::to_string(&line).unwrap()).unwrap();
+}
+
+#[test]
+fn latest_from_logs_picks_the_newest_last_line_for_this_workspace_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let (older, newer) = (
+        session_record(Utc::now()).session,
+        session_record(Utc::now()).session,
+    );
+    seeded_at(&store, &older);
+    seeded_at(&store, &newer);
+    // `older` was created first but is written last.
+    append_at(&store, &older, Utc::now() + Duration::seconds(30));
+
+    let latest = store.latest().unwrap().unwrap();
+    assert_eq!(latest.id(), older.id());
+    assert_eq!(latest.origin, store.origin().clone());
+    assert!(latest.updated_at > latest.created_at);
+}
+
+#[test]
+fn latest_from_logs_ignores_other_roots_and_reports_only_unsupported_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = log_store(&dir, "/work/b");
+    seeded_at(&other, &session_record(Utc::now()).session);
+    let store = log_store(&dir, "/work/a");
+    assert!(store.latest().unwrap().is_none());
+
+    let old = store.session_path(Uuid::new_v4());
+    fs::write(&old, r#"{"format":"miso-session-v3"}"#).unwrap();
+    assert!(matches!(
+        store.latest(),
+        Err(SessionStoreError::OnlyUnsupportedSessions { count: 1 })
+    ));
+
+    let own = session_record(Utc::now()).session;
+    seeded_at(&store, &own);
+    assert_eq!(store.latest().unwrap().unwrap().id(), own.id());
+}
+
+#[test]
+fn latest_from_logs_skips_a_log_with_an_unparseable_first_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let good = session_record(Utc::now()).session;
+    seeded_at(&store, &good);
+    fs::write(
+        store.session_path(Uuid::new_v4()).with_extension("jsonl"),
+        "not json\n",
+    )
+    .unwrap();
+
+    assert_eq!(store.latest().unwrap().unwrap().id(), good.id());
+}
+
+#[test]
+fn reading_a_log_works_while_another_handle_holds_the_writer_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let session = session_record(Utc::now()).session;
+    seeded_at(&store, &session);
+    let (_writer, _) = crate::session_store::log::SessionLog::open_writer(
+        &store.session_path(session.id()).with_extension("jsonl"),
+        session.id(),
+        store.origin(),
+    )
+    .unwrap();
+
+    assert_eq!(store.read(session.id()).unwrap().id(), session.id());
+    assert_eq!(store.latest().unwrap().unwrap().id(), session.id());
+    assert!(matches!(
+        store.read(Uuid::new_v4()),
+        Err(SessionStoreError::NotFound { .. })
+    ));
+}
+
+fn latest_beside_a_damaged_log(damage: &[u8]) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().to_path_buf(), project());
+    let record = session_record(Utc::now());
+    let json = store.session_path(record.id());
+    fs::create_dir_all(json.parent().unwrap()).unwrap();
+    fs::write(&json, serde_json::to_string(&record).unwrap()).unwrap();
+    fs::write(json.with_extension("jsonl"), damage).unwrap();
+
+    assert_eq!(store.latest().unwrap().unwrap().id(), record.id());
+}
+
+#[test]
+fn latest_finds_a_v5_record_beside_an_empty_log() {
+    latest_beside_a_damaged_log(b"");
+}
+
+#[test]
+fn latest_finds_a_v5_record_beside_a_log_torn_before_its_first_commit() {
+    latest_beside_a_damaged_log(b"{\"seq\":1,\"at\":\"2026-");
 }

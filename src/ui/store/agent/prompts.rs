@@ -213,6 +213,7 @@ mod tests {
     use crate::agent::protocol::AgentError;
     use crate::agent::protocol::DecisionRejection;
     use crate::agent::types::Session;
+    use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
     use crate::ui::store::test_support::LiveFixture;
     use tokio::sync::mpsc::UnboundedReceiver;
     use uuid::Uuid;
@@ -243,44 +244,49 @@ mod tests {
     /// A session whose response is complete with `calls` calls waiting for approval.
     fn approving(calls: usize) -> (Session, Vec<ItemId>) {
         let mut session = Session::default();
-        session.start_assistant_turn().unwrap();
+        apply_start_assistant_turn(&mut session).unwrap();
         let ids = (0..calls)
             .map(|index| {
-                let id = session
-                    .append_provider_tool_call(
+                let id = apply_decider(&mut session, |s| {
+                    s.append_provider_tool_call(
                         format!("fc_{index}"),
                         format!("call_{index}"),
                         "shell",
                         r#"{"command":"pwd"}"#,
                     )
-                    .unwrap();
-                session.prepare_provider_tool(id, gate_request()).unwrap();
+                })
+                .unwrap();
+                apply_decider(&mut session, |s| {
+                    s.prepare_provider_tool(id, gate_request())
+                })
+                .unwrap();
                 id
             })
             .collect();
-        assert!(session.await_tool_response());
+        assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
         (session, ids)
     }
 
     /// A session whose response is complete with `questions` asked questions.
     fn asking(questions: usize) -> (Session, Vec<ItemId>) {
         let mut session = Session::default();
-        session.start_assistant_turn().unwrap();
+        apply_start_assistant_turn(&mut session).unwrap();
         let ids = (0..questions)
             .map(|index| {
-                let id = session
-                    .append_provider_tool_call(
+                let id = apply_decider(&mut session, |s| {
+                    s.append_provider_tool_call(
                         format!("fq_{index}"),
                         format!("call_q{index}"),
                         "question",
                         QUESTION_INPUT,
                     )
-                    .unwrap();
-                session.ask_provider_question(id).unwrap();
+                })
+                .unwrap();
+                apply_decider(&mut session, |s| s.ask_provider_question(id)).unwrap();
                 id
             })
             .collect();
-        assert!(session.await_tool_response());
+        assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
         (session, ids)
     }
 
@@ -295,7 +301,7 @@ mod tests {
         let waiting =
             |store: &AgentStore| (prompt_head(store.state()), sessions_waiting(store.state()));
         let before = waiting(store);
-        fixture.live.update(|live| {
+        fixture.live.edit_for_test(|live| {
             *live = root.clone();
             for child in children {
                 live.live_mut().put_child((*child).clone());
@@ -401,7 +407,7 @@ mod tests {
         );
 
         // The Agent refuses the decision: only that call is open again, and it is reported once.
-        fixture.live.update(|live| {
+        fixture.live.edit_for_test(|live| {
             live.live_mut().fail_prompt(
                 PromptKey {
                     session_id: root.id(),
@@ -427,8 +433,10 @@ mod tests {
         publish(&mut fixture, &mut store, &root, &[]);
         store.decide(ids[0], approve());
 
-        root.approve_provider_tool(ids[0], crate::agent::types::Approver::Manual { note: None })
-            .unwrap();
+        apply_decider(&mut root, |s| {
+            s.approve_provider_tool(ids[0], crate::agent::types::Approver::Manual { note: None })
+        })
+        .unwrap();
         publish(&mut fixture, &mut store, &root, &[]);
 
         assert_eq!(
@@ -564,7 +572,7 @@ mod tests {
         let sent = store.reply(answer(&root, ids[0], QuestionReply::Declined {}));
         assert_eq!(sent, ReplyOutcome::Sent);
 
-        fixture.live.update(|live| {
+        fixture.live.edit_for_test(|live| {
             live.live_mut().fail_prompt(
                 PromptKey {
                     session_id: root.id(),
@@ -678,7 +686,7 @@ mod tests {
             tool_item_id: Uuid::new_v4(),
         };
         let fail = |fixture: &mut LiveFixture, reason| {
-            fixture.live.update(|live| {
+            fixture.live.edit_for_test(|live| {
                 live.live_mut()
                     .fail_prompt(key, PromptFailure::Decision(reason))
             })
@@ -704,7 +712,7 @@ mod tests {
         child
             .live_mut()
             .fail_prompt(key, PromptFailure::Decision(DecisionRejection::NotWaiting));
-        fixture.live.update(|live| {
+        fixture.live.edit_for_test(|live| {
             live.live_mut().put_child(child.clone());
         });
         store.pin_root();
@@ -712,7 +720,7 @@ mod tests {
         assert_eq!(fresh.len(), 1);
         assert_eq!(fresh[0].0, key);
 
-        fixture.live.update(|live| {
+        fixture.live.edit_for_test(|live| {
             live.live_mut().fail_prompt(
                 key,
                 PromptFailure::Decision(DecisionRejection::AlreadyDecided),
@@ -735,7 +743,7 @@ mod tests {
             tool_item_id: Uuid::new_v4(),
         };
         let with_failure = fixture.live.session().clone();
-        fixture.live.update(|live| {
+        fixture.live.edit_for_test(|live| {
             live.live_mut().fail_prompt(
                 key,
                 PromptFailure::Decision(DecisionRejection::RulesRefused),
@@ -745,10 +753,12 @@ mod tests {
         let failing = fixture.live.session().clone();
         assert_eq!(store.take_prompt_failures().len(), 1);
 
-        fixture.live.update(|live| *live = with_failure.clone());
+        fixture
+            .live
+            .edit_for_test(|live| *live = with_failure.clone());
         store.pin_root();
         assert!(store.take_prompt_failures().is_empty());
-        fixture.live.update(|live| *live = failing.clone());
+        fixture.live.edit_for_test(|live| *live = failing.clone());
         store.pin_root();
         assert_eq!(store.take_prompt_failures().len(), 1);
     }

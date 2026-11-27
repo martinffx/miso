@@ -4,6 +4,7 @@ use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::question::{
     Question, QuestionOption, QuestionReply, QuestionRequest, QuestionSelection,
 };
+use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
 use crate::ui::realm::components::prompt::test_support::{self, shows};
 use crate::ui::realm::interrupt::Interrupter;
 use crate::ui::store::agent::prompt_head;
@@ -75,19 +76,20 @@ const ASKED: &str = r#"{"questions":[
 /// A Session whose response is complete with `count` question calls asked.
 fn asked(count: usize) -> Session {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
     for index in 0..count {
-        let id = session
-            .append_provider_tool_call(
+        let id = apply_decider(&mut session, |s| {
+            s.append_provider_tool_call(
                 format!("fq_{index}"),
                 format!("call_q{index}"),
                 "question",
                 ASKED,
             )
-            .unwrap();
-        session.ask_provider_question(id).unwrap();
+        })
+        .unwrap();
+        apply_decider(&mut session, |s| s.ask_provider_question(id)).unwrap();
     }
-    assert!(session.await_tool_response());
+    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
     session
 }
 
@@ -133,7 +135,7 @@ fn asking_undrawn(count: usize) -> Asking {
 impl Asking {
     /// The Agent publishes `session`; the store reads what waits.
     fn publish(&mut self, session: Session) {
-        self.live.live.update(|root| *root = session);
+        self.live.live.edit_for_test(|root| *root = session);
         let mut agent = self.agent.borrow_mut();
         agent.pin_root();
         agent.observe_prompts();

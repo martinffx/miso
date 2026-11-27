@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_decider;
 
 #[test]
 fn complete_tool_item_updates_matching_output_and_status() {
@@ -16,9 +17,10 @@ fn complete_tool_item_updates_matching_output_and_status() {
         ..Session::default()
     };
 
-    session
-        .complete_tool_item(tool_id, UserMessage::new("approved"))
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.complete_tool_item(tool_id, UserMessage::new("approved"))
+    })
+    .unwrap();
 
     assert_eq!(
         session.tool_item_status(tool_id),
@@ -35,25 +37,28 @@ fn complete_tool_item_updates_matching_output_and_status() {
 #[test]
 fn provider_tool_items_retain_correlation_and_lifecycle() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
 
-    let tool_id = session
-        .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
-        .unwrap();
+    let tool_id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
+    })
+    .unwrap();
 
-    session
-        .prepare_provider_tool(
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(
             tool_id,
             crate::tool::GateRequest::new(serde_json::json!({})),
         )
-        .unwrap();
-    session.start_provider_tool_item(tool_id).unwrap();
-    session
-        .settle_provider_tool(
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_provider_tool_item(tool_id)).unwrap();
+    apply_decider(&mut session, |s| {
+        s.settle_provider_tool(
             tool_id,
             crate::tool::ToolResult::from_execution(Ok("Read lines 1-1.".into()), true),
         )
-        .unwrap();
+    })
+    .unwrap();
 
     let tool = session.provider_tool_item(tool_id).unwrap();
     assert_eq!(tool.provider_item_id(), Some("fc_1"));
@@ -65,19 +70,23 @@ fn provider_tool_items_retain_correlation_and_lifecycle() {
 #[test]
 fn successful_result_cannot_bypass_approval() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let tool_id = session
-        .append_provider_tool_call("fc_shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let tool_id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
+    })
+    .unwrap();
 
-    session
-        .prepare_provider_tool(
+    let input = session
+        .provider_tool_item(tool_id)
+        .unwrap()
+        .input()
+        .to_string();
+
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(
             tool_id,
             crate::tool::GateRequest {
-                arguments: serde_json::from_str(
-                    session.provider_tool_item(tool_id).unwrap().input(),
-                )
-                .unwrap(),
+                arguments: serde_json::from_str(&input).unwrap(),
                 approval: Some(crate::tool::ApprovalRequest {
                     shell: None,
                     title: "Run shell command".into(),
@@ -86,11 +95,14 @@ fn successful_result_cannot_bypass_approval() {
                 exclusive_resource: None,
             },
         )
-        .unwrap();
-    let result = session.settle_provider_tool(
-        tool_id,
-        crate::tool::ToolResult::from_execution(Ok("unauthorized output".into()), true),
-    );
+    })
+    .unwrap();
+    let result = apply_decider(&mut session, |s| {
+        s.settle_provider_tool(
+            tool_id,
+            crate::tool::ToolResult::from_execution(Ok("unauthorized output".into()), true),
+        )
+    });
 
     assert_eq!(result, Err(ToolItemUpdateError::InvalidToolStatus));
     assert_eq!(
@@ -106,13 +118,14 @@ fn successful_result_cannot_bypass_approval() {
 #[test]
 fn a_denial_is_refused_once_the_call_is_approved() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
     let gated = |session: &mut Session, call: &str| {
-        let id = session
-            .append_provider_tool_call(call, call, "shell", r#"{"command":"pwd"}"#)
-            .unwrap();
-        session
-            .prepare_provider_tool(
+        let id = apply_decider(session, |s| {
+            s.append_provider_tool_call(call, call, "shell", r#"{"command":"pwd"}"#)
+        })
+        .unwrap();
+        apply_decider(session, |s| {
+            s.prepare_provider_tool(
                 id,
                 crate::tool::GateRequest {
                     arguments: serde_json::json!({"command":"pwd"}),
@@ -124,8 +137,9 @@ fn a_denial_is_refused_once_the_call_is_approved() {
                     exclusive_resource: None,
                 },
             )
-            .unwrap();
-        session.approve_provider_tool(id, Approver::Auto).unwrap();
+        })
+        .unwrap();
+        apply_decider(session, |s| s.approve_provider_tool(id, Approver::Auto)).unwrap();
         id
     };
     let denied = || crate::tool::ToolResult::Denied {
@@ -135,7 +149,7 @@ fn a_denial_is_refused_once_the_call_is_approved() {
     // A permission rule approved it first: a later denial is stale and changes nothing.
     let approved = gated(&mut session, "fc_a");
     assert_eq!(
-        session.settle_provider_tool(approved, denied()),
+        apply_decider(&mut session, |s| s.settle_provider_tool(approved, denied())),
         Err(ToolItemUpdateError::InvalidToolStatus)
     );
     assert_eq!(
@@ -145,9 +159,9 @@ fn a_denial_is_refused_once_the_call_is_approved() {
 
     // Once running, a denial is too late.
     let running = gated(&mut session, "fc_b");
-    session.start_provider_tool_item(running).unwrap();
+    apply_decider(&mut session, |s| s.start_provider_tool_item(running)).unwrap();
     assert_eq!(
-        session.settle_provider_tool(running, denied()),
+        apply_decider(&mut session, |s| s.settle_provider_tool(running, denied())),
         Err(ToolItemUpdateError::InvalidToolStatus)
     );
 }
@@ -155,14 +169,16 @@ fn a_denial_is_refused_once_the_call_is_approved() {
 #[test]
 fn provider_tool_items_can_be_found_and_updated_by_provider_item_id() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let tool_id = session
-        .append_provider_tool_call("fc_1", "call_1", "read", "")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let tool_id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "read", "")
+    })
+    .unwrap();
 
-    session
-        .set_provider_tool_item_input_by_provider_item_id("fc_1", "{\"path\":\"src/lib.rs\"}")
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.set_provider_tool_item_input_by_provider_item_id("fc_1", "{\"path\":\"src/lib.rs\"}")
+    })
+    .unwrap();
 
     let tool = session
         .provider_tool_item_by_provider_item_id("fc_1")
@@ -174,68 +190,79 @@ fn provider_tool_items_can_be_found_and_updated_by_provider_item_id() {
 #[test]
 fn provider_tool_call_reusing_a_session_call_id_is_refused() {
     let mut session = Session::default();
-    let user = session
-        .create_pending_user_turn(UserMessage::new("hello"))
-        .unwrap();
-    session.start_user_turn_materialization(user).unwrap();
-    session
-        .attach_user_turn_snapshots(
+    let user = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("hello"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_user_turn_materialization(user)).unwrap();
+    apply_decider(&mut session, |s| {
+        s.attach_user_turn_snapshots(
             user,
             vec![user_read_tool_item("call_miso_read_0123456789abcdef")],
         )
-        .unwrap();
-    session.start_assistant_turn().unwrap();
-    let first = session
-        .append_provider_tool_call("fc_1", "call_1", "read", "")
-        .unwrap();
-    session
-        .prepare_provider_tool(first, crate::tool::GateRequest::new(serde_json::json!({})))
-        .unwrap();
-    session.start_provider_tool_item(first).unwrap();
-    session
-        .settle_provider_tool(
+    })
+    .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let first = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "read", "")
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(first, crate::tool::GateRequest::new(serde_json::json!({})))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_provider_tool_item(first)).unwrap();
+    apply_decider(&mut session, |s| {
+        s.settle_provider_tool(
             first,
             crate::tool::ToolResult::from_execution(Ok("done".into()), true),
         )
-        .unwrap();
-    session.finalize_assistant_turn().unwrap();
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
 
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
     for reused in ["call_1", "call_miso_read_0123456789abcdef"] {
         assert!(matches!(
-            session.append_provider_tool_call("fc_2", reused, "read", ""),
+            apply_decider(&mut session, |s| s
+                .append_provider_tool_call("fc_2", reused, "read", "")),
             Err(AssistantTurnUpdateError::InvalidToolCall)
         ));
     }
-    session
-        .append_provider_tool_call("fc_2", "call_2", "read", "")
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_2", "call_2", "read", "")
+    })
+    .unwrap();
     session.assert_round_trips_for_test();
 }
 
 #[test]
 fn provider_tool_item_lookup_uses_the_open_assistant_turn() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let first = session
-        .append_provider_tool_call("fc_1", "call_1", "read", "first")
-        .unwrap();
-    session
-        .prepare_provider_tool(first, crate::tool::GateRequest::new(serde_json::json!({})))
-        .unwrap();
-    session.start_provider_tool_item(first).unwrap();
-    session
-        .settle_provider_tool(
+    apply_start_assistant_turn(&mut session).unwrap();
+    let first = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "read", "first")
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(first, crate::tool::GateRequest::new(serde_json::json!({})))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_provider_tool_item(first)).unwrap();
+    apply_decider(&mut session, |s| {
+        s.settle_provider_tool(
             first,
             crate::tool::ToolResult::from_execution(Ok("done".into()), true),
         )
-        .unwrap();
-    session.finalize_assistant_turn().unwrap();
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
 
-    session.start_assistant_turn().unwrap();
-    let second = session
-        .append_provider_tool_call("fc_1", "call_2", "read", "second")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let second = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_1", "call_2", "read", "second")
+    })
+    .unwrap();
 
     assert_eq!(
         session
@@ -249,7 +276,9 @@ fn provider_tool_item_lookup_uses_the_open_assistant_turn() {
 fn append_provider_tool_call_rejects_non_streaming_turns() {
     let mut session = Session::default();
 
-    let result = session.append_provider_tool_call("fc", "call", "approval", "Need approval?");
+    let result = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "approval", "Need approval?")
+    });
 
     assert_eq!(
         result,
@@ -267,7 +296,7 @@ fn finalize_assistant_turn_rejects_awaiting_tool_response_turns() {
         ..Session::default()
     };
 
-    let result = session.finalize_assistant_turn();
+    let result = apply_decider(&mut session, |s| s.finalize_assistant_turn());
 
     assert_eq!(
         result,
@@ -285,7 +314,9 @@ fn complete_tool_item_rejects_unknown_tool_item() {
         ..Session::default()
     };
 
-    let result = session.complete_tool_item(Uuid::new_v4(), UserMessage::new("approved"));
+    let result = apply_decider(&mut session, |s| {
+        s.complete_tool_item(Uuid::new_v4(), UserMessage::new("approved"))
+    });
 
     assert_eq!(result, Err(ToolItemUpdateError::UnknownToolItem));
 }
@@ -301,7 +332,9 @@ fn complete_tool_item_rejects_terminal_tool_item() {
         ..Session::default()
     };
 
-    let result = session.complete_tool_item(tool_id, UserMessage::new("second answer"));
+    let result = apply_decider(&mut session, |s| {
+        s.complete_tool_item(tool_id, UserMessage::new("second answer"))
+    });
 
     assert_eq!(result, Err(ToolItemUpdateError::TerminalToolItem));
 }
@@ -317,7 +350,9 @@ fn complete_tool_item_rejects_running_tool_item() {
         ..Session::default()
     };
 
-    let result = session.complete_tool_item(tool_id, UserMessage::new("approved"));
+    let result = apply_decider(&mut session, |s| {
+        s.complete_tool_item(tool_id, UserMessage::new("approved"))
+    });
 
     assert_eq!(result, Err(ToolItemUpdateError::RunningToolItem));
 }
@@ -334,7 +369,7 @@ fn cancel_running_tool_items_marks_running_tools_cancelled() {
         ..Session::default()
     };
 
-    assert!(session.cancel_running_tool_items());
+    assert!(apply_certain_decider(&mut session, |s| s.cancel_running_tool_items()));
 
     assert_eq!(
         session.tool_item_status(running_id),
@@ -360,7 +395,9 @@ fn recover_open_tool_response_turns_interrupts_and_cancels_open_tools_only() {
         ..Session::default()
     };
 
-    assert!(session.recover_open_tool_response_turns());
+    assert!(apply_certain_decider(&mut session, |s| {
+        s.recover_open_tool_response_turns()
+    }));
 
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");

@@ -1,56 +1,7 @@
 use super::*;
-
-#[test]
-fn write_replaces_records_without_leaving_temporary_files() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().to_path_buf(), project());
-    let record = session_record(Utc::now());
-    let mut replacement = record.clone();
-    replacement.branch = Some("feat/replaced-session".to_string());
-    replacement.updated_at += Duration::seconds(10);
-
-    store.write(&record).unwrap();
-    store.write(&replacement).unwrap();
-
-    assert_eq!(store.read(record.id()).unwrap(), replacement);
-    let entries = std::fs::read_dir(store.session_path(record.id()).parent().unwrap())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(entries, vec![format!("{}.json", record.id())]);
-}
-
-#[test]
-fn write_removes_staged_file_when_persist_fails_before_commit() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().to_path_buf(), project());
-    let record = session_record(Utc::now());
-    let path = store.session_path(record.id());
-    fs::create_dir_all(&path).unwrap();
-
-    assert!(matches!(
-        store.write(&record),
-        Err(SessionStoreError::Io(_))
-    ));
-
-    let entries = fs::read_dir(path.parent().unwrap())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(entries, vec![format!("{}.json", record.id())]);
-}
-
-#[test]
-fn write_io_errors_do_not_claim_the_store_was_being_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("not-a-directory");
-    fs::write(&root, "file").unwrap();
-    let store = SessionStore::for_test(root, project());
-
-    let err = store.write(&session_record(Utc::now())).unwrap_err();
-
-    assert!(err.to_string().starts_with("session store I/O error:"));
-}
+use crate::agent::types::apply_certain_decider;
+use crate::agent::types::apply_decider;
+use crate::agent::types::{apply_response_text, apply_start_assistant_turn};
 
 #[test]
 fn read_rejects_record_id_mismatch_with_requested_session_id() {
@@ -77,14 +28,15 @@ fn read_rejects_streaming_assistant_turns_in_stored_records() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let mut session = Session::default();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("hello"))
-        .unwrap();
-    let _ = session.mark_user_turn_ready(turn_id);
-    let _ = session.select_ready_user_turns();
-    session.start_assistant_turn().unwrap();
-    session.append_response_text("partial");
-    let record = SessionRecord::new(
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("hello"))
+    })
+    .unwrap();
+    let _ = apply_decider(&mut session, |s| s.mark_user_turn_ready(turn_id));
+    let _ = apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
+    apply_start_assistant_turn(&mut session).unwrap();
+    apply_response_text(&mut session, "partial").unwrap();
+    let record = StoredSession::new(
         crate::session_store::test_origin(),
         Some("feat/session-storage".to_string()),
         Utc::now() - Duration::seconds(5),
@@ -101,15 +53,16 @@ fn read_rejects_streaming_assistant_turns_in_stored_records() {
 }
 
 #[test]
-fn write_accepts_streaming_assistant_turn_with_a_tool_checkpoint() {
+fn a_log_seeded_with_a_streaming_turn_holding_a_tool_checkpoint_reads_back() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    session
-        .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
-        .unwrap();
-    let record = SessionRecord::new(
+    apply_start_assistant_turn(&mut session).unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
+    })
+    .unwrap();
+    let record = StoredSession::new(
         crate::session_store::test_origin(),
         None,
         Utc::now(),
@@ -117,7 +70,7 @@ fn write_accepts_streaming_assistant_turn_with_a_tool_checkpoint() {
         session,
     );
 
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
     assert_eq!(store.read(record.id()).unwrap(), record);
 }
 
@@ -126,7 +79,7 @@ fn latest_fails_on_invalid_records_and_filename_mismatches() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let valid = session_record(Utc::now());
-    store.write(&valid).unwrap();
+    seed_record(&store, &valid);
 
     let mismatched = session_record(Utc::now() + Duration::seconds(10));
     let mismatched_path = store.session_path(Uuid::new_v4());

@@ -4,6 +4,7 @@ use futures::stream;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptProjection;
 use miso::agent::protocol::Command;
+use miso::agent::types::apply_settings;
 use miso::agent::types::{CallSettings, TurnStatus, UserTurnStatus};
 use miso::provider::trait_def::Provider;
 use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
@@ -18,13 +19,12 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         BlockingStartupProvider,
         settings,
-        session,
         runtime,
     ));
 
@@ -56,14 +56,13 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     let settings = CallSettings::with_model("openai/gpt-startup".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         BlockingStartupProvider,
         settings,
-        session,
         runtime,
     ));
 
@@ -111,10 +110,10 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -148,14 +147,13 @@ async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() 
     let settings = CallSettings::with_model("openai/gpt-startup".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         BlockingStartupProvider,
         settings,
-        session,
         runtime,
     ));
 
@@ -192,14 +190,13 @@ async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_rest
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         BlockingStartupProvider,
         settings,
-        session,
         runtime,
     ));
 
@@ -262,7 +259,7 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
@@ -271,7 +268,6 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
             stream_count: stream_count.clone(),
         },
         settings,
-        session,
         runtime,
     ));
 
@@ -335,10 +331,10 @@ async fn first_text_event_marks_submitting_user_turn_done() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -374,10 +370,10 @@ async fn provider_done_as_first_event_marks_submitting_user_turn_done() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -417,10 +413,10 @@ async fn provider_error_before_first_event_reverts_submitting_to_ready() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -456,10 +452,10 @@ async fn stream_end_before_first_event_does_not_create_empty_interrupted_assista
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -490,20 +486,21 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let mut session = finalized_session("saved", "history");
-    session.replace_settings(CallSettings::with_model(
-        "openrouter/stale/model".parse().unwrap(),
-    ));
+    apply_settings(
+        &mut session,
+        CallSettings::with_model("openrouter/stale/model".parse().unwrap()),
+    );
     let record = stored_record(session, Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
     let settings = CallSettings::with_model("openrouter/current/model".parse().unwrap());
     flush_store(&store).await;
-    let (runtime, session) = start_runtime_with_settings(
+    let (runtime, _session) = start_runtime_with_settings(
         store,
         StartupSessionMode::Resume(record.id()),
         settings.clone(),
     );
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let snapshot = next_snapshot().await;
     assert_eq!(

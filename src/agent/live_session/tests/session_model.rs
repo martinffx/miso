@@ -1,29 +1,32 @@
 use super::*;
+use crate::agent::types::apply_settings;
 
-#[test]
-fn begin_new_session_and_drop_each_write_the_latest_published_session() {
+#[tokio::test]
+async fn begin_new_session_and_drop_each_sync_the_latest_commit() {
     let (_dir, mut live, view) = new_live();
     let id = live.session().id();
     let store = live.store().clone();
-    live.update(|session| add_finished_user_turn(session, "last words"));
-    let fresh = live.begin_new_session(CallSettings::default());
+    live.change(|draft| add_finished_user_turn(draft, "last words"));
+    let fresh = live.begin_new_session(CallSettings::default()).await;
     assert_ne!(fresh.id(), id);
     assert_eq!(view.observe().id(), fresh.id());
     assert_eq!(store.read(id).unwrap().session.turns().len(), 1);
 
-    live.update(|session| add_finished_user_turn(session, "unsaved"));
+    live.change(|draft| add_finished_user_turn(draft, "unsaved"));
     drop(live);
     assert_eq!(store.read(fresh.id()).unwrap().session.turns().len(), 1);
 }
 
 #[tokio::test]
-async fn the_saver_writes_the_settings_model_to_the_record() {
+async fn the_log_stores_the_settings_model() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let (mut runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let model: crate::config::ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
-    let fresh = runtime.begin_new_session(CallSettings::with_model(model.clone()));
-    runtime.update(|session| add_finished_user_turn(session, "hello"));
+    let fresh = runtime
+        .begin_new_session(CallSettings::with_model(model.clone()))
+        .await;
+    runtime.change(|draft| add_finished_user_turn(draft, "hello"));
     runtime.flush().await;
 
     let record = store.read(fresh.id()).unwrap();
@@ -39,11 +42,11 @@ fn startup_reports_the_model_id_a_session_was_saved_with() {
     let store = SessionStore::for_test(dir.path().into(), project());
     let model: crate::config::ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
     let mut saved = finalized_session("saved");
-    saved.replace_settings(CallSettings::with_model(model.clone()));
+    apply_settings(&mut saved, CallSettings::with_model(model.clone()));
     let with_model = record_for(saved, Utc::now());
-    store.write(&with_model).unwrap();
+    seed_record(&store, &with_model);
     let without = record_for(finalized_session("old"), Utc::now());
-    store.write(&without).unwrap();
+    seed_record(&store, &without);
 
     assert_eq!(
         LiveSession::validate_startup(&store, StartupSessionMode::Resume(with_model.id()))

@@ -6,7 +6,7 @@ fn a_v5_record_round_trips_with_its_origin() {
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let record = record_with_origin(origin_at("/work/other"), Utc::now());
 
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
     let read = store.read(record.id()).unwrap();
     assert_eq!(read, record);
@@ -93,8 +93,8 @@ fn two_projects_on_one_store_root_write_to_separate_directories() {
     let first_record = session_record(Utc::now());
     let second_record = session_record(Utc::now());
 
-    first.write(&first_record).unwrap();
-    second.write(&second_record).unwrap();
+    seed_record(&first, &first_record);
+    seed_record(&second, &second_record);
 
     assert_ne!(
         first.session_path(first_record.id()).parent(),
@@ -118,12 +118,10 @@ fn two_projects_on_one_store_root_write_to_separate_directories() {
 fn latest_is_none_when_the_only_records_belong_to_another_workspace_root() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project(), origin_at("/work/here"));
-    store
-        .write(&record_with_origin(
-            origin_at("/work/elsewhere"),
-            Utc::now(),
-        ))
-        .unwrap();
+    seed_record(
+        &store,
+        &record_with_origin(origin_at("/work/elsewhere"), Utc::now()),
+    );
 
     assert_eq!(store.latest().unwrap(), None);
 }
@@ -131,7 +129,7 @@ fn latest_is_none_when_the_only_records_belong_to_another_workspace_root() {
 fn read_v5_with_origin(
     workspace_root: &str,
     launch_directory: &str,
-) -> Result<SessionRecord, SessionStoreError> {
+) -> Result<StoredSession, SessionStoreError> {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let record = session_record(Utc::now());
@@ -186,38 +184,13 @@ fn a_v4_record_carrying_an_origin_ignores_it_and_takes_the_handles_origin() {
 }
 
 #[test]
-fn a_v5_record_is_rewritten_with_the_handles_origin_on_recovery_checkpoint() {
-    let dir = tempfile::tempdir().unwrap();
-    let writer = SessionStore::new(dir.path().to_path_buf(), project(), origin_at("/work/a"));
-    let record = record_with_origin(origin_at("/work/a"), Utc::now());
-    writer.write(&record).unwrap();
-    let handle_origin = origin_at("/work/b");
-    let other = SessionStore::new(dir.path().to_path_buf(), project(), handle_origin.clone());
-    // A v5 record keeps its own origin on read; a later write by `other` stamps other's.
-    let read = writer.read(record.id()).unwrap();
-    assert_eq!(read.origin, origin_at("/work/a"));
-
-    other
-        .checkpoint_recovery(&read, read.session.clone())
-        .unwrap();
-
-    let path = other.session_path(record.id());
-    let value: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert_eq!(
-        value["origin"],
-        serde_json::to_value(&handle_origin).unwrap()
-    );
-}
-
-#[test]
 fn latest_skips_records_of_another_workspace_root() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project(), origin_at("/work/here"));
     let here = record_with_origin(origin_at("/work/here"), Utc::now() - Duration::hours(2));
     let elsewhere = record_with_origin(origin_at("/work/elsewhere"), Utc::now());
-    store.write(&here).unwrap();
-    store.write(&elsewhere).unwrap();
+    seed_record(&store, &here);
+    seed_record(&store, &elsewhere);
 
     assert_eq!(store.latest().unwrap(), Some(here));
 }

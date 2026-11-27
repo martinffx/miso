@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_model;
 
 #[test]
 fn builtin_submissions_open_pickers_only_after_the_agent_accepts() {
@@ -12,7 +13,7 @@ fn builtin_submissions_open_pickers_only_after_the_agent_accepts() {
     ] {
         let (mut model, mut rx) = sink_model();
         // The published Session carries the model the Status Bar and the picker show.
-        model.update_published(|session| session.set_model("openai/gpt-5.5".parse().unwrap()));
+        model.update_published(|session| apply_model(session, "openai/gpt-5.5".parse().unwrap()));
         // The Status Bar already shows some of these markers (the model name), so
         // "nothing opened" is a status area unchanged from before the submission.
         let closed = rendered_picker(&mut model);

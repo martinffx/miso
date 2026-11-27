@@ -107,7 +107,7 @@ Lessons taken:
 | Change detection | `Same` / `ptr_eq` (`src/identity.rs`) | reuse: `update` keeps structural sharing | US-8 |
 | Store write | `SessionStore::write`: whole-file temp + rename, fsync on first write | replace: append to `<id>.jsonl` | US-2 |
 | Saver | `saver.rs` coalesces publishes, skips when `durable_eq` holds, stamps `created_at`/`updated_at`/`branch` | delete: the log writer appends every batch in order; metadata moves to the first line | US-2 |
-| Finding Sessions | `latest()` parses every root file in full and picks max `updated_at`, filtered by Workspace Root | modify: read each root log's first line (origin, created) and last line (`at`) | `--continue` (US-3) |
+| Finding Sessions | `latest()` parses every root file in full and picks max `updated_at`, filtered by Workspace Root | modify: scan each root log for its `Created` line, the latest `SessionSet(Origin)` and the last line's `at` | `--continue` (US-3) |
 | Children | `<root>/children/<child>.json`, written by the child's own Live Session | modify: `<root>/children/<child>.jsonl` | US-7 |
 | Invariants | `validate()` (`durable.rs:234-353`), `check_persistable`, todo bounds, shell-rule bound | reuse: `update` enforces them per event; replay validates once at the end | ADR-0003 |
 | Old formats | `RawV4Record` / `RawV5Record`, `SessionFormat` | reuse as import-only parsers | US-3 |
@@ -146,16 +146,19 @@ A Session has exactly two kinds of pure function. Nothing changes a Session in p
 
 ### What gets logged: the log mirrors `durable_snapshot`
 
-- **Streaming turns:** a Streaming assistant turn, with its text and reasoning, is live-only (`LiveDelta`s) until its first tool item. The decider for that first tool call emits `TurnUpserted` (the turn header) plus `ItemUpserted` (the tool).
+- **Streaming turns:** a Streaming assistant turn, with its text and reasoning, is live-only (`LiveDelta`s) until its first tool item. The decider for that first tool call emits `TurnUpserted` (the turn header), an `ItemUpserted` for every earlier item not yet logged, then the tool's `ItemUpserted`, so a crash keeps the text before the last tool call.
+- **Late turn headers:** a new turn's `TurnUpserted` carries `after: Option<TurnId>`, its nearest logged predecessor, so an assistant header logged late replays before turns (such as Steering) logged while it streamed.
+- **Reasoning after a tool call:** a reasoning change to an item already logged (because a tool call logged it) is logged as an `ItemUpserted`.
 - **Leaving Streaming:** when a turn leaves Streaming (await tool response, finalize, interrupt, recovery), its decider emits `ItemUpserted` for each non-tool item not yet logged. Each carries `after: Option<ItemId>`, its predecessor in the turn, so replay keeps the order. A crash before then loses only text that is not on disk today either.
 - **User turns:** a user turn is upserted without its snapshot tool items, which are upserted once each. Status changes then re-log only the small turn header.
+- **Origin:** a Launch Directory replaced on resume is logged as `SessionSet(Origin)`; readers use the latest origin.
 - **Removals and moves:** `TurnRemoved` removes any turn (a rejected pending user turn, a Materializing turn dropped by recovery). A move is a removal plus an upsert; `select_child_results` moves delegated-result turns to the end.
 
 ### Single writer: `LiveSession` (`src/agent/live_session.rs`)
 
 - `update(closure)` and `publish` are replaced by:
   - `draft()`, which returns a `SessionDraft` of the current Session;
-  - `commit(request_id, draft)`, which hands the draft's events to the log writer with the next sequence numbers, takes its in-memory changes, and publishes once;
+  - `commit(draft)`, which hands the draft's events to the log writer with the next sequence numbers, takes its in-memory changes, and publishes once;
   - `stream(delta)`, which applies and publishes; nothing is written.
 - The loop starts from the real initial Session (the model is set before seq 1), so there is no separate startup publish.
 - It keeps the request index, request id → `Reply`, built on open from the logged `request_id`s and `Rejected` events.
@@ -166,35 +169,42 @@ A Session has exactly two kinds of pure function. Nothing changes a Session in p
 
 - **`open_writer`** (blocking; called before the loop starts, as today):
   1. Take an exclusive `flock` on `<id>.jsonl`; fail with `Locked` if any other open file holds it.
-  2. Read lines. A torn last line is truncated and logged as a warning; any other bad line is `Corrupt`.
+  2. Read lines. A torn last line, or an unfinished last commit (no line with `end: true`), is truncated and logged as a warning; any other bad line is `Corrupt`, as is a `Created` after line 1.
   3. Check the seqs run 1, 2, 3 … with no gap.
-  4. Fold the lines through `update`, then validate once.
-  5. If no `.jsonl` exists but a v4/v5 `.json` does, parse it with the existing import parsers, write a new log whose first line is `Created` carrying that Session, fsync it, then remove the `.json`.
-- **`read_log`:** takes no lock and ignores an incomplete last line. It serves readers while a writer is live: listing, `children()`, tests, and the replay check.
+  4. Fold every line, then validate once.
+  5. If no `.jsonl` exists but a v4/v5 `.json` does, parse it with the existing import parsers, write a new log whose first line is `Created` carrying that Session (its `at` is the record's `updated_at`), fsync it, then remove the `.json`.
+- **`read_log`:** takes no lock and ignores an incomplete last line or unfinished last commit. It serves readers while a writer is live: listing, `children()`, tests, and the replay check.
 - **Writer thread:** a dedicated OS thread rather than a tokio task, so it outlives runtime shutdown.
   - It receives committed batches in order, writes one line per event, and flushes.
   - It fsyncs, coalesced, when a batch carries a terminal turn status (Finalized, Interrupted) or a settled tool call.
   - A flush request returns an ack once everything before it is written and synced. `Drop` and child completion wait for that ack, so a child's outcome is on disk before the root imports it.
-  - On a write error it truncates back to the last good offset and poisons the log, and later commits fail with `Poisoned`. It never writes past torn bytes.
+  - On a write error it truncates back to the last good offset and poisons the log, and later commits fail with `Poisoned`. It never writes past torn bytes. The Live Session publishes the failure once as an error and continues unsaved.
 - **Creating and deleting a log:**
-  - A log is created by its Session's first durable commit, with `Created` as seq 1 carrying the whole Session, so changes made before the first turn are kept.
+  - A log is created lazily, by its Session's first durable commit, with `Created` as seq 1 carrying the whole Session, so changes made before the first turn are kept.
   - When a commit leaves a root with no turns and no Pending Restorations, the log is deleted under its lock, as today's empty record is removed.
   - A commit made only of `Rejected` on a root with no log is indexed in memory but not written.
 - **Finding Sessions:**
-  - `latest()` and listing read each root log's first line (origin, created) and last line (`at`) through `read_log`, skipping a log whose first line fails to parse;
+  - `latest()` and listing scan each root log through `read_log` for its `Created` line, the latest `SessionSet(Origin)` and the last line's `at`, skipping a log whose first line fails to parse; this is O(total log bytes), accepted because the origin may be on any line;
   - `children()` replays child logs fully, because the loop and recovery use whole child Sessions.
 - **Restorations on an earlier Session:** `acknowledge_restorations` for a Session that is no longer live (after `/new`) is a one-shot `open_writer`, append and close. On `Locked`, the restoration stays queued for redelivery.
 
 ### Requests and attach
 
 - **Requests:** a Session-changing request travels in an envelope, `Command::Request{request_id, reply, command}`, beside the existing `SessionCommand` wrapper. The UI's `Command` construction sites don't change.
-  - The loop commits with the id, and replies once the writer acks the batch.
-  - A retry with a known id is answered from the index without touching the Session.
+  - Every commit the request makes is applied and published in memory at once, but held and written as one batch carrying the id at the end of the request, and the one reply is sent once the writer has acked a barrier queued behind the batch.
+  - One reply per id: the barrier is queued when the request settles, so a later stop or discard cannot fail it, and each barrier is acked for what came before it only, so a later failing batch does not fail an earlier synced request. The index holds the id as pending until the ack; a retry in that window waits for the same final reply as the original, including `Failed`.
+  - A failed append or log removal is final for that log: later commits fail `Poisoned`, and the user sees the one write-failure error (told again after `/new`). A new log refuses a file that already holds lines.
+  - Held-commit window: a handler that awaits (Cancel draining the scheduler, `/clear` draining children, Shutdown, a model switch resolving a provider) holds every commit made meanwhile, settled tool results and child imports included. A crash in that window loses them, and recovery marks those tools Interrupted or Cancelled. This is the accepted price of one atomic effect per request.
+  - A retry with a known id is answered from the index without touching the Session. The index is rebuilt from the log on open.
+  - The reply to a request addressed to a child covers delivery to the child, not its effect (tracked for spec 3).
+  - A request that is only `Rejected` on a root with no log is answered from memory only, so its retry after a restart is not guaranteed.
 - **Attach (behind the `daemon` feature):** `LiveSession::attach(since)` subscribes to the broadcast first, then returns a starting point:
-  - a snapshot (the in-memory Session and its seq), or the logged lines after `since`, read with `read_log`;
+  - a snapshot (the in-memory Session and the last written seq), or the logged lines after `since`, read with `read_log`;
   - duplicate seqs from the overlap are dropped;
-  - the receiver then carries committed lines and live deltas, each delta tagged with the last committed seq;
-  - a lagged receiver is a gap, and the Client attaches again with its last seq.
+  - the receiver then carries committed lines and live deltas, each delta tagged with the last committed seq; a request's held commits are broadcast only once written, and its deltas go out at once, ahead of its lines;
+  - deltas applied inside a draft are broadcast too;
+  - a lagged receiver is a gap: the Client attaches again with `attach(None)` for a snapshot, because Events carry only logged lines and missed deltas cannot be replayed;
+  - the broadcast closes on `/new` and when a turnless root's log is deleted; followers must attach again with `attach(None)`, never with their last seq, which may belong to another log. `Attachment.session_id` tells a client whether the Session changed.
 
 ### Test seams
 
@@ -219,32 +229,40 @@ A Session has exactly two kinds of pure function. Nothing changes a Session in p
 
 | Event | Meaning |
 |---|---|
-| `Created{id, kind, origin, branch, created_at, session}` | Seq 1 of every log: a new Session, a child's first write, a v4/v5 import or a test seed. Carries the whole Session. |
-| `TurnUpserted{turn}` | Inserts or replaces a turn by id. A user turn is carried without its snapshot tool items, and an assistant turn without its items (id, status, `started_at`, `ended_at`); `update` keeps the items it already holds. Delegated-result and summary turns are carried whole. A new turn is appended at the end. |
+| `Created{id, kind, origin, branch, created_at, session}` | Seq 1 of every log, and only seq 1: a new Session, a child's first write, a v4/v5 import or a test seed. Carries the whole Session. |
+| `TurnUpserted{turn: TurnHeader, after}` | Inserts or replaces a turn by id. A `TurnHeader` is a user turn (id, status, timestamps, its user items, but not its snapshot tool items), an assistant turn (id, status, `started_at`) or a whole delegated-result or summary turn, so items reach a user or assistant turn only through `ItemUpserted`. Inserting from a header creates the turn with no items; replacing keeps the items it already holds. `after: Option<TurnId>` is used only for a new turn: it goes right after its nearest logged predecessor (first when `None`); a replaced turn stays where it is. |
 | `ItemUpserted{turn_id, after, item}` | Inserts or replaces an item by id: an assistant item (response, reasoning, tool) or a user turn's snapshot tool item. A new item goes right after `after`, or first when `after` is `None`. |
 | `TurnRemoved{turn_id}` | Removes a turn. A move is a removal followed by an upsert. |
-| `SessionSet(SessionField)` | `Todos(..)`, `ShellRules(..)`, `Model(Option<ModelId>)`, `Restorations(..)` or `DelegationOutcome(..)`. |
+| `SessionSet(SessionField)` | `Todos(..)`, `ShellRules(..)`, `Model(Option<ModelId>)`, `Restorations(..)`, `DelegationOutcome(..)` or `Origin(SessionOrigin)` (a replaced Launch Directory; changes nothing in memory, readers use the latest). |
 | `Rejected{reason: Rejection}` | A request that changed nothing. `Rejection` covers today's `DecisionRejection` and `SubmissionError` cases. |
 
 ### `LiveDelta` (never logged)
 
 - `AssistantTurnStarted{turn_id, started_at}`
 - `TextChunk{item_id, text}`: creates the response item if it is new.
-- `ReasoningChunk{item_id, text}`
+- `ReasoningChunk{item_id, provider_id, text, started_at}`
+- `ReasoningCompleted{item_id, provider_id, summaries, content, encrypted_content, provider, started_at, ended_at}`: completes the reasoning item, creating it if new.
 - `ToolProgress{item_id, progress}`
 
 ### `LiveSession`
 
 - `draft() -> SessionDraft`
-- `commit(request_id: Option<RequestId>, draft: SessionDraft) -> Result<SeqRange, LogError>`
+- `commit(draft: SessionDraft) -> Result<SeqRange, LogError>`: takes no request id; inside a request it joins the open request's scope.
+- Request scope:
+  - `begin_request(request_id, reply) -> bool` answers a known id (`knows_request`, from the index; a retry during a pending delivery joins it) and returns `false` (leave the Session alone), else opens the scope; opening one finishes the one before;
+  - `record_rejection(reason)` makes the open request's reply `Rejected`;
+  - `suspend_request() -> SuspendedRequest` puts the open request aside while another command is handled, and `resume_request(SuspendedRequest)` reopens it (a suspended request must hold no events yet);
+  - `finish_request()` writes the held events as one batch with the id, queues the batch and its barrier, and sends the reply after the writer acks.
 - `stream(delta: LiveDelta) -> Result<(), ApplyError>`
-- `reply_for(request_id) -> Option<Reply>`, where `Reply` is `Accepted{seqs: SeqRange}` or `Rejected{reason: Rejection}`.
-- `flush() -> Result<(), LogError>`: waits for the writer's ack.
-- `attach(since: Option<Seq>) -> Result<Attachment, LogError>` (`daemon` feature):
-  - `Attachment{start, updates}`;
+- `reply_for(request_id) -> Option<Reply>` (test-only; retries are answered through `knows_request` and the index with its pending deliveries) reads the index, where `Reply` is `Accepted{seqs: SeqRange}` (the request's own lines; the seqs exclude a `Created` line), `Rejected{reason: Rejection}` or `Failed{message}` (the log write failed; the change stays in memory).
+  - A cancelled or failed model switch is `Rejected{SwitchCancelled}` or `Rejected{SwitchFailed{message}}`.
+  - Known limitation (for spec 3): a refusal reported only through live state (an error) comes back as `Accepted` with an empty range. A request addressed to a child is answered `Accepted` once it is delivered to the child, not once it took effect there.
+- `async fn flush(&self)`: waits for the writer's ack; it returns nothing.
+- `async fn attach(&mut self, since: Option<Seq>) -> Result<Attachment, LogError>` (`daemon` feature):
+  - `Attachment{session_id, start, ..}`, read with `Attachment::recv()`, which drops overlap lines and returns `None` when the log closes;
   - `start` is `Snapshot{seq, session}` or `Events(Vec<LogLine>)`;
-  - `updates` is a `broadcast::Receiver<SessionUpdate>`, where `SessionUpdate` is `Committed(Vec<LogLine>)` or `Delta{after_seq, delta}`.
-- `RequestId` is a Client-generated Uuid, scoped to the Session. Requests that change nothing, such as opening a picker, carry none.
+  - `SessionUpdate` is `Committed{..}` or `Delta{after_seq, delta}`; a `Committed` may be part of one commit, split around draft deltas at decider boundaries, and only the last chunk carries `end`.
+- `RequestId` is a Client-generated Uuid, the index lives as long as the Live Session (across `/new`) in this process; after a restart only the reopened Session's ids are loaded, and an older id's `Accepted{seqs}` points into the previous Session's log. Requests that change nothing, such as opening a picker, carry none.
 
 ### Errors
 
@@ -261,18 +279,21 @@ A Session has exactly two kinds of pure function. Nothing changes a Session in p
 
 ## Data Model
 
-- **Log line:** `{"seq": 1, "at": "<RFC 3339>", "request_id": "<uuid>", "event": {"type": "...", ...}}`, one JSON object per line.
+- **`TurnHeader`:** `User{id, started_at, ended_at, items, status}`, `Assistant{id, started_at, status}`, `DelegatedResult(DelegatedResultTurn)` or `Summary(SummaryTurn)`, externally tagged like `Turn`. It has no item fields, so a header cannot carry items. The `Created` event keeps `id` and `kind` beside its Session so listing reads them without parsing it.
+- **Log line:** `{"seq": 1, "at": "<RFC 3339>", "request_id": "<uuid>", "event": {"type": "...", ...}, "end": true}`, one JSON object per line.
   - `request_id` is omitted when there is none.
+  - `end: true` marks the last line of each commit and is omitted otherwise. Open and `read_log` drop an unfinished trailing commit like a torn line, so a request is never half-replayed (US-6).
   - seq starts at 1 and increases by one; lines from one `commit` are written together and share its `request_id`.
 - **Paths:** `sessions/<project-key>/<id>.jsonl` and `sessions/<project-key>/<root-id>/children/<child-id>.jsonl`. Permissions are 0700/0600, and symlinks are refused.
 - **Lock:** an advisory exclusive `flock` on the log file through `libc` (already a dependency), held by `open_writer` for the Live Session's life and released by the OS on exit or crash. Readers use `read_log` and take no lock.
-- **Migration:** a v4/v5 `<id>.json` is imported on first open into `<id>.jsonl` (`Created` at seq 1, fsynced), then removed. Older Miso builds cannot open an imported Session.
+- **Migration:** a v4/v5 `<id>.json` is imported on first open into `<id>.jsonl` (`Created` at seq 1 with `at` set to the record's `updated_at`, fsynced), then removed. Older Miso builds cannot open an imported Session.
 - **Creation:**
-  - A Session's log is created by its first durable commit.
+  - A Session's log is created lazily, by its first durable commit.
   - A root with no turns and no Pending Restorations has no log, as today.
   - `/new` fsyncs and releases the old log, and the new Session starts its own.
   - A child's log is written before the parent gets its receipt, as today.
-- **Listing:** the first line gives the id, kind and origin; the last line's `at` is the updated time.
+- **Listing:** the first line gives the id, kind and origin, a later `SessionSet(Origin)` replaces the origin; the last line's `at` is the updated time.
+- **Validation:** replay folds every event and validates once at the end; a live draft validates once per decider result.
 - **No compaction or stored snapshots.** Open replays the whole log. The log holds about what a v5 file holds today: deltas are not logged, text is logged once when its turn leaves Streaming, and a status change re-logs only a small turn header or the one item that changed.
 
 ## Terminology

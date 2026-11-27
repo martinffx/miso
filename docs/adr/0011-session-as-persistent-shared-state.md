@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes the `AgentEvent` contract of [ADR-0008](0008-event-driven-layered-architecture.md) and amends the approval-durability sentence of [ADR-0001](0001-approved-unsandboxed-shell-execution.md). Amended by [ADR-0012](0012-change-detection-by-structural-sharing.md): the Session publishes only when it changed, and a turnless root's existing record may hold Pending Restorations. [ADR-0015](0015-agent-daemon-and-client-protocol.md) will supersede the UI reading the published Session once implemented. The Live Session and background saving stand.
+Accepted. Supersedes the `AgentEvent` contract of [ADR-0008](0008-event-driven-layered-architecture.md) and amends the approval-durability sentence of [ADR-0001](0001-approved-unsandboxed-shell-execution.md). Amended by [ADR-0012](0012-change-detection-by-structural-sharing.md): the Session publishes only when it changed, and a turnless root's existing record may hold Pending Restorations. [ADR-0015](0015-agent-daemon-and-client-protocol.md) will supersede the UI reading the published Session once implemented. The Live Session stands. Amended on 2026-11-16 by the Session Log (see Amendment below): a Session changes only by Session Events, and an append-only Session Log replaces the whole-file record and the saver.
 
 ## Context
 
@@ -36,6 +36,28 @@ Accepted limitations:
 - Test churn: tests that injected or matched `AgentEvent`s were rewritten to assert on the published Session. It exposes only the latest version, so an assertion on a transient intermediate state needs a stable end state or a gate that holds the state.
 - The `imbl` dependency adds chunk memory overhead and required rewriting range slices and slice patterns.
 
-Two Miso processes resuming the same Session still overwrite each other; cross-process locking needs its own decision.
+Two Miso processes resuming the same Session still overwrite each other; cross-process locking needs its own decision. (Resolved by the amendment below.)
 
 bd issue miso-7fo5 is partly superseded: the Session now carries the UI's state and failures are recorded in it, instead of behind a per-`Command` reply. Its reply and ordered-prompts ideas remain open for the maintainer to narrow or close.
+
+## Amendment (2026-11-16): Session Events and the Session Log
+
+Design: [Session Log](../specs/2026-11-15-session-log/design.md).
+
+The Decision's saving paragraph and the record format are replaced:
+
+- Inside the Agent a Session changes only by Session Events. Pure Deciders check a change and return its events; the Session folds them copy-on-write by id, with no business logic. Streaming text, reasoning and tool progress are Live Deltas: applied and published, never logged.
+- Each Session, child included, is stored as an append-only Session Log of numbered JSON lines (`<id>.jsonl`). It replaces the whole-file `miso-session-v5` record and the background saver. A writer thread appends each commit in order and fsyncs at turn and tool settle points; shutdown, `/clear` and a child's completion wait for it. A failed write is reported once and the Session continues in memory, unsaved.
+- A v4 or v5 file is imported into a log on first open and removed, so older builds cannot open it.
+- An exclusive lock on the log allows one Miso process per Session. This closes the overwrite gap noted above.
+- A Session-changing request carries a Request Id, logged with its effect, so a retry gets the original reply, also after a restart when the request's effect reached the Session Log. A request that wrote no line, or ended Failed, is answered only by the live process.
+
+What stands: the Session is persistent immutable data, the Live Session is its single writer, the UI reads the published Session through a Session View, and ADR-0012's change detection by pointer is unchanged.
+
+Consequences that change:
+
+- A process crash loses only what was committed but not yet written, and streamed text not yet settled.
+- A request's commits are applied and published at once but written as one batch when the request ends. A handler that awaits (Cancel draining the scheduler, `/clear` draining children, Shutdown, a model switch resolving a provider) holds every commit made meanwhile, settled tool results and child imports included; a crash in that window loses them, and recovery marks those tools Interrupted or Cancelled. This is accepted so each request has one atomic effect. Recovery's decisions (Interrupted turn, Cancelled or Interrupted tools) are logged as events.
+- Saving costs one append per settled change rather than a rewrite of the whole Session.
+- The log only grows; there are no stored snapshots or compaction, and open replays the whole log.
+- The lock is advisory and unreliable on network filesystems.

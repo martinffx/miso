@@ -246,9 +246,15 @@ Reasoning effort has no picker: set `reasoning_effort` or `MISO_REASONING_EFFORT
 
 ## Sessions
 
-Miso stores each Session as JSON under
-`$XDG_CONFIG_HOME/miso/sessions/{project-key}/{session-id}.json` (or
-`~/.config/miso/sessions/…`).
+Miso stores each Session as an append-only log of JSON lines under
+`$XDG_CONFIG_HOME/miso/sessions/{project-key}/{session-id}.jsonl` (or
+`~/.config/miso/sessions/…`); a subagent's log sits under
+`{session-id}/children/{child-id}.jsonl`. Each settled change is appended; nothing
+is rewritten. Text still streaming when Miso is killed is lost.
+
+Only one Miso process can have a Session open. A second one that resumes it fails
+with "Session <id> is open in another Miso process"; the Session frees up when the
+first exits or crashes.
 
 - `miso` starts a new Session.
 - `miso --continue` (`-c`) reopens the most recently updated Session whose Workspace Root is the current one.
@@ -260,8 +266,10 @@ your current config; a Session saved before this change has no Model ID and uses
 Child (subagent) Sessions are excluded from `--continue` and
 `--resume`.
 
-**Alpha warning.** Miso reads v4 Session files and rewrites them as v5 on their next save; it does not migrate anything older. Sessions saved by this version (v5) cannot be read by older Miso versions.
-`--continue` skips them with a logged warning and resumes the newest readable one;
+**Alpha warning.** The first time Miso opens a v4 or v5 `{session-id}.json` file it
+imports it into a `.jsonl` log and removes the old file, so older Miso builds can no
+longer open that Session. It does not migrate anything older than v4:
+`--continue` skips such files with a logged warning and resumes the newest readable one;
 `--resume` on one fails with "written by an older miso, not migrated". Those are
 not rewritten or deleted.
 

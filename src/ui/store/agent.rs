@@ -223,6 +223,7 @@ impl AgentStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::types::apply_decider;
     use crate::identity::Same;
     use crate::ui::store::test_support::LiveFixture;
 
@@ -401,10 +402,12 @@ mod tests {
     /// `session` with a checklist, a change `LiveSession::publish` keeps.
     fn with_todo(session: &Session, content: &str) -> Session {
         let mut next = session.clone();
-        next.replace_todos(vec![crate::agent::todo::TodoItem {
-            content: content.into(),
-            status: crate::agent::todo::TodoStatus::Todo,
-        }])
+        apply_decider(&mut next, |s| {
+            s.replace_todos(vec![crate::agent::todo::TodoItem {
+                content: content.into(),
+                status: crate::agent::todo::TodoStatus::Todo,
+            }])
+        })
         .unwrap();
         next
     }
@@ -419,7 +422,7 @@ mod tests {
         let pinned = fixture.live.session().clone();
 
         let next = with_todo(&pinned, "later");
-        fixture.live.publish(&next);
+        fixture.live.replace_session_for_test(&next);
         assert!(!next.same(&pinned));
 
         assert!(store.select(|session| session.same(&pinned)).unwrap());
@@ -440,7 +443,7 @@ mod tests {
 
         let next = with_todo(fixture.live.session(), "later");
         assert!(!next.same(fixture.live.session()));
-        fixture.live.publish(&next);
+        fixture.live.replace_session_for_test(&next);
 
         assert!(store.select(|session| session.same(&next)).unwrap());
         assert!(!store.is_closed());

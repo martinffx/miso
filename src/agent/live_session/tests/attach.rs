@@ -1,0 +1,337 @@
+use super::*;
+use crate::agent::live_session::attach::{Attachment, Lagged, SessionUpdate, Start};
+use crate::agent::protocol::ReplySender;
+use crate::agent::types::event::LiveDelta;
+use tokio::sync::broadcast::error::TryRecvError;
+
+fn commit_turn(live: &mut LiveSession, text: &str) {
+    live.change(|draft| add_finished_user_turn(draft, text));
+}
+
+fn start_assistant(live: &mut LiveSession) {
+    live.change(|draft| {
+        let delta = draft.session().start_assistant_turn().unwrap();
+        draft.stream(&delta).unwrap();
+    });
+}
+
+fn chunk(live: &LiveSession) -> LiveDelta {
+    live.session().response_text_delta("x").unwrap()
+}
+
+/// The lines on disk once every commit so far is written.
+async fn logged(live: &LiveSession) -> Vec<crate::session_store::log::LogLine> {
+    live.flush().await;
+    log_lines(live.store(), live.session().id())
+}
+
+fn seqs(lines: &[crate::session_store::log::LogLine]) -> Vec<u64> {
+    lines.iter().map(|line| line.seq).collect()
+}
+
+/// The updates already waiting for `attached`, folded into `client` as a follower would.
+async fn apply_updates(client: &mut Session, attached: &mut Attachment) -> Vec<SessionUpdate> {
+    let mut got = Vec::new();
+    while let Ok(update) =
+        tokio::time::timeout(std::time::Duration::from_millis(50), attached.recv()).await
+    {
+        let Some(update) = update.unwrap() else { break };
+        match &update {
+            SessionUpdate::Committed(lines) => {
+                for line in lines {
+                    *client = client.fold(&line.event).unwrap();
+                }
+            }
+            SessionUpdate::Delta { delta, .. } => *client = client.stream(delta).unwrap(),
+        }
+        got.push(update);
+    }
+    got
+}
+
+#[tokio::test]
+async fn attach_none_gives_a_snapshot_then_committed_lines_and_deltas() {
+    let (_dir, mut live, _view) = new_live();
+    commit_turn(&mut live, "first");
+    let mut attached = live.attach(None).await.unwrap();
+    let Start::Snapshot { seq, session } = &attached.start else {
+        panic!("expected a snapshot");
+    };
+    let seq = *seq;
+    assert_eq!(seq, logged(&live).await.len() as u64);
+    assert!(session.same(live.session()));
+    let mut client = (**session).clone();
+
+    commit_turn(&mut live, "second");
+    // One commit that applies events and then streams: the delta follows the events' lines.
+    live.change(|draft| {
+        add_finished_user_turn(draft, "third");
+        let delta = draft.session().start_assistant_turn().unwrap();
+        draft.stream(&delta).unwrap();
+        let delta = draft.session().response_text_delta("Hel").unwrap();
+        draft.stream(&delta).unwrap();
+    });
+    let delta = live.session().response_text_delta("lo").unwrap();
+    live.stream(delta.clone()).unwrap();
+
+    let got = apply_updates(&mut client, &mut attached).await;
+    let last_line = *logged(&live).await.last().map(|l| &l.seq).unwrap();
+    let shape: Vec<&str> = got
+        .iter()
+        .map(|update| match update {
+            SessionUpdate::Committed(_) => "lines",
+            SessionUpdate::Delta { .. } => "delta",
+        })
+        .collect();
+    assert_eq!(shape, ["lines", "lines", "delta", "delta", "delta"]);
+    for update in &got {
+        if let SessionUpdate::Delta { after_seq, .. } = update {
+            assert_eq!(*after_seq, last_line, "after the lines the draft applied");
+        }
+    }
+    assert_eq!(client.turns(), live.session().turns());
+}
+
+#[tokio::test]
+async fn attach_since_returns_exactly_the_later_lines_and_drops_the_overlap() {
+    let (_dir, mut live, _view) = new_live();
+    commit_turn(&mut live, "one");
+    let after_first = logged(&live).await.len() as u64;
+    commit_turn(&mut live, "two");
+    commit_turn(&mut live, "three");
+    let all = logged(&live).await;
+
+    let mut attached = live.attach(Some(after_first)).await.unwrap();
+    let Start::Events(lines) = &attached.start else {
+        panic!("expected events");
+    };
+    assert_eq!(seqs(lines), seqs(&all[after_first as usize..]));
+
+    // A commit racing the attach reaches the receiver once, even if the start also read it.
+    commit_turn(&mut live, "four");
+    let newest = logged(&live).await;
+    let overlap: Vec<_> = newest[all.len() - 1..].to_vec();
+    live.updates.send(SessionUpdate::Committed(overlap));
+    let mut got = Vec::new();
+    while let Ok(update) =
+        tokio::time::timeout(std::time::Duration::from_millis(50), attached.recv()).await
+    {
+        let Some(SessionUpdate::Committed(lines)) = update.unwrap() else {
+            break;
+        };
+        got.extend(seqs(&lines));
+    }
+    let mut expected = seqs(&all[after_first as usize..]);
+    expected.extend(seqs(&newest[all.len()..]));
+    let mut joined = seqs(match &attached.start {
+        Start::Events(lines) => lines,
+        Start::Snapshot { .. } => unreachable!(),
+    });
+    joined.extend(got);
+    assert_eq!(joined, expected, "no gap and no duplicate");
+}
+
+#[tokio::test]
+async fn attach_with_a_future_seq_returns_a_snapshot() {
+    let (_dir, mut live, _view) = new_live();
+    commit_turn(&mut live, "one");
+    let attached = live.attach(Some(9999)).await.unwrap();
+    assert!(matches!(attached.start, Start::Snapshot { .. }));
+}
+
+#[tokio::test]
+async fn a_root_with_no_log_attaches_at_seq_zero() {
+    let (_dir, mut live, _view) = new_live();
+    let attached = live.attach(None).await.unwrap();
+    assert!(matches!(attached.start, Start::Snapshot { seq: 0, .. }));
+    let attached = live.attach(Some(0)).await.unwrap();
+    assert!(matches!(&attached.start, Start::Events(lines) if lines.is_empty()));
+}
+
+#[tokio::test]
+async fn a_lagged_receiver_is_detected_and_a_snapshot_recovers_what_deltas_it_missed() {
+    let (_dir, mut live, _view) = new_live();
+    commit_turn(&mut live, "one");
+    start_assistant(&mut live);
+    let mut attached = live.attach(None).await.unwrap();
+    for _ in 0..2000 {
+        let delta = chunk(&live);
+        live.stream(delta).unwrap();
+    }
+    assert!(matches!(attached.recv().await, Err(Lagged(_))));
+
+    // The missed deltas are not in any line: only a snapshot has them.
+    let mut again = live.attach(None).await.unwrap();
+    let Start::Snapshot { session, .. } = &again.start else {
+        panic!("expected a snapshot");
+    };
+    assert!(session.same(live.session()));
+    let delta = chunk(&live);
+    live.stream(delta).unwrap();
+    assert!(matches!(
+        again.recv().await,
+        Ok(Some(SessionUpdate::Delta { .. }))
+    ));
+}
+
+#[tokio::test]
+async fn a_held_requests_deltas_reach_a_follower_at_once() {
+    let (_dir, mut live, _view) = new_live();
+    commit_turn(&mut live, "before");
+    let mut attached = live.attach(None).await.unwrap();
+
+    let (reply, _receiver) = ReplySender::channel();
+    assert!(live.begin_request(Uuid::new_v4(), reply));
+    start_assistant(&mut live);
+
+    let Some(SessionUpdate::Delta { delta, .. }) = attached.recv().await.unwrap() else {
+        panic!("expected the delta before the request finishes");
+    };
+    assert!(matches!(delta, LiveDelta::AssistantTurnStarted { .. }));
+}
+
+#[tokio::test]
+async fn a_follower_of_a_log_left_by_a_new_session_sees_it_end_and_attaches_to_the_next() {
+    let (_dir, mut live, _view) = new_live();
+    commit_turn(&mut live, "old");
+    let mut follower = live.attach(None).await.unwrap();
+
+    let settings = live.session().settings().clone();
+    live.begin_new_session(settings).await;
+    assert!(
+        follower.recv().await.unwrap().is_none(),
+        "the channel closed"
+    );
+
+    let mut next = live.attach(None).await.unwrap();
+    assert_ne!(
+        next.session_id, follower.session_id,
+        "the client can tell the Session changed"
+    );
+    assert_eq!(next.session_id, live.session().id());
+    assert!(matches!(next.start, Start::Snapshot { seq: 0, .. }));
+    commit_turn(&mut live, "new");
+    let Some(SessionUpdate::Committed(lines)) = next.recv().await.unwrap() else {
+        panic!("expected the new log's lines");
+    };
+    assert_eq!(lines[0].seq, 1);
+    assert!(matches!(lines[0].event, SessionEvent::Created { .. }));
+}
+
+#[tokio::test]
+async fn a_follower_of_a_turnless_roots_deleted_log_sees_it_end() {
+    let (_dir, mut live, _view) = new_live();
+    let turn_id = live.change(|draft| {
+        draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("only turn")))
+            .unwrap()
+    });
+    let mut follower = live.attach(None).await.unwrap();
+
+    live.change(|draft| {
+        draft
+            .apply([SessionEvent::TurnRemoved { turn_id }])
+            .unwrap()
+    });
+
+    assert!(follower.recv().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_requests_held_commits_reach_a_follower_as_one_batch_after_it_finishes() {
+    let (_dir, mut live, _view) = new_live();
+    commit_turn(&mut live, "before");
+    let written = logged(&live).await.len() as u64;
+    let mut attached = live.attach(None).await.unwrap();
+
+    let request_id = Uuid::new_v4();
+    let (reply, _receiver) = ReplySender::channel();
+    assert!(live.begin_request(request_id, reply));
+    commit_turn(&mut live, "held one");
+    commit_turn(&mut live, "held two");
+    assert!(matches!(
+        attached.updates.try_recv(),
+        Err(TryRecvError::Empty)
+    ));
+
+    // A snapshot taken now is the Session as of the last written line, without the held turns.
+    let mid = live.attach(None).await.unwrap();
+    let Start::Snapshot { seq, session } = &mid.start else {
+        panic!("expected a snapshot");
+    };
+    assert_eq!(*seq, written);
+    assert_eq!(session.turns().len(), 1);
+
+    live.finish_request();
+    let Some(SessionUpdate::Committed(lines)) = attached.recv().await.unwrap() else {
+        panic!("expected one batch");
+    };
+    assert_eq!(seqs(&lines)[0], written + 1);
+    assert!(lines.iter().all(|line| line.request_id == Some(request_id)));
+    assert_eq!(lines.iter().filter(|line| line.end).count(), 1);
+    assert!(matches!(
+        attached.updates.try_recv(),
+        Err(TryRecvError::Empty)
+    ));
+
+    let after = live.attach(None).await.unwrap();
+    let Start::Snapshot { seq, session } = &after.start else {
+        panic!("expected a snapshot");
+    };
+    assert_eq!(*seq, *lines.last().map(|l| &l.seq).unwrap());
+    assert_eq!(session.turns().len(), 3);
+}
+
+/// Commits an assistant turn holding one Running tool item and returns its id.
+fn start_running_tool(live: &mut LiveSession) -> crate::agent::types::ItemId {
+    start_assistant(live);
+    live.change(|draft| {
+        let id = draft
+            .apply_decider(|s| s.append_provider_tool_call("call", "call", "todo", "{}"))
+            .unwrap();
+        draft
+            .apply_decider(|s| {
+                s.prepare_provider_tool(id, crate::tool::GateRequest::new(serde_json::json!({})))
+            })
+            .unwrap();
+        draft
+            .apply_decider(|s| s.start_provider_tool_item(id))
+            .unwrap();
+        id
+    })
+}
+
+#[tokio::test]
+async fn a_follower_receives_tool_progress_as_a_delta_and_can_apply_it() {
+    let (_dir, mut live, _view) = new_live();
+    commit_turn(&mut live, "one");
+    let item_id = start_running_tool(&mut live);
+    let mut attached = live.attach(None).await.unwrap();
+    let Start::Snapshot { session, .. } = &attached.start else {
+        panic!("expected a snapshot");
+    };
+    let mut client = (**session).clone();
+
+    live.stream(LiveDelta::ToolProgress {
+        item_id,
+        progress: progress(),
+    })
+    .unwrap();
+
+    let got = apply_updates(&mut client, &mut attached).await;
+    assert!(matches!(
+        &got[..],
+        [SessionUpdate::Delta {
+            delta: LiveDelta::ToolProgress { .. },
+            ..
+        }]
+    ));
+    assert_eq!(
+        client
+            .live()
+            .tool_progress()
+            .get(&item_id)
+            .map(|progress| progress.text.as_str()),
+        Some("working")
+    );
+}

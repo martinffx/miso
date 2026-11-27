@@ -1,14 +1,16 @@
 use super::*;
+use crate::agent::types::apply_certain_decider;
 use crate::agent::types::{
     AssistantTurn, Item, RestoredUserTurn, ToolItem, ToolItemOrigin, ToolItemStatus, Turn,
     TurnStatus, UserMessage, UserTurnStatus,
 };
+use crate::agent::types::{apply_decider, apply_response_text, apply_start_assistant_turn};
 use crate::project::Project;
 use crate::project::test_git::repo_with_worktree;
-use crate::session_store::downgrade_to_v4;
-use chrono::Duration;
+use crate::session_store::StoredSession;
+use crate::session_store::{downgrade_to_v4, seed_record};
+use chrono::{DateTime, Duration};
 use std::path::Path;
-use std::sync::Arc;
 
 fn project() -> Project {
     Project::from_cwd(Path::new("/tmp/projects/miso")).unwrap()
@@ -16,15 +18,18 @@ fn project() -> Project {
 
 fn finalized_session(text: &str) -> Session {
     let mut session = Session::default();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new(text))
-        .unwrap();
-    let _ = session.mark_user_turn_ready(turn_id);
-    let turn_ids = session.select_ready_user_turns();
-    let _ = session.mark_submitting_user_turns_done(&turn_ids);
-    session.start_assistant_turn().unwrap();
-    session.append_response_text("done");
-    session.finalize_assistant_turn().unwrap();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new(text))
+    })
+    .unwrap();
+    let _ = apply_decider(&mut session, |s| s.mark_user_turn_ready(turn_id));
+    let turn_ids = apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
+    let _ = apply_decider(&mut session, |s| {
+        s.mark_submitting_user_turns_done(&turn_ids)
+    });
+    apply_start_assistant_turn(&mut session).unwrap();
+    apply_response_text(&mut session, "done").unwrap();
+    apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
     session
 }
 
@@ -46,30 +51,33 @@ fn awaiting_tool_response_session() -> (Session, crate::agent::types::ItemId) {
 
 fn submitting_session(text: &str) -> Session {
     let mut session = Session::default();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new(text))
-        .unwrap();
-    let _ = session.mark_user_turn_ready(turn_id);
-    let _ = session.select_ready_user_turns();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new(text))
+    })
+    .unwrap();
+    let _ = apply_decider(&mut session, |s| s.mark_user_turn_ready(turn_id));
+    let _ = apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
     session
 }
 
 fn submitting_with_pending_session(submitting_text: &str, pending_text: &str) -> Session {
     let mut session = Session::default();
-    let submitting = session
-        .create_pending_user_turn(UserMessage::new(submitting_text))
-        .unwrap();
-    let _ = session.mark_user_turn_ready(submitting);
-    let _ = session.select_ready_user_turns();
-    let pending = session
-        .create_pending_user_turn(UserMessage::new(pending_text))
-        .unwrap();
+    let submitting = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new(submitting_text))
+    })
+    .unwrap();
+    let _ = apply_decider(&mut session, |s| s.mark_user_turn_ready(submitting));
+    let _ = apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
+    let pending = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new(pending_text))
+    })
+    .unwrap();
     assert_ne!(submitting, pending);
     session
 }
 
-fn record_for(session: Session, updated_at: DateTime<Utc>) -> SessionRecord {
-    SessionRecord::new(
+fn record_for(session: Session, updated_at: DateTime<Utc>) -> StoredSession {
+    StoredSession::new(
         crate::session_store::test_origin(),
         Some("main".to_string()),
         updated_at - Duration::seconds(5),
@@ -78,11 +86,14 @@ fn record_for(session: Session, updated_at: DateTime<Utc>) -> SessionRecord {
     )
 }
 
-/// Seeds a record through the store, the way a previous run would have left it.
+/// Seeds a Session Log through the store, the way a previous run would have left it.
 fn seed(store: &SessionStore, session: &Session) {
-    store
-        .write(&record_for(session.clone(), Utc::now()))
-        .unwrap();
+    seed_record(store, &record_for(session.clone(), Utc::now()));
+}
+
+/// The lines of a stored root's log.
+fn log_lines(store: &SessionStore, id: Uuid) -> Vec<crate::session_store::log::LogLine> {
+    crate::session_store::log::read_log(&store.log_path(id)).unwrap()
 }
 
 fn delegated(session: Session, parent: Uuid) -> Session {
@@ -110,33 +121,23 @@ fn config_with_model(model: &str) -> crate::config::Config {
     }
 }
 
-const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
-
-fn add_finished_user_turn(session: &mut Session, text: &str) {
-    let id = session
-        .create_pending_user_turn(UserMessage::new(text))
+fn add_finished_user_turn(draft: &mut SessionDraft, text: &str) {
+    let id = draft
+        .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(text)))
         .unwrap();
-    session.mark_user_turn_ready(id).unwrap();
-    let selected = session.select_ready_user_turns();
-    session.mark_submitting_user_turns_done(&selected).unwrap();
-}
-
-async fn wait_for_writes(live: &LiveSession, writes: u64) {
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while live.write_count() < writes {
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("expected {writes} writes, saw {}", live.write_count()));
+    draft.apply_decider(|s| s.mark_user_turn_ready(id)).unwrap();
+    let selected = draft.apply_certain_decider(|s| s.select_ready_user_turns());
+    draft
+        .apply_decider(|s| s.mark_submitting_user_turns_done(&selected))
+        .unwrap();
 }
 
 fn record_at(
     origin: &crate::project::SessionOrigin,
     session: Session,
     updated_at: DateTime<Utc>,
-) -> SessionRecord {
-    SessionRecord::new(
+) -> StoredSession {
+    StoredSession::new(
         origin.clone(),
         None,
         updated_at - Duration::seconds(5),
@@ -177,11 +178,15 @@ fn subscribe(live: &LiveSession) -> watch::Receiver<Session> {
     live.published.subscribe()
 }
 
+#[cfg(feature = "daemon")]
+mod attach;
 mod child_recovery;
 mod continue_and_resume;
+mod log_commits;
 mod publishing;
 mod record_integrity;
+mod request_acks;
 mod resume_interruption;
-mod saver_writes;
 mod session_model;
 mod session_origin;
+mod startup_recovery;

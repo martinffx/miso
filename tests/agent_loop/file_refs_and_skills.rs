@@ -653,7 +653,7 @@ async fn a_rejected_first_submission_leaves_nothing_for_continue_to_resume() {
             text: "look at @missing.txt".into(),
         })
         .unwrap();
-    // Let the saver write the Pending or Materializing turn before it is rejected.
+    // Let the log writer write the Pending or Materializing turn before it is rejected.
     flush_store(&store).await;
     let turn_ids = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {

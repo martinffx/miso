@@ -5,7 +5,7 @@ use crate::agent::types::UserMessage;
 use crate::provider::types::ProviderEvent;
 
 #[tokio::test]
-async fn the_initial_root_snapshot_is_published() {
+async fn the_loop_start_publishes_the_initial_root_once_with_its_settings() {
     use crate::agent::shell_permissions::{ShellPermissions, ShellRules};
     use crate::agent::workspace_scope::WorkspaceScope;
     use crate::auth::{ResolvedAuth, SecretValue};
@@ -49,13 +49,7 @@ async fn the_initial_root_snapshot_is_published() {
     );
     let (_commands, command_rx) = mpsc::unbounded_channel();
     let task = tokio::spawn(agent_task_with_subagents(
-        LoopConfig::new(
-            command_rx,
-            root,
-            session,
-            runtime,
-            Arc::new(ToolRegistry::default()),
-        ),
+        LoopConfig::new(command_rx, root, runtime, Arc::new(ToolRegistry::default())),
         providers,
         std::path::PathBuf::from("unused"),
         Arc::new(AgentCatalog::default()),
@@ -64,7 +58,8 @@ async fn the_initial_root_snapshot_is_published() {
         rule_writer,
     ));
 
-    // No command is sent and the session has no turns, so only the startup publish can change it.
+    // No command is sent and the session has no turns, so only the loop start (its settings and
+    // mode, one commit) can change it.
     let held = tokio::time::timeout(
         std::time::Duration::from_secs(2),
         view.wait_for(|session| !session.same(&initial)),
@@ -112,7 +107,7 @@ async fn the_session_is_published_when_the_ui_goes_away_mid_tool() {
 }
 
 /// A streamed token is one change to the Session, so it is one publish: the UI sees one new
-/// version per token and the saver is woken once.
+/// version per token and nothing is written.
 #[tokio::test]
 async fn each_streamed_delta_is_published_once() {
     let state = tempfile::tempdir().unwrap();
@@ -121,13 +116,14 @@ async fn each_streamed_delta_is_published_once() {
         Project::from_cwd(state.path()).unwrap(),
     );
     let (mut runtime, view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    runtime.update(|session| {
-        let id = session
-            .create_pending_user_turn(UserMessage::new("hi"))
+    runtime.change(|draft| {
+        let id = draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("hi")))
             .unwrap();
-        session.mark_user_turn_ready(id).unwrap();
-        session.select_ready_user_turns();
-        session.start_assistant_turn().unwrap();
+        draft.apply_decider(|s| s.mark_user_turn_ready(id)).unwrap();
+        draft.apply_certain_decider(|s| s.select_ready_user_turns());
+        let delta = draft.session().start_assistant_turn().unwrap();
+        draft.stream(&delta).unwrap();
     });
     let mut call = streaming_call(Vec::new()).await;
     for event in [
@@ -153,13 +149,14 @@ async fn tool_argument_and_reasoning_text_deltas_under_the_limit_publish_nothing
         Project::from_cwd(state.path()).unwrap(),
     );
     let (mut runtime, view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    runtime.update(|session| {
-        let id = session
-            .create_pending_user_turn(UserMessage::new("hi"))
+    runtime.change(|draft| {
+        let id = draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("hi")))
             .unwrap();
-        session.mark_user_turn_ready(id).unwrap();
-        session.select_ready_user_turns();
-        session.start_assistant_turn().unwrap();
+        draft.apply_decider(|s| s.mark_user_turn_ready(id)).unwrap();
+        draft.apply_certain_decider(|s| s.select_ready_user_turns());
+        let delta = draft.session().start_assistant_turn().unwrap();
+        draft.stream(&delta).unwrap();
     });
     let mut call = streaming_call(vec!["shell".into()]).await;
     call.apply(
@@ -199,4 +196,80 @@ async fn the_agent_loop_exits_when_the_ui_drops_its_session_view() {
         .run_ended()
         .await
         .expect("the loop ends cleanly once nothing is watching");
+}
+
+/// A reasoning item that sits before a tool call is finished after the call is logged. The
+/// change reaches the log as an event (not as a delta), so the log replays to what was published.
+#[tokio::test]
+async fn reasoning_finished_after_a_tool_call_is_logged_replays_to_the_published_session() {
+    use crate::agent::types::{Item, ReasoningItemStatus};
+    use crate::provider::types::ProviderReasoningItem;
+
+    let hold = Arc::new(HoldTool::new("hold"));
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(calls_tx),
+        Arc::new(inert_provider()),
+        vec![hold.clone() as Arc<dyn crate::tool::Tool>],
+    );
+    harness.send(Command::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "think, then call the tool".into(),
+    });
+    let call = tokio::time::timeout(std::time::Duration::from_secs(2), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    call.send(ProviderEvent::ReasoningStarted {
+        provider_id: Some("rs_1".into()),
+    })
+    .unwrap();
+    call.send(ProviderEvent::ToolCallStarted {
+        item_id: "hold-item".into(),
+        call_id: "hold-call".into(),
+        name: "hold".into(),
+    })
+    .unwrap();
+    call.send(ProviderEvent::ToolCallArgumentsDone {
+        item_id: "hold-item".into(),
+        arguments: "{}".into(),
+    })
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
+        .await
+        .unwrap();
+    call.send(ProviderEvent::ReasoningDone(ProviderReasoningItem {
+        provider_id: Some("rs_1".into()),
+        summaries: vec!["thought it through".into()],
+        content: Vec::new(),
+        encrypted_content: Some("sealed".into()),
+    }))
+    .unwrap();
+    call.send(ProviderEvent::Done {
+        stop_reason: crate::provider::types::StopReason::EndTurn,
+    })
+    .unwrap();
+    let published = harness
+        .session_until(|session| {
+            session.turns().back().is_some_and(|turn| {
+                turn.as_assistant().is_some_and(|assistant| {
+                    assistant.status() == crate::agent::types::TurnStatus::AwaitingToolResponse
+                        && assistant.items().iter().any(|item| {
+                            matches!(&**item, Item::Reasoning(reasoning)
+                                if reasoning.status() == ReasoningItemStatus::Completed)
+                        })
+                })
+            })
+        })
+        .await;
+    harness.flush().await;
+
+    let replayed = crate::session_store::log::replay_log(&harness.store.log_path(harness.id))
+        .unwrap()
+        .expect("the turn is in the log");
+    assert_eq!(
+        replayed.durable_value().unwrap(),
+        published.durable_value().unwrap()
+    );
+    hold.release.notify_one();
 }

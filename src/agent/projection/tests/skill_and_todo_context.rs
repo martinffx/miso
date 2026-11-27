@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::types::apply_decider;
+use crate::agent::types::{apply_certain_decider, apply_start_assistant_turn};
 
 #[test]
 fn skill_projection_references_unchanged_bodies_across_origins_with_current_arguments() {
@@ -72,29 +74,31 @@ fn todo_runtime_context_uses_current_state_even_when_history_differs() {
     use crate::agent::todo::TodoUpdate;
     use crate::tool::{ToolOutput, ToolResult};
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
     let snapshots = [
         serde_json::json!({"todos": [{"content": "settled last", "status": "in_progress"}]}),
         serde_json::json!({"todos": [{"content": "settled first", "status": "done"}]}),
     ];
     for (index, snapshot) in snapshots.iter().enumerate() {
-        let id = session
-            .append_provider_tool_call(
+        let id = apply_decider(&mut session, |s| {
+            s.append_provider_tool_call(
                 format!("p{index}"),
                 format!("c{index}"),
                 "todo",
                 snapshot.to_string(),
             )
-            .unwrap();
-        session
-            .prepare_provider_tool(
+        })
+        .unwrap();
+        apply_decider(&mut session, |s| {
+            s.prepare_provider_tool(
                 id,
                 crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
             )
-            .unwrap();
-        session.start_provider_tool_item(id).unwrap();
-        session
-            .settle_provider_tool(
+        })
+        .unwrap();
+        apply_decider(&mut session, |s| s.start_provider_tool_item(id)).unwrap();
+        apply_decider(&mut session, |s| {
+            s.settle_provider_tool(
                 id,
                 ToolResult::from_execution(
                     Ok(ToolOutput {
@@ -104,12 +108,14 @@ fn todo_runtime_context_uses_current_state_even_when_history_differs() {
                     true,
                 ),
             )
-            .unwrap();
-    }
-    session
-        .replace_todos(TodoUpdate::decode(snapshots[0].clone()).unwrap().todos)
+        })
         .unwrap();
-    session.await_tool_response();
+    }
+    apply_decider(&mut session, |s| {
+        s.replace_todos(TodoUpdate::decode(snapshots[0].clone()).unwrap().todos)
+    })
+    .unwrap();
+    apply_certain_decider(&mut session, |s| s.await_tool_response());
     let mode = PromptMode::new("code", "Code", "stable instructions").unwrap();
     for cleared in [false, true] {
         if cleared {
@@ -169,7 +175,7 @@ fn child_results_are_attributed_input_only_after_selection() {
     ));
     let mut session = Session::with_turns_for_test(vec![result]);
     assert!(prompt_turns_for_pending_call(&session).is_empty());
-    session.select_child_results(true);
+    apply_certain_decider(&mut session, |s| s.select_child_results(true));
     let projected = prompt_turns_for_pending_call(&session);
     assert!(
         matches!(&projected[..], [PromptTurn::User { content }] if content.contains("Inspector") && content.contains("lost connection") && content.contains(&serde_json::to_string(full_answer).unwrap()) && content.contains("Failed"))
@@ -217,16 +223,18 @@ fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
 fn stored_results_project_without_registration_and_exclude_presentation_metadata() {
     use crate::tool::{ToolOutput, ToolResult};
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let id = session
-        .append_provider_tool_call("p", "c", "retired_runtime_tool", "{}")
-        .unwrap();
-    session
-        .prepare_provider_tool(id, crate::tool::GateRequest::new(serde_json::json!({})))
-        .unwrap();
-    session.start_provider_tool_item(id).unwrap();
-    session
-        .settle_provider_tool(
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("p", "c", "retired_runtime_tool", "{}")
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(id, crate::tool::GateRequest::new(serde_json::json!({})))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_provider_tool_item(id)).unwrap();
+    apply_decider(&mut session, |s| {
+        s.settle_provider_tool(
             id,
             ToolResult::from_execution(
                 Ok(ToolOutput {
@@ -238,8 +246,9 @@ fn stored_results_project_without_registration_and_exclude_presentation_metadata
                 true,
             ),
         )
-        .unwrap();
-    session.finalize_assistant_turn().unwrap();
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
     let stored = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
     let projection = prompt_projection_for_pending_call_with_instructions(
         &PromptMode::new("code", "Code", "instructions").unwrap(),

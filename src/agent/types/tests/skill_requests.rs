@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_decider;
 
 #[test]
 fn skill_request_round_trips_and_legacy_items_remain_unchanged() {
@@ -13,16 +14,18 @@ fn skill_request_round_trips_and_legacy_items_remain_unchanged() {
 #[test]
 fn user_skill_results_attach_and_replay_without_catalog() {
     let mut session = Session::default();
-    let turn = session
-        .create_pending_user_turn(UserMessage::new("/review @src"))
-        .unwrap();
-    session.start_user_turn_materialization(turn).unwrap();
+    let turn = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("/review @src"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_user_turn_materialization(turn)).unwrap();
     let mut skill = user_read_tool_item("skill_1");
     skill.name = "skill".into();
     skill.input = r#"{"name":"review","arguments":"@src"}"#.into();
-    session
-        .attach_user_turn_snapshots(turn, vec![skill])
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.attach_user_turn_snapshots(turn, vec![skill])
+    })
+    .unwrap();
     session.assert_round_trips_for_test();
     let replay = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
     assert_eq!(session.turns(), replay.turns());
@@ -32,10 +35,11 @@ fn user_skill_results_attach_and_replay_without_catalog() {
 fn user_skill_results_reject_invalid_ownership_status_and_correlation() {
     for variant in 0..3 {
         let mut session = Session::default();
-        let turn = session
-            .create_pending_user_turn(UserMessage::new("/review"))
-            .unwrap();
-        session.start_user_turn_materialization(turn).unwrap();
+        let turn = apply_decider(&mut session, |s| {
+            s.create_pending_user_turn(UserMessage::new("/review"))
+        })
+        .unwrap();
+        apply_decider(&mut session, |s| s.start_user_turn_materialization(turn)).unwrap();
         let mut tool = user_read_tool_item("skill_1");
         tool.name = "skill".into();
         match variant {
@@ -61,7 +65,8 @@ fn user_skill_results_reject_invalid_ownership_status_and_correlation() {
             _ => tool.lifecycle = ToolLifecycle::pending(),
         }
         assert_eq!(
-            session.attach_user_turn_snapshots(turn, vec![tool]),
+            apply_decider(&mut session, |s| s
+                .attach_user_turn_snapshots(turn, vec![tool])),
             Err(UserTurnUpdateError::InvalidUserSnapshot)
         );
     }
@@ -74,15 +79,17 @@ fn skill_messages_preserve_requests_on_initial_and_steering_items() {
         arguments: "@src".into(),
     };
     let mut session = Session::default();
-    let turn = session
-        .create_pending_user_turn(UserMessage::with_skill("/review @src", request.clone()))
-        .unwrap();
-    session
-        .append_to_user_turn(
+    let turn = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::with_skill("/review @src", request.clone()))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_to_user_turn(
             turn,
             UserMessage::with_skill("/skill:review @src", request.clone()),
         )
-        .unwrap();
+    })
+    .unwrap();
     let Turn::User(user) = &*session.turns[0] else {
         panic!("expected user turn");
     };

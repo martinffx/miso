@@ -20,10 +20,10 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
     let settings = CallSettings::with_model("openai/gpt-streaming".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -111,14 +111,13 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits {

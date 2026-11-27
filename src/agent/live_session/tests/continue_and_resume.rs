@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::{apply_certain_decider, apply_decider};
 
 #[test]
 fn start_new_does_not_create_session_file() {
@@ -21,8 +22,8 @@ fn continue_loads_latest_session_record() {
         finalized_session("newer"),
         Utc::now() + Duration::seconds(10),
     );
-    store.write(&older).unwrap();
-    store.write(&newer).unwrap();
+    seed_record(&store, &older);
+    seed_record(&store, &newer);
 
     let (_runtime, session_view) =
         LiveSession::start_mode(store, StartupSessionMode::Continue).unwrap();
@@ -37,7 +38,7 @@ fn continue_rewrites_stored_submitting_user_turn_to_ready() {
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let session = submitting_session("submitting");
     let record = record_for(session, Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
     let (_runtime, session_view) =
         LiveSession::start_mode(store, StartupSessionMode::Continue).unwrap();
@@ -70,7 +71,7 @@ fn resume_rewrites_stored_submitting_user_turn_to_ready() {
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let session = submitting_session("submitting");
     let record = record_for(session, Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
     let (_runtime, resumed_view) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
@@ -89,7 +90,7 @@ fn resume_preserves_stored_submitting_and_pending_turns() {
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let session = submitting_with_pending_session("submitting", "pending");
     let record = record_for(session, Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
     let (_runtime, resumed_view) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
@@ -111,22 +112,24 @@ fn resume_preserves_stored_submitting_and_pending_turns() {
     assert_eq!(resumed.turns().len(), 2);
 }
 
-#[test]
-fn resume_checkpoints_materializing_removal_and_exposes_restoration() {
+#[tokio::test]
+async fn resume_checkpoints_materializing_removal_and_exposes_restoration() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let mut session = Session::default();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("retry @\"missing file.txt\" explicitly"))
-        .unwrap();
-    session
-        .append_to_user_turn(turn_id, UserMessage::new("keep this too"))
-        .unwrap();
-    session.start_user_turn_materialization(turn_id).unwrap();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("retry @\"missing file.txt\" explicitly"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_to_user_turn(turn_id, UserMessage::new("keep this too"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_user_turn_materialization(turn_id)).unwrap();
     let record = record_for(session, Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
-    let (_runtime, resumed_view) =
+    let (runtime, resumed_view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(record.id())).unwrap();
     let resumed = resumed_view.observe();
 
@@ -145,6 +148,7 @@ fn resume_checkpoints_materializing_removal_and_exposes_restoration() {
             ],
         }]
     );
+    runtime.flush().await;
     assert!(store.read(record.id()).unwrap().session.turns().is_empty());
 }
 
@@ -153,12 +157,13 @@ fn recovery_text_survives_restart_before_ui_receives_it() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let mut session = Session::default();
-    let id = session
-        .create_pending_user_turn(UserMessage::new("recover @missing.txt"))
-        .unwrap();
-    session.start_user_turn_materialization(id).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("recover @missing.txt"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_user_turn_materialization(id)).unwrap();
     let record = record_for(session, Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
     let _ =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(record.id())).unwrap();
     let (_, resumed_view) =
@@ -170,28 +175,31 @@ fn recovery_text_survives_restart_before_ui_receives_it() {
     );
 }
 
-#[test]
-fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
+#[tokio::test]
+async fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let (mut runtime, session_view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("restore me"))
-        .unwrap();
-    session.reject_user_turn(turn_id).unwrap();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("restore me"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.reject_user_turn(turn_id)).unwrap();
     seed(&store, &session);
     let original = session.id();
     store.read(original).unwrap();
-    let other = runtime.begin_new_session(CallSettings::default());
+    let other = runtime.begin_new_session(CallSettings::default()).await;
     // The UI acknowledges a batch of the earlier Session after /clear. It was a turnless
     // root, so nothing is left to resume once the restorations are acknowledged.
     runtime
         .acknowledge_restorations(original, &[turn_id])
+        .await
         .unwrap();
     runtime
         .acknowledge_restorations(original, &[turn_id])
+        .await
         .unwrap();
     assert!(
         matches!(
@@ -201,17 +209,22 @@ fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
         "an acknowledged turnless root must not stay resumable"
     );
     assert_ne!(other.id(), original);
-    // The live Session's acknowledgment goes through `update` and is saved with its turns.
+    // The live Session's acknowledgment is a commit, logged with its turns.
     let id = other.id();
-    let other_id = runtime.update(|session| {
-        add_finished_user_turn(session, "kept");
-        let rejected = session
-            .create_pending_user_turn(UserMessage::new("other text"))
+    let other_id = runtime.change(|draft| {
+        add_finished_user_turn(draft, "kept");
+        let rejected = draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("other text")))
             .unwrap();
-        session.reject_user_turn(rejected).unwrap();
+        draft
+            .apply_decider(|s| s.reject_user_turn(rejected))
+            .unwrap();
         rejected
     });
-    runtime.acknowledge_restorations(id, &[other_id]).unwrap();
+    runtime
+        .acknowledge_restorations(id, &[other_id])
+        .await
+        .unwrap();
     assert!(runtime.session().pending_restorations().is_empty());
     drop(runtime);
     let (_, resumed_view) = LiveSession::start_mode(store, StartupSessionMode::Resume(id)).unwrap();
@@ -220,27 +233,35 @@ fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
     assert_eq!(resumed.turns().len(), 1);
 }
 
-#[test]
-fn failed_restoration_acknowledgment_for_an_earlier_session_keeps_the_record_recoverable() {
+#[tokio::test]
+async fn failed_restoration_acknowledgment_for_an_earlier_session_keeps_the_log_recoverable() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let (mut runtime, session_view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("restore me"))
-        .unwrap();
-    session.reject_user_turn(turn_id).unwrap();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("restore me"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.reject_user_turn(turn_id)).unwrap();
     seed(&store, &session);
     let id = session.id();
-    runtime.begin_new_session(CallSettings::default());
-    let original_path = store.session_path(id);
-    // Preserve the record at a backup path and force the atomic replace to fail.
+    runtime.begin_new_session(CallSettings::default()).await;
+    let original_path = store.log_path(id);
+    // Preserve the log at a backup path and make the open fail.
     let backup = original_path.with_extension("backup");
     std::fs::rename(&original_path, &backup).unwrap();
     std::fs::create_dir(&original_path).unwrap();
-    assert!(runtime.acknowledge_restorations(id, &[turn_id]).is_err());
-    let durable: SessionRecord = serde_json::from_slice(&std::fs::read(backup).unwrap()).unwrap();
+    assert!(
+        runtime
+            .acknowledge_restorations(id, &[turn_id])
+            .await
+            .is_err()
+    );
+    std::fs::remove_dir(&original_path).unwrap();
+    std::fs::rename(&backup, &original_path).unwrap();
+    let durable = store.read(id).unwrap();
     assert_eq!(
         durable.session.pending_restorations(),
         session.pending_restorations()
@@ -252,23 +273,30 @@ fn resume_keeps_submitting_turns_distinct_and_ready_snapshots_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let mut session = Session::default();
-    let first = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
-    session.mark_user_turn_ready(first).unwrap();
-    let second = session
-        .create_pending_user_turn(UserMessage::new("second"))
-        .unwrap();
-    session.mark_user_turn_ready(second).unwrap();
-    assert_eq!(session.select_ready_user_turns(), vec![first, second]);
-    let snapshotted = session
-        .create_pending_user_turn(UserMessage::new("snapshotted"))
-        .unwrap();
-    session
-        .start_user_turn_materialization(snapshotted)
-        .unwrap();
-    session
-        .attach_user_turn_snapshots(
+    let first = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(first)).unwrap();
+    let second = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("second"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(second)).unwrap();
+    assert_eq!(
+        apply_certain_decider(&mut session, |s| s.select_ready_user_turns()),
+        vec![first, second]
+    );
+    let snapshotted = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("snapshotted"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.start_user_turn_materialization(snapshotted)
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.attach_user_turn_snapshots(
             snapshotted,
             vec![
                 ToolItem::fixture(
@@ -283,10 +311,11 @@ fn resume_keeps_submitting_turns_distinct_and_ready_snapshots_unchanged() {
                 .with_origin(ToolItemOrigin::user_context("user_read_1")),
             ],
         )
-        .unwrap();
+    })
+    .unwrap();
     let ready_before = serde_json::to_vec(&session.turns()[2]).unwrap();
     let record = record_for(session, Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
     let (_runtime, resumed_view) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
@@ -316,28 +345,27 @@ fn resume_keeps_submitting_turns_distinct_and_ready_snapshots_unchanged() {
 }
 
 #[tokio::test]
-async fn the_saver_creates_the_record_on_first_boundary_and_preserves_created_at() {
+async fn the_first_commit_creates_the_log_and_later_commits_keep_created_at() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let (mut runtime, session_view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
-    session
-        .create_pending_user_turn(UserMessage::new("hello"))
-        .unwrap();
-
-    runtime.publish(&session);
+    runtime.change(|draft| {
+        draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("hello")))
+            .unwrap()
+    });
     runtime.flush().await;
-    let first = store.read(session.id()).unwrap();
+    let id = session_view.observe().id();
+    let first = store.read(id).unwrap();
 
     std::thread::sleep(std::time::Duration::from_millis(5));
-    session.set_model("openai/other/model".parse().unwrap());
-    runtime.publish(&session);
+    runtime.change(|draft| draft.set_model("openai/other/model".parse().unwrap()));
     runtime.flush().await;
-    let second = store.read(session.id()).unwrap();
+    let second = store.read(id).unwrap();
 
     assert_eq!(first.created_at, second.created_at);
-    assert!(second.updated_at >= first.updated_at);
+    assert!(second.updated_at > first.updated_at);
 }
 
 #[tokio::test]
@@ -357,11 +385,9 @@ async fn a_saved_resumed_session_keeps_the_stored_origin() {
         LiveSession::validate_startup(&store, StartupSessionMode::Resume(session.id())).unwrap();
     // The Live Session's store carries the origin the record resolved to.
     let store = SessionStore::new(dir.path().to_path_buf(), project(), origin);
-    let (mut runtime, view) = LiveSession::start(store.clone(), target.session).unwrap();
-    let mut resumed = view.observe();
-    resumed.set_model("openai/other/model".parse().unwrap());
+    let (mut runtime, _view) = LiveSession::start(store.clone(), target.session).unwrap();
 
-    runtime.publish(&resumed);
+    runtime.change(|draft| draft.set_model("openai/other/model".parse().unwrap()));
     runtime.flush().await;
 
     assert_eq!(
@@ -370,15 +396,17 @@ async fn a_saved_resumed_session_keeps_the_stored_origin() {
     );
 }
 
-#[test]
-fn begin_new_session_resets_active_record_and_preserves_requested_settings() {
+#[tokio::test]
+async fn begin_new_session_resets_the_log_and_preserves_requested_settings() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let (mut runtime, _) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
 
-    let session = runtime.begin_new_session(CallSettings::with_model(
-        "openrouter/custom/model".parse().unwrap(),
-    ));
+    let session = runtime
+        .begin_new_session(CallSettings::with_model(
+            "openrouter/custom/model".parse().unwrap(),
+        ))
+        .await;
 
     assert_eq!(
         session.settings().model,

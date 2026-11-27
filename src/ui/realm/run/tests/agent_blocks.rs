@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::types::{apply_certain_decider, apply_decider};
+use crate::agent::types::{apply_response_text, apply_start_assistant_turn};
 
 fn send_focused_key<T: MisoTerminal>(model: &mut Runtime<T>, code: tuirealm::event::Key) {
     let id = *model.app.focus().unwrap();
@@ -37,8 +39,8 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
 
     // A new snapshot for the same child must never leave a stale render visible.
     let mut updated = child.clone();
-    updated.start_assistant_turn().unwrap();
-    updated.append_response_text("distinctive marker text");
+    apply_start_assistant_turn(&mut updated).unwrap();
+    apply_response_text(&mut updated, "distinctive marker text").unwrap();
     model.publish_child(updated);
 
     observe_agent_blocks(&mut model, 80);
@@ -207,14 +209,15 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     send_focused_key(&mut model, Key::Esc);
     assert!(rx.try_recv().is_err());
     // Hidden children still produce durable compact results.
-    child
-        .settle_delegation(RunOutcome::Completed {
+    apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
             response: "Old line\nFirst finding\nSecond finding\nFinal finding".into(),
         })
-        .unwrap();
-    root.import_child_result(&child);
-    root.test_select_child_results(true);
-    root.test_accept_child_results();
+    })
+    .unwrap();
+    apply_certain_decider(&mut root, |s| s.import_child_result(&child));
+    apply_certain_decider(&mut root, |s| s.select_child_results(true));
+    apply_certain_decider(&mut root, Session::accept_child_results);
     // Root attribution wins even before a terminal child snapshot arrives.
     model.publish(root.clone());
     // Un-hide the child (through the same picker toggle used to hide it
@@ -288,11 +291,12 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
             "検証 Authentication and session expiry handling ".repeat(5),
         );
         model.publish_child(child.clone());
-        child
-            .settle_delegation(RunOutcome::Completed {
+        apply_decider(&mut child, |s| {
+            s.settle_delegation(RunOutcome::Completed {
                 response: "done".into(),
             })
-            .unwrap();
+        })
+        .unwrap();
         model.publish_child(child.clone());
         let full_badge_background = agent_viewport_lines(&mut model, 120, 10)[0].spans[1]
             .style
@@ -321,9 +325,9 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
             "inspector width {width}"
         );
         send_focused_key(&mut model, Key::Esc);
-        root.import_child_result(&child);
-        root.test_select_child_results(true);
-        root.test_accept_child_results();
+        apply_certain_decider(&mut root, |s| s.import_child_result(&child));
+        apply_certain_decider(&mut root, |s| s.select_child_results(true));
+        apply_certain_decider(&mut root, Session::accept_child_results);
         model.publish(root);
         let lines: Vec<_> = model
             .terminal
