@@ -99,7 +99,7 @@ The UI-only visual classification used to style an ItemCard, such as thinking, s
 _Avoid_: EventKind, because Event refers to a live runtime signal.
 
 **Tool Progress**:
-The bounded, latest-value live output of a running Tool Item, carried in the Session until the tool settles and never stored in a Session Record. Shell progress
+The bounded, latest-value live output of a running Tool Item, carried in the Session until the tool settles and never stored in a Session Log. Shell progress
 preserves stdout/stderr presentation; other tools have a plain text fallback.
 Stored common results render without requiring a registered implementation.
 _Avoid_: Tool result, Session output.
@@ -113,7 +113,7 @@ The interactive area where the user writes the next instruction.
 _Avoid_: Prompt box, editor.
 
 **Composer History**:
-The accepted Composer submissions of the current Miso run, oldest to newest, which Up and Down recall into the Composer. It survives `/clear` and is lost on exit. It is UI input, not a Session Turn or Session Record, and it holds only text the Agent accepted: not failed submissions or built-ins run from the Command Picker. Recalling replaces the draft; the draft is kept aside only while browsing and is dropped once the recalled entry is edited.
+The accepted Composer submissions of the current Miso run, oldest to newest, which Up and Down recall into the Composer. It survives `/clear` and is lost on exit. It is UI input, not a Session Turn or Session Log content, and it holds only text the Agent accepted: not failed submissions or built-ins run from the Command Picker. Recalling replaces the draft; the draft is kept aside only while browsing and is dropped once the recalled entry is edited.
 _Avoid_: Session history, transcript, command log.
 
 **Waiting Session**:

@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_settings;
 
 #[test]
 fn provider_tool_items_project_native_call_and_output_in_item_order() {
@@ -102,8 +103,11 @@ fn reasoning_replays_only_to_the_provider_that_produced_it() {
 
     assert_eq!(summaries(&session), ["openai", "untagged"]);
 
-    session.replace_settings(crate::agent::types::CallSettings::with_model(
-        "openrouter/moonshotai/kimi-k3".parse().unwrap(),
-    ));
+    apply_settings(
+        &mut session,
+        crate::agent::types::CallSettings::with_model(
+            "openrouter/moonshotai/kimi-k3".parse().unwrap(),
+        ),
+    );
     assert_eq!(summaries(&session), ["openrouter", "untagged"]);
 }

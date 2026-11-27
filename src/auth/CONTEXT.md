@@ -52,4 +52,4 @@ Domain expert: "No. `Auth` resolves the `Credential`; the `Provider` uses it."
 
 Developer: "What is written to disk?"
 
-Domain expert: "An `AuthRecord` in the `AuthStore`, not a Session record and not general config."
+Domain expert: "An `AuthRecord` in the `AuthStore`, not a Session Log and not general config."

@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_decider;
 
 #[test]
 fn user_message_new() {
@@ -43,9 +44,10 @@ fn with_settings_preserves_requested_model() {
 fn create_pending_user_turn_creates_pending_user_turn() {
     let mut session = Session::default();
 
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("hello"))
-        .unwrap();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("hello"))
+    })
+    .unwrap();
 
     assert_eq!(session.pending_user_turn_id(), Some(turn_id));
     assert_eq!(session.turns.len(), 1);

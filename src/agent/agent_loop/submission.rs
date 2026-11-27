@@ -9,7 +9,8 @@ use crate::agent::definitions::AgentCatalog;
 use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, SubmissionId, UiPicker};
-use crate::agent::types::{Session, SessionKind, TurnId, UserItem, UserMessage, UserTurnStatus};
+use crate::agent::types::event::SessionDraft;
+use crate::agent::types::{SessionKind, TurnId, UserItem, UserMessage, UserTurnStatus};
 
 /// What the calling phase does after one raw submission was handled.
 pub(super) enum SubmissionStep {
@@ -37,10 +38,13 @@ pub(super) async fn handle_submission<P>(
         || !previous.preparation_failures().is_empty()
         || !previous.prompt_failures().is_empty()
     {
-        live.update(|session| session.live_mut().clear_submit_outcome());
+        live.change(|draft| draft.live_mut().clear_submit_outcome());
     }
     match resolve_submission(text, env.skills) {
-        Err(error) => record_submission(live, submission_id, Err(error.into())),
+        Err(error) => {
+            live.record_rejection(error.clone());
+            record_submission(live, submission_id, Err(error.into()));
+        }
         Ok(ResolvedSubmission::UserInput(message)) => {
             accept_user_message(env, live, work, submission_id, message).await?;
         }
@@ -93,14 +97,14 @@ pub(super) async fn prepare_activated_session(
             .children(live.session().id())
             .map_err(|error| AgentError::Other(error.to_string()))?
         {
-            live.update(|session| session.live_mut().put_child(record.session));
+            live.change(|draft| draft.live_mut().put_child(record.session));
         }
     }
     work.resync(live.session());
     let Some(turn_id) = live.session().pending_user_turn_id() else {
         return Ok(());
     };
-    live.update(|session| session.reopen_accumulation(turn_id));
+    live.change(|draft| draft.apply_certain_decider(|s| s.reopen_accumulation(turn_id)));
     let prepare = live.session().user_turn(turn_id).is_some_and(|user| {
         user.items()
             .iter()
@@ -111,21 +115,22 @@ pub(super) async fn prepare_activated_session(
 
 pub(super) fn append_pending_user_turn(
     catalog: Option<&AgentCatalog>,
-    session: &mut Session,
+    draft: &mut SessionDraft,
     message: UserMessage,
 ) -> Result<TurnId, AgentError> {
+    let session = draft.session();
     let turn_id = if let Some(turn_id) = session.open_accumulation_turn_id() {
         let invalidates_ready = message_needs_preparation(&message, catalog)
             && session
                 .user_turn(turn_id)
                 .is_some_and(|user| user.status() == UserTurnStatus::Ready);
-        session.append_to_user_turn(turn_id, message)?;
+        draft.apply_decider(|s| s.append_to_user_turn(turn_id, message))?;
         if invalidates_ready {
-            session.start_user_turn_materialization(turn_id)?;
+            draft.apply_decider(|s| s.start_user_turn_materialization(turn_id))?;
         }
         turn_id
     } else {
-        session.create_pending_user_turn(message)?
+        draft.apply_decider(|s| s.create_pending_user_turn(message))?
     };
     Ok(turn_id)
 }
@@ -148,9 +153,9 @@ async fn accept_user_message(
         );
         return Ok(());
     }
-    let mut candidate = live.session().clone();
-    let turn_id = append_pending_user_turn(catalog, &mut candidate, message)?;
-    live.update(|session| *session = candidate);
+    let mut draft = live.draft();
+    let turn_id = append_pending_user_turn(catalog, &mut draft, message)?;
+    live.commit_or_report(draft);
     record_submission(live, submission_id, Ok(AcceptedSubmission::UserTurn));
 
     let prepare = live

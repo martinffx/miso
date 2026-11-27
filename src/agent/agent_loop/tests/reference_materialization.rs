@@ -4,6 +4,7 @@ use crate::agent::types::ToolItemStatus;
 use crate::agent::types::Turn;
 use crate::agent::types::UserMessage;
 use crate::agent::types::UserTurnStatus;
+use crate::agent::types::apply_decider;
 
 /// A store+session pre-persisted at `workspace` (so files placed there before
 /// the loop starts are visible to it once resumed), ready for
@@ -55,11 +56,14 @@ fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
     let (_runtime, session_view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
-    session.mark_user_turn_ready(turn_id).unwrap();
-    append_pending_user_turn(None, &mut session, UserMessage::new("also @missing.txt")).unwrap();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(turn_id)).unwrap();
+    let mut draft = SessionDraft::new(session);
+    append_pending_user_turn(None, &mut draft, UserMessage::new("also @missing.txt")).unwrap();
+    let session = draft.into_parts().0;
     seed(&store, &session);
 
     let (_, recovered_view) =
@@ -255,9 +259,10 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
     let (_runtime, session_view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("@first.txt"))
-        .unwrap();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("@first.txt"))
+    })
+    .unwrap();
     let session_id = session.id();
     seed(&store, &session);
 
@@ -301,8 +306,8 @@ async fn rejected_text_is_kept_as_a_restoration_in_the_published_session() {
         text: "keep @../invalid.txt".into(),
     });
     // A turn with only an invalid reference is rejected wholesale: the turn is gone and its
-    // text is kept as a pending restoration in the published Session. A root without turns is
-    // never written, so the restoration is not durable until the next turn is saved.
+    // text is kept as a pending restoration in the published Session, and in its log until the
+    // UI acknowledges it.
     let published = harness
         .session_until(|session| !session.pending_restorations().is_empty())
         .await;
@@ -312,12 +317,12 @@ async fn rejected_text_is_kept_as_a_restoration_in_the_published_session() {
         ["keep @../invalid.txt"]
     );
     harness.flush().await;
-    if let Ok(record) = harness.store.read(harness.id) {
-        assert!(
-            !record.session.turns().is_empty(),
-            "a root without turns is never written"
-        );
-    }
+    let record = harness.store.read(harness.id).unwrap();
+    assert!(record.session.turns().is_empty());
+    assert_eq!(
+        record.session.pending_restorations()[0].items,
+        ["keep @../invalid.txt"]
+    );
 }
 
 #[tokio::test]

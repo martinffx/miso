@@ -14,6 +14,7 @@ use crate::agent::shell_permissions::{
 use crate::agent::types::ItemId;
 use crate::agent::types::ToolItemStatus;
 use crate::agent::types::Turn;
+use crate::agent::types::apply_decider;
 use crate::project::Project;
 use crate::provider::types::ProviderEvent;
 use crate::session_store::SessionStore;
@@ -126,7 +127,7 @@ fn seeded_store(stored: &[&str]) -> (tempfile::TempDir, SessionStore, uuid::Uuid
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
     let stored: Vec<_> = stored.iter().map(|text| rule(text)).collect();
-    session.add_shell_rules(&stored).unwrap();
+    apply_decider(&mut session, |s| s.add_shell_rules(&stored)).unwrap();
     seed(&store, &session);
     let id = session.id();
     (dir, store, id)

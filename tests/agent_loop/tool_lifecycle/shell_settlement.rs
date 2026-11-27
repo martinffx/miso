@@ -149,14 +149,13 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
     let settings = CallSettings::default();
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..sh_workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits::default(),
@@ -259,14 +258,13 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     let state = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..sh_workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits::default(),

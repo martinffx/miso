@@ -41,14 +41,14 @@ Spec 1 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 - **US-1 (must):** As a user, a Session keeps the Workspace Root and Launch Directory it was created with.
   - Given a Session created in `repo/sub`, when I resume it by id from another directory of the same Project, then its tools run in its own Workspace Root, and its Instruction Files and Skills are discovered from `repo/sub`.
   - Given a stored Workspace Root that no longer exists, when I resume the Session, then startup fails with a typed error naming the path, and nothing falls back silently.
-  - Given a stored Launch Directory that no longer exists (its Workspace Root does), when I resume the Session, then its Launch Directory becomes the current directory if that has the same Workspace Root (a nested worktree does not qualify), otherwise the Workspace Root, and the Session is saved with it on its next save.
+  - Given a stored Launch Directory that no longer exists (its Workspace Root does), when I resume the Session, then its Launch Directory becomes the current directory if that has the same Workspace Root (a nested worktree does not qualify), otherwise the Workspace Root, and the Session is saved with it on its next save (since the [Session Log](../2026-11-15-session-log/design.md), as a logged origin change).
   - Given a Session resumed from another directory, when I start `/new`, then the new Session takes the Live Session's origin, because its tools run there.
 - **US-2 (must):** As a user, `--continue` resumes the latest Session whose Workspace Root is my current one.
   - Given Sessions in worktrees A and B of one repository, when I run `miso --continue` in B, then I get B's latest Session and never A's.
   - Given no Session with this Workspace Root, then I get the existing "no stored Session" error, which names the root.
 - **US-3 (must):** As a user, my existing v4 Sessions still open.
   - Given a v4 record, when I resume or continue it, then its origin is taken from the current launch (today's behaviour).
-  - The Session is written as v5 on its next save.
+  - The Session is written as v5 on its next save. (Superseded by the [Session Log](../2026-11-15-session-log/design.md): a v4 or v5 file is imported into a Session Log on first open.)
 - **US-4 (must):** As a user, Shell Calls run with the environment and shell captured when the Session was made live.
   - Given a Live Session, when a Shell Call runs, then the child process sees exactly the captured Client Environment, and the interpreter is the shell resolved from it.
   - In-process, the Client Environment is the process environment at startup.
@@ -125,11 +125,11 @@ Spec 1 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
   2. `ProjectContext::resolve` builds the context.
   3. `MisoApp` / `MisoAgent` take one `Arc<ProjectContext>` in place of `workspace_root`, `shell`, `instruction_set`, `skills`, `catalog` and the store's Project.
 - **Continue / Resume:**
-  1. `LiveSession::validate_startup` reads the record once and returns a `StartupTarget { origin, model, session: New | Stored(id) }`. Continue is resolved to an id here, so a second read cannot pick a different record.
+  1. `LiveSession::validate_startup` reads the stored Session once and returns its origin and a `StartupTarget { model, session: New | Stored(id) }`. Continue is resolved to an id here, so a second read cannot pick a different Session.
   2. The target's origin (for v4, the launch origin; a missing Launch Directory is replaced by the current directory if inside the Workspace Root, else by the Workspace Root) and the current `ClientEnv` go into `ProjectContext::resolve`.
-  3. `LiveSession::start` loads the Session by id.
+  3. `LiveSession::start` takes the target's `StartupSession` and opens the Session's log by id.
 - **Agent:** only `MisoAgent::new` / `spawn` read the context. They feed it to `runtime_tools`, `WorkspaceScope::new`, the Instruction Set, the Skill Catalog and the Agent Catalog. The loop entry points, `LoopEnv`, `CoordinatorConfig`, `LaunchContext` and the children are unchanged; children already share the root's tool registry, which holds the root, env and shell.
-- **Session Store:** stays a cheap handle per Live Session. It is built from the context with the Project and the Session Origin, and it is cloned to the Saver and children as today. New records (`/new`, children) take the handle's origin.
+- **Session Store:** stays a cheap handle per Live Session. It is built from the context with the Project and the Session Origin, and it is cloned to children as today. New Session Logs (`/new`, children) take the handle's origin. (The Saver is gone: see the [Session Log](../2026-11-15-session-log/design.md).)
 - **Shell Tool:** `spawn_shell` runs `context.shell -c` with `env_clear().envs(context.env)` and `current_dir(workspace_root)`.
 - **UI:** still receives the Workspace Root and the Skill Catalog through `MisoApp` in-process. Spec 3 moves this to the protocol.
 
@@ -144,7 +144,7 @@ Spec 1 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
   - `SessionStore` (files)
   - `spawn_shell` (process)
 - **Untrusted input parsed at the edge:**
-  - `RawSessionRecord` → `SessionRecord` (`TryFrom`, given the launch origin for v4)
+  - a v4 or v5 file → `SessionRecord` (`parse_record`, given the launch origin for v4); since the Session Log this is the import path only
   - `ClientEnv` (captured once)
 
 ### Test seams
@@ -170,8 +170,8 @@ Spec 1 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
   - the handle's origin is the v4 fallback on read and the origin of every record it writes.
   - `latest` returns only records whose Workspace Root equals the handle's.
   - one handle per Project already writes to its own `sessions/<key>/`; a daemon creates one handle per Live Session.
-- `LiveSession::validate_startup` returns a `StartupTarget`, and `start` takes it.
-- `startup::resolve_startup(config_root, &UserPaths, ClientEnv, &ToolLimits, launch_dir, mode)` is the one composition used by `main` and the app tests. It runs validate → `ProjectContext::resolve` and returns `Startup { store, target, context }`, whose three origins are equal by construction. `StartupError` is `Project(ProjectError) | Session(LiveSessionError)`. `main` maps a missing Workspace Root to a not-found startup error naming the path.
+- `LiveSession::validate_startup` returns the origin and a `StartupTarget`, and `start` takes its `StartupSession`.
+- `startup::resolve_startup(config_root, &UserPaths, ClientEnv, &ToolLimits, launch_dir, mode)` is the one composition used by `main` and the app tests. It runs validate → `ProjectContext::resolve` and returns `Startup { store, target, context }`; the store and the context carry the same origin by construction. `StartupError` is `Project(ProjectError) | Session(LiveSessionError)`. `main` maps a missing Workspace Root to a not-found startup error naming the path.
 
 ## Data Model
 
@@ -197,7 +197,7 @@ Session Record v5:
   - `parse_record` accepts v4 and v5.
   - v4 gets the current launch origin at the boundary.
   - Unknown formats stay `UnsupportedFormat`.
-- **Writing:** always v5, including recovery checkpoints. `format` is not part of the `SessionRecord` domain type; the v5 marker is written on serialisation. A v4 Session becomes v5 on its next save; there is no batch migration.
+- **Writing:** superseded by the [Session Log](../2026-11-15-session-log/design.md). Miso no longer writes v5 files: a v4 or v5 file is imported into `<id>.jsonl` on first open and removed, and the log's first line carries the origin. There is no batch migration.
 - **Fixtures:** regenerate the golden fixtures as v5 and keep one v4 fixture for the read path.
 - **Layout:** `sessions/<project-key>/<id>.json` is unchanged.
 - **Downgrade:** an older Miso skips v5 records as unsupported, the same rule as today.
@@ -223,10 +223,10 @@ Session Record v5:
 - **Why this wins:** one seam, `ProjectContext::resolve`, that the daemon calls unchanged with a client's directory and environment. In-process behaviour stays as today.
 - **Known limitations:**
   - Discovery uses the canonical Launch Directory. A cwd reached through a symlink can find different ancestor `AGENTS.md` files than today. This is intended.
-  - A Session continued from v4 is stamped with the current origin on its first save, even if it was created in another worktree.
+  - A Session continued from v4 is stamped with the current origin when it is imported, even if it was created in another worktree.
   - Catalogs are re-discovered on resume, so edits made since are picked up. They are not a snapshot.
   - A resumed Session gets the current environment, not its original one.
-  - v4 records match any root under `--continue` until they are rewritten as v5.
+  - v4 files match any root under `--continue` until they are imported into a Session Log.
   - The Shell Tool no longer sees variables set on the process after startup. In-process this is identical, since nothing sets them.
   - The diff is large and mostly mechanical, because about 150 test constructors change.
 

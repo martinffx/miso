@@ -100,6 +100,7 @@ impl AppComponent<UiMsg, NoUserEvent> for StatusBar {
 mod tests {
     use super::*;
     use crate::agent::protocol::Command;
+    use crate::agent::types::apply_model;
     use crate::config::ModelId;
     use crate::ui::store::test_support::LiveFixture;
     use crate::ui::store::ui::{ActiveTheme, UiAction};
@@ -126,8 +127,8 @@ mod tests {
     fn agent() -> Agent {
         let mut fixture = LiveFixture::new();
         let mut session = fixture.live.session().clone();
-        session.set_model("openai/current".parse().unwrap());
-        fixture.live.publish(&session);
+        apply_model(&mut session, "openai/current".parse().unwrap());
+        fixture.live.publish_for_test(&session);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let mut store = AgentStore::new(fixture.view.clone(), tx);
         store.pin_root();

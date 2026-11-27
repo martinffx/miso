@@ -1,4 +1,7 @@
 use super::*;
+use miso::agent::types::apply_certain_decider;
+use miso::agent::types::apply_decider;
+use miso::agent::types::apply_start_assistant_turn;
 
 #[tokio::test]
 async fn each_shell_decision_takes_effect_without_a_confirm_step() {
@@ -236,21 +239,26 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         let marker = workspace.path().join("executions");
         let store = session_store(state.path());
         let (_runtime, mut session) = start_runtime(store.clone(), StartupSessionMode::New);
-        let turn_id = session
-            .create_pending_user_turn(UserMessage::new("old command"))
-            .unwrap();
-        session.mark_user_turn_ready(turn_id).unwrap();
-        let selected = session.select_ready_user_turns();
-        session.mark_submitting_user_turns_done(&selected).unwrap();
-        session.start_assistant_turn().unwrap();
-        let tool_item_id = session
-            .append_provider_tool_call(
+        let turn_id = apply_decider(&mut session, |s| {
+            s.create_pending_user_turn(UserMessage::new("old command"))
+        })
+        .unwrap();
+        apply_decider(&mut session, |s| s.mark_user_turn_ready(turn_id)).unwrap();
+        let selected = apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
+        apply_decider(&mut session, |s| {
+            s.mark_submitting_user_turns_done(&selected)
+        })
+        .unwrap();
+        apply_start_assistant_turn(&mut session).unwrap();
+        let tool_item_id = apply_decider(&mut session, |s| {
+            s.append_provider_tool_call(
                 "old",
                 "call_old",
                 "shell",
                 r#"{"command":"printf stale >> executions","timeout_ms":5000}"#,
             )
-            .unwrap();
+        })
+        .unwrap();
         let mut gate = miso::tool::GateRequest::new(
             serde_json::json!({"command":"printf stale >> executions", "timeout_ms":5000}),
         );
@@ -259,19 +267,21 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
             title: "Run shell command".into(),
             details: serde_json::json!({}),
         });
-        session.prepare_provider_tool(tool_item_id, gate).unwrap();
+        apply_decider(&mut session, |s| {
+            s.prepare_provider_tool(tool_item_id, gate)
+        })
+        .unwrap();
         if status != ToolItemStatus::AwaitingApproval {
-            session
-                .approve_provider_tool(tool_item_id, miso::agent::types::Approver::Auto)
-                .unwrap();
+            apply_decider(&mut session, |s| {
+                s.approve_provider_tool(tool_item_id, miso::agent::types::Approver::Auto)
+            })
+            .unwrap();
         }
         if status == ToolItemStatus::Running {
-            session.start_provider_tool_item(tool_item_id).unwrap();
+            apply_decider(&mut session, |s| s.start_provider_tool_item(tool_item_id)).unwrap();
         }
-        assert!(session.await_tool_response());
-        store
-            .write(&stored_record(session.clone(), chrono::Utc::now()))
-            .unwrap();
+        assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
+        seed_record(&store, &stored_record(session.clone(), chrono::Utc::now()));
         flush_store(&store).await;
         assert_eq!(
             store

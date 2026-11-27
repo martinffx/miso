@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::types::{apply_certain_decider, apply_decider};
+use crate::agent::types::{apply_response_text, apply_start_assistant_turn};
 
 #[test]
 fn selecting_the_current_model_leaves_no_pending_model() {
@@ -104,8 +106,8 @@ fn a_child_only_publish_does_not_rebuild_the_footer_rows() {
     let content = footer_content(&mut model);
 
     let mut updated = child;
-    updated.start_assistant_turn().unwrap();
-    updated.append_response_text("distinctive marker text");
+    apply_start_assistant_turn(&mut updated).unwrap();
+    apply_response_text(&mut updated, "distinctive marker text").unwrap();
     model.publish_child(updated);
     frame_text(&mut model);
 
@@ -183,13 +185,14 @@ fn an_open_agents_picker_refreshes_when_the_root_delivers_a_childs_result() {
     assert!(agents_picker_shows(&mut model, "running · "));
 
     // The root shows the result before the child's own settled Session arrives.
-    child
-        .settle_delegation(RunOutcome::Completed {
+    apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
             response: "done".into(),
         })
-        .unwrap();
+    })
+    .unwrap();
     model.update_published(|root| {
-        assert!(root.import_child_result(&child));
+        assert!(apply_certain_decider(root, |s| s.import_child_result(&child)));
     });
     tick_picker(&mut model);
 

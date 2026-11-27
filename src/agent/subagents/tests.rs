@@ -111,9 +111,8 @@ async fn concurrent_launches_reserve_four_slots_and_reject_fifth() {
         ));
     }
 }
-/// The root must never hold a child id with no record behind it, so the first record is written
-/// and awaited before the receipt is sent. The saver alone could not do this: it writes only on
-/// a later change, so without the awaited first write there would be no record at all yet.
+/// The root must never hold a child id with no log behind it, so the child's `Created` line is
+/// written and awaited before the receipt is sent.
 #[tokio::test]
 async fn the_child_record_exists_when_the_receipt_arrives() {
     let (_dir, owner, _events, store) = fixture(1);

@@ -86,7 +86,6 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
     let task = tokio::spawn(run_agent_loop(LoopConfig::new(
         command_rx,
         provider,
-        session,
         runtime,
         Arc::new(registry),
     )));
@@ -139,7 +138,6 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
     let task = tokio::spawn(run_agent_loop(LoopConfig::new(
         command_rx,
         provider,
-        recovered,
         runtime,
         Arc::new(ToolRegistry::default()),
     )));
@@ -228,7 +226,7 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
     for deny_all in [false, true] {
         let state = tempfile::tempdir().unwrap();
         let store = session_store(state.path());
-        let (runtime, session) = start_runtime(store.clone(), StartupSessionMode::New);
+        let (runtime, _session) = start_runtime(store.clone(), StartupSessionMode::New);
         let last_gate = Arc::new(Notify::new());
         let finish_ready = Arc::new(Notify::new());
         let executions = Arc::new(Mutex::new(Vec::new()));
@@ -281,7 +279,7 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
                 concurrent_tools: NonZeroUsize::new(1).unwrap(),
                 ..ToolLimits::default()
             },
-            ..LoopConfig::new(command_rx, provider, session, runtime, Arc::new(registry))
+            ..LoopConfig::new(command_rx, provider, runtime, Arc::new(registry))
         }));
         commands
             .send(Command::SubmitComposer {
@@ -508,7 +506,7 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
 
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let (runtime, session) = start_runtime(store.clone(), StartupSessionMode::New);
+    let (runtime, _session) = start_runtime(store.clone(), StartupSessionMode::New);
     let executions = Arc::new(Mutex::new(Vec::new()));
     let mut registry = ToolRegistry::default();
     registry
@@ -548,7 +546,7 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
             concurrent_tools: NonZeroUsize::new(1).unwrap(),
             ..ToolLimits::default()
         },
-        ..LoopConfig::new(command_rx, provider, session, runtime, Arc::new(registry))
+        ..LoopConfig::new(command_rx, provider, runtime, Arc::new(registry))
     }));
     commands
         .send(Command::SubmitComposer {

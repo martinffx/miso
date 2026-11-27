@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_decider;
 
 #[test]
 fn a_question_over_an_open_permissions_panel_is_one_screen() {
@@ -355,7 +356,7 @@ fn rejected_command_approval_offers_no_remember() {
 fn session_with_rules(rules: &[&str]) -> Session {
     let mut session = Session::default();
     let rules: Vec<_> = rules.iter().map(|text| permission_rule(text)).collect();
-    session.add_shell_rules(&rules).unwrap();
+    apply_decider(&mut session, |s| s.add_shell_rules(&rules)).unwrap();
     session
 }
 

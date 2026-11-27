@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_certain_decider;
 
 fn child(parent: &Session, outcome: RunOutcome) -> Session {
     child_with(parent, None, Some(outcome))
@@ -35,7 +36,7 @@ fn identity_color_survives_import_and_legacy_records_default_to_automatic() {
     let encoded = serde_json::to_value(&child).unwrap();
     assert_eq!(encoded["kind"]["Delegated"]["color"], "purple");
     let restored = Session::from_value_for_test(encoded).unwrap();
-    assert!(parent.import_child_result(&restored));
+    assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&restored)));
     let encoded = serde_json::to_value(&parent).unwrap();
     let restored = Session::from_value_for_test(encoded).unwrap();
     let Turn::DelegatedResult(turn) = &*restored.turns[0] else {
@@ -67,17 +68,20 @@ fn child_delivery_selects_only_pending_and_accepts_only_selected() {
             response: "first".into(),
         },
     );
-    parent.import_child_result(&first);
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&first));
     assert!(parent.has_pending_child_results());
-    parent.select_child_results(true);
+    apply_certain_decider(&mut parent, |s| s.select_child_results(true));
     let second = child(
         &parent,
         RunOutcome::Completed {
             response: "second".into(),
         },
     );
-    parent.import_child_result(&second);
-    assert!(parent.accept_child_results());
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&second));
+    assert!(apply_certain_decider(
+        &mut parent,
+        Session::accept_child_results
+    ));
     let deliveries: Vec<_> = parent
         .turns()
         .iter()
@@ -91,8 +95,8 @@ fn child_delivery_selects_only_pending_and_accepts_only_selected() {
         deliveries,
         [ResultDeliveryState::Accepted, ResultDeliveryState::Pending]
     );
-    parent.select_child_results(true);
-    parent.revert_child_results();
+    apply_certain_decider(&mut parent, |s| s.select_child_results(true));
+    apply_certain_decider(&mut parent, Session::revert_child_results);
     assert!(parent.has_pending_child_results());
     assert!(!parent.has_submitting_child_results());
 }
@@ -106,23 +110,23 @@ fn cancelled_result_selected_later_moves_after_intervening_turns() {
             incomplete_response: "partial".into(),
         },
     );
-    parent.import_child_result(&cancelled);
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&cancelled));
     // Cancelled outcomes wait for an explicit prompt; a non-explicit selection
     // must leave it Pending, invisible to the projection.
-    parent.select_child_results(false);
+    apply_certain_decider(&mut parent, |s| s.select_child_results(false));
     assert!(parent.has_pending_child_results());
 
     // Work continues while the result stays hidden: a later turn is appended
     // and answered without the model ever having seen the pending result.
-    parent.start_assistant_turn().unwrap();
-    parent.append_response_text("later reply");
-    parent.finalize_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut parent).unwrap();
+    apply_response_text(&mut parent, "later reply").unwrap();
+    apply_decider(&mut parent, |s| s.finalize_assistant_turn()).unwrap();
     assert_eq!(parent.turns().len(), 2);
     assert!(matches!(&*parent.turns()[0], Turn::DelegatedResult(_)));
 
     // Now the result becomes visible. It must be appended after the turn the
     // model already replied to, not spliced back into its original position.
-    parent.select_child_results(true);
+    apply_certain_decider(&mut parent, |s| s.select_child_results(true));
     assert_eq!(parent.turns().len(), 2);
     assert!(matches!(&*parent.turns()[0], Turn::Assistant(_)));
     let Turn::DelegatedResult(result_turn) = &*parent.turns()[1] else {
@@ -155,7 +159,7 @@ fn delegation_metadata_and_delivery_round_trip() {
         let child = child(&parent, outcome.clone());
         let decoded = Session::from_json_for_test(&serde_json::to_string(&child).unwrap()).unwrap();
         assert_eq!(decoded, child);
-        assert!(parent.import_child_result(&child));
+        assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&child)));
         for delivery in [
             ResultDeliveryState::Pending,
             ResultDeliveryState::Submitting,
@@ -177,7 +181,7 @@ fn delegation_metadata_and_delivery_round_trip() {
 #[test]
 fn root_sessions_and_locally_authored_turns_have_no_metadata() {
     let mut session = Session::new();
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
     let value = serde_json::to_value(&session).unwrap();
     assert_eq!(value["kind"], serde_json::json!({ "Root": {} }));
     assert!(value["turns"][0]["Assistant"].get("attribution").is_none());
@@ -195,9 +199,9 @@ fn child_results_deduplicate_and_preserve_parent_ownership() {
             response: "Unable to answer".into(),
         },
     );
-    assert!(!Session::new().import_child_result(&child));
-    assert!(parent.import_child_result(&child));
-    assert!(!parent.import_child_result(&child));
+    assert!(!apply_certain_decider(&mut Session::new(), |s| s.import_child_result(&child)));
+    assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&child)));
+    assert!(!apply_certain_decider(&mut parent, |s| s.import_child_result(&child)));
     assert_eq!(parent.turns.len(), 1);
     let Turn::DelegatedResult(turn) = &*parent.turns[0] else {
         panic!()
@@ -220,16 +224,18 @@ fn imported_results_never_become_active_continuations_or_interruption_targets() 
             incomplete_response: "partial".into(),
         },
     );
-    parent.import_child_result(&child);
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&child));
     assert!(matches!(*parent.turns[0], Turn::DelegatedResult(_)));
     let before = parent.clone();
     assert!(!parent.has_active_assistant_turn());
     assert!(!parent.has_assistant_continuation_ready());
     assert!(!parent.is_in_flight());
     assert!(!parent.last_turn_interrupted());
-    assert!(!parent.resume_assistant_continuation());
-    parent.interrupt_assistant_turn();
-    assert!(!parent.recover_open_tool_response_turns());
+    assert!(!apply_certain_decider(&mut parent, |s| s.resume_assistant_continuation()));
+    apply_certain_decider(&mut parent, |s| s.interrupt_assistant_turn());
+    assert!(!apply_certain_decider(&mut parent, |s| {
+        s.recover_open_tool_response_turns()
+    }));
     assert_eq!(parent, before);
 }
 
@@ -239,16 +245,16 @@ fn unfinished_children_are_not_imported() {
     let child = child_with(&parent, None, None);
     let decoded = Session::from_json_for_test(&serde_json::to_string(&child).unwrap()).unwrap();
     assert_eq!(decoded, child);
-    assert!(!parent.import_child_result(&child));
+    assert!(!apply_certain_decider(&mut parent, |s| s.import_child_result(&child)));
     assert!(parent.turns().is_empty());
 }
 
 #[test]
 fn imported_result_does_not_hide_or_interrupt_local_work() {
     let mut parent = Session::new();
-    parent.start_assistant_turn().unwrap();
-    parent.append_response_text("root");
-    parent.await_tool_response();
+    apply_start_assistant_turn(&mut parent).unwrap();
+    apply_response_text(&mut parent, "root").unwrap();
+    apply_certain_decider(&mut parent, |s| s.await_tool_response());
     let child = child(
         &parent,
         RunOutcome::Failed {
@@ -256,11 +262,11 @@ fn imported_result_does_not_hide_or_interrupt_local_work() {
             incomplete_response: "partial".into(),
         },
     );
-    parent.import_child_result(&child);
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&child));
     assert!(parent.has_assistant_continuation_ready());
-    assert!(parent.resume_assistant_continuation());
-    parent.append_response_text(" response");
-    parent.interrupt_assistant_turn();
+    assert!(apply_certain_decider(&mut parent, |s| s.resume_assistant_continuation()));
+    apply_response_text(&mut parent, " response").unwrap();
+    apply_certain_decider(&mut parent, |s| s.interrupt_assistant_turn());
     let Turn::Assistant(local) = &*parent.turns[0] else {
         panic!()
     };

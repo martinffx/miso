@@ -5,6 +5,7 @@ use crate::agent::types::RunOutcome;
 use crate::agent::types::Turn;
 use crate::agent::types::UserMessage;
 use crate::agent::types::UserTurnStatus;
+use crate::agent::types::apply_decider;
 use crate::config::ModelId;
 use crate::config::ProviderKind;
 
@@ -278,7 +279,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             },
         );
         // Activation of a never-submitted request follows the same preparation path.
-        session.create_pending_user_turn(message).unwrap();
+        apply_decider(&mut session, |s| s.create_pending_user_turn(message)).unwrap();
         let session_id = session.id();
         seed(&store, &session);
 
@@ -375,13 +376,15 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
 #[test]
 fn skill_steering_invalidates_ready_before_checkpoint() {
     let mut session = Session::new();
-    let id = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
-    session.mark_user_turn_ready(id).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(id)).unwrap();
+    let mut draft = SessionDraft::new(session);
     append_pending_user_turn(
         None,
-        &mut session,
+        &mut draft,
         UserMessage::with_skill(
             "/review",
             crate::agent::types::SkillRequest {
@@ -391,6 +394,7 @@ fn skill_steering_invalidates_ready_before_checkpoint() {
         ),
     )
     .unwrap();
+    let session = draft.into_parts().0;
     assert!(
         !session.has_ready_user_turn(),
         "skill-only steering must prepare before inference"

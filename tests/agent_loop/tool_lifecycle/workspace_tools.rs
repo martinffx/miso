@@ -63,14 +63,13 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
     let settings = CallSettings::default();
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             PathBuf::from(workspace.path()),
             ToolLimits::default(),

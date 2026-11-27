@@ -29,10 +29,10 @@ async fn thinking_deltas_create_thinking_item_without_changing_response_text() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -84,10 +84,10 @@ async fn reasoning_done_first_creates_reasoning_item_for_replay() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let settings = CallSettings::default();
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -146,10 +146,10 @@ async fn reasoning_done_records_the_session_models_provider() {
         model: "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
         ..CallSettings::default()
     };
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {

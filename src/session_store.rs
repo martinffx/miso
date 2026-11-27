@@ -1,15 +1,16 @@
-use crate::agent::types::{RawSession, Session, SessionKind};
+use crate::agent::types::{RawSession, Session};
 use crate::project::{Project, SessionOrigin};
 use chrono::{DateTime, Utc};
 use serde_json::Error as SerdeError;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use thiserror::Error;
 use uuid::Uuid;
 
-/// The on-disk format marker. V4 records are read (they take the store handle's origin) and
-/// every write is V5. Any other marker is `SessionStoreError::UnsupportedFormat`.
+/// The marker of an old whole-file record. V4 and V5 are import-only: they are read (a V4 takes
+/// the store handle's origin) and turned into a Session Log, never written. Any other marker is
+/// `SessionStoreError::UnsupportedFormat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum SessionFormat {
     #[serde(rename = "miso-session-v4")]
@@ -27,9 +28,11 @@ impl SessionFormat {
     }
 }
 
+/// A Session as found in the Session Store, with its origin, branch and times.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct SessionRecord {
-    /// Always `SessionFormat::V5`; kept first so `format` leads the written JSON.
+pub struct StoredSession {
+    /// Always `SessionFormat::V5`; only tests serialise a `StoredSession` (the golden, origin
+    /// and record-lookup tests, to stage `.json` files and prove the v5 fixtures round-trip).
     format: SessionFormat,
     pub origin: SessionOrigin,
     pub branch: Option<String>,
@@ -38,7 +41,7 @@ pub struct SessionRecord {
     pub session: Session,
 }
 
-impl SessionRecord {
+impl StoredSession {
     pub fn new(
         origin: SessionOrigin,
         branch: Option<String>,
@@ -56,6 +59,17 @@ impl SessionRecord {
         }
     }
 
+    /// `self` if it is the Session `session_id`, else a `Validation` error.
+    pub(crate) fn ensure_id(self, session_id: Uuid) -> Result<Self, SessionStoreError> {
+        if self.id() == session_id {
+            Ok(self)
+        } else {
+            Err(SessionStoreError::Validation(
+                "record id must match requested session id".to_string(),
+            ))
+        }
+    }
+
     /// The record's identity is the session's own id; it is not stored as a
     /// separate key that could drift out of sync with it.
     pub fn id(&self) -> Uuid {
@@ -64,7 +78,7 @@ impl SessionRecord {
 }
 
 /// The input for a v4 record. It stores no origin; an `origin` field is ignored.
-/// `SessionRecord` is not `Deserialize`: `into_record` validates the session.
+/// `StoredSession` is not `Deserialize`: `into_record` validates the session.
 #[derive(serde::Deserialize)]
 struct RawV4Record {
     branch: Option<String>,
@@ -87,7 +101,7 @@ struct RawV5Record {
 /// with `serde_json::from_str`. Production reads go through `parse_record`,
 /// which reports rule violations as typed `SessionStoreError`s.
 #[cfg(test)]
-impl<'de> serde::Deserialize<'de> for SessionRecord {
+impl<'de> serde::Deserialize<'de> for StoredSession {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -104,19 +118,12 @@ fn into_record(
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     session: RawSession,
-) -> Result<SessionRecord, SessionStoreError> {
+) -> Result<StoredSession, SessionStoreError> {
     let session = Session::try_from(session)
         .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
-    Ok(SessionRecord::new(
+    Ok(StoredSession::new(
         origin, branch, created_at, updated_at, session,
     ))
-}
-
-#[derive(Default)]
-struct DirectoryScan {
-    records: Vec<SessionRecord>,
-    /// Files skipped because an older miso wrote them.
-    unsupported: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -125,9 +132,6 @@ pub struct SessionStore {
     project: Project,
     /// The v4 fallback at parse, and the origin the Live Session's writers stamp.
     origin: SessionOrigin,
-    /// Test seam: how many fsyncs `write` issued.
-    #[cfg(test)]
-    syncs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl SessionStore {
@@ -136,8 +140,6 @@ impl SessionStore {
             root,
             project,
             origin,
-            #[cfg(test)]
-            syncs: Default::default(),
         }
     }
 
@@ -145,12 +147,6 @@ impl SessionStore {
     #[cfg(test)]
     pub(crate) fn for_test(root: PathBuf, project: Project) -> Self {
         Self::new(root, project, test_origin())
-    }
-
-    fn sync(&self, file: &std::fs::File) -> io::Result<()> {
-        #[cfg(test)]
-        self.syncs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        file.sync_all()
     }
 
     pub fn from_config_root(config_root: PathBuf, project: Project, origin: SessionOrigin) -> Self {
@@ -163,6 +159,10 @@ impl SessionStore {
 
     pub fn project_branch(&self) -> Option<&str> {
         self.project.branch()
+    }
+
+    fn project_dir(&self) -> PathBuf {
+        self.root.join("sessions").join(self.project.key().as_str())
     }
 
     pub fn session_path(&self, session_id: Uuid) -> PathBuf {
@@ -182,257 +182,6 @@ impl SessionStore {
             .join("children")
             .join(format!("{session_id}.json"))
     }
-
-    fn record_path(&self, record: &SessionRecord) -> PathBuf {
-        match record.session.kind() {
-            SessionKind::Delegated(metadata) => {
-                self.child_session_path(metadata.delegating_session_id, record.id())
-            }
-            SessionKind::Root { .. } => self.session_path(record.id()),
-        }
-    }
-
-    pub fn write(&self, record: &SessionRecord) -> Result<(), SessionStoreError> {
-        check_persistable(record)?;
-        // Sessions are valid by construction; this only catches a transition
-        // that regresses, in debug builds and tests.
-        record.session.debug_assert_valid();
-        let path = self.record_path(record);
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("session path has no parent"))?;
-        create_private_directory(parent)?;
-        repair_private_directory(parent)?;
-        reject_symlink(&path)?;
-        let json = serde_json::to_vec(record)?;
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        temporary.write_all(&json)?;
-        repair_private_file(temporary.path())?;
-        let sync = needs_sync(path.exists());
-        if sync {
-            // Fails the write only here, before the rename: no record is in place yet.
-            self.sync(temporary.as_file())?;
-        }
-        temporary.persist(&path).map_err(|error| error.error)?;
-        repair_private_file(&path)?;
-        // The record is already in place, so a directory sync failure is only logged.
-        #[cfg(unix)]
-        if sync && let Err(error) = std::fs::File::open(parent).and_then(|dir| self.sync(&dir)) {
-            tracing::warn!(%error, "could not sync the session directory");
-        }
-        Ok(())
-    }
-
-    /// Removes a root Session's record. A missing record is not an error.
-    pub(crate) fn remove(&self, session_id: Uuid) -> Result<(), SessionStoreError> {
-        match std::fs::remove_file(self.session_path(session_id)) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    pub(crate) fn checkpoint_recovery(
-        &self,
-        record: &SessionRecord,
-        session: Session,
-    ) -> Result<(), SessionStoreError> {
-        self.write(&SessionRecord {
-            origin: self.origin.clone(),
-            session,
-            ..record.clone()
-        })
-    }
-
-    pub fn read(&self, session_id: Uuid) -> Result<SessionRecord, SessionStoreError> {
-        self.read_at(&self.session_path(session_id), session_id)
-    }
-
-    /// Reads a specific child directly by its own root, without scanning. The
-    /// coordinator already knows its own root id for every lookup it performs.
-    pub(crate) fn read_child(
-        &self,
-        delegating_session_id: Uuid,
-        child_id: Uuid,
-    ) -> Result<SessionRecord, SessionStoreError> {
-        self.read_at(
-            &self.child_session_path(delegating_session_id, child_id),
-            child_id,
-        )
-    }
-
-    fn read_at(
-        &self,
-        path: &std::path::Path,
-        session_id: Uuid,
-    ) -> Result<SessionRecord, SessionStoreError> {
-        let not_found = || SessionStoreError::NotFound {
-            session_id,
-            project_key: self.project.key().as_str().to_string(),
-        };
-        if let Some(parent) = path.parent() {
-            repair_private_directory(parent).map_err(|err| match err.kind() {
-                io::ErrorKind::NotFound => not_found(),
-                _ => SessionStoreError::Io(err),
-            })?;
-        }
-        repair_private_file(path).map_err(|err| match err.kind() {
-            io::ErrorKind::NotFound => not_found(),
-            _ => SessionStoreError::Io(err),
-        })?;
-        let contents = fs::read_to_string(path).map_err(|err| match err.kind() {
-            io::ErrorKind::NotFound => not_found(),
-            _ => SessionStoreError::Io(err),
-        })?;
-        let record = parse_record(&contents, &self.origin)?;
-        if record.id() != session_id {
-            return Err(SessionStoreError::Validation(
-                "record id must match requested session id".to_string(),
-            ));
-        }
-        check_persistable(&record)?;
-        Ok(record)
-    }
-
-    /// The most recently updated readable root. Files from an older miso are
-    /// skipped; if they are all there is, that is an error rather than "no
-    /// sessions", so the user learns why `--continue` found nothing.
-    pub fn latest(&self) -> Result<Option<SessionRecord>, SessionStoreError> {
-        let scan = self.scan_roots()?;
-        // Only Sessions of this Workspace Root; v4 records took the handle's origin.
-        let latest = scan
-            .records
-            .into_iter()
-            .filter(|record| record.origin.workspace_root() == self.origin.workspace_root())
-            .max_by_key(|record| record.updated_at);
-        if latest.is_none() && scan.unsupported > 0 {
-            return Err(SessionStoreError::OnlyUnsupportedSessions {
-                count: scan.unsupported,
-            });
-        }
-        Ok(latest)
-    }
-
-    /// Ordinary Sessions eligible for root activation. A corrupt record here fails
-    /// the call, matching the existing behavior `latest()` relies on; a record
-    /// from an older miso is skipped with a warning. Children live in their own
-    /// root's subdirectory (see `child_session_path`), so this scan never
-    /// encounters them, corrupt or otherwise.
-    #[cfg(test)]
-    pub fn roots(&self) -> Result<Vec<SessionRecord>, SessionStoreError> {
-        Ok(self.scan_roots()?.records)
-    }
-
-    fn scan_roots(&self) -> Result<DirectoryScan, SessionStoreError> {
-        let mut scan = Self::scan_directory(&self.project_dir(), false, &self.origin)?;
-        scan.records
-            .retain(|record| matches!(record.session.kind(), SessionKind::Root { .. }));
-        Ok(scan)
-    }
-
-    /// Child transcripts for inspection, without recovery or execution. Reads
-    /// only this root's own subdirectory, never siblings belonging to other
-    /// roots or their children. An unreadable record is skipped with a warning
-    /// rather than failing the whole scan, so one corrupt child file cannot
-    /// block resuming, switching to, or continuing any root.
-    pub fn children(
-        &self,
-        delegating_session_id: Uuid,
-    ) -> Result<Vec<SessionRecord>, SessionStoreError> {
-        let dir = self
-            .project_dir()
-            .join(delegating_session_id.to_string())
-            .join("children");
-        Ok(Self::scan_directory(&dir, true, &self.origin)?
-            .records
-            .into_iter()
-            .filter(|record| match record.session.kind() {
-                SessionKind::Delegated(metadata) => {
-                    metadata.delegating_session_id == delegating_session_id
-                }
-                SessionKind::Root { .. } => false,
-            })
-            .collect())
-    }
-
-    fn scan_directory(
-        dir: &std::path::Path,
-        skip_invalid: bool,
-        origin: &SessionOrigin,
-    ) -> Result<DirectoryScan, SessionStoreError> {
-        match fs::symlink_metadata(dir) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(DirectoryScan::default());
-            }
-            Err(error) => return Err(error.into()),
-            Ok(_) => {}
-        }
-        repair_private_directory(dir)?;
-
-        let mut scan = DirectoryScan::default();
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let file_type = entry.file_type()?;
-            if file_type.is_symlink() {
-                repair_private_file(&entry.path())?;
-            }
-            if !file_type.is_file() {
-                continue;
-            }
-            let Some(expected_id) = entry
-                .path()
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .and_then(|stem| Uuid::parse_str(stem).ok())
-            else {
-                continue;
-            };
-            match Self::load_record(&entry.path(), expected_id, origin) {
-                Ok(record) => scan.records.push(record),
-                Err(error @ SessionStoreError::UnsupportedFormat { .. }) => {
-                    // Not corruption: a file written by an older miso. Skipped
-                    // even in strict mode so it cannot block newer sessions.
-                    tracing::warn!(
-                        path = %entry.path().display(),
-                        error = %error,
-                        "skipping session record from an older miso"
-                    );
-                    scan.unsupported += 1;
-                }
-                Err(error) if skip_invalid => {
-                    tracing::warn!(
-                        path = %entry.path().display(),
-                        error = %error,
-                        "skipping unreadable session record"
-                    );
-                }
-                Err(error) => return Err(error),
-            }
-        }
-
-        Ok(scan)
-    }
-
-    fn load_record(
-        path: &std::path::Path,
-        expected_id: Uuid,
-        origin: &SessionOrigin,
-    ) -> Result<SessionRecord, SessionStoreError> {
-        repair_private_file(path)?;
-        let contents = fs::read_to_string(path)?;
-        let record = parse_record(&contents, origin)?;
-        if record.id() != expected_id {
-            return Err(SessionStoreError::Validation(
-                "record id must match scanned session id".to_string(),
-            ));
-        }
-        check_persistable(&record)?;
-        Ok(record)
-    }
-
-    fn project_dir(&self) -> PathBuf {
-        self.root.join("sessions").join(self.project.key().as_str())
-    }
 }
 
 #[cfg(test)]
@@ -442,12 +191,6 @@ pub(crate) fn test_origin() -> SessionOrigin {
         PathBuf::from("/tmp/projects/miso"),
     )
     .unwrap()
-}
-
-/// Only a record's first write is synced, so a new Session is never left empty or torn after a
-/// power cut. A rewrite stays unsynced: losing it leaves the older version (ADR-0011).
-fn needs_sync(record_exists: bool) -> bool {
-    !record_exists
 }
 
 #[cfg(unix)]
@@ -562,7 +305,7 @@ struct FormatProbe {
 fn parse_record(
     contents: &str,
     v4_origin: &SessionOrigin,
-) -> Result<SessionRecord, SessionStoreError> {
+) -> Result<StoredSession, SessionStoreError> {
     let probe = serde_json::from_str::<FormatProbe>(contents)?;
     match probe.format.as_deref().and_then(SessionFormat::from_marker) {
         Some(SessionFormat::V4) => {
@@ -587,7 +330,7 @@ fn parse_record(
 
 /// Store policy (not a `Session` rule): a streaming assistant turn with no
 /// tool checkpoint is in-flight text and is never a stored state.
-fn check_persistable(record: &SessionRecord) -> Result<(), SessionStoreError> {
+fn check_persistable(record: &StoredSession) -> Result<(), SessionStoreError> {
     if record.session.turns().iter().any(|turn| {
         matches!(
             &**turn,
@@ -613,6 +356,12 @@ pub(crate) fn downgrade_to_v4(path: &std::path::Path) {
     value.as_object_mut().unwrap().remove("origin");
     std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
 }
+
+pub(crate) mod log;
+mod lookup;
+
+#[doc(hidden)]
+pub use log::{seed_log, seed_record};
 
 #[cfg(test)]
 mod tests;

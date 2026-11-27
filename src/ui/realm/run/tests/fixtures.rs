@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_decider;
 
 /// A Status Bar over the Runtime's stores.
 pub(super) fn status_bar_of<T: MisoTerminal>(model: &Runtime<T>) -> StatusBar {
@@ -549,9 +550,10 @@ pub(super) fn idle_model() -> Runtime<RealmTerminal> {
 /// Puts the model mid-turn through public input: a snapshot with a pending user turn.
 pub(super) fn start_work<T: MisoTerminal>(model: &mut Runtime<T>) {
     let mut session = Session::default();
-    session
-        .create_pending_user_turn(UserMessage::new("work"))
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("work"))
+    })
+    .unwrap();
     model.publish(session);
 }
 

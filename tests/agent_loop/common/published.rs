@@ -1,6 +1,7 @@
 use super::*;
+use miso::agent::types::apply_settings;
 
-/// Saver barriers by store, so a test can wait for the background saver without holding the
+/// Log barriers by store, so a test can wait for the background log writer without holding the
 /// `LiveSession` that the loop owns.
 static FLUSHERS: Mutex<Vec<(PathBuf, FlushHandle)>> = Mutex::new(Vec::new());
 
@@ -86,7 +87,7 @@ fn store_key(store: &SessionStore) -> PathBuf {
     store.session_path(Uuid::nil())
 }
 
-/// Registers `runtime`'s saver for `flush_store`. `start_runtime` does this already.
+/// Registers `runtime`'s log barrier for `flush_store`. `start_runtime` does this already.
 pub(crate) fn track_flush(store: &SessionStore, runtime: &LiveSession) {
     FLUSHERS
         .lock()
@@ -172,13 +173,22 @@ pub(crate) fn start_runtime(
     (runtime, view.observe())
 }
 
+/// Starts a Live Session whose Session is `session`, as built, with no recovery: its log is
+/// created by the first commit, with `Created` carrying `session`.
+pub(crate) fn start_runtime_with_session(store: SessionStore, session: Session) -> LiveSession {
+    let (runtime, view) = LiveSession::start_with_session(store.clone(), session);
+    track_flush(&store, &runtime);
+    remember_view(&view);
+    runtime
+}
+
 pub(crate) fn start_runtime_with_settings(
     store: SessionStore,
     mode: StartupSessionMode,
     settings: CallSettings,
 ) -> (LiveSession, Session) {
     let (runtime, mut session) = start_runtime(store, mode);
-    session.replace_settings(settings);
+    apply_settings(&mut session, settings);
     (runtime, session)
 }
 

@@ -331,16 +331,16 @@ impl ToolItemLifecycle {
         Self::Pending(ToolPreparation::Unprepared)
     }
 
-    /// A `Running` call with empty canonical arguments, for tests that need
-    /// a running provider item without driving the scheduler.
-    #[cfg(test)]
-    pub(super) fn running_without_gate() -> Self {
-        Self::Running(Admitted::Ungated(serde_json::json!({})))
-    }
-
     /// True for a call that has not been prepared by the scheduler yet.
     pub(super) fn is_unprepared(&self) -> bool {
         matches!(self, Self::Pending(ToolPreparation::Unprepared))
+    }
+
+    /// A `Running` call with empty canonical arguments, for fixtures that need a running provider
+    /// item without driving the scheduler.
+    #[cfg(test)]
+    pub(super) fn running_without_gate() -> Self {
+        Self::Running(Admitted::Ungated(serde_json::json!({})))
     }
 
     /// A completed call that was never gated, as the user-context snapshots
@@ -928,13 +928,21 @@ impl ToolItem {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolItemUpdateError {
     NoActiveAssistantTurn,
     UnknownToolItem,
     RunningToolItem,
     TerminalToolItem,
     InvalidToolStatus,
+    /// The decided events did not apply to the Session; a bug. Carries the apply error.
+    EventNotApplied(String),
+}
+
+impl From<super::event::ApplyError> for ToolItemUpdateError {
+    fn from(error: super::event::ApplyError) -> Self {
+        Self::EventNotApplied(error.to_string())
+    }
 }
 
 #[cfg(test)]

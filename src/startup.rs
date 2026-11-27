@@ -127,7 +127,7 @@ mod tests {
     async fn create_session(f: &Fixture, launch: &Path) -> Uuid {
         let startup = start(f, launch, StartupSessionMode::New).unwrap();
         let (mut live, _view) = LiveSession::start(startup.store, startup.target.session).unwrap();
-        live.update(|session| add_turn(session, "hello"));
+        live.change(|draft| add_turn(draft, "hello"));
         live.flush().await;
         live.session().id()
     }
@@ -153,13 +153,14 @@ mod tests {
 
         let startup = start(&f, &f.a, StartupSessionMode::Resume(id)).unwrap();
         assert_eq!(startup.context.origin.launch_directory(), f.a);
+        assert_eq!(startup.store.origin(), &startup.context.origin);
         let store = startup.store.clone();
         let (mut live, _view) = LiveSession::start(startup.store, startup.target.session).unwrap();
-        // Starting is not a change; the origin is stamped by the next save.
-        live.update(|session| add_turn(session, "again"));
+        live.change(|draft| add_turn(draft, "again"));
         live.flush().await;
 
         assert_eq!(store.read(id).unwrap().origin.launch_directory(), f.a);
+        assert_eq!(store.read(id).unwrap().session.turns().len(), 2);
     }
 
     #[tokio::test]

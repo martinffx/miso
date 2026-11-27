@@ -12,7 +12,7 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
     for mode in ["code", "plan", "custom"] {
         let dir = tempfile::tempdir().unwrap();
         let store = session_store(dir.path());
-        let (runtime, session) = start_runtime(store.clone(), StartupSessionMode::New);
+        let (runtime, _session) = start_runtime(store.clone(), StartupSessionMode::New);
         let observations = ProviderObservations::default();
         let arguments =
             serde_json::json!({"todos": [{"content": "Inspect", "status": "in_progress"}]})
@@ -48,7 +48,6 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
             ..sh_workspace_config(
                 command_rx,
                 provider,
-                session,
                 runtime,
                 dir.path().to_path_buf(),
                 ToolLimits::default(),

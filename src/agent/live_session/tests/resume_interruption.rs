@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::types::apply_decider;
+use crate::agent::types::apply_start_assistant_turn;
 
 #[test]
 fn resume_interrupts_stored_awaiting_tool_response_turn_and_cancels_open_tools() {
@@ -6,7 +8,7 @@ fn resume_interrupts_stored_awaiting_tool_response_turn_and_cancels_open_tools()
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let (session, tool_id) = awaiting_tool_response_session();
     let record = record_for(session, Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
     let (_runtime, resumed_view) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
@@ -54,7 +56,7 @@ fn resume_interrupts_stale_shell_calls_and_cancels_other_open_tools() {
         ],
     ))]);
     let record = record_for(session, Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
     let (_runtime, resumed_view) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
@@ -114,7 +116,7 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
         .collect(),
     ))]);
     let record = record_for(session, Utc::now());
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
     let (_runtime, resumed_view) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
@@ -138,10 +140,11 @@ fn persist_and_recover_streaming_tool_checkpoint() {
     let (_runtime, session_view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
-    session.start_assistant_turn().unwrap();
-    let tool_id = session
-        .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let tool_id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
+    })
+    .unwrap();
 
     seed(&store, &session);
     let (_, resumed_view) =
@@ -159,30 +162,34 @@ fn persist_and_recover_streaming_tool_checkpoint() {
 }
 
 #[tokio::test]
-async fn the_saver_drops_streaming_text_but_retains_tool_checkpoint() {
+async fn the_log_drops_text_streamed_after_a_tool_checkpoint_and_retains_the_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let (mut runtime, session_view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
-    session.start_assistant_turn().unwrap();
-    session.append_response_text("non-durable token");
-    session
-        .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
-        .unwrap();
-
-    runtime.publish(&session);
+    runtime.change(|draft| {
+        add_finished_user_turn(draft, "go");
+        let delta = draft.session().start_assistant_turn().unwrap();
+        draft.stream(&delta).unwrap();
+        draft
+            .apply_decider(|s| {
+                s.append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
+            })
+            .unwrap();
+        let delta = draft
+            .session()
+            .response_text_delta("non-durable token")
+            .unwrap();
+        draft.stream(&delta).unwrap();
+    });
     runtime.flush().await;
-    let stored = store.read(session.id()).unwrap();
+    let id = session_view.observe().id();
+    let stored = store.read(id).unwrap();
 
     let Turn::Assistant(assistant) = stored.session.turns().back().map(|turn| &**turn).unwrap()
     else {
         panic!("expected assistant turn");
     };
-    assert!(
-        assistant
-            .items()
-            .iter()
-            .all(|item| matches!(&**item, Item::Tool(_)))
-    );
+    assert_eq!(assistant.items().len(), 1);
+    assert!(matches!(&*assistant.items()[0], Item::Tool(_)));
 }

@@ -5,6 +5,8 @@ use crate::agent::protocol::{
     AcceptedSubmission, AgentError, PreparationFailure, PreparationFailureReason,
 };
 use crate::agent::todo::{TodoItem, TodoStatus};
+use crate::agent::types::{apply_certain_decider, apply_decider};
+use crate::agent::types::{apply_model, apply_reasoning_effort, apply_settings};
 use crate::identity::Same;
 use crate::tool::context::ToolProgress;
 
@@ -75,10 +77,11 @@ fn changed(edit: impl FnOnce(&mut Session)) -> (Session, Session) {
 #[test]
 fn a_session_and_its_clone_are_same() {
     let mut session = root();
-    session
-        .create_pending_user_turn(UserMessage::new("hi"))
-        .unwrap();
-    session.replace_todos(vec![todo("a")]).unwrap();
+    apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("hi"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.replace_todos(vec![todo("a")])).unwrap();
     let child = child(&session);
     session.live_mut().put_child(child);
     session.live_mut().set_mode("plan");
@@ -93,7 +96,7 @@ fn changing_any_single_field_makes_the_pair_not_same() {
     let cases: Vec<(&str, Edit)> = vec![
         (
             "kind",
-            Box::new(move |s| s.add_shell_rules(&[rule]).unwrap()),
+            Box::new(move |s| apply_decider(s, |s| s.add_shell_rules(&[rule])).unwrap()),
         ),
         (
             "kind.model (the stored Model ID alone)",
@@ -106,12 +109,12 @@ fn changing_any_single_field_makes_the_pair_not_same() {
         ),
         (
             "todos",
-            Box::new(|s| s.replace_todos(vec![todo("a")]).unwrap()),
+            Box::new(|s| apply_decider(s, |s| s.replace_todos(vec![todo("a")])).unwrap()),
         ),
         (
             "turns",
             Box::new(|s| {
-                s.create_pending_user_turn(UserMessage::new("hi")).unwrap();
+                apply_decider(s, |s| s.create_pending_user_turn(UserMessage::new("hi"))).unwrap();
             }),
         ),
         (
@@ -127,20 +130,25 @@ fn changing_any_single_field_makes_the_pair_not_same() {
         ),
         (
             "settings.model",
-            Box::new(|s| s.set_model("openai/other".parse().unwrap())),
+            Box::new(|s| apply_model(s, "openai/other".parse().unwrap())),
         ),
         (
             "settings.reasoning_effort",
             Box::new(|s| {
-                s.replace_settings(CallSettings {
-                    reasoning_effort: Some(Effort::High),
-                    ..s.settings().clone()
-                })
+                apply_settings(
+                    s,
+                    CallSettings {
+                        reasoning_effort: Some(Effort::High),
+                        ..s.settings().clone()
+                    },
+                )
             }),
         ),
         (
             "accumulation",
-            Box::new(|s| s.reopen_accumulation(TurnId::new_v4())),
+            Box::new(|s| {
+                apply_certain_decider(s, |x| x.reopen_accumulation(TurnId::new_v4()));
+            }),
         ),
         ("live.mode", Box::new(|s| s.live_mut().set_mode("plan"))),
         (
@@ -223,9 +231,10 @@ fn a_delegated_kind_is_not_the_same_as_a_root() {
 #[test]
 fn equal_inline_sized_vectors_are_same_and_differing_ones_are_not() {
     let mut first = root();
-    first
-        .create_pending_user_turn(UserMessage::new("hi"))
-        .unwrap();
+    apply_decider(&mut first, |s| {
+        s.create_pending_user_turn(UserMessage::new("hi"))
+    })
+    .unwrap();
     // A rebuilt vector shares no allocation with the original, but holds the same turns.
     let mut rebuilt = first.clone();
     rebuilt.turns = first.turns.iter().cloned().collect();
@@ -257,41 +266,45 @@ fn children_compare_recursively() {
 /// A Session streaming one pending provider tool call `fc_1`/`call_1`.
 fn with_pending_tool() -> (Session, ItemId) {
     let mut session = root();
-    session.start_assistant_turn().unwrap();
-    let id = session
-        .append_provider_tool_call("fc_1", "call_1", "read", "{}")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "read", "{}")
+    })
+    .unwrap();
     (session, id)
 }
 
 fn with_running_tool() -> (Session, ItemId) {
     let (mut session, id) = with_pending_tool();
-    session
-        .prepare_provider_tool(id, crate::tool::GateRequest::new(serde_json::json!({})))
-        .unwrap();
-    session.start_provider_tool_item(id).unwrap();
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(id, crate::tool::GateRequest::new(serde_json::json!({})))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_provider_tool_item(id)).unwrap();
     (session, id)
 }
 
 fn with_user_turn(ready: bool) -> (Session, TurnId) {
     let mut session = root();
-    let id = session
-        .create_pending_user_turn(UserMessage::new("hi"))
-        .unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("hi"))
+    })
+    .unwrap();
     if ready {
-        session.mark_user_turn_ready(id).unwrap();
+        apply_decider(&mut session, |s| s.mark_user_turn_ready(id)).unwrap();
     }
     (session, id)
 }
 
 fn settled_child() -> Session {
     let mut child = child(&root());
-    child
-        .settle_delegation(RunOutcome::Failed {
+    apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Failed {
             error: "boom".into(),
             incomplete_response: String::new(),
         })
-        .unwrap();
+    })
+    .unwrap();
     child
 }
 
@@ -300,11 +313,12 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
     let rule =
         crate::agent::shell_permissions::PermissionRule::try_from("make *".to_owned()).unwrap();
     let mut with_rule = root();
-    with_rule
-        .add_shell_rules(std::slice::from_ref(&rule))
-        .unwrap();
+    apply_decider(&mut with_rule, |s| {
+        s.add_shell_rules(std::slice::from_ref(&rule))
+    })
+    .unwrap();
     let mut with_todo = root();
-    with_todo.replace_todos(vec![todo("a")]).unwrap();
+    apply_decider(&mut with_todo, |s| s.replace_todos(vec![todo("a")])).unwrap();
     let mut with_restoration = root();
     for _ in 0..2 {
         with_restoration
@@ -318,24 +332,29 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
     // Past the inline capacity, `retain` copies on write unless the mutator guards it.
     assert!(!with_restoration.pending_restorations().is_inline());
     let mut with_reasoning = root();
-    with_reasoning.start_assistant_turn().unwrap();
-    with_reasoning.start_reasoning_item(Some("rs_1".into()));
+    apply_start_assistant_turn(&mut with_reasoning).unwrap();
+    apply_start_reasoning(&mut with_reasoning, Some("rs_1".into())).unwrap();
     let (pending_tool, pending_id) = with_pending_tool();
     let (running_tool, running_id) = with_running_tool();
     let (pending_user, pending_user_id) = with_user_turn(false);
     let (ready_user, ready_user_id) = with_user_turn(true);
     let (mut materializing, materializing_id) = with_user_turn(false);
-    materializing
-        .start_user_turn_materialization(materializing_id)
-        .unwrap();
+    apply_decider(&mut materializing, |s| {
+        s.start_user_turn_materialization(materializing_id)
+    })
+    .unwrap();
     let materializing_again = materializing.clone();
     let (mut submitting_user, _) = with_user_turn(true);
-    submitting_user.select_ready_user_turns();
+    apply_certain_decider(&mut submitting_user, |s| s.select_ready_user_turns());
     let mut submitting_with_ready = submitting_user.clone();
-    let queued = submitting_with_ready
-        .create_pending_user_turn(UserMessage::new("next"))
-        .unwrap();
-    submitting_with_ready.mark_user_turn_ready(queued).unwrap();
+    let queued = apply_decider(&mut submitting_with_ready, |s| {
+        s.create_pending_user_turn(UserMessage::new("next"))
+    })
+    .unwrap();
+    apply_decider(&mut submitting_with_ready, |s| {
+        s.mark_user_turn_ready(queued)
+    })
+    .unwrap();
     let mut parent_with_child = root();
     let settled = settled_child();
     parent_with_child.live_mut().put_child(settled.clone());
@@ -356,8 +375,9 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
             pending_tool.clone(),
             Box::new(|s| {
                 assert!(
-                    s.append_provider_tool_call("fc_2", "call_1", "read", "{}")
-                        .is_err()
+                    apply_decider(s, |s| s
+                        .append_provider_tool_call("fc_2", "call_1", "read", "{}"))
+                    .is_err()
                 )
             }),
         ),
@@ -366,8 +386,9 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
             pending_tool.clone(),
             Box::new(|s| {
                 assert!(
-                    s.append_provider_tool_call("", "call_2", "read", "{}")
-                        .is_err()
+                    apply_decider(s, |s| s
+                        .append_provider_tool_call("", "call_2", "read", "{}"))
+                    .is_err()
                 )
             }),
         ),
@@ -376,53 +397,70 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
             pending_tool.clone(),
             Box::new(|s| {
                 assert!(
-                    s.append_provider_tool_call("fc_1", "call_2", "read", "{}")
-                        .is_err()
+                    apply_decider(s, |s| s
+                        .append_provider_tool_call("fc_1", "call_2", "read", "{}"))
+                    .is_err()
                 )
             }),
         ),
         (
             "start a running tool",
             running_tool.clone(),
-            Box::new(move |s| assert!(s.start_provider_tool_item(running_id).is_err())),
+            Box::new(move |s| {
+                assert!(apply_decider(s, |s| s.start_provider_tool_item(running_id)).is_err())
+            }),
         ),
         (
             "start a pending tool",
             pending_tool.clone(),
-            Box::new(move |s| assert!(s.start_provider_tool_item(pending_id).is_err())),
+            Box::new(move |s| {
+                assert!(apply_decider(s, |s| s.start_provider_tool_item(pending_id)).is_err())
+            }),
         ),
         (
             "approve a pending tool",
             pending_tool.clone(),
             Box::new(move |s| {
                 assert!(
-                    s.approve_provider_tool(pending_id, Approver::Manual { note: None })
-                        .is_err()
+                    apply_decider(s, |s| s
+                        .approve_provider_tool(pending_id, Approver::Manual { note: None }))
+                    .is_err()
                 )
             }),
         ),
         (
             "settle a pending tool as completed",
             pending_tool.clone(),
-            Box::new(move |s| assert!(s.settle_provider_tool(pending_id, completed()).is_err())),
+            Box::new(move |s| {
+                assert!(
+                    apply_decider(s, |s| s.settle_provider_tool(pending_id, completed())).is_err()
+                )
+            }),
         ),
         (
             "settle a running tool as cancelled",
             running_tool.clone(),
-            Box::new(move |s| assert!(s.settle_provider_tool(running_id, cancelled()).is_err())),
+            Box::new(move |s| {
+                assert!(
+                    apply_decider(s, |s| s.settle_provider_tool(running_id, cancelled())).is_err()
+                )
+            }),
         ),
         (
             "ask a non-question tool",
             pending_tool.clone(),
-            Box::new(move |s| assert!(s.ask_provider_question(pending_id).is_err())),
+            Box::new(move |s| {
+                assert!(apply_decider(s, |s| s.ask_provider_question(pending_id)).is_err())
+            }),
         ),
         (
             "set input of a running tool",
             running_tool.clone(),
             Box::new(|s| {
                 assert!(
-                    s.set_provider_tool_item_input_by_provider_item_id("fc_1", "{}")
-                        .is_err()
+                    apply_decider(s, |s| s
+                        .set_provider_tool_item_input_by_provider_item_id("fc_1", "{}"))
+                    .is_err()
                 )
             }),
         ),
@@ -431,27 +469,33 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
             running_tool.clone(),
             Box::new(move |s| {
                 assert!(
-                    s.complete_tool_item(running_id, UserMessage::new("x"))
-                        .is_err()
+                    apply_decider(s, |s| s
+                        .complete_tool_item(running_id, UserMessage::new("x")))
+                    .is_err()
                 )
             }),
         ),
         (
             "start a running reasoning item again",
             with_reasoning.clone(),
-            Box::new(|s| s.start_reasoning_item(Some("rs_1".into()))),
+            Box::new(|s| apply_start_reasoning(s, Some("rs_1".into())).unwrap()),
         ),
         (
             "start materializing a materializing user turn",
             materializing,
             Box::new(move |s| {
-                assert!(s.start_user_turn_materialization(materializing_id).is_err());
+                assert!(
+                    apply_decider(s, |s| s.start_user_turn_materialization(materializing_id))
+                        .is_err()
+                );
             }),
         ),
         (
             "mark a ready user turn ready",
             ready_user.clone(),
-            Box::new(move |s| assert!(s.mark_user_turn_ready(ready_user_id).is_err())),
+            Box::new(move |s| {
+                assert!(apply_decider(s, |s| s.mark_user_turn_ready(ready_user_id)).is_err())
+            }),
         ),
         (
             "attach snapshots to a pending user turn",
@@ -468,27 +512,34 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
                 )
                 .with_origin(ToolItemOrigin::user_context("read_1".to_string()));
                 assert!(
-                    s.attach_user_turn_snapshots(pending_user_id, vec![snapshot])
-                        .is_err()
+                    apply_decider(s, |s| s
+                        .attach_user_turn_snapshots(pending_user_id, vec![snapshot]))
+                    .is_err()
                 )
             }),
         ),
         (
             "reject a ready user turn",
             ready_user.clone(),
-            Box::new(move |s| assert!(s.reject_user_turn(ready_user_id).is_err())),
+            Box::new(move |s| {
+                assert!(apply_decider(s, |x| x.reject_user_turn(ready_user_id)).is_err())
+            }),
         ),
         (
             "finish a stale submitting batch",
             submitting_user.clone(),
-            Box::new(move |s| assert!(s.mark_submitting_user_turns_done(&[unrelated]).is_err())),
+            Box::new(move |s| {
+                assert!(
+                    apply_decider(s, |x| x.mark_submitting_user_turns_done(&[unrelated])).is_err()
+                )
+            }),
         ),
         (
             "revert a stale submitting batch",
             submitting_user.clone(),
             Box::new(move |s| {
                 assert!(
-                    s.revert_submitting_user_turns_to_ready(&[unrelated])
+                    apply_decider(s, |x| x.revert_submitting_user_turns_to_ready(&[unrelated]))
                         .is_err()
                 )
             }),
@@ -496,17 +547,26 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
         (
             "select ready user turns while one is submitting",
             submitting_with_ready,
-            Box::new(|s| assert!(s.select_ready_user_turns().is_empty())),
+            Box::new(|s| {
+                assert!(apply_certain_decider(s, |x| x.select_ready_user_turns()).is_empty())
+            }),
         ),
         (
             "select ready user turns with none ready",
             pending_user.clone(),
-            Box::new(|s| assert!(s.select_ready_user_turns().is_empty())),
+            Box::new(|s| {
+                assert!(apply_certain_decider(s, |x| x.select_ready_user_turns()).is_empty())
+            }),
         ),
         (
             "create a second pending user turn",
             pending_user.clone(),
-            Box::new(|s| assert!(s.create_pending_user_turn(UserMessage::new("two")).is_err())),
+            Box::new(|s| {
+                assert!(
+                    apply_decider(s, |x| x.create_pending_user_turn(UserMessage::new("two")))
+                        .is_err()
+                )
+            }),
         ),
         (
             "attach snapshots sharing a call id",
@@ -517,32 +577,40 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
                     super::tests::user_read_tool_item("read_1"),
                 ];
                 assert!(
-                    s.attach_user_turn_snapshots(materializing_id, snapshots)
-                        .is_err()
+                    apply_decider(s, |x| x
+                        .attach_user_turn_snapshots(materializing_id, snapshots))
+                    .is_err()
                 )
             }),
         ),
         (
             "recover submitting user turns with none submitting",
             root(),
-            Box::new(|s| s.recover_submitting_user_turns()),
+            Box::new(|s| {
+                apply_certain_decider(s, |x| x.recover_submitting_user_turns());
+            }),
         ),
         (
             "recover materializing user turns with none materializing",
             pending_user.clone(),
-            Box::new(|s| assert!(s.recover_materializing_user_turns().is_empty())),
+            Box::new(|s| {
+                assert!(
+                    apply_certain_decider(s, |x| x.recover_materializing_user_turns()).is_empty()
+                )
+            }),
         ),
         (
             "append to a closed user turn",
             {
                 let mut submitting = ready_user.clone();
-                submitting.select_ready_user_turns();
+                apply_certain_decider(&mut submitting, |s| s.select_ready_user_turns());
                 submitting
             },
             Box::new(move |s| {
                 assert!(
-                    s.append_to_user_turn(ready_user_id, UserMessage::new("more"))
-                        .is_err()
+                    apply_decider(s, |s| s
+                        .append_to_user_turn(ready_user_id, UserMessage::new("more")))
+                    .is_err()
                 )
             }),
         ),
@@ -551,8 +619,9 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
             pending_user,
             Box::new(move |s| {
                 assert!(
-                    s.append_to_user_turn(unrelated, UserMessage::new("more"))
-                        .is_err()
+                    apply_decider(s, |s| s
+                        .append_to_user_turn(unrelated, UserMessage::new("more")))
+                    .is_err()
                 )
             }),
         ),
@@ -561,10 +630,10 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
             settled.clone(),
             Box::new(|s| {
                 assert!(
-                    s.settle_delegation(RunOutcome::Failed {
+                    apply_decider(s, |s| s.settle_delegation(RunOutcome::Failed {
                         error: "again".into(),
                         incomplete_response: String::new(),
-                    })
+                    }))
                     .is_err()
                 )
             }),
@@ -572,17 +641,17 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
         (
             "replace todos with the same todos",
             with_todo,
-            Box::new(|s| s.replace_todos(vec![todo("a")]).unwrap()),
+            Box::new(|s| apply_decider(s, |s| s.replace_todos(vec![todo("a")])).unwrap()),
         ),
         (
             "add a rule already present",
             with_rule,
-            Box::new(move |s| s.add_shell_rules(&[rule]).unwrap()),
+            Box::new(move |s| apply_decider(s, |s| s.add_shell_rules(&[rule])).unwrap()),
         ),
         (
             "set the same model",
             stamped_root(),
-            Box::new(move |s| s.set_model(model)),
+            Box::new(move |s| apply_model(s, model)),
         ),
         (
             "set the same config",
@@ -592,22 +661,24 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
         (
             "set the same reasoning effort",
             stamped_root(),
-            Box::new(|s| s.set_reasoning_effort(None)),
+            Box::new(|s| apply_reasoning_effort(s, None)),
         ),
         (
             "replace the settings with the same settings",
             stamped_root(),
-            Box::new(move |s| s.replace_settings(settings)),
+            Box::new(move |s| apply_settings(s, settings)),
         ),
         (
             "acknowledge a restoration that is not pending",
             with_restoration,
-            Box::new(move |s| s.acknowledge_restorations(&[unrelated])),
+            Box::new(move |s| {
+                apply_certain_decider(s, |s| s.acknowledge_restorations(&[unrelated]))
+            }),
         ),
         (
             "an empty reasoning summary delta on a running item",
             with_reasoning.clone(),
-            Box::new(|s| s.append_reasoning_summary_delta(Some("rs_1".into()), "")),
+            Box::new(|s| apply_reasoning_summary(s, Some("rs_1".into()), "").unwrap()),
         ),
         (
             "prune absent tool progress",
@@ -681,15 +752,15 @@ fn an_empty_response_delta_leaves_the_session_same_and_adds_no_item() {
     };
     let (after_tool, _) = with_pending_tool();
     let mut after_reasoning = root();
-    after_reasoning.start_assistant_turn().unwrap();
-    after_reasoning.start_reasoning_item(Some("rs_1".into()));
+    apply_start_assistant_turn(&mut after_reasoning).unwrap();
+    apply_start_reasoning(&mut after_reasoning, Some("rs_1".into())).unwrap();
     let mut no_item = root();
-    no_item.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut no_item).unwrap();
 
     for mut session in [after_tool, after_reasoning, no_item] {
         let before = session.clone();
         let items = item_count(&session);
-        session.append_response_text("");
+        apply_response_text(&mut session, "").unwrap();
         assert!(session.same(&before));
         assert_eq!(item_count(&session), items);
     }

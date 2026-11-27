@@ -8,6 +8,7 @@
 //! start (`resync`), and opened, never closed, by a settled call (`open_if`). A provider call
 //! names the transition it wants as a `AfterEvent`; it never writes the latch.
 
+use super::assistant_turns;
 use super::provider_call::{AfterEvent, CallOutcome, CallStage, ProviderCall};
 use super::{
     LoopEnv, fresh_child_assignment, revert_submitting_user_turns, send_error, settle_turn,
@@ -15,6 +16,7 @@ use super::{
 use crate::agent::live_session::LiveSession;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::protocol::AgentError;
+use crate::agent::types::event::{LiveDelta, SessionDraft};
 use crate::agent::types::{ItemId, Session, ToolItemStatus, TurnId, UserTurnStatus};
 use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation};
 
@@ -45,10 +47,10 @@ fn has_user_turn_provider_start(session: &Session) -> bool {
         || session.has_submitting_user_turn()
 }
 
-fn recover_startup_gap_user_turn(session: &mut Session) -> Result<(), AgentError> {
-    session.revert_child_results();
-    if session.has_submitting_user_turn() {
-        revert_submitting_user_turns(session)?;
+fn recover_startup_gap_user_turn(draft: &mut SessionDraft) -> Result<(), AgentError> {
+    draft.apply_certain_decider(Session::revert_child_results);
+    if draft.session().has_submitting_user_turn() {
+        revert_submitting_user_turns(draft)?;
     }
     Ok(())
 }
@@ -57,16 +59,16 @@ fn recover_startup_gap_user_turn(session: &mut Session) -> Result<(), AgentError
 /// turn has taken up (returning true), otherwise interrupts the assistant turn.
 fn recover_or_interrupt(live: &mut LiveSession) -> Result<bool, AgentError> {
     if live.session().has_submitting_user_turn() && !live.session().has_active_assistant_turn() {
-        live.update(recover_startup_gap_user_turn)?;
+        live.change(recover_startup_gap_user_turn)?;
         Ok(true)
     } else {
-        live.update(|session| session.interrupt_assistant_turn());
+        live.change(assistant_turns::interrupt);
         Ok(false)
     }
 }
 
 fn apply_materialization_outcome(
-    session: &mut Session,
+    draft: &mut SessionDraft,
     materialization: &mut Option<MaterializationCoordinator>,
     turn_id: TurnId,
     outcome: MaterializationOutcome,
@@ -74,14 +76,14 @@ fn apply_materialization_outcome(
     match outcome {
         MaterializationOutcome::Ready(snapshots) => {
             if !snapshots.is_empty() {
-                session.attach_user_turn_snapshots(turn_id, snapshots)?;
+                draft.apply_decider(|s| s.attach_user_turn_snapshots(turn_id, snapshots))?;
             }
             Ok(())
         }
         MaterializationOutcome::Rejected(failures) => {
-            session.reject_user_turn(turn_id)?;
+            draft.apply_decider(|s| s.reject_user_turn(turn_id))?;
             *materialization = None;
-            session.live_mut().set_preparation_failures(failures);
+            draft.live_mut().set_preparation_failures(failures);
             Ok(())
         }
         MaterializationOutcome::Cancelled => Ok(()),
@@ -105,7 +107,7 @@ fn restore_cancelled_materialization(
     {
         return Ok(false);
     }
-    live.update(|session| session.reject_user_turn(turn_id))?;
+    live.change(|draft| draft.apply_decider(|s| s.reject_user_turn(turn_id)))?;
     Ok(true)
 }
 
@@ -211,7 +213,7 @@ impl Work {
             AfterEvent::OpenIf(allow) => self.open_if(allow),
             AfterEvent::DrainThenFail(error) => {
                 self.drain_provider_tools(live).await?;
-                live.update(|session| session.interrupt_assistant_turn());
+                live.change(assistant_turns::interrupt);
                 self.after_interrupt(live.session());
                 if let Some(error) = error {
                     send_error(live, AgentError::Provider(error));
@@ -224,7 +226,7 @@ impl Work {
     /// Opens the start latch if settling the turn lets it continue, or a queued User Turn
     /// interrupts it.
     pub(super) fn after_tool_response(&mut self, live: &mut LiveSession) {
-        self.open_if(live.update(settle_turn).opens_latch());
+        self.open_if(live.change(settle_turn).opens_latch());
     }
 
     /// A scheduler result settled calls the Session may still hold open (a call awaiting a tool
@@ -236,21 +238,21 @@ impl Work {
         call: &mut ProviderCall,
     ) {
         if self.is_idle() && call.take_interrupt() {
-            live.update(|session| self.interrupt(session));
+            live.change(|draft| self.interrupt(draft));
         }
     }
 
     /// A decision or an answer settled a call: the response is settled once no tool item is
     /// open, so run the deferred interrupt, or else continue the turn (see `settle_turn`).
     pub(super) fn after_decision(&mut self, live: &mut LiveSession, call: &mut ProviderCall) {
-        live.update(|session| {
-            if session.has_open_tool_item() {
+        live.change(|draft| {
+            if draft.session().has_open_tool_item() {
                 return;
             }
             if call.take_interrupt() {
-                self.interrupt(session);
+                self.interrupt(draft);
             } else {
-                self.open_if(settle_turn(session).opens_latch());
+                self.open_if(settle_turn(draft).opens_latch());
             }
         });
     }
@@ -263,9 +265,9 @@ impl Work {
         }
     }
 
-    fn interrupt(&mut self, session: &mut Session) {
-        session.interrupt_assistant_turn();
-        self.after_interrupt(session);
+    fn interrupt(&mut self, draft: &mut SessionDraft) {
+        assistant_turns::interrupt(draft);
+        self.after_interrupt(draft.session());
     }
 
     /// Settles one scheduler event into the Session.
@@ -298,9 +300,9 @@ impl Work {
                     let Some(outcome) = coordinator.settle(item_id, result) else {
                         return Ok(());
                     };
-                    live.update(|session| {
+                    live.change(|draft| {
                         apply_materialization_outcome(
-                            session,
+                            draft,
                             &mut self.materialization,
                             turn_id,
                             outcome,
@@ -318,7 +320,9 @@ impl Work {
             Some(SchedulerEvent::Prepared {
                 item_id, request, ..
             }) => {
-                live.update(|session| session.prepare_provider_tool(item_id, request))?;
+                live.change(|draft| {
+                    draft.apply_decider(|s| s.prepare_provider_tool(item_id, request))
+                })?;
                 Ok(())
             }
             Some(SchedulerEvent::Started { item_id, .. }) => {
@@ -331,7 +335,7 @@ impl Work {
                     self.scheduler.reject_started(item_id);
                     return Ok(());
                 }
-                live.update(|session| session.start_provider_tool_item(item_id))?;
+                live.change(|draft| draft.apply_decider(|s| s.start_provider_tool_item(item_id)))?;
                 if !self.scheduler.acknowledge_started(item_id) {
                     return Err(AgentError::Other(
                         "scheduler could not acknowledge a started tool".to_string(),
@@ -355,14 +359,14 @@ impl Work {
                         .is_some_and(|tool| tool.name() == "todo");
                     let allow_continuation = if is_todo {
                         // A checklist and its terminal result must become live together: prepare
-                        // both on a candidate and apply it with one update.
-                        let mut candidate = live.session().clone();
+                        // both on one draft and commit it once.
+                        let mut draft = live.draft();
                         if result.status() == crate::tool::ToolStatus::Completed {
                             let replaced = crate::agent::todo::TodoUpdate::from_result(&result)
                                 .and_then(|update| {
-                                    candidate
-                                        .replace_todos(update.todos)
-                                        .map_err(|error| error.to_string())
+                                    draft
+                                        .apply_decider(|s| s.replace_todos(update.todos))
+                                        .map_err(|error| error.request_message())
                                 });
                             if let Err(message) = replaced {
                                 result = crate::tool::ToolResult::from_execution(
@@ -371,18 +375,16 @@ impl Work {
                                 );
                             }
                         }
-                        candidate.settle_provider_tool(item_id, result)?;
-                        let allow = settle_turn(&mut candidate).opens_latch();
-                        live.update(|session| {
-                            *session = candidate;
-                            session.live_mut().prune_tool_progress(item_id);
-                        });
+                        draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
+                        let allow = settle_turn(&mut draft).opens_latch();
+                        draft.live_mut().prune_tool_progress(item_id);
+                        live.commit_or_report(draft);
                         allow
                     } else {
-                        live.update(|session| {
-                            session.settle_provider_tool(item_id, result)?;
-                            let allow = settle_turn(session).opens_latch();
-                            session.live_mut().prune_tool_progress(item_id);
+                        live.change(|draft| {
+                            draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
+                            let allow = settle_turn(draft).opens_latch();
+                            draft.live_mut().prune_tool_progress(item_id);
                             Ok::<_, AgentError>(allow)
                         })?
                     };
@@ -391,9 +393,10 @@ impl Work {
                 Ok(())
             }
             Some(SchedulerEvent::Progress { item_id, progress }) => {
-                // Progress is published in the Session's live state; only a running tool has any.
+                // Progress is a Live Delta, so followers receive it; only a running tool has any.
                 if live.session().tool_item_status(item_id) == Some(ToolItemStatus::Running) {
-                    live.update(|session| session.live_mut().set_tool_progress(item_id, progress));
+                    live.stream(LiveDelta::ToolProgress { item_id, progress })
+                        .map_err(|error| AgentError::Other(error.to_string()))?;
                 }
                 Ok(())
             }
@@ -423,7 +426,7 @@ impl Work {
             .ok_or_else(|| AgentError::Other("preparing user turn is missing".to_string()))?;
         if !needs_preparation {
             if status == UserTurnStatus::Pending {
-                live.update(|session| session.mark_user_turn_ready(turn_id))?;
+                live.change(|draft| draft.apply_decider(|s| s.mark_user_turn_ready(turn_id)))?;
             }
             self.resync(live.session());
             return Ok(());
@@ -453,16 +456,18 @@ impl Work {
                     status,
                     UserTurnStatus::Pending | UserTurnStatus::Materializing
                 ) {
-                    live.update(|session| session.mark_user_turn_ready(turn_id))?;
+                    live.change(|draft| draft.apply_decider(|s| s.mark_user_turn_ready(turn_id)))?;
                 }
             }
             Some(MaterializationOutcome::Ready(snapshots)) => {
                 if matches!(status, UserTurnStatus::Pending | UserTurnStatus::Ready) {
-                    live.update(|session| session.start_user_turn_materialization(turn_id))?;
+                    live.change(|draft| {
+                        draft.apply_decider(|s| s.start_user_turn_materialization(turn_id))
+                    })?;
                 }
-                live.update(|session| {
+                live.change(|draft| {
                     apply_materialization_outcome(
-                        session,
+                        draft,
                         &mut self.materialization,
                         turn_id,
                         MaterializationOutcome::Ready(snapshots),
@@ -471,11 +476,13 @@ impl Work {
             }
             Some(MaterializationOutcome::Rejected(failures)) => {
                 if matches!(status, UserTurnStatus::Pending | UserTurnStatus::Ready) {
-                    live.update(|session| session.start_user_turn_materialization(turn_id))?;
+                    live.change(|draft| {
+                        draft.apply_decider(|s| s.start_user_turn_materialization(turn_id))
+                    })?;
                 }
-                live.update(|session| {
+                live.change(|draft| {
                     apply_materialization_outcome(
-                        session,
+                        draft,
                         &mut self.materialization,
                         turn_id,
                         MaterializationOutcome::Rejected(failures),
@@ -484,7 +491,9 @@ impl Work {
             }
             Some(MaterializationOutcome::Cancelled) | None => {
                 if matches!(status, UserTurnStatus::Pending | UserTurnStatus::Ready) {
-                    live.update(|session| session.start_user_turn_materialization(turn_id))?;
+                    live.change(|draft| {
+                        draft.apply_decider(|s| s.start_user_turn_materialization(turn_id))
+                    })?;
                 }
             }
         }
@@ -505,17 +514,17 @@ impl Work {
         live: &mut LiveSession,
         at: StopPoint,
     ) -> Result<(), AgentError> {
-        live.update(|session| session.revert_child_results());
+        live.change(|draft| draft.apply_certain_decider(Session::revert_child_results));
         match at {
             StopPoint::Cancel(CallStage::Starting { continuation_start }) => {
                 restore_cancelled_materialization(live, &mut self.materialization)?;
                 self.drain(live).await?;
                 if continuation_start {
-                    live.update(|session| session.interrupt_assistant_turn());
+                    live.change(assistant_turns::interrupt);
                     self.after_interrupt(live.session());
                 } else {
                     if live.session().has_submitting_user_turn() {
-                        live.update(revert_submitting_user_turns)?;
+                        live.change(revert_submitting_user_turns)?;
                     }
                     self.close();
                 }
@@ -525,7 +534,7 @@ impl Work {
                     restore_cancelled_materialization(live, &mut self.materialization)?;
                 if live.session().has_active_assistant_turn() || had_materialization {
                     self.drain(live).await?;
-                    live.update(|session| session.interrupt_assistant_turn());
+                    live.change(assistant_turns::interrupt);
                     self.after_interrupt(live.session());
                 }
             }
@@ -547,12 +556,12 @@ impl Work {
                 match stage {
                     CallStage::Starting {
                         continuation_start: false,
-                    } => live.update(recover_startup_gap_user_turn)?,
+                    } => live.change(recover_startup_gap_user_turn)?,
                     CallStage::Streaming => {
                         recover_or_interrupt(live)?;
                     }
                     CallStage::Starting { .. } | CallStage::Idle => {
-                        live.update(|session| session.interrupt_assistant_turn())
+                        live.change(assistant_turns::interrupt)
                     }
                 }
                 self.close();
@@ -576,9 +585,9 @@ impl Work {
             }
         }
 
-        live.update(|session| {
-            session.cancel_running_tool_items();
-            session.live_mut().clear_tool_progress();
+        live.change(|draft| {
+            draft.apply_certain_decider(|s| s.cancel_running_tool_items());
+            draft.live_mut().clear_tool_progress();
         });
         match first_error {
             Some(err) => Err(err),
@@ -593,9 +602,9 @@ impl Work {
             let event = self.scheduler.next_event().await;
             self.reduce(live, event)?;
         }
-        live.update(|session| {
-            session.cancel_running_tool_items();
-            session.live_mut().clear_tool_progress();
+        live.change(|draft| {
+            draft.apply_certain_decider(|s| s.cancel_running_tool_items());
+            draft.live_mut().clear_tool_progress();
         });
         Ok(())
     }

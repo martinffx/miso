@@ -39,14 +39,13 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     let state = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..sh_workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits::default(),
@@ -205,14 +204,13 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
     let state = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..sh_workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits::default(),

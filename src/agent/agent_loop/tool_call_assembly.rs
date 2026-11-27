@@ -1,4 +1,5 @@
-use crate::agent::types::{ItemId, Session};
+use crate::agent::types::ItemId;
+use crate::agent::types::event::SessionDraft;
 use crate::config::ToolLimits;
 use crate::tool::{ToolInvocation, ToolRegistry};
 use std::collections::{HashMap, HashSet};
@@ -65,16 +66,16 @@ impl ToolCallAssembly {
     pub(super) fn overflowed(&self) -> bool {
         self.overflowed
     }
-    fn fail(&mut self, session: &mut Session, id: ItemId, code: &str, message: &str) {
+    fn fail(&mut self, draft: &mut SessionDraft, id: ItemId, code: &str, message: &str) {
         let result = crate::tool::ToolResult::from_execution(
             Err(crate::tool::ToolError::failure(code, message)),
             false,
         );
-        let _ = session.settle_provider_tool(id, result);
+        let _ = draft.apply_decider(|s| s.settle_provider_tool(id, result));
     }
     pub(super) fn start(
         &mut self,
-        session: &mut Session,
+        draft: &mut SessionDraft,
         item_id: String,
         call_id: String,
         name: String,
@@ -94,7 +95,7 @@ impl ToolCallAssembly {
                 .clone();
             if self.completed.insert(provider_id) {
                 self.fail(
-                    session,
+                    draft,
                     id,
                     "invalid_arguments",
                     "duplicate provider tool correlation",
@@ -106,8 +107,8 @@ impl ToolCallAssembly {
             self.overflowed = true;
             return Err(TOOL_CALL_LIMIT_ERROR.into());
         }
-        let id = session
-            .append_provider_tool_call(&item_id, &call_id, name, "")
+        let id = draft
+            .apply_decider(|s| s.append_provider_tool_call(&item_id, &call_id, name, ""))
             .map_err(|_| "provider protocol error: invalid tool correlation".to_string())?;
         self.sequences.insert(item_id.clone(), self.item_ids.len());
         self.item_ids.insert(item_id, id);
@@ -117,7 +118,7 @@ impl ToolCallAssembly {
     }
     pub(super) fn append_delta(
         &mut self,
-        session: &mut Session,
+        draft: &mut SessionDraft,
         item_id: &str,
         delta: String,
     ) -> Result<(), String> {
@@ -131,9 +132,11 @@ impl ToolCallAssembly {
         if arguments.len().saturating_add(delta.len()) > self.limits.arguments_bytes.get() {
             self.completed.insert(item_id.into());
             self.arguments.insert(item_id.into(), "{}".into());
-            let _ = session.set_provider_tool_item_input_by_provider_item_id(item_id, "{}");
+            let _ = draft.apply_decider(|s| {
+                s.set_provider_tool_item_input_by_provider_item_id(item_id, "{}")
+            });
             self.fail(
-                session,
+                draft,
                 id,
                 "invalid_arguments",
                 "provider tool arguments exceed configured limit",
@@ -145,7 +148,7 @@ impl ToolCallAssembly {
     }
     pub(super) fn complete(
         &mut self,
-        session: &mut Session,
+        draft: &mut SessionDraft,
         item_id: &str,
         arguments: String,
     ) -> Result<(), String> {
@@ -162,9 +165,11 @@ impl ToolCallAssembly {
         }
         if arguments.len() > self.limits.arguments_bytes.get() {
             self.arguments.insert(item_id.into(), "{}".into());
-            let _ = session.set_provider_tool_item_input_by_provider_item_id(item_id, "{}");
+            let _ = draft.apply_decider(|s| {
+                s.set_provider_tool_item_input_by_provider_item_id(item_id, "{}")
+            });
             self.fail(
-                session,
+                draft,
                 id,
                 "invalid_arguments",
                 "provider tool arguments exceed configured limit",
@@ -172,17 +177,25 @@ impl ToolCallAssembly {
             return Ok(());
         }
         self.arguments.insert(item_id.into(), arguments.clone());
-        session
-            .set_provider_tool_item_input_by_provider_item_id(item_id, arguments.clone())
+        draft
+            .apply_decider(|s| {
+                s.set_provider_tool_item_input_by_provider_item_id(item_id, arguments.clone())
+            })
             .map_err(|_| {
                 format!("provider protocol error: invalid tool arguments completion '{item_id}'")
             })?;
-        let name = session.provider_tool_item(id).unwrap().name().to_string();
+        let name = draft
+            .session()
+            .provider_tool_item(id)
+            .unwrap()
+            .name()
+            .to_string();
         if !self.allowed_tool_names.contains(&name) {
-            self.fail(session, id, "unknown_tool", "tool is unknown or ineligible");
+            self.fail(draft, id, "unknown_tool", "tool is unknown or ineligible");
             return Ok(());
         }
-        if session
+        if draft
+            .session()
             .provider_tool_item(id)
             .is_some_and(|tool| tool.kind() == crate::agent::types::ToolKind::Question)
         {
@@ -191,11 +204,13 @@ impl ToolCallAssembly {
             // A call that cannot be recorded would never be offered or scheduled and would hang
             // the turn, so the failure is a protocol error rather than silence.
             let recorded = match crate::agent::question::parse_request(&arguments) {
-                Ok(_) => session.ask_provider_question(id),
-                Err(error) => session.settle_provider_tool(
-                    id,
-                    crate::tool::ToolResult::from_execution(Err(error), false),
-                ),
+                Ok(_) => draft.apply_decider(|s| s.ask_provider_question(id)),
+                Err(error) => draft.apply_decider(|s| {
+                    s.settle_provider_tool(
+                        id,
+                        crate::tool::ToolResult::from_execution(Err(error), false),
+                    )
+                }),
             };
             recorded.map_err(|_| {
                 format!("provider protocol error: invalid question call '{item_id}'")
@@ -219,10 +234,12 @@ impl ToolCallAssembly {
                 arguments,
             )),
             Err(error) => {
-                let _ = session.settle_provider_tool(
-                    id,
-                    crate::tool::ToolResult::from_execution(Err(error), false),
-                );
+                let _ = draft.apply_decider(|s| {
+                    s.settle_provider_tool(
+                        id,
+                        crate::tool::ToolResult::from_execution(Err(error), false),
+                    )
+                });
             }
         }
         Ok(())
@@ -230,11 +247,11 @@ impl ToolCallAssembly {
     pub(super) fn take_admissible(&mut self) -> Vec<ToolInvocation> {
         std::mem::take(&mut self.ready)
     }
-    pub(super) fn fail_incomplete(&mut self, session: &mut Session) {
+    pub(super) fn fail_incomplete(&mut self, draft: &mut SessionDraft) {
         for (provider_id, id) in self.item_ids.clone() {
             if self.completed.insert(provider_id) {
                 self.fail(
-                    session,
+                    draft,
                     id,
                     "invalid_arguments",
                     "incomplete provider tool call",

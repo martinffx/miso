@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::{apply_certain_decider, apply_decider};
 
 #[test]
 fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_viewport() {
@@ -43,15 +44,15 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         let mut child = viewport_child(&root, "Reviewer");
         let unsettled = child.clone();
         model.publish_child(child.clone());
-        child.settle_delegation(outcome).unwrap();
+        apply_decider(&mut child, |s| s.settle_delegation(outcome)).unwrap();
         model.publish_child(child.clone());
         let pending = agent_viewport_lines(&mut model, 80, 10);
         assert!(pending[0].to_string().contains(label));
         assert_eq!(pending[0].spans[0].style.fg, color);
         assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
-        root.import_child_result(&child);
-        root.test_select_child_results(true);
-        root.test_accept_child_results();
+        apply_certain_decider(&mut root, |s| s.import_child_result(&child));
+        apply_certain_decider(&mut root, |s| s.select_child_results(true));
+        apply_certain_decider(&mut root, Session::accept_child_results);
         model.publish(root.clone());
         assert!(agent_viewport_lines(&mut model, 80, 10).is_empty());
         let stale = unsettled;

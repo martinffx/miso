@@ -9,9 +9,9 @@ fn session_store_repairs_private_unix_permissions() {
     let store = SessionStore::for_test(dir.path().join("root"), project());
     let record = session_record(Utc::now());
 
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
 
-    let path = store.session_path(record.id());
+    let path = store.log_path(record.id());
     let project_dir = path.parent().unwrap();
     assert_eq!(
         fs::metadata(project_dir).unwrap().permissions().mode() & 0o7777,
@@ -23,11 +23,7 @@ fn session_store_repairs_private_unix_permissions() {
     );
 
     fs::set_permissions(project_dir, fs::Permissions::from_mode(0o4700)).unwrap();
-    fs::set_permissions(
-        store.session_path(record.id()),
-        fs::Permissions::from_mode(0o4600),
-    )
-    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o4600)).unwrap();
 
     store.read(record.id()).unwrap();
 
@@ -36,11 +32,7 @@ fn session_store_repairs_private_unix_permissions() {
         0o700
     );
     assert_eq!(
-        fs::metadata(store.session_path(record.id()))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o7777,
+        fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
         0o600
     );
 }
@@ -151,28 +143,6 @@ fn latest_rejects_symlinked_session_files_without_repairing_the_target() {
         fs::metadata(target).unwrap().permissions().mode() & 0o777,
         0o644
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn write_rejects_existing_symlinked_session_files() {
-    use std::os::unix::fs::symlink;
-
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().join("root"), project());
-    let record = session_record(Utc::now());
-    let target = dir.path().join("target.json");
-    fs::write(&target, "original").unwrap();
-    let path = store.session_path(record.id());
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    symlink(&target, &path).unwrap();
-
-    assert!(matches!(
-        store.write(&record),
-        Err(SessionStoreError::Io(_))
-    ));
-    assert!(fs::symlink_metadata(path).unwrap().file_type().is_symlink());
-    assert_eq!(fs::read_to_string(target).unwrap(), "original");
 }
 
 #[cfg(unix)]

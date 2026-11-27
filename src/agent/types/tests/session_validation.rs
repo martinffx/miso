@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_decider;
 
 #[test]
 fn user_turn_sidecar_defaults_when_deserializing_legacy_records() {
@@ -146,17 +147,18 @@ fn validate_rejects_invalid_user_owned_tool_items() {
 #[test]
 fn durable_snapshot_drops_streamed_text_but_keeps_tool_checkpoints() {
     let mut text_only = Session::default();
-    text_only.start_assistant_turn().unwrap();
-    text_only.append_response_text("partial");
+    apply_start_assistant_turn(&mut text_only).unwrap();
+    apply_response_text(&mut text_only, "partial").unwrap();
     assert!(text_only.durable_snapshot().turns().is_empty());
     assert_eq!(text_only.turns().len(), 1, "the live session is untouched");
 
     let mut with_tool = Session::default();
-    with_tool.start_assistant_turn().unwrap();
-    with_tool.append_response_text("partial");
-    with_tool
-        .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
-        .unwrap();
+    apply_start_assistant_turn(&mut with_tool).unwrap();
+    apply_response_text(&mut with_tool, "partial").unwrap();
+    apply_decider(&mut with_tool, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
+    })
+    .unwrap();
     let durable = with_tool.durable_snapshot();
     let assistant = durable.turns()[0].as_assistant().unwrap();
     assert!(matches!(
@@ -171,17 +173,19 @@ fn durable_snapshot_drops_streamed_text_but_keeps_tool_checkpoints() {
 }
 
 #[test]
-fn durable_eq_sees_a_tool_change_in_a_streaming_turn_that_a_queued_user_turn_follows() {
+fn durable_snapshot_keeps_a_tool_change_in_a_streaming_turn_that_a_queued_user_turn_follows() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let tool_id = session
-        .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
-        .unwrap();
-    session.append_response_text("partial");
+    apply_start_assistant_turn(&mut session).unwrap();
+    let tool_id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
+    })
+    .unwrap();
+    apply_response_text(&mut session, "partial").unwrap();
     // A queued User Turn follows the Streaming turn, so the Streaming turn is mid-list.
-    session
-        .create_pending_user_turn(UserMessage::new("queued"))
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("queued"))
+    })
+    .unwrap();
     assert!(matches!(
         session.turns().last().map(|turn| &**turn),
         Some(Turn::User(_))
@@ -197,25 +201,17 @@ fn durable_eq_sees_a_tool_change_in_a_streaming_turn_that_a_queued_user_turn_fol
         1
     );
 
-    let before = session.clone();
-    session.append_response_text(" more streamed text");
-    assert!(
-        session.durable_eq(&before),
-        "streamed text is not durable, even with a turn after it"
-    );
+    apply_response_text(&mut session, " more streamed text").unwrap();
 
-    session
-        .prepare_provider_tool(
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(
             tool_id,
             crate::tool::GateRequest::new(serde_json::json!({})),
         )
-        .unwrap();
-    assert!(
-        !session.durable_eq(&before),
-        "a changed Tool Item is durable, even with a turn after it"
-    );
+    })
+    .unwrap();
 
-    // The record builder agrees with `durable_eq` and passes the store's validation.
+    // The record builder passes the store's validation.
     let dir = tempfile::tempdir().unwrap();
     let store = crate::session_store::SessionStore::for_test(
         dir.path().into(),
@@ -223,20 +219,20 @@ fn durable_eq_sees_a_tool_change_in_a_streaming_turn_that_a_queued_user_turn_fol
     );
     let now = chrono::Utc::now();
     let snapshot = session.durable_snapshot();
-    store
-        .write(&crate::session_store::SessionRecord::new(
+    crate::session_store::seed_record(
+        &store,
+        &crate::session_store::StoredSession::new(
             crate::session_store::test_origin(),
             None,
             now,
             now,
             snapshot.clone(),
-        ))
-        .unwrap();
+        ),
+    );
     assert_eq!(
         serde_json::to_value(&store.read(session.id()).unwrap().session).unwrap(),
         serde_json::to_value(&snapshot).unwrap()
     );
-    assert!(session.durable_eq(&session.clone()));
 }
 
 #[test]

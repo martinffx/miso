@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::types::apply_decider;
+use crate::agent::types::apply_start_assistant_turn;
 
 #[cfg(unix)]
 #[test]
@@ -15,7 +17,7 @@ fn non_utf8_origin_paths_round_trip_exactly() {
     )
     .unwrap();
 
-    store.write(&record).unwrap();
+    seed_record(&store, &record);
     let replay = store.read(record.id()).unwrap();
 
     assert_eq!(replay.origin, record.origin);
@@ -55,8 +57,8 @@ fn skill_results_round_trip_without_an_installed_package() {
             "clearance":{"Ungated":"Unprepared"}
         }}}
     }]);
-    let record: SessionRecord = serde_json::from_value(value).unwrap();
-    store.write(&record).unwrap();
+    let record: StoredSession = serde_json::from_value(value).unwrap();
+    seed_record(&store, &record);
     let replay = store.read(record.id()).unwrap();
     assert_eq!(replay.session.turns(), record.session.turns());
     replay.session.assert_round_trips_for_test();
@@ -83,8 +85,8 @@ fn todo_storage_preserves_content_order_and_accepts_boundaries() {
     ] {
         let mut value = serde_json::to_value(session_record(Utc::now())).unwrap();
         value["session"]["todos"] = todos.clone();
-        let record: SessionRecord = serde_json::from_value(value).unwrap();
-        store.write(&record).unwrap();
+        let record: StoredSession = serde_json::from_value(value).unwrap();
+        seed_record(&store, &record);
         let restored = store.read(record.id()).unwrap();
         assert_eq!(
             serde_json::to_value(restored).unwrap()["session"]["todos"],
@@ -98,7 +100,8 @@ fn todo_storage_rejects_malformed_present_lists() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let record = session_record(Utc::now());
-    store.write(&record).unwrap();
+    // A v5 record not imported yet: its parse is the validation under test.
+    fs::create_dir_all(store.session_path(record.id()).parent().unwrap()).unwrap();
     for todos in [
         serde_json::json!(null),
         serde_json::json!({}),
@@ -138,20 +141,22 @@ fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), project());
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let id = session
-        .append_provider_tool_call("p", "c", "runtime", "{}")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("p", "c", "runtime", "{}")
+    })
+    .unwrap();
     let mut request = GateRequest::new(json!({}));
     request.approval = Some(ApprovalRequest {
         shell: None,
         title: "approve".into(),
         details: json!({}),
     });
-    session.prepare_provider_tool(id, request).unwrap();
+    apply_decider(&mut session, |s| s.prepare_provider_tool(id, request)).unwrap();
     let mut record = session_record(Utc::now());
     record.session = session;
-    store.write(&record).unwrap();
+    // A v5 record not imported yet: its parse is the validation under test.
+    fs::create_dir_all(store.session_path(record.id()).parent().unwrap()).unwrap();
     let path = store.session_path(record.id());
     let baseline = serde_json::to_value(&record).unwrap();
     for (status, field, value) in [
@@ -205,7 +210,7 @@ fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
 fn todo_storage_defaults_missing_field_to_empty() {
     let mut value = serde_json::to_value(session_record(Utc::now())).unwrap();
     value["session"].as_object_mut().unwrap().remove("todos");
-    let record: SessionRecord = serde_json::from_value(value).unwrap();
+    let record: StoredSession = serde_json::from_value(value).unwrap();
     assert_eq!(
         serde_json::to_value(record).unwrap()["session"]["todos"],
         serde_json::json!([])

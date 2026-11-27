@@ -52,7 +52,7 @@ fn rig(config: Option<ConfigState>) -> Rig {
     if let Some(config) = config {
         fixture
             .live
-            .update(|session| session.live_mut().set_config(Arc::new(config)));
+            .change(|draft| draft.live_mut().set_config(Arc::new(config)));
     }
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let mut store = AgentStore::new(fixture.view.clone(), tx);

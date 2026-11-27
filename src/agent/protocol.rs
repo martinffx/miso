@@ -1,9 +1,12 @@
+use crate::agent::types::event::Rejection;
 use crate::agent::types::{
     ApprovalNote, AssistantTurnUpdateError, ItemId, ToolItemUpdateError, TurnId, UserMessage,
     UserTurnUpdateError,
 };
 use crate::config::ModelId;
 use crate::provider::types::ProviderError;
+use std::sync::{Arc, Mutex, PoisonError};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 /// Correlates a Composer submission with its acceptance.
@@ -51,9 +54,67 @@ pub enum PreparationFailureReason {
 pub type FileReferenceFailure = PreparationFailure;
 pub type FileReferenceFailureReason = PreparationFailureReason;
 
+/// A Client-generated id on a Session-changing request, known for as long as the Live Session lives in this process (across `/new`); after a restart only
+/// the reopened Session's ids are known, and an older id's `Accepted` seqs point into the previous
+/// Session's log.
+pub type RequestId = Uuid;
+
+/// The Agent's answer to one request. A retry with the same `RequestId` gets this reply again.
+///
+/// A request addressed to a child Session is answered `Accepted` once it is delivered to the
+/// child, not once it took effect there; tracked for spec 3.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    /// The request took effect. `seqs` are the log lines the request committed, excluding the
+    /// `Created` line when its commit created the log; empty when it changed nothing durable.
+    Accepted {
+        seqs: std::ops::RangeInclusive<crate::session_store::log::Seq>,
+    },
+    /// The request changed nothing.
+    Rejected { reason: Rejection },
+    /// The request took effect in memory but the Session Log did not take it (a write failed).
+    Failed { message: String },
+}
+
+/// Where the Agent sends a request's `Reply`: shareable and comparable by identity, so a
+/// `Command` can stay `Clone + Eq`. Only the first send is delivered.
+#[derive(Debug, Clone)]
+pub struct ReplySender(Arc<Mutex<Option<oneshot::Sender<Reply>>>>);
+
+impl ReplySender {
+    pub fn channel() -> (Self, oneshot::Receiver<Reply>) {
+        let (sender, receiver) = oneshot::channel();
+        (Self(Arc::new(Mutex::new(Some(sender)))), receiver)
+    }
+
+    pub(crate) fn send(&self, reply: Reply) {
+        let sender = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(sender) = sender {
+            // The Client may have stopped waiting.
+            let _ = sender.send(reply);
+        }
+    }
+}
+
+impl PartialEq for ReplySender {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ReplySender {}
+
 /// Commands sent from the UI to the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    /// A Session-changing request that a retry can repeat safely: the Agent commits the command's
+    /// effect under `request_id` and sends one `Reply`; a known id gets its first reply again and
+    /// the Session is untouched.
+    Request {
+        request_id: RequestId,
+        reply: ReplySender,
+        command: Box<Command>,
+    },
     /// Route a command to its immutable runtime owner.
     SessionCommand {
         session_id: Uuid,
@@ -97,6 +158,17 @@ pub enum Command {
     /// Save one setting to `miso.toml`. The Agent refuses a setting an environment variable locks.
     SetSetting(crate::config::Setting),
     // Approve(ApprovalId, Decision) is stubbed for v2
+}
+
+impl Command {
+    /// The command inside a `Request` envelope, one level deep: a request inside a request is
+    /// ignored, so it is not unwrapped.
+    pub(crate) fn unenveloped(&self) -> &Self {
+        match self {
+            Self::Request { command, .. } => command,
+            other => other,
+        }
+    }
 }
 
 /// What the user decides for one waiting call. The optional note is delivered to the model.
@@ -223,6 +295,9 @@ impl From<ToolItemUpdateError> for AgentError {
                 ToolItemUpdateError::InvalidToolStatus => {
                     "tool item cannot transition to that status"
                 }
+                ToolItemUpdateError::EventNotApplied(detail) => {
+                    return Self::Other(format!("tool item change did not apply: {detail}"));
+                }
             }
             .to_string(),
         )
@@ -272,6 +347,12 @@ mod tests {
             crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();
         let _ = Command::AddSessionShellRules(vec![rule.clone()]);
         let _ = Command::RemoveSessionShellRule(rule);
+        let (reply, _receiver) = ReplySender::channel();
+        let _ = Command::Request {
+            request_id: Uuid::nil(),
+            reply,
+            command: Box::new(Command::Cancel),
+        };
     }
 
     #[test]

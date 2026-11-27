@@ -1,4 +1,4 @@
-//! State that exists only while a Session is live. Never written to a Session Record.
+//! State that exists only while a Session is live. Never written to a Session Log.
 
 use crate::agent::protocol::{
     AcceptedSubmission, AgentError, DecisionRejection, PreparationFailure, SubmissionId,
@@ -285,6 +285,7 @@ pub(crate) fn test_config_state() -> Arc<crate::config::ConfigState> {
 mod tests {
     use super::*;
     use crate::agent::types::Session;
+    use crate::agent::types::apply_decider;
 
     #[test]
     fn a_new_session_keeps_the_config() {
@@ -469,11 +470,12 @@ mod tests {
         let parent = Session::default();
         let running = child_session(&parent);
         let mut settled = running.clone();
-        settled
-            .settle_delegation(RunOutcome::Completed {
+        apply_decider(&mut settled, |s| {
+            s.settle_delegation(RunOutcome::Completed {
                 response: "done".into(),
             })
-            .unwrap();
+        })
+        .unwrap();
         let mut live = LiveState::default();
         live.put_child(running.clone());
         live.put_child(settled.clone());

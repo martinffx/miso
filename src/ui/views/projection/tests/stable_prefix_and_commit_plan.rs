@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_decider;
 
 #[test]
 fn unaccepted_user_turn_blocks_stable_prefix_until_done() {
@@ -9,9 +10,10 @@ fn unaccepted_user_turn_blocks_stable_prefix_until_done() {
         crate::agent::types::UserTurnStatus::Submitting,
     ] {
         let mut session = Session::default();
-        session
-            .create_pending_user_turn(crate::agent::types::UserMessage::new("rejectable"))
-            .unwrap();
+        apply_decider(&mut session, |s| {
+            s.create_pending_user_turn(crate::agent::types::UserMessage::new("rejectable"))
+        })
+        .unwrap();
         let Turn::User(user) = &mut session.turns_mut_for_test()[0] else {
             panic!("user");
         };

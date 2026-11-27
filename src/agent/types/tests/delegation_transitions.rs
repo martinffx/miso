@@ -2,6 +2,7 @@
 //! guarantee that a refused or no-op transition publishes nothing (`Same`).
 use super::*;
 use crate::agent::types::delegation::SettleError;
+use crate::agent::types::event::ApplyError;
 use crate::identity::Same;
 
 fn child_of(parent: &Session, outcome: RunOutcome) -> Session {
@@ -38,13 +39,15 @@ fn delivery(session: &Session) -> ResultDeliveryState {
 fn with_result(state: ResultDeliveryState) -> Session {
     let mut parent = Session::new();
     let child = child_of(&parent, completed());
-    assert!(parent.import_child_result(&child));
+    assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&child)));
     match state {
         ResultDeliveryState::Pending => {}
-        ResultDeliveryState::Submitting => parent.select_child_results(true),
+        ResultDeliveryState::Submitting => {
+            apply_certain_decider(&mut parent, |s| s.select_child_results(true))
+        }
         ResultDeliveryState::Accepted => {
-            parent.select_child_results(true);
-            assert!(parent.accept_child_results());
+            apply_certain_decider(&mut parent, |s| s.select_child_results(true));
+            assert!(apply_certain_decider(&mut parent, |s| s.accept_child_results()));
         }
     }
     parent
@@ -54,12 +57,12 @@ fn with_result(state: ResultDeliveryState) -> Session {
 fn legal_delivery_transitions_walk_pending_submitting_accepted() {
     let mut parent = with_result(ResultDeliveryState::Pending);
     assert_eq!(delivery(&parent), ResultDeliveryState::Pending);
-    parent.select_child_results(false);
+    apply_certain_decider(&mut parent, |s| s.select_child_results(false));
     assert_eq!(delivery(&parent), ResultDeliveryState::Submitting);
-    parent.revert_child_results();
+    apply_certain_decider(&mut parent, |s| s.revert_child_results());
     assert_eq!(delivery(&parent), ResultDeliveryState::Pending);
-    parent.select_child_results(false);
-    assert!(parent.accept_child_results());
+    apply_certain_decider(&mut parent, |s| s.select_child_results(false));
+    assert!(apply_certain_decider(&mut parent, |s| s.accept_child_results()));
     assert_eq!(delivery(&parent), ResultDeliveryState::Accepted);
 }
 
@@ -69,8 +72,11 @@ fn refused_delivery_transitions_leave_the_session_same() {
     for state in [ResultDeliveryState::Pending, ResultDeliveryState::Accepted] {
         let mut session = with_result(state);
         let before = session.clone();
-        assert!(!session.accept_child_results(), "{state:?}");
-        session.revert_child_results();
+        assert!(
+            !apply_certain_decider(&mut session, |s| s.accept_child_results()),
+            "{state:?}"
+        );
+        apply_certain_decider(&mut session, |s| s.revert_child_results());
         assert!(session.same(&before), "{state:?}");
     }
     for state in [
@@ -79,7 +85,7 @@ fn refused_delivery_transitions_leave_the_session_same() {
     ] {
         let mut session = with_result(state);
         let before = session.clone();
-        session.select_child_results(true);
+        apply_certain_decider(&mut session, |s| s.select_child_results(true));
         assert!(session.same(&before), "{state:?}");
     }
 }
@@ -93,11 +99,11 @@ fn a_cancelled_result_waits_for_an_explicit_prompt_and_stays_same() {
             incomplete_response: "partial".into(),
         },
     );
-    assert!(parent.import_child_result(&child));
+    assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&child)));
     let before = parent.clone();
-    parent.select_child_results(false);
+    apply_certain_decider(&mut parent, |s| s.select_child_results(false));
     assert!(parent.same(&before));
-    parent.select_child_results(true);
+    apply_certain_decider(&mut parent, |s| s.select_child_results(true));
     assert_eq!(delivery(&parent), ResultDeliveryState::Submitting);
 }
 
@@ -105,27 +111,27 @@ fn a_cancelled_result_waits_for_an_explicit_prompt_and_stays_same() {
 fn refused_import_and_settlement_leave_the_session_same() {
     let mut parent = Session::new();
     let child = child_of(&parent, completed());
-    assert!(parent.import_child_result(&child));
+    assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&child)));
     let before = parent.clone();
     // Already imported, a root as child, a stranger's child, and an unsettled child.
-    assert!(!parent.import_child_result(&child));
-    assert!(!parent.import_child_result(&Session::new()));
+    assert!(!apply_certain_decider(&mut parent, |s| s.import_child_result(&child)));
+    assert!(!apply_certain_decider(&mut parent, |s| s.import_child_result(&Session::new())));
     let stranger = child_of(&Session::new(), completed());
-    assert!(!parent.import_child_result(&stranger));
+    assert!(!apply_certain_decider(&mut parent, |s| s.import_child_result(&stranger)));
     let unsettled = Session::delegated(Default::default(), child_metadata(&parent));
-    assert!(!parent.import_child_result(&unsettled));
+    assert!(!apply_certain_decider(&mut parent, |s| s.import_child_result(&unsettled)));
     assert!(parent.same(&before));
 
     let mut root = Session::new();
     let root_before = root.clone();
-    assert_eq!(
-        root.settle_delegation(completed()),
-        Err(SettleError::NotDelegated)
-    );
+    assert!(matches!(
+        apply_decider(&mut root, |s| s.settle_delegation(completed())),
+        Err(ApplyError::Settle(SettleError::NotDelegated))
+    ));
     assert!(root.same(&root_before));
 
     let mut settled = child_of(&parent, completed());
     let settled_before = settled.clone();
-    assert!(settled.settle_delegation(completed()).is_err());
+    assert!(apply_decider(&mut settled, |s| s.settle_delegation(completed())).is_err());
     assert!(settled.same(&settled_before));
 }

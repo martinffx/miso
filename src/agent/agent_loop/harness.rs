@@ -23,19 +23,10 @@ use tokio::task::JoinHandle;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Seeds a record through the store, as a previous run would have left it. Unlike the saver,
-/// it writes a root with no turns too, so such a root can still be resumed.
+/// Seeds a Session Log through the store, as a previous run would have left it. It writes a root
+/// with no turns too, so such a root can still be resumed.
 pub(super) fn seed(store: &SessionStore, session: &Session) {
-    let now = chrono::Utc::now();
-    store
-        .write(&crate::session_store::SessionRecord::new(
-            crate::session_store::test_origin(),
-            Some("main".to_string()),
-            now,
-            now,
-            session.clone(),
-        ))
-        .unwrap();
+    crate::session_store::log::seed_log(store, session);
 }
 
 /// Drives one `run_agent_loop` (`root`) or `child_task` (`child`) instance
@@ -117,7 +108,7 @@ impl LoopHarness {
         let (mut runtime, session_view) =
             LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let state = crate::config::ConfigState::for_test(locks, &dir.path().join("miso.toml"));
-        runtime.update(|session| session.live_mut().set_config(Arc::new(state)));
+        runtime.change(|draft| draft.live_mut().set_config(Arc::new(state)));
         Self::spawn_root(
             dir,
             store,
@@ -255,15 +246,19 @@ impl LoopHarness {
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (mut runtime, session_view) =
             LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        // The saver never writes a root without turns, so rule changes become durable only
-        // once the Session holds one. Start from a Session that already does.
-        runtime.update(|session| {
-            let id = session
-                .create_pending_user_turn(crate::agent::types::UserMessage::new("seed"))
+        // A root without turns has no log, so rule changes become durable only once the Session
+        // holds one. Start from a Session that already does.
+        runtime.change(|draft| {
+            let id = draft
+                .apply_decider(|s| {
+                    s.create_pending_user_turn(crate::agent::types::UserMessage::new("seed"))
+                })
                 .unwrap();
-            session.mark_user_turn_ready(id).unwrap();
-            let selected = session.select_ready_user_turns();
-            session.mark_submitting_user_turns_done(&selected).unwrap();
+            draft.apply_decider(|s| s.mark_user_turn_ready(id)).unwrap();
+            let selected = draft.apply_certain_decider(|s| s.select_ready_user_turns());
+            draft
+                .apply_decider(|s| s.mark_submitting_user_turns_done(&selected))
+                .unwrap();
         });
         Self::spawn_root(
             dir,
@@ -368,7 +363,7 @@ impl LoopHarness {
                 Default::default(),
                 &dir.path().join("miso.toml"),
             );
-            runtime.update(|session| session.live_mut().set_config(Arc::new(state)));
+            runtime.change(|draft| draft.live_mut().set_config(Arc::new(state)));
         }
         let flush = runtime.flush_handle();
         let session = view.observe();
@@ -427,7 +422,7 @@ impl LoopHarness {
                 provider_switch: providers,
                 ..LoopWiring::default()
             },
-            ..LoopConfig::new(input, provider, session, runtime, Arc::new(registry))
+            ..LoopConfig::new(input, provider, runtime, Arc::new(registry))
         }));
         Self {
             _dir: dir,
@@ -470,12 +465,9 @@ impl LoopHarness {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, session_view) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        let session = session_view.observe();
         let parent = uuid::Uuid::new_v4();
         let session = Session::delegated_from(
-            session,
+            Session::default(),
             DelegationMetadata::new(
                 parent,
                 "spawn-1".into(),
@@ -489,7 +481,7 @@ impl LoopHarness {
             ),
         );
         let id = session.id();
-        seed(&store, &session);
+        let (runtime, session_view) = LiveSession::start_child(store.clone(), session).unwrap();
         let flush = runtime.flush_handle();
         let mut registry = ToolRegistry::default();
         registry.register_all(tools).unwrap();
@@ -503,7 +495,6 @@ impl LoopHarness {
         let run = tokio::spawn(child_task(
             input,
             provider,
-            session,
             runtime,
             settings,
             limits,
@@ -552,7 +543,7 @@ impl LoopHarness {
     }
 
     /// Waits until the loop's latest durable state is on disk. Reads of the store go through
-    /// this, because the saver writes in the background.
+    /// this, because the log writer writes in the background.
     pub(super) async fn flush(&self) {
         self.flush.flush().await;
     }

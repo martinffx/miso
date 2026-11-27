@@ -245,6 +245,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Checklist {
 mod tests {
     use super::*;
     use crate::agent::todo::{TodoItem, TodoStatus};
+    use crate::agent::types::{apply_decider, apply_response_text, apply_start_assistant_turn};
     use crate::ui::theme::UiTheme;
     use crate::ui::views::content_lines;
 
@@ -283,9 +284,9 @@ mod tests {
         }
 
         fn set_todos(&mut self, todos: Vec<TodoItem>) {
-            self.live
-                .live
-                .update(|session| *session.todos_mut_for_test() = todos.into_iter().collect());
+            let mut next = self.live.live.session().clone();
+            *next.todos_mut_for_test() = todos.into_iter().collect();
+            self.live.live.replace_session_for_test(&next);
         }
 
         fn toggle(&mut self) {
@@ -500,22 +501,24 @@ mod tests {
 
     /// Settles a `todo` call whose snapshot equals the current todos: an identical replacement.
     fn settle_identical_replacement(fixture: &mut Fixture, settle: bool) {
-        fixture.live.live.update(|session| {
-            session.start_assistant_turn().unwrap();
+        fixture.live.live.edit_for_test(|session| {
+            apply_start_assistant_turn(session).unwrap();
             let snapshot = serde_json::json!({"todos": session.todos()});
-            let id = session
-                .append_provider_tool_call("p", "c", "todo", snapshot.to_string())
-                .unwrap();
-            session
-                .prepare_provider_tool(
+            let id = apply_decider(session, |s| {
+                s.append_provider_tool_call("p", "c", "todo", snapshot.to_string())
+            })
+            .unwrap();
+            apply_decider(session, |s| {
+                s.prepare_provider_tool(
                     id,
                     crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
                 )
-                .unwrap();
-            session.start_provider_tool_item(id).unwrap();
+            })
+            .unwrap();
+            apply_decider(session, |s| s.start_provider_tool_item(id)).unwrap();
             if settle {
-                session
-                    .settle_provider_tool(
+                apply_decider(session, |s| {
+                    s.settle_provider_tool(
                         id,
                         crate::tool::ToolResult::from_execution(
                             Ok(crate::tool::ToolOutput {
@@ -526,7 +529,8 @@ mod tests {
                             true,
                         ),
                     )
-                    .unwrap();
+                })
+                .unwrap();
             }
         });
     }
@@ -558,8 +562,8 @@ mod tests {
         assert_eq!(fixture.rows(30, 3)[1], "○ t0");
         fixture.page(true);
         assert_eq!(fixture.rows(30, 3)[1], "○ t2");
-        fixture.live.live.update(|session| {
-            session.append_response_text("continuation");
+        fixture.live.live.edit_for_test(|session| {
+            apply_response_text(session, "continuation").unwrap();
         });
         assert_eq!(fixture.rows(30, 3)[1], "○ t2");
     }

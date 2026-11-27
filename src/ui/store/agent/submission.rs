@@ -99,6 +99,7 @@ impl AgentStore {
 mod tests {
     use super::*;
     use crate::agent::protocol::AgentError;
+    use crate::agent::types::apply_model;
     use crate::ui::store::test_support::LiveFixture;
     use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -185,8 +186,8 @@ mod tests {
         assert_eq!(pending_model(store.state()), Some(&other));
 
         let mut next = fixture.live.session().clone();
-        next.set_model(other.clone());
-        fixture.live.publish(&next);
+        apply_model(&mut next, other.clone());
+        fixture.live.publish_for_test(&next);
         store.pin_root();
         store.settle_pending_model();
         assert_eq!(pending_model(store.state()), None);
@@ -216,7 +217,7 @@ mod tests {
         errored
             .live_mut()
             .set_error(AgentError::Other("boom".into()));
-        fixture.live.publish(&errored);
+        fixture.live.publish_for_test(&errored);
         store.pin_root();
 
         store.set_model(other.clone(), None);

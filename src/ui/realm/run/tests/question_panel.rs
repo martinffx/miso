@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_decider;
 
 /// The snapshot that follows the user's answer: the question call is completed.
 fn complete_question<T: MisoTerminal>(
@@ -32,9 +33,10 @@ fn settle_question<T: MisoTerminal>(
     result: crate::tool::ToolResult,
 ) {
     let mut session = model.agent.borrow().select(Session::clone).unwrap();
-    session
-        .settle_provider_tool(id.tool_item_id, result)
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.settle_provider_tool(id.tool_item_id, result)
+    })
+    .unwrap();
     model.publish(session);
 }
 
@@ -255,9 +257,10 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
     )
     .unwrap();
     let mut session = Session::default();
-    let cached_turn = session
-        .create_pending_user_turn(UserMessage::new("Cache me"))
-        .unwrap();
+    let cached_turn = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("Cache me"))
+    })
+    .unwrap();
     model.publish(session.clone());
     for _ in 0..3 {
         model.draw();
@@ -296,10 +299,11 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
         !Arc::ptr_eq(&after_width, &after_theme),
         "a theme change rebuilds"
     );
-    session.mark_user_turn_ready(cached_turn).unwrap();
-    session
-        .create_pending_user_turn(UserMessage::new("New content"))
-        .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(cached_turn)).unwrap();
+    apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("New content"))
+    })
+    .unwrap();
     model.publish(session);
     assert!(live_text(&mut model).contains("New content"));
     let mut thinking = Session::default();

@@ -422,7 +422,7 @@ mod tests {
         // Session still says it is running.
         fixture
             .live
-            .update(|root| root.turns_mut_for_test().clear());
+            .edit_for_test(|root| root.turns_mut_for_test().clear());
         store.pin_root();
         store.record_delivered_results();
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_decider;
 
 #[test]
 fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
@@ -18,10 +19,11 @@ fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
     };
     let mut restored = Session::default();
     for text in ["first", "second"] {
-        let turn_id = restored
-            .create_pending_user_turn(UserMessage::new(text))
-            .unwrap();
-        restored.reject_user_turn(turn_id).unwrap();
+        let turn_id = apply_decider(&mut restored, |s| {
+            s.create_pending_user_turn(UserMessage::new(text))
+        })
+        .unwrap();
+        apply_decider(&mut restored, |s| s.reject_user_turn(turn_id)).unwrap();
     }
     let session_id = restored.id();
     let turn_ids: Vec<_> = restored
@@ -68,10 +70,11 @@ fn failed_submission_preserves_draft_before_buffered_restoration() {
         panic!("expected SubmitComposer");
     };
     let mut restored = Session::default();
-    let turn_id = restored
-        .create_pending_user_turn(UserMessage::new("old"))
-        .unwrap();
-    restored.reject_user_turn(turn_id).unwrap();
+    let turn_id = apply_decider(&mut restored, |s| {
+        s.create_pending_user_turn(UserMessage::new("old"))
+    })
+    .unwrap();
+    apply_decider(&mut restored, |s| s.reject_user_turn(turn_id)).unwrap();
     model.publish(restored);
     model.fail_published(
         submission_id,
@@ -94,9 +97,10 @@ fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
     )
     .unwrap();
     let mut session = Session::default();
-    session
-        .create_pending_user_turn(UserMessage::new("@file"))
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("@file"))
+    })
+    .unwrap();
     let Turn::User(user) = &mut session.turns_mut_for_test()[0] else {
         panic!("user");
     };
@@ -301,10 +305,11 @@ fn a_ready_turn_retained_after_a_provider_failure_does_not_block_exit() {
     )
     .unwrap();
     let mut session = Session::default();
-    let id = session
-        .create_pending_user_turn(UserMessage::new("ok"))
-        .unwrap();
-    session.mark_user_turn_ready(id).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("ok"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(id)).unwrap();
     model.publish(session);
     model.update_published(|session| {
         session

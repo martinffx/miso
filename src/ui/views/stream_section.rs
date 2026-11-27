@@ -239,6 +239,7 @@ impl Same for StreamProps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::types::apply_decider;
 
     fn rendered(count: usize, stable: usize) -> Arc<RenderedSession> {
         let lines = (0..count)
@@ -291,9 +292,10 @@ mod tests {
     fn sync_replans_only_when_width_theme_tick_or_session_change() {
         let theme = crate::ui::theme::default_theme();
         let mut session = Session::default();
-        session
-            .create_pending_user_turn(crate::agent::types::UserMessage::new("hello"))
-            .unwrap();
+        apply_decider(&mut session, |s| {
+            s.create_pending_user_turn(crate::agent::types::UserMessage::new("hello"))
+        })
+        .unwrap();
         let mut section = StreamSection::default();
         let other_theme = crate::ui::theme::catppuccin_theme();
 

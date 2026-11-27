@@ -329,6 +329,8 @@ fn shown_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::types::apply_decider;
+    use crate::agent::types::apply_model;
 
     #[test]
     fn only_streaming_and_awaiting_are_active() {
@@ -460,7 +462,8 @@ mod tests {
             (
                 "turns",
                 moved(&base, |s| {
-                    s.create_pending_user_turn(UserMessage::new("x")).unwrap();
+                    apply_decider(s, |s| s.create_pending_user_turn(UserMessage::new("x")))
+                        .unwrap();
                 }),
             ),
             (
@@ -507,7 +510,7 @@ mod tests {
             );
         }
 
-        let unrelated = moved(&base, |s| s.set_model("openai/other".parse().unwrap()));
+        let unrelated = moved(&base, |s| apply_model(s, "openai/other".parse().unwrap()));
         assert!(inputs.holds_for(&unrelated));
     }
 }

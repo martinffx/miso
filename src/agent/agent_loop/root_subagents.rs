@@ -228,6 +228,24 @@ pub(super) async fn drain_children(
     Ok(())
 }
 
+/// Whether `cmd` is a Cancel for this Session that must drop the stream before it is handled. A
+/// retried request is answered from the index and changes nothing, so it leaves the stream alone.
+pub(super) fn cancels_stream(cmd: &Command, live: &LiveSession) -> bool {
+    if let Command::Request { request_id, .. } = cmd
+        && live.knows_request(*request_id)
+    {
+        return false;
+    }
+    match cmd.unenveloped() {
+        Command::Cancel => true,
+        Command::SessionCommand {
+            session_id,
+            command,
+        } => *session_id == live.session().id() && matches!(**command, Command::Cancel),
+        _ => false,
+    }
+}
+
 pub(super) async fn route_command(
     subagents: Option<&mut RootSubagents>,
     root: uuid::Uuid,
@@ -235,6 +253,44 @@ pub(super) async fn route_command(
     live: &mut LiveSession,
 ) -> Option<Command> {
     let command = match command {
+        Command::Request {
+            request_id,
+            reply,
+            command,
+        } => {
+            if !live.begin_request(request_id, reply) {
+                return None;
+            }
+            // One envelope deep: a request inside a request is ignored.
+            if matches!(*command, Command::Request { .. }) {
+                return None;
+            }
+            return Box::pin(route_command(subagents, root, *command, live)).await;
+        }
+        // A request addressed to a Session is that request, around the addressed command.
+        Command::SessionCommand {
+            session_id,
+            command,
+        } if matches!(*command, Command::Request { .. }) => {
+            let Command::Request {
+                request_id,
+                reply,
+                command,
+            } = *command
+            else {
+                return None;
+            };
+            let addressed = Command::SessionCommand {
+                session_id,
+                command,
+            };
+            let request = Command::Request {
+                request_id,
+                reply,
+                command: Box::new(addressed),
+            };
+            return Box::pin(route_command(subagents, root, request, live)).await;
+        }
         Command::SessionCommand {
             session_id,
             command,
@@ -261,17 +317,20 @@ pub(super) async fn route_command(
                 // A refused decision is published against its call, under the child's session
                 // id, so the UI can offer it again.
                 match rejected {
-                    Some(tool_item_id) => live.update(|session| {
-                        session.live_mut().fail_prompt(
-                            PromptKey {
-                                session_id,
-                                tool_item_id,
-                            },
-                            PromptFailure::Decision(DecisionRejection::NotWaiting),
-                        );
-                    }),
-                    None => live.update(|session| {
-                        session.live_mut().fail_child(session_id, error);
+                    Some(tool_item_id) => {
+                        live.change(|draft| {
+                            draft.live_mut().fail_prompt(
+                                PromptKey {
+                                    session_id,
+                                    tool_item_id,
+                                },
+                                PromptFailure::Decision(DecisionRejection::NotWaiting),
+                            );
+                        });
+                        live.record_rejection(DecisionRejection::NotWaiting);
+                    }
+                    None => live.change(|draft| {
+                        draft.live_mut().fail_child(session_id, error);
                     }),
                 }
             }
@@ -308,7 +367,7 @@ pub(super) fn forward_child_event(
             session,
         } => {
             if delegating_session_id == live.session().id() {
-                live.update(|root| root.live_mut().put_child(session));
+                live.change(|draft| draft.live_mut().put_child(session));
             }
             Ok(false)
         }
@@ -335,9 +394,9 @@ pub(super) fn forward_child_event(
             }
             match result {
                 Ok(child) => {
-                    let imported = live.update(|root| {
-                        root.live_mut().put_child(child.clone());
-                        root.import_child_result(&child)
+                    let imported = live.change(|draft| {
+                        draft.live_mut().put_child(child.clone());
+                        draft.apply_certain_decider(|s| s.import_child_result(&child))
                     });
                     Ok(imported
                         && child.delegation().is_some_and(|metadata| {
@@ -351,7 +410,7 @@ pub(super) fn forward_child_event(
                         }))
                 }
                 Err(error) => {
-                    live.update(|root| root.live_mut().fail_child(child_session_id, error));
+                    live.change(|draft| draft.live_mut().fail_child(child_session_id, error));
                     Ok(false)
                 }
             }

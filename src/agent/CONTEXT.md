@@ -37,7 +37,7 @@ The SHA-256 of the complete raw file bytes used to produce a bounded File Refere
 _Avoid_: Hash of truncated output, shared file cache.
 
 **Instruction File**:
-A supported `AGENTS.md` file, discovered once at startup from global or Project locations and loaded before Agent startup. Its contents are appended to the active Mode Prompt to form provider-facing System Context for future calls. Instruction Files do not become Turns, Items, or Session Record content.
+A supported `AGENTS.md` file, discovered once at startup from global or Project locations and loaded before Agent startup. Its contents are appended to the active Mode Prompt to form provider-facing System Context for future calls. Instruction Files do not become Turns, Items, or Session Log content.
 _Avoid_: Prompt, User Turn, System Turn, durable Session history.
 
 **Skill Invocation**:
@@ -162,7 +162,7 @@ The lexical check that a Shell Call naming a path outside the Workspace Root alw
 An extra directory from `[permissions] read_roots` in the config. The `read` tool may open files there, and a Shell Call may name paths there only when every segment is a file-reading Default Permission. Nothing there can be written or run without a prompt.
 
 **Session Rules**:
-The Permission Rules stored on the root Session Record and read live by every Subagent Run of that Delegating Session. They are added by explicit "don't ask again" choices or `/permissions`, and the user can remove them; Config and Default Permissions are read-only. Only the root loop writes them, through Session transitions that refuse a Delegated Session.
+The Permission Rules stored on the root Session and read live by every Subagent Run of that Delegating Session. They are added by explicit "don't ask again" choices or `/permissions`, and the user can remove them; Config and Default Permissions are read-only. Only the root loop writes them, through Deciders that refuse a Delegated Session.
 _Avoid_: Remembered approvals, per-agent rules.
 
 **Tool Answer**:
@@ -191,11 +191,27 @@ _Avoid_: Steering submission, new user message.
 
 **Event**:
 A live runtime signal inside the Agent (provider output, tool progress, scheduler admission) that updates the Session while work is in flight. Events do not reach the UI; it reads the Session.
-_Avoid_: Durable history unit.
+_Avoid_: Durable history unit, Session Event.
+
+**Session Event**:
+A durable change to a Session: a Turn or Item upserted or removed by id, a Session-level field set, or a request rejected. It is the only way a Session changes inside the Agent, and a Session Log is a numbered sequence of them.
+_Avoid_: Event (a live runtime signal), Live Delta, domain event.
+
+**Live Delta**:
+A streaming change to a Live Session (an Assistant Turn started, response or reasoning text appended, tool progress) that is published but never logged.
+_Avoid_: Session Event, Event.
+
+**Decider**:
+A pure function that checks a change against the Session's invariants and returns the Session Events for it, or a rejection.
+_Avoid_: Mutator, handler, reducer.
 
 **Agent Command**:
 A request sent to the Agent boundary, such as submitting Composer text, interrupting work or saving a setting (`SetSetting`).
 _Avoid_: UI-only command.
+
+**Request Id**:
+A Client-generated id on a Session-changing Agent Command, kept with its effect in the Session Log, so a retry gets the original reply instead of acting twice.
+_Avoid_: Idempotency key, command id.
 
 **Composer Submission**:
 One exact raw Composer text value with a correlation ID. The Agent resolves it once into ordinary user input, an explicit Skill request, or a built-in (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/config`, `/permissions`, `/clear`, `/quit`). Only the first two create a User Turn.
@@ -204,7 +220,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 ## Operational Rules
 
 - Subagent Runs inherit a launch-time settings snapshot and constrained tools, with fresh context and a non-human assignment. They share tool admission with the root but cannot delegate or use the interactive `question` tool. The exception is shell Permission Rules: a Subagent Run reads its Delegating Session's Session Rules live, so a rule added or removed applies to its next Shell Call.
-- A child's first record is written before the Delegating Session receives its receipt, so a root never holds a child id with no record behind it. Child identity deduplicates delivery of a Delegated Result Turn into the Delegating Session; attribution remains distinct from human Steering and System Context.
+- A child's Session Log is written before the Delegating Session receives its receipt, so a root never holds a child id with no stored Session behind it. Child identity deduplicates delivery of a Delegated Result Turn into the Delegating Session; attribution remains distinct from human Steering and System Context.
 - Completion means normal execution termination, not assignment success. Failure, cancellation, and interruption retain incomplete response text when available.
 - Completed and failed runs wake an idle root or enter at its next safe call boundary. Cancellation suppresses automatic continuation, including queued results, until explicit user input. Pre-acceptance failures retain pending delivery without automatic retry loops.
 - Recovery reconciles child results, marks unfinished children interrupted, and never resumes their execution. `/clear` (New Session) and shutdown drain outgoing children; late outcomes retain their original Delegating Session.
@@ -215,7 +231,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
   to its originating Session. Provider context carries the authoritative current
   Checklist separately from durable Turn history.
 
-- The Command Picker submits a built-in immediately (the draft the user already had is neither sent nor cleared) and otherwise only edits the Composer draft; a later Composer Enter sends a Composer Submission. The UI retains and locks the submitted text until the Agent answers that submission: acceptance clears it (ordinary input is accepted once it is enqueued in the live Session; a built-in is accepted after it ran, and the UI then opens the requested picker or exits; `/quit` is accepted as soon as it is recognised: the UI then exits and the parent process sends `Shutdown`, which saves the last published root Session and drains children; built-ins take no arguments and a trailing argument fails the submission), and a correlated failure preserves the text and unlocks editing. Results for other submission IDs change nothing. `/clear` is accepted only after the new Session is published, so it travels under the new root. Appending a recognized reference to an open Ready turn atomically updates the new text and Materializing status before acknowledgment.
+- The Command Picker submits a built-in immediately (the draft the user already had is neither sent nor cleared) and otherwise only edits the Composer draft; a later Composer Enter sends a Composer Submission. The UI retains and locks the submitted text until the Agent answers that submission: acceptance clears it (ordinary input is accepted once it is enqueued in the live Session; a built-in is accepted after it ran, and the UI then opens the requested picker or exits; `/quit` is accepted as soon as it is recognised: the UI then exits and the parent process sends `Shutdown`, which drains children and waits for the root's Session Log to be written; built-ins take no arguments and a trailing argument fails the submission), and a correlated failure preserves the text and unlocks editing. Results for other submission IDs change nothing. `/clear` is accepted only after the new Session is published, so it travels under the new root. Appending a recognized reference to an open Ready turn atomically updates the new text and Materializing status before acknowledgment.
 - Only a `Ready User Turn` is actionable Steering. `Pending` and `Materializing` turns do not interrupt Assistant work.
 - Startup prepares recovered `Pending User Turn`s. These never-submitted turns remain open for accumulation while preparation runs; recovered Ready snapshots remain closed to new input.
 - A Provider call may select an ordered batch of `Ready User Turn`s. The selected turns become `Submitting` together, then become `Done` together when the first Provider Event arrives.
@@ -223,20 +239,21 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 - User-requested File Reference reads may run while Assistant work is active. They have priority over queued Provider-requested tools but never preempt running work or a mutation commit.
 - User-requested Tool Items have no Provider Item identity because the Provider did not originate them. Their persisted Call identity correlates native call/output projection.
 - After an accepted Provider stream fails or ends unexpectedly, cancel only Provider tool work, drain committing mutations, and interrupt the previous Assistant Turn. User-requested reads continue; the next durably Ready batch submits automatically. Pre-acceptance failure retains Ready snapshots without an automatic retry loop.
-- Rejection, cancellation, and activation recovery of Materializing turns atomically remove the affected User Turn and enqueue a Pending Restoration. Publish the cleaned Session together with the ordered session-scoped restoration batch. Remove records only after UI insertion acknowledgment; delayed acknowledgments update their originating Session. Materializing recovery never rereads files automatically.
+- Rejection, cancellation, and activation recovery of Materializing turns atomically remove the affected User Turn and enqueue a Pending Restoration. Publish the cleaned Session together with the ordered session-scoped restoration batch. Remove restorations only after UI insertion acknowledgment; delayed acknowledgments update their originating Session. Materializing recovery never rereads files automatically.
 - Each new User Turn reads its files and stores full bounded snapshots with whole-source hashes. Prompt Projection omits a user-owned native pair only if the latest included snapshot for its normalized path matches hash, read options, and output. A → B → A emits all versions; distinct paths and Sessions remain separate. Provider write/edit activity invalidates affected paths, or all paths for an unknown target. Legacy unhashed snapshots emit normally. Replay requires no filesystem access.
 - Stored open Assistant Turns recover as `Interrupted` on startup. Unstarted Tool Items become `Cancelled`; running items become `Interrupted`. Terminal items retain their common result. Recovery never executes tools.
 - Approval-required calls move from `AwaitingApproval` through `Approved` authority recorded in the Session before they run. Recovery never restores execution authority. `Approved` and `Running` carry who approved the call (`Approver`: `Auto` when a permission rule cleared a call that was already waiting, `Manual` with the user's optional note; a call a rule permits before it is prepared never waits and runs `Ungated`); the approval travels into `Settled` as a `Clearance` (`Ungated`, `Approved`, `Denied`, `Unanswered`). A denial is accepted only from `AwaitingApproval`; a denial that arrives after the call was approved is refused. The model sees a denial as `denied by user: <note>` and an approved call's note as `User note: <note>` after its output.
-- An approval decision or a question's answer commits to the live Session and is released to the scheduler at once; the Session Record is written in the background and the call never waits for it. A failed save is logged and retried on the next change. A manual decision for a call that is not waiting is refused with `DecisionRejected`; a decision made by a Permission Rule is never refused.
+- An approval decision or a question's answer commits to the live Session and is released to the scheduler at once; its events are committed to the Session Log, which a writer thread appends in the background, and the call never waits for it. A failed log write is reported once as an error; the change stays in memory and the Session continues unsaved. A manual decision for a call that is not waiting is refused with `DecisionRejected`; a decision made by a Permission Rule is never refused.
 - A `question` call is a different kind of Tool Item (`ToolLifecycle::Question`): a valid completed call is recorded `Asked` and never admitted to the scheduler, so a waiting question holds no tool capacity. An invalid call settles `Failed` like any executable call.
-- `Session` transitions refuse invalid states rather than relying on callers: a second `Pending User Turn`, a second active Assistant Turn, a Provider `call_id` already used anywhere in the Session, and an invalid Checklist are all rejected, and finalizing or interrupting an Assistant Turn settles its open Tool Items. Persistence has no write-time validation; a Session is validated once, when a Session Record is parsed into a `Session`.
+- Deciders refuse invalid states rather than relying on callers: a second `Pending User Turn`, a second active Assistant Turn, a Provider `call_id` already used anywhere in the Session, and an invalid Checklist are all rejected, and finalizing or interrupting an Assistant Turn settles its open Tool Items. A Session is validated once per Decider result while live, and once after every Session Event is folded when its Session Log is replayed.
 - Open Provider Tool Items are valid only inside an active Assistant Turn. Approval states require stored approval facts, regardless of tool name.
 - Tool execution uses one registry, gate, and terminal result. Calls without approval requirements, including Shell Calls permitted by a Permission Rule, can run during Provider streaming and while other calls await approval. The scheduler admits ready calls under the shared `concurrent_tools` limit; approval waits reserve neither capacity nor mutation targets. Same-target mutations never overlap, but Provider order is not an execution dependency.
 - Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and are never prompted.
-- A Session Record carries top-level `format: "miso-session-v5"`; the per-Tool-Item `miso-tool-v1` marker and `Legacy` tool origin are gone. v5 adds the Session Origin; v4 records are read and rewritten as v5 on their next save. Other older files are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d; v3 moved shell rules from a sibling `permissions` field into `kind: {"Root":{"shell":[..]}}`; v4 replaced a tool item's `preparation` with an approver-carrying `Approved`/`Running` and a settled `clearance`, and wrapped a tool item's lifecycle as `Exec` or `Question`). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format are skipped; corrupt files still fail strictly. Valid tool results remain usable without a registered implementation.
-- A Session Record's `kind` (Root | Delegated) is required, replacing the optional `delegation` field, so a child record cannot load as a root. The redundant top-level `id` key was dropped.
+- A Session is stored as its Session Log. Opening a `miso-session-v4` or `miso-session-v5` file imports it into a new Session Log and removes the file, so older Miso builds can no longer open it. Older files are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format are skipped; corrupt files still fail strictly. Valid tool results remain usable without a registered implementation.
+- A Session's `kind` (Root | Delegated) is required, so a child Session cannot load as a root.
+- A request carrying a Request Id gets one reply: accepted, rejected, or failed when its Session Events could not be logged. A retry with a known Request Id gets the original reply and changes nothing; after a restart this holds only when the request's effect reached the Session Log (a request that wrote no line, or ended Failed, is answered only by the live process).
 - The UI sees only the latest published Session, so each outcome is acted on once and skipped versions lose nothing.
-- Saving is best effort: background saves never delay a provider or tool call, while `/clear`, a child's first record and shutdown save synchronously. A root Session with no turns is never written as a new record; an existing record may be overwritten to hold Pending Restorations until the UI acknowledges them, then it is removed. ADR-0011 records the limits.
+- Logging is best effort: the log writer never delays a provider or tool call, while `/clear`, a child's `Created` line and shutdown wait for it to sync. A root Session with no turns has no Session Log; an existing log is kept to hold Pending Restorations until the UI acknowledges them, then it is deleted. ADR-0011 records the limits.
 
 Skill body deduplication belongs to Prompt Projection: compare the latest successful
 body hash for each name and canonical directory across both invocation origins.
@@ -273,7 +290,7 @@ sequenceDiagram
     Agent->>Session: create or append Pending User Turn
     Provider-->>Agent: more Provider Events
     Agent->>Session: update Assistant Items
-    Session-->>SessionStore: saved in the background
+    Session-->>SessionStore: Session Events appended to the Session Log
     Session-->>UI: Session View
     UI-->>User: render updated session
 ```
@@ -304,7 +321,7 @@ Domain expert: "No. `Event`s update durable `Assistant Item`s inside an `Assista
 
 Developer: "What gets stored on disk?"
 
-Domain expert: "A `Session Record` in the `Session Store`, representing one durable `Session`."
+Domain expert: "A `Session Log` in the `Session Store`: the `Session Event`s of one durable `Session`, appended as each change settles. Streamed text is a `Live Delta` and is not stored until its Item settles."
 
 Developer: "If the user submits another message while the assistant is still streaming, is that message outside the session until the next call starts?"
 

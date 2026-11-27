@@ -13,7 +13,7 @@ async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
@@ -22,7 +22,6 @@ async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             ToolLimits::default(),
@@ -67,7 +66,7 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
@@ -76,7 +75,6 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             ToolLimits::default(),
@@ -132,7 +130,7 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
@@ -141,7 +139,6 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             ToolLimits::default(),
@@ -183,13 +180,12 @@ fn start_mode_loop(
     tokio::task::JoinHandle<Result<miso::agent::types::Session, miso::agent::protocol::AgentError>>,
 ) {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (runtime, session) = start_runtime_with_settings(store, startup, CallSettings::default());
+    let (runtime, _session) = start_runtime_with_settings(store, startup, CallSettings::default());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         prompt_modes: mode_registry(),
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             ToolLimits::default(),

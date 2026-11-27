@@ -9,7 +9,7 @@ use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::{LiveSession, LiveSessionError, SessionView};
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
-use crate::agent::types::{CallSettings, Session};
+use crate::agent::types::CallSettings;
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{Config, ConfigState, ToolLimits};
 use crate::project::ProjectContext;
@@ -175,7 +175,6 @@ impl MisoUi {
 pub struct MisoAgent {
     provider: ActiveProvider,
     initial_settings: CallSettings,
-    initial_session: Session,
     live_session: LiveSession,
     /// What the UI reads: the Session `live_session` publishes.
     view: SessionView,
@@ -217,19 +216,23 @@ impl MisoAgent {
         let (session_store, target, context) = startup.into_parts();
         let (mut live_session, view) =
             LiveSession::start(session_store, target.session).map_err(map_live_session_error)?;
-        live_session.update(|session| session.live_mut().set_config(Arc::new(config_state)));
-        let mut initial_session = live_session.session().clone();
-        initial_session.replace_settings(initial_settings.clone());
+        // The Session the loop starts from: its settings (the model is set before the log's
+        // `Created`) and the loaded config, committed once before any view is read.
+        let mut initial = live_session.draft();
+        initial.replace_settings(initial_settings.clone());
+        initial.live_mut().set_config(Arc::new(config_state));
+        live_session
+            .commit(initial)
+            .map_err(|error| map_live_session_error(error.into()))?;
         let (shell_permissions, rule_writer) = ShellPermissions::new(
             config_shell_rules,
-            initial_session.shell_rules().clone(),
+            live_session.session().shell_rules().clone(),
             WorkspaceScope::new(context.origin.workspace_root().to_path_buf())
                 .with_read_roots(&read_roots),
         );
         Ok(Self {
             provider,
             initial_settings,
-            initial_session,
             live_session,
             view,
             prompt_modes,
@@ -281,13 +284,7 @@ impl MisoAgent {
                 instructions: self.context.instructions.clone(),
                 limits: self.tool_limits,
                 skills: self.context.skills.clone(),
-                ..LoopConfig::new(
-                    command_rx,
-                    provider,
-                    self.initial_session,
-                    self.live_session,
-                    Arc::new(registry),
-                )
+                ..LoopConfig::new(command_rx, provider, self.live_session, Arc::new(registry))
             };
             agent_task_with_subagents(
                 config,
@@ -394,6 +391,9 @@ pub fn map_live_session_error(err: LiveSessionError) -> io::Error {
         LiveSessionError::Store(store_err) => map_session_store_error(store_err),
         LiveSessionError::NoStoredSessionForWorkspaceRoot { .. } => {
             io::Error::new(io::ErrorKind::NotFound, err.to_string())
+        }
+        LiveSessionError::Locked { .. } => {
+            io::Error::new(io::ErrorKind::ResourceBusy, err.to_string())
         }
     }
 }

@@ -106,7 +106,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let instruction_set = InstructionSet::default();
     let skills = crate::skills::SkillCatalog::default();
     let rules = crate::agent::shell_permissions::LoopRules::None;
-    runtime.publish(&session);
+    runtime.replace_session_for_test(&session);
     let choice = ActiveChoice::new(
         inert_provider(),
         CallSettings::default(),

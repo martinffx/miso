@@ -1,0 +1,411 @@
+//! Requests in a `Command::Request` envelope: one commit carrying the id, one reply, and the
+//! same reply for a retry, also after the Session is reopened.
+use super::*;
+use crate::agent::protocol::Decision;
+use crate::agent::protocol::{Reply, ReplySender, RequestId};
+use crate::agent::types::TurnStatus;
+use crate::agent::types::event::{Rejection, SessionEvent};
+use crate::provider::types::StopReason;
+use crate::session_store::log::{LogLine, read_log};
+use tokio::sync::oneshot;
+
+/// Sends `command` as request `request_id` and returns the receiver of its reply.
+fn send_request(
+    harness: &LoopHarness,
+    request_id: RequestId,
+    command: Command,
+) -> oneshot::Receiver<Reply> {
+    let (reply, receiver) = ReplySender::channel();
+    harness.send(Command::Request {
+        request_id,
+        reply,
+        command: Box::new(command),
+    });
+    receiver
+}
+
+async fn reply_of(receiver: oneshot::Receiver<Reply>) -> Reply {
+    tokio::time::timeout(std::time::Duration::from_secs(3), receiver)
+        .await
+        .expect("a reply arrives")
+        .expect("the reply is sent")
+}
+
+fn submit(text: &str) -> Command {
+    Command::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: text.into(),
+    }
+}
+
+fn user_turns(session: &Session) -> usize {
+    session
+        .turns()
+        .iter()
+        .filter(|turn| matches!(***turn, Turn::User(_)))
+        .count()
+}
+
+async fn log_of(harness: &LoopHarness) -> Vec<LogLine> {
+    harness.flush().await;
+    read_log(&harness.store.log_path(harness.id)).unwrap()
+}
+
+fn seeded_store() -> (tempfile::TempDir, SessionStore, uuid::Uuid) {
+    let state = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(
+        state.path().to_path_buf(),
+        Project::from_cwd(state.path()).unwrap(),
+    );
+    let (_runtime, view) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let session = view.observe();
+    seed(&store, &session);
+    (state, store, session.id())
+}
+
+#[tokio::test]
+async fn a_submit_retried_with_the_same_id_returns_the_original_reply_and_adds_no_turn() {
+    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let id = uuid::Uuid::new_v4();
+    let first = reply_of(send_request(&harness, id, submit("hello"))).await;
+    assert!(
+        matches!(first, Reply::Accepted { ref seqs } if !seqs.is_empty()),
+        "{first:?}"
+    );
+    harness.session_until(|s| user_turns(s) == 1).await;
+
+    let retried = reply_of(send_request(&harness, id, submit("hello"))).await;
+
+    assert_eq!(retried, first);
+    // A command sent after the retry is handled after it, so the Session read then has seen it.
+    let marker = send_request(
+        &harness,
+        uuid::Uuid::new_v4(),
+        Command::SetMode("plan".into()),
+    );
+    reply_of(marker).await;
+    assert_eq!(user_turns(&harness.view().observe()), 1);
+}
+
+#[tokio::test]
+async fn a_rejected_approval_retried_returns_the_same_rejection() {
+    let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(calls_tx),
+        Arc::new(inert_provider()),
+        vec![shell as Arc<dyn crate::tool::Tool>],
+    );
+    let (_call, shell_id) = open_stream_awaiting_shell_approval(&mut harness, &mut calls).await;
+    let approval = || Command::ToolApproval {
+        tool_item_id: shell_id,
+        decision: Decision::Approve { note: None },
+    };
+    let id = uuid::Uuid::new_v4();
+
+    let first = reply_of(send_request(&harness, id, approval())).await;
+    let retried = reply_of(send_request(&harness, id, approval())).await;
+
+    let rejected = Reply::Rejected {
+        reason: Rejection::NotWaiting,
+    };
+    assert_eq!(first, rejected);
+    assert_eq!(retried, rejected);
+    let rejections = log_of(&harness)
+        .await
+        .into_iter()
+        .filter(|line| line.request_id == Some(id))
+        .count();
+    assert_eq!(
+        rejections, 1,
+        "the retry is answered without a second commit"
+    );
+}
+
+#[tokio::test]
+async fn after_reopening_the_log_a_retry_still_returns_the_original_reply() {
+    let (_state, store, session_id) = seeded_store();
+    let mut first_run = LoopHarness::root_resumed(
+        tempfile::tempdir().unwrap(),
+        store.clone(),
+        session_id,
+        inert_provider(),
+        Arc::new(inert_provider()),
+        Vec::new(),
+    );
+    let id = uuid::Uuid::new_v4();
+    let original = reply_of(send_request(&first_run, id, submit("hello"))).await;
+    assert!(matches!(original, Reply::Accepted { .. }), "{original:?}");
+    first_run.send(Command::Shutdown);
+    first_run.run_ended().await.unwrap();
+    drop(first_run);
+
+    let mut reopened = LoopHarness::root_resumed(
+        tempfile::tempdir().unwrap(),
+        store,
+        session_id,
+        inert_provider(),
+        Arc::new(inert_provider()),
+        Vec::new(),
+    );
+    let retried = reply_of(send_request(&reopened, id, submit("hello"))).await;
+
+    assert_eq!(retried, original);
+    let session = reopened.session_until(|s| user_turns(s) >= 1).await;
+    assert_eq!(user_turns(&session), 1, "the retry added no turn");
+}
+
+#[tokio::test]
+async fn a_rejection_on_disk_is_answered_again_after_reopening() {
+    let (_state, store, session_id) = seeded_store();
+    let mut first_run = LoopHarness::root_resumed(
+        tempfile::tempdir().unwrap(),
+        store.clone(),
+        session_id,
+        inert_provider(),
+        Arc::new(inert_provider()),
+        Vec::new(),
+    );
+    // A turn gives the root a log that keeps its `Rejected` line.
+    reply_of(send_request(
+        &first_run,
+        uuid::Uuid::new_v4(),
+        submit("hello"),
+    ))
+    .await;
+    let id = uuid::Uuid::new_v4();
+    let rejected = reply_of(send_request(&first_run, id, submit("   "))).await;
+    assert_eq!(
+        rejected,
+        Reply::Rejected {
+            reason: Rejection::Blank
+        }
+    );
+    first_run.send(Command::Shutdown);
+    first_run.run_ended().await.unwrap();
+    drop(first_run);
+
+    let (reopened, _view) =
+        LiveSession::start_mode(store, StartupSessionMode::Resume(session_id)).unwrap();
+
+    assert_eq!(reopened.reply_for(id), Some(rejected));
+}
+
+#[tokio::test]
+async fn a_request_that_left_no_line_is_answered_from_memory() {
+    // A rejection on a root with no turns writes no line (and the root has no log to reopen), so
+    // only this process can answer the retry.
+    let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let id = uuid::Uuid::new_v4();
+    let rejected = Reply::Rejected {
+        reason: Rejection::Blank,
+    };
+    assert_eq!(
+        reply_of(send_request(&harness, id, submit(""))).await,
+        rejected
+    );
+    assert_eq!(
+        reply_of(send_request(&harness, id, submit(""))).await,
+        rejected
+    );
+}
+
+#[tokio::test]
+async fn an_enveloped_command_commits_one_batch_carrying_its_request_id() {
+    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let id = uuid::Uuid::new_v4();
+    let reply = reply_of(send_request(&harness, id, submit("hello"))).await;
+    harness.session_until(|s| user_turns(s) == 1).await;
+
+    let lines = log_of(&harness).await;
+    let own: Vec<&LogLine> = lines
+        .iter()
+        .filter(|line| line.request_id == Some(id))
+        .filter(|line| !matches!(line.event, SessionEvent::Created { .. }))
+        .collect();
+
+    assert!(own.len() > 1, "the submission is several events: {lines:?}");
+    assert_eq!(own.iter().filter(|line| line.end).count(), 1);
+    assert!(own.last().unwrap().end);
+    let (first, last) = (own[0].seq, own.last().unwrap().seq);
+    assert_eq!(
+        last - first + 1,
+        own.len() as u64,
+        "the batch is contiguous"
+    );
+    // The Accepted range holds the request's own events, and the log's `Created` is not one.
+    assert_eq!(reply, Reply::Accepted { seqs: first..=last });
+}
+
+#[tokio::test]
+async fn commands_without_an_envelope_log_no_request_id() {
+    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    harness.send(submit("hello"));
+    harness.session_until(|s| user_turns(s) == 1).await;
+
+    let lines = log_of(&harness).await;
+
+    assert!(!lines.is_empty());
+    assert!(lines.iter().all(|line| line.request_id.is_none()));
+}
+
+/// The event channel of the provider call the loop makes next.
+async fn next_stream(
+    calls: &mut mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>,
+) -> mpsc::UnboundedSender<ProviderEvent> {
+    tokio::time::timeout(std::time::Duration::from_secs(3), calls.recv())
+        .await
+        .expect("the provider was called")
+        .expect("the call channel is open")
+}
+
+fn last_assistant_status(session: &Session) -> Option<TurnStatus> {
+    session.turns().iter().rev().find_map(|turn| match &**turn {
+        Turn::Assistant(assistant) => Some(assistant.status()),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn a_cancel_retried_after_a_new_turn_started_leaves_that_turn_streaming() {
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(calls_tx),
+        Arc::new(inert_provider()),
+        Vec::new(),
+    );
+    harness.send(submit("first"));
+    let first = next_stream(&mut calls).await;
+    first.send(ProviderEvent::TextDelta("one".into())).unwrap();
+    harness
+        .session_until(|s| last_assistant_status(s) == Some(TurnStatus::Streaming))
+        .await;
+    let id = uuid::Uuid::new_v4();
+    let original = reply_of(send_request(&harness, id, Command::Cancel)).await;
+
+    harness.send(submit("second"));
+    let second = next_stream(&mut calls).await;
+    second.send(ProviderEvent::TextDelta("two".into())).unwrap();
+    harness
+        .session_until(|s| {
+            user_turns(s) == 2 && last_assistant_status(s) == Some(TurnStatus::Streaming)
+        })
+        .await;
+    let retried = reply_of(send_request(&harness, id, Command::Cancel)).await;
+
+    assert_eq!(retried, original);
+    second
+        .send(ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        })
+        .unwrap();
+    harness
+        .session_until(|s| last_assistant_status(s) == Some(TurnStatus::Finalized))
+        .await;
+}
+
+#[tokio::test]
+async fn a_request_addressed_to_the_root_session_is_answered() {
+    let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let (reply, receiver) = ReplySender::channel();
+    harness.send(Command::SessionCommand {
+        session_id: harness.id,
+        command: Box::new(Command::Request {
+            request_id: uuid::Uuid::new_v4(),
+            reply,
+            command: Box::new(Command::Cancel),
+        }),
+    });
+
+    let answered = reply_of(receiver).await;
+
+    assert!(matches!(answered, Reply::Accepted { .. }), "{answered:?}");
+}
+
+mod provider_switch {
+    use super::super::super::provider_switch_tests::{
+        Behaviour, Resolution, inert_child, model, resolution_started, run_turn,
+        snapshot_with_model, switching,
+    };
+    use super::*;
+
+    fn gate() -> &'static tokio::sync::Notify {
+        Box::leak(Box::new(tokio::sync::Notify::new()))
+    }
+
+    fn approval() -> Command {
+        Command::ToolApproval {
+            tool_item_id: uuid::Uuid::new_v4(),
+            decision: Decision::Approve { note: None },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_decision_refused_during_a_switch_does_not_reject_the_switch() {
+        let gate = gate();
+        let picked = model("openrouter/moonshotai/kimi-k3");
+        let mut s = switching(
+            Behaviour::Answer,
+            Resolution::Gated(gate, Behaviour::Answer),
+            inert_child(),
+        );
+        run_turn(&mut s.harness, "hello").await;
+        let switch = send_request(
+            &s.harness,
+            uuid::Uuid::new_v4(),
+            Command::SetModel(picked.clone()),
+        );
+        resolution_started(&s).await;
+
+        s.harness.send(approval());
+        gate.notify_one();
+
+        snapshot_with_model(&mut s.harness, &picked).await;
+        let reply = reply_of(switch).await;
+        assert!(
+            matches!(reply, Reply::Accepted { ref seqs } if !seqs.is_empty()),
+            "{reply:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_made_during_a_switch_gets_its_own_reply_and_the_switch_is_answered_after_its_effect()
+     {
+        let gate = gate();
+        let picked = model("openrouter/moonshotai/kimi-k3");
+        let mut s = switching(
+            Behaviour::Answer,
+            Resolution::Gated(gate, Behaviour::Answer),
+            inert_child(),
+        );
+        run_turn(&mut s.harness, "hello").await;
+        let mut switch = send_request(
+            &s.harness,
+            uuid::Uuid::new_v4(),
+            Command::SetModel(picked.clone()),
+        );
+        resolution_started(&s).await;
+
+        let nested = reply_of(send_request(&s.harness, uuid::Uuid::new_v4(), approval())).await;
+
+        assert_eq!(
+            nested,
+            Reply::Rejected {
+                reason: Rejection::NotWaiting
+            }
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut switch)
+                .await
+                .is_err(),
+            "the switch has not happened, so it is not answered"
+        );
+        gate.notify_one();
+        let reply = reply_of(switch).await;
+        assert!(
+            matches!(reply, Reply::Accepted { ref seqs } if !seqs.is_empty()),
+            "{reply:?}"
+        );
+        snapshot_with_model(&mut s.harness, &picked).await;
+    }
+}

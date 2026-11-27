@@ -4,11 +4,12 @@
 
 use super::prompt_decisions::refuse_reply;
 use super::root_subagents::{RootSubagents, route_command};
-use super::{TurnActivity, record_submission, send_error};
+use super::{TurnActivity, record_submission, refuse_switch, send_error};
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, Command, ProviderEntry};
 use crate::agent::types::CallSettings;
+use crate::agent::types::event::Rejection;
 use crate::auth::{CredentialStatus, credential_status};
 use crate::config::{ModelId, ProviderKind, Setting};
 use crate::prompt::{PromptMode, PromptModeRegistry};
@@ -195,7 +196,7 @@ impl<P> ActiveChoice<P> {
             return Change::Unchanged;
         };
         self.mode = mode.clone();
-        live.update(|session| session.live_mut().set_mode(mode_id));
+        live.change(|draft| draft.live_mut().set_mode(mode_id));
         Change::Applied
     }
 
@@ -212,7 +213,7 @@ impl<P> ActiveChoice<P> {
             Setting::Mode(mode_id) => self.set_mode(mode_id, live),
             Setting::ReasoningEffort(effort) => {
                 self.settings.reasoning_effort = *effort;
-                live.update(|session| session.set_reasoning_effort(*effort));
+                live.change(|draft| draft.set_reasoning_effort(*effort));
                 Change::Applied
             }
             Setting::Theme(_)
@@ -228,7 +229,7 @@ impl<P> ActiveChoice<P> {
     /// Switches the model within the current provider for future provider calls.
     fn apply_model(&mut self, model: ModelId, live: &mut LiveSession) -> Change {
         self.settings.model = model.clone();
-        live.update(|session| session.set_model(model));
+        live.change(|draft| draft.set_model(model));
         Change::Applied
     }
 
@@ -236,8 +237,8 @@ impl<P> ActiveChoice<P> {
     /// stream): a model of the current provider applies, another provider is refused. When idle,
     /// a cross-provider switch resolves the new provider while still serving Shutdown and Cancel
     /// (either abandons the switch), routing child commands, accepting `/quit` and refusing
-    /// everything else, then swaps provider, settings and Session settings; the background saver
-    /// stores the new Model ID. A failed resolution reports an error and changes nothing.
+    /// everything else, then swaps provider, settings and Session settings; the commit logs the
+    /// new Model ID. A failed resolution reports an error and changes nothing.
     pub(super) async fn set_model(
         &mut self,
         model: ModelId,
@@ -248,38 +249,51 @@ impl<P> ActiveChoice<P> {
             return self.apply_model(model, live);
         }
         let Some(mut wait) = wait else {
-            send_error(live, AgentError::Other(TURN_ACTIVE_REFUSAL.into()));
+            refuse_switch(live, TURN_ACTIVE_REFUSAL.into());
             return Change::Unchanged;
         };
         let kind = model.provider();
         let Some(switch) = self.switch.as_ref() else {
-            send_error(
-                live,
-                AgentError::Other("provider switching is unavailable".into()),
-            );
+            refuse_switch(live, "provider switching is unavailable".into());
             return Change::Unchanged;
         };
         let mut resolving = (switch.resolve)(kind);
         let resolved = loop {
             tokio::select! {
                 biased;
-                _ = live.closed() => return Change::Shutdown,
+                _ = live.closed() => {
+                    live.record_rejection(Rejection::SwitchCancelled);
+                    return Change::Shutdown;
+                }
                 cmd = wait.commands.recv() => {
-                    let Some(cmd) = cmd else { return Change::Shutdown };
-                    let Some(cmd) = route_command(
+                    let Some(cmd) = cmd else {
+                        live.record_rejection(Rejection::SwitchCancelled);
+                        return Change::Shutdown;
+                    };
+                    // The switch's own request is put aside: what arrives now is answered on
+                    // its own. Cancel or Shutdown abandons the switch.
+                    let switch_request = live.suspend_request();
+                    let routed = route_command(
                         wait.children.as_deref_mut(),
                         live.session().id(),
                         cmd,
                         live,
                     )
-                    .await
-                    else {
-                        continue;
+                    .await;
+                    let change = match routed {
+                        Some(Command::Shutdown) => Some(Change::Shutdown),
+                        Some(Command::Cancel) => Some(Change::Unchanged),
+                        Some(other) => {
+                            answer_while_switching(other, wait.skills, live);
+                            None
+                        }
+                        None => None,
                     };
-                    match cmd {
-                        Command::Shutdown => return Change::Shutdown,
-                        Command::Cancel => return Change::Unchanged,
-                        other => answer_while_switching(other, wait.skills, live),
+                    live.finish_request();
+                    live.resume_request(switch_request);
+                    if let Some(change) = change {
+                        live.record_rejection(Rejection::SwitchCancelled);
+                        return change;
                     }
                 }
                 resolved = &mut resolving => break resolved,
@@ -297,7 +311,7 @@ impl<P> ActiveChoice<P> {
                     "could not switch to {}: credentials unavailable",
                     kind.as_str()
                 );
-                send_error(live, AgentError::Other(message));
+                refuse_switch(live, message);
                 Change::Unchanged
             }
         }

@@ -2,6 +2,9 @@
 //! that would otherwise leave the session in a state `validate()` rejects.
 
 use super::*;
+use crate::agent::types::apply_certain_decider;
+use crate::agent::types::apply_decider;
+use crate::agent::types::event::ApplyError;
 use chrono::Duration;
 
 fn assert_session_valid(session: &Session) {
@@ -11,12 +14,14 @@ fn assert_session_valid(session: &Session) {
 #[test]
 fn second_pending_user_turn_is_refused() {
     let mut session = Session::default();
-    let first = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
+    let first = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
 
     assert_eq!(
-        session.create_pending_user_turn(UserMessage::new("second")),
+        apply_decider(&mut session, |s| s
+            .create_pending_user_turn(UserMessage::new("second"))),
         Err(UserTurnUpdateError::PendingUserTurnExists)
     );
 
@@ -24,44 +29,46 @@ fn second_pending_user_turn_is_refused() {
     assert_eq!(session.pending_user_turn_id(), Some(first));
     assert_session_valid(&session);
     // Once the first is no longer Pending a new one is accepted.
-    session.mark_user_turn_ready(first).unwrap();
-    session
-        .create_pending_user_turn(UserMessage::new("second"))
-        .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(first)).unwrap();
+    apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("second"))
+    })
+    .unwrap();
     assert_session_valid(&session);
 }
 
 #[test]
 fn second_active_assistant_turn_is_refused() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
 
     assert_eq!(
-        session.start_assistant_turn(),
+        apply_start_assistant_turn(&mut session),
         Err(AssistantTurnUpdateError::AssistantTurnActive)
     );
-    session.await_tool_response();
+    apply_certain_decider(&mut session, |s| s.await_tool_response());
     assert_eq!(
-        session.start_assistant_turn(),
+        apply_start_assistant_turn(&mut session),
         Err(AssistantTurnUpdateError::AssistantTurnActive)
     );
 
     assert_eq!(session.turns().len(), 1);
     assert_session_valid(&session);
-    session.interrupt_assistant_turn();
-    session.start_assistant_turn().unwrap();
+    apply_certain_decider(&mut session, |s| s.interrupt_assistant_turn());
+    apply_start_assistant_turn(&mut session).unwrap();
     assert_session_valid(&session);
 }
 
 #[test]
 fn finalizing_a_turn_settles_its_open_tool_items() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let tool = session
-        .append_provider_tool_call("fc_1", "call_1", "read", "{}")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let tool = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "read", "{}")
+    })
+    .unwrap();
 
-    session.finalize_assistant_turn().unwrap();
+    apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
 
     assert_eq!(
         session.tool_item_status(tool),
@@ -74,13 +81,14 @@ fn finalizing_a_turn_settles_its_open_tool_items() {
 #[test]
 fn interrupting_a_turn_settles_its_open_tool_items() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let tool = session
-        .append_provider_tool_call("fc_1", "call_1", "read", "{}")
-        .unwrap();
-    session.await_tool_response();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let tool = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "read", "{}")
+    })
+    .unwrap();
+    apply_certain_decider(&mut session, |s| s.await_tool_response());
 
-    session.interrupt_assistant_turn();
+    apply_certain_decider(&mut session, |s| s.interrupt_assistant_turn());
 
     assert_eq!(
         session.tool_item_status(tool),
@@ -97,9 +105,10 @@ fn invalid_checklists_are_refused_and_leave_the_current_one() {
         status,
     };
     let mut session = Session::default();
-    session
-        .replace_todos(vec![item("keep", TodoStatus::Todo)])
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.replace_todos(vec![item("keep", TodoStatus::Todo)])
+    })
+    .unwrap();
 
     let blank = vec![item("  ", TodoStatus::Todo)];
     let two_in_progress = vec![
@@ -111,8 +120,8 @@ fn invalid_checklists_are_refused_and_leave_the_current_one() {
         .collect::<Vec<_>>();
     for invalid in [blank, two_in_progress, too_many] {
         assert!(matches!(
-            session.replace_todos(invalid),
-            Err(SessionValidationError::InvalidTodos(_))
+            apply_decider(&mut session, |s| s.replace_todos(invalid)),
+            Err(ApplyError::Invalid(SessionValidationError::InvalidTodos(_)))
         ));
     }
 
@@ -127,35 +136,37 @@ fn invalid_checklists_are_refused_and_leave_the_current_one() {
 fn end_times_are_clamped_to_the_turn_start() {
     let future = Utc::now() + Duration::hours(1);
     let mut session = Session::default();
-    let user = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
+    let user = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
     Arc::make_mut(&mut session.turns[0])
         .as_user_mut()
         .unwrap()
         .set_started_at_for_test(future);
-    session
-        .append_to_user_turn(user, UserMessage::new("more"))
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_to_user_turn(user, UserMessage::new("more"))
+    })
+    .unwrap();
     assert_eq!(session.turns[0].as_user().unwrap().ended_at(), future);
 
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
     Arc::make_mut(&mut session.turns[1])
         .as_assistant_mut()
         .unwrap()
         .set_started_at_for_test(future);
-    session.finalize_assistant_turn().unwrap();
+    apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
     assert_eq!(
         session.turns[1].as_assistant().unwrap().ended_at(),
         Some(future)
     );
 
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
     Arc::make_mut(&mut session.turns[2])
         .as_assistant_mut()
         .unwrap()
         .set_started_at_for_test(future);
-    session.interrupt_assistant_turn();
+    apply_certain_decider(&mut session, |s| s.interrupt_assistant_turn());
     assert_eq!(
         session.turns[2].as_assistant().unwrap().ended_at(),
         Some(future)

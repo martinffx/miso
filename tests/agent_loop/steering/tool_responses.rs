@@ -17,12 +17,11 @@ async fn tool_response_completes_the_matching_tool_item_output() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, _session) =
-        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
     let (session, tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Pending);
+    let runtime = start_runtime_with_session(store, session);
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 
@@ -92,12 +91,11 @@ async fn tool_response_rejects_unknown_tool_item_ids() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, _session) =
-        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
     let (session, _tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Pending);
+    let runtime = start_runtime_with_session(store, session);
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 
@@ -122,12 +120,11 @@ async fn tool_response_rejects_terminal_tool_items() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, _session) =
-        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
     let (session, tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Completed);
+    let runtime = start_runtime_with_session(store, session);
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 
@@ -152,12 +149,11 @@ async fn tool_response_rejects_running_tool_items() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, _session) =
-        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
     let (session, tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Running);
+    let runtime = start_runtime_with_session(store, session);
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 

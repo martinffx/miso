@@ -6,58 +6,62 @@ use serde_json::json;
 #[test]
 fn generic_approval_and_terminal_result_preserve_domain_errors() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let id = session
-        .append_provider_tool_call("provider", "call", "runtime_action", "{}")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("provider", "call", "runtime_action", "{}")
+    })
+    .unwrap();
     let mut request = GateRequest::new(json!({"resolved":true}));
     request.approval = Some(ApprovalRequest {
         shell: None,
         title: "Review runtime action".into(),
         details: json!({"resource":"record"}),
     });
-    session.prepare_provider_tool(id, request).unwrap();
-    session.approve_provider_tool(id, Approver::Auto).unwrap();
-    session.start_provider_tool_item(id).unwrap();
+    apply_decider(&mut session, |s| s.prepare_provider_tool(id, request)).unwrap();
+    apply_decider(&mut session, |s| {
+        s.approve_provider_tool(id, Approver::Auto)
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_provider_tool_item(id)).unwrap();
     let result =
         ToolResult::from_execution(Err(ToolError::failure("service_busy", "try later")), true);
-    session.settle_provider_tool(id, result.clone()).unwrap();
+    apply_decider(&mut session, |s| s.settle_provider_tool(id, result.clone())).unwrap();
     assert_eq!(
         session.provider_tool_item(id).unwrap().result(),
         Some(&result)
     );
-    assert!(session.settle_provider_tool(id, result).is_err());
+    assert!(apply_decider(&mut session, |s| s.settle_provider_tool(id, result)).is_err());
 }
 
 #[test]
 fn generic_settlement_rejects_invalid_transitions_and_payloads_atomically() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let id = session
-        .append_provider_tool_call("p", "c", "runtime", "{}")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("p", "c", "runtime", "{}")
+    })
+    .unwrap();
     let before = session.clone();
     assert!(
-        session
-            .settle_provider_tool(
-                id,
-                ToolResult::from_execution(Err(ToolError::denied("no")), false)
-            )
-            .is_err()
+        apply_decider(&mut session, |s| s.settle_provider_tool(
+            id,
+            ToolResult::from_execution(Err(ToolError::denied("no")), false)
+        ))
+        .is_err()
     );
     assert_eq!(session, before);
-    session
-        .prepare_provider_tool(id, GateRequest::new(json!({})))
-        .unwrap();
-    session.start_provider_tool_item(id).unwrap();
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(id, GateRequest::new(json!({})))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_provider_tool_item(id)).unwrap();
     let before = session.clone();
     assert!(
-        session
-            .settle_provider_tool(
-                id,
-                ToolResult::from_execution(Err(ToolError::cancelled()), false)
-            )
-            .is_err()
+        apply_decider(&mut session, |s| s.settle_provider_tool(
+            id,
+            ToolResult::from_execution(Err(ToolError::cancelled()), false)
+        ))
+        .is_err()
     );
     assert_eq!(session, before);
 }
@@ -66,10 +70,11 @@ fn generic_settlement_rejects_invalid_transitions_and_payloads_atomically() {
 /// whose `lifecycle` the caller replaces.
 fn session_json_with_lifecycle(lifecycle: serde_json::Value) -> serde_json::Value {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    session
-        .append_provider_tool_call("p", "c", "runtime", "{}")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("p", "c", "runtime", "{}")
+    })
+    .unwrap();
     let mut value = serde_json::to_value(&session).unwrap();
     value["turns"][0]["Assistant"]["items"][0]["Tool"]["lifecycle"] = json!({"Exec": lifecycle});
     value
@@ -164,10 +169,11 @@ fn a_call_that_never_left_its_prompt_can_only_be_cancelled_or_failed() {
 
 fn session_violating_provider_arguments_rule() -> Session {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let id = session
-        .append_provider_tool_call("p", "c", "runtime", "{}")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("p", "c", "runtime", "{}")
+    })
+    .unwrap();
     let Some(Turn::Assistant(assistant)) = session.turns.back_mut().map(Arc::make_mut) else {
         unreachable!()
     };
@@ -187,10 +193,11 @@ fn session_violating_provider_arguments_rule() -> Session {
 
 fn session_violating_denied_gate_rule() -> Session {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    session
-        .append_provider_tool_call("p", "c", "runtime", "{}")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("p", "c", "runtime", "{}")
+    })
+    .unwrap();
     let Some(Turn::Assistant(assistant)) = session.turns.back_mut().map(Arc::make_mut) else {
         unreachable!()
     };
@@ -226,20 +233,24 @@ fn a_gated_lifecycle_without_its_approval_is_rejected_at_parse() {
 #[test]
 fn provider_transitions_cannot_reach_a_state_missing_approval_facts() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let id = session
-        .append_provider_tool_call("p", "c", "runtime", "{}")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("p", "c", "runtime", "{}")
+    })
+    .unwrap();
     // Unprepared: cannot be approved, started, or denied.
-    assert!(session.approve_provider_tool(id, Approver::Auto).is_err());
-    assert!(session.start_provider_tool_item(id).is_err());
     assert!(
-        session
-            .settle_provider_tool(
-                id,
-                ToolResult::from_execution(Err(ToolError::denied("no")), false)
-            )
-            .is_err()
+        apply_decider(&mut session, |s| s
+            .approve_provider_tool(id, Approver::Auto))
+        .is_err()
+    );
+    assert!(apply_decider(&mut session, |s| s.start_provider_tool_item(id)).is_err());
+    assert!(
+        apply_decider(&mut session, |s| s.settle_provider_tool(
+            id,
+            ToolResult::from_execution(Err(ToolError::denied("no")), false)
+        ))
+        .is_err()
     );
     session.assert_round_trips_for_test();
 }
@@ -247,10 +258,11 @@ fn provider_transitions_cannot_reach_a_state_missing_approval_facts() {
 #[test]
 fn tool_items_reject_unknown_keys_and_empty_correlation_ids() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    session
-        .append_provider_tool_call("p", "c", "read", "{}")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("p", "c", "read", "{}")
+    })
+    .unwrap();
     let item = serde_json::to_value(&session).unwrap()["turns"][0]["Assistant"]["items"][0]["Tool"]
         .clone();
     serde_json::from_value::<ToolItem>(item.clone()).unwrap();
@@ -294,63 +306,81 @@ fn tool_items_reject_unknown_keys_and_empty_correlation_ids() {
 #[test]
 fn complete_tool_item_refuses_a_provider_call_that_was_never_prepared() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let id = session
-        .append_provider_tool_call("fc_1", "call_1", "read", "{}")
-        .unwrap();
-    session.await_tool_response();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "read", "{}")
+    })
+    .unwrap();
+    apply_certain_decider(&mut session, |s| s.await_tool_response());
     let before = session.clone();
 
-    let result = session.complete_tool_item(id, UserMessage::new("done"));
+    let result = apply_decider(&mut session, |s| {
+        s.complete_tool_item(id, UserMessage::new("done"))
+    });
 
     assert_eq!(result, Err(ToolItemUpdateError::InvalidToolStatus));
     assert_eq!(session, before);
     session.assert_round_trips_for_test();
 
-    session
-        .prepare_provider_tool(id, GateRequest::new(json!({})))
-        .unwrap();
-    session
-        .complete_tool_item(id, UserMessage::new("done"))
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(id, GateRequest::new(json!({})))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.complete_tool_item(id, UserMessage::new("done"))
+    })
+    .unwrap();
     session.assert_round_trips_for_test();
 }
 
 #[test]
 fn only_a_call_waiting_for_a_decision_can_be_approved() {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    let id = session
-        .append_provider_tool_call("provider", "call", "runtime_action", "{}")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("provider", "call", "runtime_action", "{}")
+    })
+    .unwrap();
     let mut request = GateRequest::new(json!({"resolved": true}));
     request.approval = Some(ApprovalRequest {
         shell: None,
         title: "Review runtime action".into(),
         details: json!({"resource": "record"}),
     });
-    session.prepare_provider_tool(id, request).unwrap();
-    session.approve_provider_tool(id, Approver::Auto).unwrap();
+    apply_decider(&mut session, |s| s.prepare_provider_tool(id, request)).unwrap();
+    apply_decider(&mut session, |s| {
+        s.approve_provider_tool(id, Approver::Auto)
+    })
+    .unwrap();
     let approved = session.clone();
 
     // The loop filters decisions to waiting calls, so a second approval is refused and changes
     // nothing.
-    assert!(session.approve_provider_tool(id, Approver::Auto).is_err());
+    assert!(
+        apply_decider(&mut session, |s| s
+            .approve_provider_tool(id, Approver::Auto))
+        .is_err()
+    );
     assert_eq!(session, approved);
     session.assert_round_trips_for_test();
 
     // Nor does a running call become approvable.
-    session.start_provider_tool_item(id).unwrap();
-    assert!(session.approve_provider_tool(id, Approver::Auto).is_err());
+    apply_decider(&mut session, |s| s.start_provider_tool_item(id)).unwrap();
+    assert!(
+        apply_decider(&mut session, |s| s
+            .approve_provider_tool(id, Approver::Auto))
+        .is_err()
+    );
 }
 
 /// A session with one provider `question` call, as JSON whose `lifecycle` the caller replaces.
 fn question_session_json_with_lifecycle(lifecycle: serde_json::Value) -> serde_json::Value {
     let mut session = Session::default();
-    session.start_assistant_turn().unwrap();
-    session
-        .append_provider_tool_call("p", "c", "question", "{}")
-        .unwrap();
+    apply_start_assistant_turn(&mut session).unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("p", "c", "question", "{}")
+    })
+    .unwrap();
     let mut value = serde_json::to_value(&session).unwrap();
     value["turns"][0]["Assistant"]["items"][0]["Tool"]["lifecycle"] = lifecycle;
     value

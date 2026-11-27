@@ -92,10 +92,12 @@ pub(super) fn rejection_of(
 mod approval_decisions;
 mod publishing;
 mod reference_materialization;
+mod request_replies;
 mod shell_protocol_errors;
 mod shell_stream_failure;
 mod skills_and_settlement;
 mod todo_settlement;
+mod tool_progress;
 
 /// An inert placeholder provider for a `LoopHarness::root`/`root_resumed`
 /// argument the test never drives (its `stream()` is invoked but fed no

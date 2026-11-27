@@ -9,10 +9,10 @@ async fn initial_settings_are_passed_to_provider() {
     let settings = CallSettings::with_model("openai/gpt-test-model".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -49,10 +49,10 @@ async fn same_agent_session_id_is_reused_across_turns() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -91,10 +91,10 @@ async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() 
     let settings = CallSettings::with_model("openai/gpt-before-clear".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -134,14 +134,13 @@ async fn set_model_updates_session_settings_model() {
     let settings = CallSettings::with_model("openai/gpt-before".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         ScriptedProvider::new(vec![], ProviderObservations::default()),
         settings,
-        session,
         runtime,
     ));
 
@@ -173,7 +172,7 @@ async fn startup_mode_controls_future_request_projection() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
@@ -183,7 +182,6 @@ async fn startup_mode_controls_future_request_projection() {
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             ToolLimits::default(),
@@ -229,7 +227,7 @@ async fn set_mode_changes_future_projection_without_session_turn() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
     let instructions = InstructionSet::new(vec![InstructionFile::new(
         InstructionScope::Global,
@@ -244,7 +242,6 @@ async fn set_mode_changes_future_projection_without_session_turn() {
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             ToolLimits::default(),

@@ -1,0 +1,301 @@
+//! Deciders for the Session-level fields and delegated results: delegation outcome, the
+//! checklist, shell rules, the stored Model ID, Pending Restorations, and the delivery of a
+//! child's result. Each reads the Session and returns the Session Events that make one change
+//! durable; a change that alters nothing returns no events, so nothing publishes.
+//!
+//! Runtime settings are in-memory only and never events: the draft sets them beside the fold
+//! (`SessionDraft::replace_settings`, `set_model`, `set_reasoning_effort`).
+
+use std::sync::Arc;
+
+use chrono::Utc;
+use uuid::Uuid;
+
+use super::decider::Decided;
+use super::delegation::AlreadySettled;
+use super::event::{ApplyError, SessionDraft, SessionEvent, SessionField, is_logged, turn_id};
+use super::{
+    CallSettings, DelegatedResultTurn, Effort, ResultAttribution, ResultDeliveryState, RunOutcome,
+    Session, SessionKind, SessionValidationError, SettleError, Turn, TurnHeader, TurnId,
+};
+use crate::agent::shell_permissions::PermissionRule;
+use crate::agent::todo::TodoItem;
+use crate::config::ModelId;
+
+fn delegated_has_no_rules() -> ApplyError {
+    ApplyError::Invalid(SessionValidationError::InvalidShellRules(
+        "a delegated session reads its delegating session's rules".into(),
+    ))
+}
+
+/// Records `outcome` on `kind`'s metadata. Forward-only: a settled child keeps its first outcome,
+/// and a root has none to settle.
+pub(super) fn settle_kind(kind: &mut SessionKind, outcome: RunOutcome) -> Result<(), SettleError> {
+    match kind {
+        SessionKind::Root { .. } => Err(SettleError::NotDelegated),
+        SessionKind::Delegated(metadata) if metadata.is_settled() => Err(AlreadySettled.into()),
+        SessionKind::Delegated(metadata) => Ok(Arc::make_mut(metadata).settle(outcome)?),
+    }
+}
+
+impl ApplyError {
+    /// The message for a refused request: the session rule's own wording, without the framing
+    /// that names the event.
+    pub(crate) fn request_message(&self) -> String {
+        match self {
+            ApplyError::Invalid(error) => error.to_string(),
+            other => other.to_string(),
+        }
+    }
+}
+
+impl Session {
+    /// Records the terminal outcome of a delegated child run. Refused on a root and on a child
+    /// that already settled.
+    pub(crate) fn settle_delegation(&self, outcome: RunOutcome) -> Result<Decided<()>, ApplyError> {
+        // Settling a copy of the kind is the check; the event applies the same change.
+        settle_kind(&mut self.kind.clone(), outcome.clone())?;
+        Ok(Decided::new(
+            (),
+            vec![SessionEvent::SessionSet(SessionField::DelegationOutcome(
+                outcome,
+            ))],
+        ))
+    }
+
+    /// Imports a committed terminal child outcome once, only into its owner, as a Pending
+    /// delegated result. The value is whether a result was imported.
+    pub(crate) fn import_child_result(&self, child: &Session) -> Decided<bool> {
+        let Some(delegation) = child.delegation() else {
+            return Decided::new(false, Vec::new());
+        };
+        let Some(outcome) = delegation.outcome() else {
+            return Decided::new(false, Vec::new());
+        };
+        if delegation.delegating_session_id != self.id || self.turns.iter().any(|turn| {
+            matches!(&**turn, Turn::DelegatedResult(result) if result.attribution.child_session_id == child.id)
+        }) {
+            return Decided::new(false, Vec::new());
+        }
+        Decided::new(
+            true,
+            vec![SessionEvent::TurnUpserted {
+                after: self.logged_predecessor(None),
+                turn: TurnHeader::DelegatedResult(DelegatedResultTurn {
+                    id: Uuid::new_v4(),
+                    delivered_at: Utc::now(),
+                    attribution: ResultAttribution {
+                        child_session_id: child.id,
+                        definition: delegation.definition.clone(),
+                        color: delegation.color,
+                        label: delegation.label.clone(),
+                        outcome: outcome.clone(),
+                        delivery: ResultDeliveryState::Pending,
+                    },
+                }),
+            }],
+        )
+    }
+
+    /// A Pending result (in particular a Cancelled outcome, which waits for `explicit_prompt`)
+    /// may sit behind assistant turns that were appended, sent, and answered while it stayed
+    /// invisible to the projection. Newly selected turns are moved to the end, in their relative
+    /// order, so a result that only now becomes visible is presented as new rather than spliced
+    /// into a past position the model has already replied past. A move is a removal followed by
+    /// an upsert.
+    pub(crate) fn select_child_results(&self, explicit_prompt: bool) -> Decided<()> {
+        let selectable = |turn: &Turn| {
+            matches!(
+                turn,
+                Turn::DelegatedResult(result)
+                    if result.attribution.delivery == ResultDeliveryState::Pending
+                        && (explicit_prompt
+                            || matches!(
+                                result.attribution.outcome,
+                                RunOutcome::Completed { .. } | RunOutcome::Failed { .. }
+                            ))
+            )
+        };
+        let selected: Vec<DelegatedResultTurn> = self
+            .turns
+            .iter()
+            .filter(|turn| selectable(turn))
+            .filter_map(|turn| match &**turn {
+                Turn::DelegatedResult(result) => Some(result.clone()),
+                Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            })
+            .collect();
+        let removed = selected
+            .iter()
+            .map(|result| SessionEvent::TurnRemoved { turn_id: result.id });
+        // The last logged turn once the selected ones are gone, then each moved result after the
+        // one before it.
+        let mut previous = self
+            .turns
+            .iter()
+            .rev()
+            .find(|turn| is_logged(turn) && !selected.iter().any(|r| r.id == turn_id(turn)))
+            .map(|turn| turn_id(turn));
+        let moved = selected.iter().cloned().map(|mut result| {
+            result.attribution.delivery = ResultDeliveryState::Submitting;
+            let after = previous.replace(result.id);
+            SessionEvent::TurnUpserted {
+                turn: TurnHeader::DelegatedResult(result),
+                after,
+            }
+        });
+        Decided::new((), removed.chain(moved).collect())
+    }
+
+    /// Marks every Submitting delegated result Accepted. The value is whether there were any.
+    pub(crate) fn accept_child_results(&self) -> Decided<bool> {
+        self.change_child_delivery(
+            ResultDeliveryState::Submitting,
+            ResultDeliveryState::Accepted,
+        )
+    }
+
+    /// Returns every Submitting delegated result to Pending.
+    pub(crate) fn revert_child_results(&self) -> Decided<bool> {
+        self.change_child_delivery(
+            ResultDeliveryState::Submitting,
+            ResultDeliveryState::Pending,
+        )
+    }
+
+    fn change_child_delivery(
+        &self,
+        from: ResultDeliveryState,
+        to: ResultDeliveryState,
+    ) -> Decided<bool> {
+        let events: Vec<SessionEvent> = self
+            .turns
+            .iter()
+            .filter_map(|turn| match &**turn {
+                Turn::DelegatedResult(result) if result.attribution.delivery == from => {
+                    let mut result = result.clone();
+                    result.attribution.delivery = to;
+                    Some(SessionEvent::TurnUpserted {
+                        after: self.logged_predecessor(Some(result.id)),
+                        turn: TurnHeader::DelegatedResult(result),
+                    })
+                }
+                Turn::DelegatedResult(_)
+                | Turn::User(_)
+                | Turn::Assistant(_)
+                | Turn::Summary(_) => None,
+            })
+            .collect();
+        Decided::new(!events.is_empty(), events)
+    }
+
+    /// The durable half of a model change: a root records `model` as its stored Model ID. A
+    /// Delegated Session stores none. The runtime half is the draft's `settings_mut`.
+    pub(crate) fn set_model(&self, model: &ModelId) -> Decided<()> {
+        let events = match &self.kind {
+            SessionKind::Root { model: stored, .. } if stored.as_ref() != Some(model) => {
+                vec![SessionEvent::SessionSet(SessionField::Model(Some(
+                    model.clone(),
+                )))]
+            }
+            SessionKind::Root { .. } | SessionKind::Delegated(_) => Vec::new(),
+        };
+        Decided::new((), events)
+    }
+
+    /// Replaces the checklist wholesale, refusing an invalid one (blank or oversized content, too
+    /// many items, more than one `in_progress`) and deciding nothing for it.
+    pub(crate) fn replace_todos(&self, todos: Vec<TodoItem>) -> Result<Decided<()>, ApplyError> {
+        super::super::todo::validate_todos(todos.iter())
+            .map_err(SessionValidationError::InvalidTodos)?;
+        let events = if self.todos.iter().eq(todos.iter()) {
+            Vec::new()
+        } else {
+            vec![SessionEvent::SessionSet(SessionField::Todos(
+                todos.into_iter().collect(),
+            ))]
+        };
+        Ok(Decided::new((), events))
+    }
+
+    /// Adds shell rules, skipping ones already present. Refused on a Delegated Session, and when
+    /// the result would exceed the bound.
+    pub(crate) fn add_shell_rules(
+        &self,
+        rules: &[PermissionRule],
+    ) -> Result<Decided<()>, ApplyError> {
+        let SessionKind::Root { shell, .. } = &self.kind else {
+            return Err(delegated_has_no_rules());
+        };
+        let added = shell
+            .with_added(rules)
+            .map_err(|error| SessionValidationError::InvalidShellRules(error.to_string()))?;
+        let events = if *shell == added {
+            Vec::new()
+        } else {
+            vec![SessionEvent::SessionSet(SessionField::ShellRules(added))]
+        };
+        Ok(Decided::new((), events))
+    }
+
+    /// Removes exactly `rule`; the value is whether it was stored. Refused on a Delegated
+    /// Session.
+    pub(crate) fn remove_shell_rule(
+        &self,
+        rule: &PermissionRule,
+    ) -> Result<Decided<bool>, ApplyError> {
+        let SessionKind::Root { shell, .. } = &self.kind else {
+            return Err(delegated_has_no_rules());
+        };
+        Ok(match shell.without(rule) {
+            None => Decided::new(false, Vec::new()),
+            Some(remaining) => Decided::new(
+                true,
+                vec![SessionEvent::SessionSet(SessionField::ShellRules(
+                    remaining,
+                ))],
+            ),
+        })
+    }
+
+    /// Drops the Pending Restorations of `turn_ids`.
+    pub(crate) fn acknowledge_restorations(&self, turn_ids: &[TurnId]) -> Decided<()> {
+        let events = if self
+            .intake
+            .pending_restorations
+            .iter()
+            .any(|turn| turn_ids.contains(&turn.turn_id))
+        {
+            let mut remaining = self.intake.pending_restorations.clone();
+            remaining.retain(|turn| !turn_ids.contains(&turn.turn_id));
+            vec![SessionEvent::SessionSet(SessionField::Restorations(
+                remaining,
+            ))]
+        } else {
+            Vec::new()
+        };
+        Decided::new((), events)
+    }
+}
+
+impl SessionDraft {
+    /// Sets the runtime model and records it as the stored one.
+    pub(crate) fn set_model(&mut self, model: ModelId) {
+        let events = self.session().set_model(&model).events;
+        self.settings_mut().model = model;
+        self.apply(events)
+            .expect("a root records its model; a delegated session records none");
+    }
+
+    /// Replaces the runtime settings and records their model as the stored one.
+    pub(crate) fn replace_settings(&mut self, settings: CallSettings) {
+        let model = settings.model.clone();
+        *self.settings_mut() = settings;
+        self.set_model(model);
+    }
+
+    /// Sets the reasoning effort, a runtime setting that is never logged.
+    pub(crate) fn set_reasoning_effort(&mut self, effort: Option<Effort>) {
+        self.settings_mut().reasoning_effort = effort;
+    }
+}

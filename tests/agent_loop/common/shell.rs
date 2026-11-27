@@ -42,11 +42,10 @@ impl ShellTestAgent {
         let (runtime, view) = LiveSession::start_mode(store.clone(), mode).unwrap();
         track_flush(store, &runtime);
         remember_view(&view);
-        let session = view.observe();
+        let _session = view.observe();
         let task = tokio::spawn(run_agent_loop(sh_workspace_config(
             command_rx,
             ScriptedProvider::new(scripts, observations.clone()),
-            session,
             runtime,
             workspace.to_path_buf(),
             limits,

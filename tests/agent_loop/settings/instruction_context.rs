@@ -13,7 +13,7 @@ async fn provider_receives_composed_instruction_context_without_session_history(
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
     let instructions = InstructionSet::new(vec![
         InstructionFile::new(
@@ -36,7 +36,6 @@ async fn provider_receives_composed_instruction_context_without_session_history(
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             ToolLimits::default(),

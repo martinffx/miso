@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent::types::ItemId;
 use crate::agent::types::ToolItemStatus;
+use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
 use crate::tool::SchedulerEvent;
 use crate::tool::ToolInvocation;
 
@@ -20,20 +21,24 @@ fn todo_success(data: serde_json::Value) -> crate::tool::ToolResult {
 }
 
 fn running_todo(session: &mut Session, call: &str) -> ItemId {
-    if !session.resume_assistant_continuation() && !session.has_active_assistant_turn() {
-        session.start_assistant_turn().unwrap();
+    if !apply_certain_decider(session, |s| s.resume_assistant_continuation())
+        && !session.has_active_assistant_turn()
+    {
+        apply_start_assistant_turn(session).unwrap();
     }
-    let id = session
-        .append_provider_tool_call(call, call, "todo", r#"{"todos":[]}"#)
-        .unwrap();
-    session
-        .prepare_provider_tool(
+    let id = apply_decider(session, |s| {
+        s.append_provider_tool_call(call, call, "todo", r#"{"todos":[]}"#)
+    })
+    .unwrap();
+    apply_decider(session, |s| {
+        s.prepare_provider_tool(
             id,
             crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
         )
-        .unwrap();
-    session.start_provider_tool_item(id).unwrap();
-    session.await_tool_response();
+    })
+    .unwrap();
+    apply_decider(session, |s| s.start_provider_tool_item(id)).unwrap();
+    apply_certain_decider(session, |s| s.await_tool_response());
     id
 }
 
@@ -45,13 +50,16 @@ fn running_todo(session: &mut Session, call: &str) -> ItemId {
 /// shape -- equivalent to what it replaces, but reachable through the public
 /// `Session` API alone.
 fn pending_todo(session: &mut Session, call: &str) -> ItemId {
-    if !session.resume_assistant_continuation() && !session.has_active_assistant_turn() {
-        session.start_assistant_turn().unwrap();
+    if !apply_certain_decider(session, |s| s.resume_assistant_continuation())
+        && !session.has_active_assistant_turn()
+    {
+        apply_start_assistant_turn(session).unwrap();
     }
-    let id = session
-        .append_provider_tool_call(call, call, "todo", r#"{"todos":[]}"#)
-        .unwrap();
-    session.await_tool_response();
+    let id = apply_decider(session, |s| {
+        s.append_provider_tool_call(call, call, "todo", r#"{"todos":[]}"#)
+    })
+    .unwrap();
+    apply_certain_decider(session, |s| s.await_tool_response());
     id
 }
 
@@ -62,7 +70,7 @@ async fn finish_todo(
     id: ItemId,
     result: crate::tool::ToolResult,
 ) -> Result<(), AgentError> {
-    runtime.publish(session);
+    runtime.replace_session_for_test(session);
     let settled = work.reduce(
         runtime,
         Some(SchedulerEvent::Finished {
@@ -132,11 +140,12 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
     let (mut runtime, session_view) =
         LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
-    session
-        .replace_todos(
+    apply_decider(&mut session, |s| {
+        s.replace_todos(
             serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),
         )
-        .unwrap();
+    })
+    .unwrap();
     let before = session.todos().clone();
     let mut work = Work::new(Scheduler::new(), runtime.session());
     let cases = [
@@ -290,7 +299,7 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
             }),
             expected.clone(),
         ));
-        runtime.publish(&session);
+        runtime.replace_session_for_test(&session);
         for _ in 0..2 {
             let event = work.next_event().await;
             assert!(matches!(
@@ -304,7 +313,7 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
         work.drain(&mut runtime).await.unwrap();
         session = runtime.session().clone();
         if new_session {
-            session = runtime.begin_new_session(CallSettings::default());
+            session = runtime.begin_new_session(CallSettings::default()).await;
             assert!(session.todos().is_empty());
         } else {
             assert_eq!(serde_json::json!(session.todos()), expected["todos"]);

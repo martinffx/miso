@@ -1,6 +1,7 @@
 //! Test fixture: a real `LiveSession` over a throwaway store, standing in for the Agent.
 
 use crate::agent::live_session::{LiveSession, SessionView, StartupSessionMode};
+use crate::agent::types::apply_certain_decider;
 use crate::agent::types::{
     AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, Item, RunOutcome,
     Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
@@ -71,7 +72,9 @@ pub(crate) fn publish_child(
     store: &mut AgentStore,
     child: Session,
 ) -> bool {
-    fixture.live.update(|root| root.live_mut().put_child(child));
+    fixture
+        .live
+        .edit_for_test(|root| root.live_mut().put_child(child));
     store.pin_root();
     let before = children_slice(store.state());
     store.observe_children();
@@ -88,7 +91,7 @@ pub(crate) fn deliver(
     assert!(
         fixture
             .live
-            .update(|root| root.import_child_result(settled))
+            .edit_for_test(|root| apply_certain_decider(root, |s| s.import_child_result(settled)))
     );
     store.pin_root();
     let before = children_slice(store.state());

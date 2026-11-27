@@ -107,22 +107,6 @@ impl Session {
         }
     }
 
-    /// Test access to the delegated-result delivery transitions, which are
-    /// otherwise driven only from the agent loop. UI tests use them to
-    /// simulate a result being delivered (Pending -> Submitting -> Accepted, or
-    /// reverted) without running a loop.
-    pub(crate) fn test_select_child_results(&mut self, explicit_prompt: bool) {
-        self.select_child_results(explicit_prompt);
-    }
-
-    pub(crate) fn test_accept_child_results(&mut self) -> bool {
-        self.accept_child_results()
-    }
-
-    pub(crate) fn test_revert_child_results(&mut self) {
-        self.revert_child_results();
-    }
-
     pub fn new() -> Self {
         Self::default()
     }

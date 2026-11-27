@@ -4,7 +4,7 @@ use super::*;
 fn observe_returns_the_latest_published_session_after_a_burst() {
     let (_dir, mut live, view) = new_live();
     for index in 0..25 {
-        live.update(|session| session.set_model(format!("openai/model/{index}").parse().unwrap()));
+        live.change(|draft| draft.set_model(format!("openai/model/{index}").parse().unwrap()));
     }
     let observed = view.observe();
     assert_eq!(observed.settings().model.model(), "model/24");
@@ -16,9 +16,9 @@ fn a_real_change_publishes_exactly_once() {
     let (_dir, mut live, view) = new_live();
     let mut woken = subscribe(&live);
     let before = view.observe();
-    live.update(|session| {
-        session.set_model("openai/a/b".parse().unwrap());
-        session.set_model("openai/c/d".parse().unwrap());
+    live.change(|draft| {
+        draft.set_model("openai/a/b".parse().unwrap());
+        draft.set_model("openai/c/d".parse().unwrap());
     });
     assert!(woken.has_changed().unwrap());
     woken.borrow_and_update();
@@ -33,23 +33,25 @@ fn a_no_op_update_publishes_nothing() {
     let (_dir, mut live, view) = new_live();
     let woken = subscribe(&live);
     let before = view.observe();
-    live.update(|_| {});
+    live.change(|_| {});
     let mode = live.session().live().mode().to_string();
-    live.update(|session| session.live_mut().set_mode(&mode));
+    live.change(|draft| draft.live_mut().set_mode(&mode));
     assert!(!woken.has_changed().unwrap());
     assert!(before.same(&view.observe()));
 }
 
 #[tokio::test]
-async fn no_op_updates_write_nothing_more() {
+async fn no_op_changes_write_nothing_more() {
     let (_dir, mut live, _view) = new_live();
-    live.update(|session| add_finished_user_turn(session, "hello"));
-    wait_for_writes(&live, 1).await;
+    let id = live.session().id();
+    live.change(|draft| add_finished_user_turn(draft, "hello"));
+    live.flush().await;
+    let lines = log_lines(live.store(), id).len();
     for _ in 0..10 {
-        live.update(|_| {});
+        live.change(|_| {});
     }
     live.flush().await;
-    assert_eq!(live.write_count(), 1);
+    assert_eq!(log_lines(live.store(), id).len(), lines);
 }
 
 #[test]
@@ -57,7 +59,7 @@ fn an_update_returning_err_without_a_change_publishes_nothing() {
     let (_dir, mut live, view) = new_live();
     let woken = subscribe(&live);
     let before = view.observe();
-    let result: Result<(), &str> = live.update(|_| Err("nothing applied"));
+    let result: Result<(), &str> = live.change(|_| Err("nothing applied"));
     assert!(result.is_err());
     assert!(!woken.has_changed().unwrap());
     assert!(before.same(&view.observe()));
@@ -66,8 +68,8 @@ fn an_update_returning_err_without_a_change_publishes_nothing() {
 #[test]
 fn an_update_returning_err_after_a_partial_change_still_publishes() {
     let (_dir, mut live, view) = new_live();
-    let result: Result<(), &str> = live.update(|session| {
-        session.set_model("openai/a/b".parse().unwrap());
+    let result: Result<(), &str> = live.change(|draft| {
+        draft.set_model("openai/a/b".parse().unwrap());
         Err("failed after a step")
     });
     assert!(result.is_err());
@@ -79,19 +81,19 @@ fn a_live_only_change_publishes() {
     let (_dir, mut live, view) = new_live();
     let before = view.observe();
     let id = Uuid::new_v4();
-    live.update(|session| session.live_mut().set_tool_progress(id, progress()));
+    live.change(|draft| draft.live_mut().set_tool_progress(id, progress()));
     assert!(!before.same(&view.observe()));
 }
 
 #[tokio::test]
-async fn live_state_is_never_written_to_the_record() {
+async fn live_state_is_never_written_to_the_log() {
     let (_dir, mut live, _view) = new_live();
-    live.update(|session| {
-        session
-            .create_pending_user_turn(UserMessage::new("hi"))
+    live.change(|draft| {
+        draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("hi")))
             .unwrap()
     });
-    live.update(|session| session.live_mut().set_mode("plan-mode"));
+    live.change(|draft| draft.live_mut().set_mode("plan-mode"));
     let session = live.session().clone();
     assert_eq!(session.live().mode(), "plan-mode");
     live.flush().await;
@@ -115,7 +117,7 @@ async fn wait_for_resolves_when_the_predicate_becomes_true() {
     });
     for index in 1..=3 {
         tokio::task::yield_now().await;
-        live.update(|session| session.set_model(format!("openai/model/{index}").parse().unwrap()));
+        live.change(|draft| draft.set_model(format!("openai/model/{index}").parse().unwrap()));
     }
     let (held, model) = tokio::time::timeout(std::time::Duration::from_secs(3), waiter)
         .await
@@ -164,13 +166,15 @@ fn start_child_creates_and_persists_the_child_record() {
     assert_eq!(live.session(), &child);
 }
 
-#[test]
-fn begin_new_session_publishes_the_fresh_session() {
+#[tokio::test]
+async fn begin_new_session_publishes_the_fresh_session() {
     let (_dir, mut live, view) = new_live();
     let old_id = view.observe().id();
-    let fresh = live.begin_new_session(CallSettings::with_model(
-        "openai/custom/model".parse().unwrap(),
-    ));
+    let fresh = live
+        .begin_new_session(CallSettings::with_model(
+            "openai/custom/model".parse().unwrap(),
+        ))
+        .await;
     let observed = view.observe();
     assert_ne!(observed.id(), old_id);
     assert_eq!(observed.id(), fresh.id());

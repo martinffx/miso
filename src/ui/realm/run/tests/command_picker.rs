@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_model;
 
 #[test]
 fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
@@ -14,7 +15,7 @@ fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
         ),
     ] {
         let (mut model, mut rx) = sink_model();
-        model.update_published(|session| session.set_model("openai/gpt-5.5".parse().unwrap()));
+        model.update_published(|session| apply_model(session, "openai/gpt-5.5".parse().unwrap()));
         let closed = rendered_picker(&mut model);
         type_text(&mut model, "/");
         type_text(&mut model, query);

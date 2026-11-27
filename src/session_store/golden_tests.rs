@@ -1,11 +1,11 @@
-//! Golden-fixture round-trip tests for on-disk `SessionRecord` JSON.
+//! Golden-fixture round-trip tests for on-disk `StoredSession` JSON.
 //!
 //! These fixtures capture the `miso-session-v5` on-disk shape: every state the
 //! derived `Serialize`/`Deserialize` on the domain types can produce. They
 //! are generated from real serialized values and reviewed by eye; a change to
 //! the shape must regenerate them and bump the format marker.
 //!
-//! A fixture is loaded, deserialized into `SessionRecord`, and re-serialized;
+//! A fixture is loaded, deserialized into `StoredSession`, and re-serialized;
 //! the result is compared *structurally* (`serde_json::Value` equality)
 //! against the original file so that insignificant whitespace/formatting
 //! differences never cause a false failure, while a dropped, renamed, or
@@ -25,19 +25,19 @@ const ROOT_SESSION_WITH_SHELL_RULES: &str =
     include_str!("fixtures/root_session_with_shell_rules.json");
 const ROOT_SESSION_WITH_MODEL: &str = include_str!("fixtures/root_session_with_model.json");
 
-/// Loads a fixture, deserializes it into `SessionRecord`, and asserts that
+/// Loads a fixture, deserializes it into `StoredSession`, and asserts that
 /// re-serializing produces the exact same JSON structure (proving a lossless
 /// round trip). Returns the deserialized record for field-level assertions.
-fn assert_round_trips(fixture: &str) -> SessionRecord {
+fn assert_round_trips(fixture: &str) -> StoredSession {
     let original: serde_json::Value =
         serde_json::from_str(fixture).expect("fixture must be valid JSON");
-    let record: SessionRecord =
-        serde_json::from_str(fixture).expect("fixture must deserialize into SessionRecord");
+    let record: StoredSession =
+        serde_json::from_str(fixture).expect("fixture must deserialize into StoredSession");
     let reserialized =
-        serde_json::to_value(&record).expect("SessionRecord must re-serialize to JSON");
+        serde_json::to_value(&record).expect("StoredSession must re-serialize to JSON");
     assert_eq!(
         reserialized, original,
-        "round trip must be lossless: re-serialized SessionRecord differs from the fixture"
+        "round trip must be lossless: re-serialized StoredSession differs from the fixture"
     );
     record
 }
@@ -374,7 +374,7 @@ fn root_session_with_shell_rules_round_trips() {
 fn a_stored_model_this_build_cannot_read_loads_as_none() {
     let fixture =
         ROOT_SESSION_WITH_MODEL.replace("openrouter/moonshotai/kimi-k3", "bedrock/opus-5.5");
-    let record: SessionRecord =
+    let record: StoredSession =
         serde_json::from_str(&fixture).expect("an unknown provider must not fail the record");
 
     let SessionKind::Root { model, .. } = record.session.kind() else {

@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::types::apply_decider;
+use crate::agent::types::{apply_response_text, apply_start_assistant_turn};
 
 #[test]
 fn a_draw_after_an_applied_publish_shows_the_new_checklist_with_a_matching_layout() {
@@ -24,12 +26,13 @@ fn a_publish_is_applied_by_the_frame_that_draws_so_layout_and_rows_show_the_new_
 
     // The Agent publishes again; the UI has not observed it until the next frame.
     model.update_published_unsynced(|session| {
-        session
-            .replace_todos(vec![crate::agent::todo::TodoItem {
+        apply_decider(session, |s| {
+            s.replace_todos(vec![crate::agent::todo::TodoItem {
                 content: "Unapplied".into(),
                 status: crate::agent::todo::TodoStatus::Todo,
             }])
-            .unwrap();
+        })
+        .unwrap();
     });
     assert_eq!(
         model.agent.borrow().select(|session| session.todos().len()),
@@ -74,7 +77,7 @@ fn todo_identical_replacement_resets_scroll_once() {
 
     page_todos(&mut model, true);
     let scrolled_again = rendered_todos(&mut model);
-    session.append_response_text("continuation");
+    apply_response_text(&mut session, "continuation").unwrap();
     model.publish(session);
     assert_eq!(
         rendered_todos(&mut model),
@@ -87,18 +90,20 @@ fn todo_identical_replacement_resets_scroll_once() {
 fn start_identical_todo_replacement(
     session: &mut Session,
 ) -> (crate::agent::types::ItemId, serde_json::Value) {
-    session.start_assistant_turn().unwrap();
+    apply_start_assistant_turn(session).unwrap();
     let snapshot = serde_json::json!({"todos": session.todos()});
-    let id = session
-        .append_provider_tool_call("p", "c", "todo", snapshot.to_string())
-        .unwrap();
-    session
-        .prepare_provider_tool(
+    let id = apply_decider(session, |s| {
+        s.append_provider_tool_call("p", "c", "todo", snapshot.to_string())
+    })
+    .unwrap();
+    apply_decider(session, |s| {
+        s.prepare_provider_tool(
             id,
             crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
         )
-        .unwrap();
-    session.start_provider_tool_item(id).unwrap();
+    })
+    .unwrap();
+    apply_decider(session, |s| s.start_provider_tool_item(id)).unwrap();
     (id, snapshot)
 }
 
@@ -107,8 +112,8 @@ fn settle_todo_replacement(
     id: crate::agent::types::ItemId,
     snapshot: serde_json::Value,
 ) {
-    session
-        .settle_provider_tool(
+    apply_decider(session, |s| {
+        s.settle_provider_tool(
             id,
             crate::tool::ToolResult::from_execution(
                 Ok(crate::tool::ToolOutput {
@@ -119,7 +124,8 @@ fn settle_todo_replacement(
                 true,
             ),
         )
-        .unwrap();
+    })
+    .unwrap();
 }
 
 /// Settles a todo-tool call whose snapshot equals the current todos: an identical replacement.
@@ -328,7 +334,9 @@ fn a_child_only_publish_leaves_the_todo_rows_unchanged() {
     assert_ne!(before, top, "PgDn must move the rows");
 
     let child = harness.child(root, viewport_child(&session, "Reviewer"));
-    harness.update_child(child, |session| session.append_response_text("working"));
+    harness.update_child(child, |session| {
+        apply_response_text(session, "working").unwrap()
+    });
     assert_eq!(rendered_todos(&mut harness.model), before);
 }
 
@@ -386,8 +394,8 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
         "PageDown must move away from the top"
     );
 
-    session.start_assistant_turn().unwrap();
-    session.append_response_text("streaming");
+    apply_start_assistant_turn(&mut session).unwrap();
+    apply_response_text(&mut session, "streaming").unwrap();
     model.publish(session.clone());
     assert_eq!(
         rendered_todos(&mut model),

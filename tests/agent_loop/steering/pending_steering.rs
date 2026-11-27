@@ -13,9 +13,9 @@ async fn pending_steering_preempts_continuation_after_tools_settle_before_done()
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let first_submission = Uuid::new_v4();
     cmd_tx
@@ -102,9 +102,9 @@ async fn invalid_and_duplicate_tool_calls_are_persisted_without_synthetic_orphan
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -174,7 +174,7 @@ async fn duplicate_correlation_after_admission_does_not_obscure_tool_execution()
     );
     let settings = CallSettings::default();
     let state = tempfile::tempdir().unwrap();
-    let (runtime, session) = start_runtime_with_settings(
+    let (runtime, _session) = start_runtime_with_settings(
         session_store(state.path()),
         StartupSessionMode::New,
         settings.clone(),
@@ -184,7 +184,6 @@ async fn duplicate_correlation_after_admission_does_not_obscure_tool_execution()
         ..workspace_config(
             cmd_rx,
             provider,
-            session,
             runtime,
             workspace.path().to_path_buf(),
             ToolLimits::default(),
@@ -233,10 +232,10 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -308,10 +307,10 @@ async fn submitting_while_streaming_prepares_user_turns_immediately() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
         .send(Command::SubmitComposer {
@@ -381,10 +380,10 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) =
+    let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, session, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let first_submission = Uuid::new_v4();
     cmd_tx

@@ -1,30 +1,38 @@
 use super::*;
+use crate::agent::types::{apply_certain_decider, apply_decider};
 
 #[test]
 fn select_ready_user_turns_transitions_all_ready_turns_in_order() {
     let mut session = Session::default();
-    let first = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
-    session.mark_user_turn_ready(first).unwrap();
-    let second = session
-        .create_pending_user_turn(UserMessage::new("second"))
-        .unwrap();
-    session.mark_user_turn_ready(second).unwrap();
+    let first = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(first)).unwrap();
+    let second = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("second"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(second)).unwrap();
 
-    assert_eq!(session.select_ready_user_turns(), vec![first, second]);
+    assert_eq!(
+        apply_certain_decider(&mut session, |s| s.select_ready_user_turns()),
+        vec![first, second]
+    );
     assert_eq!(session.pending_user_turn_id(), None);
 }
 
 #[test]
 fn append_to_user_turn_accumulates_an_exact_open_turn() {
     let mut session = Session::default();
-    let first = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
-    session
-        .append_to_user_turn(first, UserMessage::new("second"))
-        .unwrap();
+    let first = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_to_user_turn(first, UserMessage::new("second"))
+    })
+    .unwrap();
 
     assert_eq!(session.turns.len(), 1);
     assert_eq!(session.pending_user_turn_id(), Some(first));
@@ -37,14 +45,16 @@ fn append_to_user_turn_accumulates_an_exact_open_turn() {
 #[test]
 fn materialization_attaches_snapshots_atomically_and_marks_ready() {
     let mut session = Session::default();
-    let id = session
-        .create_pending_user_turn(UserMessage::new("hello"))
-        .unwrap();
-    session.start_user_turn_materialization(id).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("hello"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_user_turn_materialization(id)).unwrap();
 
-    session
-        .attach_user_turn_snapshots(id, vec![user_read_tool_item("read_1")])
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.attach_user_turn_snapshots(id, vec![user_read_tool_item("read_1")])
+    })
+    .unwrap();
 
     assert_eq!(
         user_turn_status(&session.turns[0]),
@@ -55,35 +65,46 @@ fn materialization_attaches_snapshots_atomically_and_marks_ready() {
 #[test]
 fn selecting_ready_batch_preserves_unselected_materializing_accumulation() {
     let mut session = Session::default();
-    let ready = session
-        .create_pending_user_turn(UserMessage::new("ready"))
-        .unwrap();
-    session.mark_user_turn_ready(ready).unwrap();
-    let preparing = session
-        .create_pending_user_turn(UserMessage::new("@context.txt"))
-        .unwrap();
-    session.start_user_turn_materialization(preparing).unwrap();
-    assert_eq!(session.select_ready_user_turns(), vec![ready]);
+    let ready = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("ready"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(ready)).unwrap();
+    let preparing = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("@context.txt"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.start_user_turn_materialization(preparing)
+    })
+    .unwrap();
+    assert_eq!(
+        apply_certain_decider(&mut session, |s| s.select_ready_user_turns()),
+        vec![ready]
+    );
     assert_eq!(session.open_accumulation_turn_id(), Some(preparing));
-    session
-        .append_to_user_turn(preparing, UserMessage::new("more context"))
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_to_user_turn(preparing, UserMessage::new("more context"))
+    })
+    .unwrap();
 }
 
 #[test]
 fn submitting_batch_transitions_to_done_without_merging_turns() {
     let mut session = Session::default();
-    let first = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
-    session.mark_user_turn_ready(first).unwrap();
-    let second = session
-        .create_pending_user_turn(UserMessage::new("second"))
-        .unwrap();
-    session.mark_user_turn_ready(second).unwrap();
-    let batch = session.select_ready_user_turns();
+    let first = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(first)).unwrap();
+    let second = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("second"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(second)).unwrap();
+    let batch = apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
 
-    session.mark_submitting_user_turns_done(&batch).unwrap();
+    apply_decider(&mut session, |s| s.mark_submitting_user_turns_done(&batch)).unwrap();
 
     assert!(!session.has_submitting_user_turn());
     assert_eq!(user_turn_items(&session.turns[0]), Some(vec!["first"]));
@@ -93,19 +114,22 @@ fn submitting_batch_transitions_to_done_without_merging_turns() {
 #[test]
 fn submitting_batch_rolls_back_to_ready_without_merging_turns() {
     let mut session = Session::default();
-    let first = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
-    session.mark_user_turn_ready(first).unwrap();
-    let second = session
-        .create_pending_user_turn(UserMessage::new("second"))
-        .unwrap();
-    session.mark_user_turn_ready(second).unwrap();
-    let batch = session.select_ready_user_turns();
+    let first = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(first)).unwrap();
+    let second = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("second"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(second)).unwrap();
+    let batch = apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
 
-    session
-        .revert_submitting_user_turns_to_ready(&batch)
-        .unwrap();
+    apply_decider(&mut session, |s| {
+        s.revert_submitting_user_turns_to_ready(&batch)
+    })
+    .unwrap();
 
     assert_eq!(
         user_turn_status(&session.turns[0]),
@@ -120,16 +144,20 @@ fn submitting_batch_rolls_back_to_ready_without_merging_turns() {
 #[test]
 fn selected_turn_remains_closed_after_startup_rollback() {
     let mut session = Session::default();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
-    session.mark_user_turn_ready(turn_id).unwrap();
-    let batch = session.select_ready_user_turns();
-    session
-        .revert_submitting_user_turns_to_ready(&batch)
-        .unwrap();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(turn_id)).unwrap();
+    let batch = apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
+    apply_decider(&mut session, |s| {
+        s.revert_submitting_user_turns_to_ready(&batch)
+    })
+    .unwrap();
 
-    let result = session.append_to_user_turn(turn_id, UserMessage::new("second"));
+    let result = apply_decider(&mut session, |s| {
+        s.append_to_user_turn(turn_id, UserMessage::new("second"))
+    });
 
     assert_eq!(result, Err(UserTurnUpdateError::ClosedUserTurn));
 }
@@ -137,17 +165,21 @@ fn selected_turn_remains_closed_after_startup_rollback() {
 #[test]
 fn submitting_batch_transition_rejects_a_nonmatching_batch() {
     let mut session = Session::default();
-    let first = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
-    session.mark_user_turn_ready(first).unwrap();
-    let batch = session.select_ready_user_turns();
-    let second = session
-        .create_pending_user_turn(UserMessage::new("second"))
-        .unwrap();
-    session.mark_user_turn_ready(second).unwrap();
+    let first = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(first)).unwrap();
+    let batch = apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
+    let second = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("second"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(second)).unwrap();
 
-    let result = session.mark_submitting_user_turns_done(&[batch[0], second]);
+    let result = apply_decider(&mut session, |s| {
+        s.mark_submitting_user_turns_done(&[batch[0], second])
+    });
 
     assert_eq!(result, Err(UserTurnUpdateError::InvalidUserTurnBatch));
 }
@@ -155,15 +187,17 @@ fn submitting_batch_transition_rejects_a_nonmatching_batch() {
 #[test]
 fn appendable_ready_turn_returns_to_materializing_for_incremental_preparation() {
     let mut session = Session::default();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
-    session.mark_user_turn_ready(turn_id).unwrap();
-    session
-        .append_to_user_turn(turn_id, UserMessage::new("second"))
-        .unwrap();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(turn_id)).unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_to_user_turn(turn_id, UserMessage::new("second"))
+    })
+    .unwrap();
 
-    session.start_user_turn_materialization(turn_id).unwrap();
+    apply_decider(&mut session, |s| s.start_user_turn_materialization(turn_id)).unwrap();
 
     assert_eq!(
         user_turn_status(&session.turns[0]),
@@ -174,18 +208,20 @@ fn appendable_ready_turn_returns_to_materializing_for_incremental_preparation() 
 #[test]
 fn snapshot_attachment_leaves_turn_unchanged_when_any_snapshot_is_invalid() {
     let mut session = Session::default();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("hello"))
-        .unwrap();
-    session.start_user_turn_materialization(turn_id).unwrap();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("hello"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_user_turn_materialization(turn_id)).unwrap();
     let mut invalid = user_read_tool_item("read_2");
     // A still-open lifecycle (no result yet) is invalid for a user-owned
     // snapshot, the same as the pre-lifecycle `output = None` it replaces:
     // `is_user_context_result` requires a settled `Completed` result.
     invalid.lifecycle = ToolLifecycle::pending();
 
-    let result =
-        session.attach_user_turn_snapshots(turn_id, vec![user_read_tool_item("read_1"), invalid]);
+    let result = apply_decider(&mut session, |s| {
+        s.attach_user_turn_snapshots(turn_id, vec![user_read_tool_item("read_1"), invalid])
+    });
 
     assert_eq!(result, Err(UserTurnUpdateError::InvalidUserSnapshot));
     let Turn::User(user) = &*session.turns[0] else {
@@ -198,15 +234,18 @@ fn snapshot_attachment_leaves_turn_unchanged_when_any_snapshot_is_invalid() {
 #[test]
 fn snapshot_attachment_rejects_duplicate_call_ids_atomically() {
     let mut session = Session::default();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("hello"))
-        .unwrap();
-    session.start_user_turn_materialization(turn_id).unwrap();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("hello"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_user_turn_materialization(turn_id)).unwrap();
 
-    let result = session.attach_user_turn_snapshots(
-        turn_id,
-        vec![user_read_tool_item("read_1"), user_read_tool_item("read_1")],
-    );
+    let result = apply_decider(&mut session, |s| {
+        s.attach_user_turn_snapshots(
+            turn_id,
+            vec![user_read_tool_item("read_1"), user_read_tool_item("read_1")],
+        )
+    });
 
     assert_eq!(result, Err(UserTurnUpdateError::InvalidUserSnapshot));
     let Turn::User(user) = &*session.turns[0] else {
@@ -219,19 +258,24 @@ fn snapshot_attachment_rejects_duplicate_call_ids_atomically() {
 #[test]
 fn snapshot_attachment_rejects_call_ids_already_in_session_history() {
     let mut session = Session::default();
-    let first = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
-    session.start_user_turn_materialization(first).unwrap();
-    session
-        .attach_user_turn_snapshots(first, vec![user_read_tool_item("read_1")])
-        .unwrap();
-    let second = session
-        .create_pending_user_turn(UserMessage::new("second"))
-        .unwrap();
-    session.start_user_turn_materialization(second).unwrap();
+    let first = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_user_turn_materialization(first)).unwrap();
+    apply_decider(&mut session, |s| {
+        s.attach_user_turn_snapshots(first, vec![user_read_tool_item("read_1")])
+    })
+    .unwrap();
+    let second = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("second"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_user_turn_materialization(second)).unwrap();
 
-    let result = session.attach_user_turn_snapshots(second, vec![user_read_tool_item("read_1")]);
+    let result = apply_decider(&mut session, |s| {
+        s.attach_user_turn_snapshots(second, vec![user_read_tool_item("read_1")])
+    });
 
     assert_eq!(result, Err(UserTurnUpdateError::InvalidUserSnapshot));
     let Turn::User(user) = &*session.turns[1] else {
@@ -244,15 +288,17 @@ fn snapshot_attachment_rejects_call_ids_already_in_session_history() {
 #[test]
 fn rejection_removes_the_complete_materializing_turn_and_returns_its_items() {
     let mut session = Session::default();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("first"))
-        .unwrap();
-    session
-        .append_to_user_turn(turn_id, UserMessage::new("second"))
-        .unwrap();
-    session.start_user_turn_materialization(turn_id).unwrap();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("first"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_to_user_turn(turn_id, UserMessage::new("second"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_user_turn_materialization(turn_id)).unwrap();
 
-    let items = session.reject_user_turn(turn_id).unwrap();
+    let items = apply_decider(&mut session, |s| s.reject_user_turn(turn_id)).unwrap();
 
     assert_eq!(
         items
@@ -281,7 +327,7 @@ fn recovery_removes_materializing_turns_and_returns_their_items_in_order() {
         ..Session::default()
     };
 
-    let restored = session.recover_materializing_user_turns();
+    let restored = apply_certain_decider(&mut session, |s| s.recover_materializing_user_turns());
 
     assert_eq!(
         restored,
@@ -306,13 +352,16 @@ fn recovery_removes_materializing_turns_and_returns_their_items_in_order() {
 #[test]
 fn invalid_batch_does_not_partially_transition_submitting_turns() {
     let mut session = Session::default();
-    let turn_id = session
-        .create_pending_user_turn(UserMessage::new("hello"))
-        .unwrap();
-    session.mark_user_turn_ready(turn_id).unwrap();
-    let batch = session.select_ready_user_turns();
+    let turn_id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("hello"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(turn_id)).unwrap();
+    let batch = apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
 
-    let result = session.mark_submitting_user_turns_done(&[batch[0], Uuid::new_v4()]);
+    let result = apply_decider(&mut session, |s| {
+        s.mark_submitting_user_turns_done(&[batch[0], Uuid::new_v4()])
+    });
 
     assert_eq!(result, Err(UserTurnUpdateError::InvalidUserTurnBatch));
     assert_eq!(

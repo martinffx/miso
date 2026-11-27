@@ -8,7 +8,6 @@ use super::{
     SessionValidationError, ToolItemOrigin, Turn, TurnStatus, UserTurnIntake, UserTurnStatus,
     is_user_context_result,
 };
-use crate::identity::{Same, same_vec};
 
 /// The input struct for a stored `Session`: mirrors its persisted shape
 /// exactly (same field names, order and defaults; `settings`/`accumulation`
@@ -59,14 +58,7 @@ struct DurableParts<'a> {
     id: Uuid,
     todos: &'a imbl::Vector<crate::agent::todo::TodoItem>,
     turns: &'a imbl::Vector<Arc<Turn>>,
-    pending_restorations: &'a imbl::Vector<RestoredUserTurn>,
     streaming: Option<(usize, &'a AssistantTurn)>,
-}
-
-enum DurableTurn<'a> {
-    Whole(&'a Arc<Turn>),
-    /// A Streaming turn that has checkpointed Tool Items.
-    Tools(&'a AssistantTurn),
 }
 
 /// The Tool Items of a Streaming turn: all of it that is durable.
@@ -76,39 +68,40 @@ fn durable_tools(turn: &AssistantTurn) -> impl Iterator<Item = &Arc<Item>> {
         .filter(|item| matches!(&***item, Item::Tool(_)))
 }
 
-impl<'a> DurableParts<'a> {
-    /// The turns as they are written: the Streaming turn reduced to its Tool Items, or absent.
-    fn durable_turns(&self) -> impl Iterator<Item = DurableTurn<'a>> {
-        let streaming = self.streaming.map(|(index, _)| index);
-        self.turns
-            .iter()
-            .enumerate()
-            .filter_map(move |(index, turn)| {
-                if Some(index) != streaming {
-                    return Some(DurableTurn::Whole(turn));
-                }
-                let assistant = turn.as_assistant()?;
-                durable_tools(assistant)
-                    .next()
-                    .map(|_| DurableTurn::Tools(assistant))
-            })
-    }
-}
-
 impl Session {
     /// The Session as it may be checkpointed: in-flight streamed text is not
     /// a durable state, so a Streaming assistant turn keeps only its Tool
     /// Items (the checkpointed tool calls) and is dropped entirely when it
     /// has none. Every other turn is unchanged.
     pub fn durable_snapshot(&self) -> Session {
+        self.snapshot_with(|items| items.retain(|item| matches!(&**item, Item::Tool(_))))
+    }
+
+    /// The Session as its log holds it: a Streaming assistant turn keeps its items up to and
+    /// including its last Tool Item (a tool call logs every item before it, see `logged_with`)
+    /// and is dropped when it has none. `Created` carries this, so a log first opened during
+    /// such a turn starts with what the tool calls already counted as logged.
+    pub(crate) fn logged_snapshot(&self) -> Session {
+        self.snapshot_with(|items| {
+            if let Some(last) = items
+                .iter()
+                .rposition(|item| matches!(&**item, Item::Tool(_)))
+            {
+                items.truncate(last + 1);
+            }
+        })
+    }
+
+    /// `durable_snapshot`'s shape: a Streaming turn with a Tool Item has its items trimmed by
+    /// `trim`; one without is dropped. Every other turn is unchanged.
+    fn snapshot_with(&self, trim: impl FnOnce(&mut imbl::Vector<Arc<Item>>)) -> Session {
         let parts = self.durable_parts();
         let mut turns = parts.turns.clone();
         if let Some((index, streaming)) = parts.streaming {
             if durable_tools(streaming).next().is_some() {
-                turns.set(
-                    index,
-                    Arc::new(Turn::Assistant(streaming.with_only_tools())),
-                );
+                let mut durable = streaming.clone();
+                trim(&mut durable.items);
+                turns.set(index, Arc::new(Turn::Assistant(durable)));
             } else {
                 turns.remove(index);
             }
@@ -124,43 +117,7 @@ impl Session {
         }
     }
 
-    /// True when both Sessions would be written as the same record: same durable
-    /// fields, finished turns the same `Arc`s, and the same checkpointed Tool Items in the
-    /// Streaming turn, wherever it sits (a queued User Turn can follow it). Streamed text,
-    /// tool progress and other live state do not count. Compares turns by pointer, so a
-    /// change that rebuilt an identical turn reads as a difference (a spurious save, never a
-    /// missed one). The whole comparison is identity-based and conservative, not only the
-    /// turns: kind, todos and pending_restorations compare with `Same`/`same_vec`, so
-    /// equal-but-rebuilt values (for example a rebuilt vector longer than the inline limit)
-    /// may read as different, which costs one extra save and never a missed one.
-    pub fn durable_eq(&self, other: &Session) -> bool {
-        let (a, b) = (self.durable_parts(), other.durable_parts());
-        if a.id != b.id
-            || !a.kind.same(b.kind)
-            || !same_vec(a.todos, b.todos)
-            || !same_vec(a.pending_restorations, b.pending_restorations)
-        {
-            return false;
-        }
-        let (mut x, mut y) = (a.durable_turns(), b.durable_turns());
-        loop {
-            match (x.next(), y.next()) {
-                (None, None) => return true,
-                (Some(DurableTurn::Whole(p)), Some(DurableTurn::Whole(q))) if Arc::ptr_eq(p, q) => {
-                }
-                (Some(DurableTurn::Tools(p)), Some(DurableTurn::Tools(q)))
-                    if p.is_same_turn_as(q)
-                        && durable_tools(p).count() == durable_tools(q).count()
-                        && durable_tools(p)
-                            .zip(durable_tools(q))
-                            .all(|(i, j)| Arc::ptr_eq(i, j)) => {}
-                _ => return false,
-            }
-        }
-    }
-
-    /// The durable fields, the single definition shared by `durable_snapshot` and
-    /// `durable_eq`. Destructures `Session` exhaustively: a new field does not compile
+    /// The durable fields, the single definition `durable_snapshot` uses. Destructures `Session` exhaustively: a new field does not compile
     /// until it is classified here as durable or not.
     fn durable_parts(&self) -> DurableParts<'_> {
         let Session {
@@ -168,7 +125,7 @@ impl Session {
             id,
             todos,
             turns,
-            intake,
+            intake: _,
             settings: _,
             live: _,
         } = self;
@@ -182,19 +139,14 @@ impl Session {
             id: *id,
             todos,
             turns,
-            pending_restorations: intake.pending_restorations(),
             streaming,
         }
     }
 
-    /// Checks that `SessionStore::write` is only ever handed a session the
-    /// transitions built. Sessions are valid by construction (transitions
-    /// refuse invalid states; `TryFrom<RawSession>` validates input), so this
-    /// is a debug-build regression tripwire, not a runtime check.
-    pub(crate) fn is_valid(&self) -> bool {
-        self.validate().is_ok()
-    }
-
+    /// Sessions are valid by construction (transitions refuse invalid states;
+    /// `TryFrom<RawSession>` validates input), so this is a debug-build
+    /// regression tripwire, not a runtime check.
+    #[cfg(test)]
     pub(crate) fn debug_assert_valid(&self) {
         debug_assert!(
             self.validate().is_ok(),
@@ -225,7 +177,8 @@ impl Session {
     }
 
     /// The cross-turn rules a `Session` must satisfy. Production callers are
-    /// `TryFrom<RawSession>` and `debug_assert_valid`; `types` tests also call it.
+    /// `validate_folded` (`SessionDraft::apply` and log replay) and `TryFrom<RawSession>`;
+    /// `debug_assert_valid` is test-only.
     pub(super) fn validate(&self) -> Result<(), SessionValidationError> {
         crate::agent::todo::validate_todos(self.todos.iter())
             .map_err(SessionValidationError::InvalidTodos)?;

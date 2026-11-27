@@ -1,6 +1,6 @@
 //! What the user's answers to Prompts do to the Session: approving, denying or remembering
 //! waiting tool calls, answering a question, and applying a rule change to calls already
-//! waiting. Each entry point commits one prepared clone (nothing is published on refusal,
+//! waiting. Each entry point commits one prepared draft (nothing is published on refusal,
 //! ADR-0012) and returns what the loop must still hand the scheduler.
 
 use super::provider_call::ProviderCall;
@@ -72,11 +72,12 @@ fn reject_decision(live: &mut LiveSession, tool_item_id: ItemId, reason: Decisio
         session_id: live.session().id(),
         tool_item_id,
     };
-    live.update(|session| {
-        session
+    live.change(|draft| {
+        draft
             .live_mut()
             .fail_prompt(key, PromptFailure::Decision(reason));
     });
+    live.record_rejection(reason);
 }
 
 /// Tells the UI that its reply to question `id` was not applied, in the Session's live state.
@@ -90,8 +91,8 @@ fn send_question_failed(
         session_id: id.session_id,
         tool_item_id: id.tool_item_id,
     };
-    live.update(|session| {
-        session
+    live.change(|draft| {
+        draft
             .live_mut()
             .fail_prompt(key, PromptFailure::Question(error));
     });
@@ -148,7 +149,7 @@ pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Appli
     )
 }
 
-/// Approves or denies waiting tool calls in one prepared clone and commits it. A manual
+/// Approves or denies waiting tool calls in one prepared draft and commits it. A manual
 /// decision for a call that is not waiting is recorded as a prompt failure and leaves the
 /// Session untouched and nothing released; a permission rule's decision is silently skipped.
 fn decide_with(
@@ -169,32 +170,38 @@ fn decide_with(
     if waiting.is_empty() {
         return None;
     }
-    let mut prepared_session = live.session().clone();
+    let mut draft = live.draft();
     let mut remembered = Vec::new();
     for &tool_item_id in &waiting {
         let result = match ruling {
-            Ruling::Approve(by) => prepared_session.approve_provider_tool(tool_item_id, by.clone()),
-            Ruling::Deny(note) => prepared_session.settle_provider_tool(
-                tool_item_id,
-                crate::tool::ToolResult::from_execution(
-                    Err(crate::tool::ToolError::denied(Ruling::denial_message(
-                        note.as_ref(),
-                    ))),
-                    false,
-                ),
-            ),
+            Ruling::Approve(by) => {
+                draft.apply_decider(|s| s.approve_provider_tool(tool_item_id, by.clone()))
+            }
+            Ruling::Deny(note) => draft.apply_decider(|s| {
+                s.settle_provider_tool(
+                    tool_item_id,
+                    crate::tool::ToolResult::from_execution(
+                        Err(crate::tool::ToolError::denied(Ruling::denial_message(
+                            note.as_ref(),
+                        ))),
+                        false,
+                    ),
+                )
+            }),
             Ruling::Remember(note) => {
                 // The rules are the call's own offer, so they cannot name a different command
                 // than the one the user is looking at. Only the root stores rules: a child asks
                 // it to, once its own approval is applied.
-                let offer = prepared_session
+                let offer = draft
+                    .session()
                     .provider_tool_item(tool_item_id)
                     .and_then(|tool| tool.approval())
                     .and_then(|approval| approval.shell.as_ref())
                     .map(|shell| shell.offer.clone())
                     .unwrap_or_default();
-                let stored = if matches!(prepared_session.kind(), SessionKind::Root { .. }) {
-                    rules.writer().is_some() && prepared_session.add_shell_rules(&offer).is_ok()
+                let stored = if matches!(draft.session().kind(), SessionKind::Root { .. }) {
+                    rules.writer().is_some()
+                        && draft.apply_decider(|s| s.add_shell_rules(&offer)).is_ok()
                 } else {
                     // A child with no one to tell cannot get its rules stored.
                     rules.remember_sink().is_some()
@@ -204,8 +211,9 @@ fn decide_with(
                     return None;
                 }
                 remembered.extend(offer);
-                prepared_session
-                    .approve_provider_tool(tool_item_id, Approver::Manual { note: note.clone() })
+                draft.apply_decider(|s| {
+                    s.approve_provider_tool(tool_item_id, Approver::Manual { note: note.clone() })
+                })
             }
         };
         if let Err(err) = result {
@@ -218,15 +226,13 @@ fn decide_with(
         }
     }
     let owner = live.session().id();
-    live.update(|session| {
-        *session = prepared_session;
-        for &tool_item_id in &waiting {
-            session.live_mut().prune_prompt_failure(PromptKey {
-                session_id: owner,
-                tool_item_id,
-            });
-        }
-    });
+    for &tool_item_id in &waiting {
+        draft.live_mut().prune_prompt_failure(PromptKey {
+            session_id: owner,
+            tool_item_id,
+        });
+    }
+    live.commit_or_report(draft);
     if matches!(ruling, Ruling::Remember(_))
         && let Some(writer) = rules.writer()
     {
@@ -264,21 +270,19 @@ pub(super) fn answer(live: &mut LiveSession, response: QuestionResponse) -> Opti
             return None;
         }
     };
-    let mut prepared_session = live.session().clone();
-    if prepared_session
-        .settle_provider_tool(id.tool_item_id, result.into_tool_result())
+    let mut draft = live.draft();
+    if draft
+        .apply_decider(|s| s.settle_provider_tool(id.tool_item_id, result.into_tool_result()))
         .is_err()
     {
         send_question_failed(live, id, "that question is not waiting");
         return None;
     }
-    live.update(|session| {
-        *session = prepared_session;
-        session.live_mut().prune_prompt_failure(PromptKey {
-            session_id: id.session_id,
-            tool_item_id: id.tool_item_id,
-        });
+    draft.live_mut().prune_prompt_failure(PromptKey {
+        session_id: id.session_id,
+        tool_item_id: id.tool_item_id,
     });
+    live.commit_or_report(draft);
     Some(Applied {
         released: Vec::new(),
         approved: true,

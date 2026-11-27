@@ -2,6 +2,7 @@ use crate::agent::definitions::AgentCatalog;
 use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, Command, SubmissionId};
 mod active_choice;
+mod assistant_turns;
 mod child_run;
 mod config_saves;
 mod prompt_decisions;
@@ -17,6 +18,7 @@ use crate::agent::shell_permissions::{
 };
 use crate::agent::subagents::{ChildEvent, CoordinatorConfig, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
+use crate::agent::types::event::SessionDraft;
 use crate::agent::types::{CallSettings, Session, SessionKind};
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
@@ -31,7 +33,8 @@ use config_saves::SaveQueue;
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
 use root_subagents::{
-    ChildSignal, RootSubagents, cancel_children, drain_children, forward_child_event, route_command,
+    ChildSignal, RootSubagents, cancel_children, cancels_stream, drain_children,
+    forward_child_event, route_command,
 };
 use rule_watch::RuleWatch;
 use std::path::PathBuf;
@@ -47,7 +50,6 @@ pub struct LoopConfig<P> {
     pub commands: mpsc::UnboundedReceiver<Command>,
     pub provider: P,
     pub settings: CallSettings,
-    pub session: Session,
     pub live: LiveSession,
     pub prompt_modes: PromptModeRegistry,
     pub mode_id: String,
@@ -87,7 +89,6 @@ impl<P> LoopConfig<P> {
     pub fn new(
         commands: mpsc::UnboundedReceiver<Command>,
         provider: P,
-        session: Session,
         live: LiveSession,
         registry: Arc<ToolRegistry>,
     ) -> Self {
@@ -95,7 +96,6 @@ impl<P> LoopConfig<P> {
             commands,
             provider,
             settings: CallSettings::default(),
-            session,
             live,
             prompt_modes: PromptModeRegistry::built_in(),
             mode_id: "code".to_string(),
@@ -140,7 +140,7 @@ pub(crate) async fn agent_task_with_subagents(
         )
     });
     let switch = ProviderSwitch::from_pool(providers, auth_path);
-    let subagents = RootSubagents::new(config.session.id(), factory);
+    let subagents = RootSubagents::new(config.live.session().id(), factory);
     let mut registry = (*config.registry).clone();
     registry
         .register_all(delegation_tools(&catalog, subagents.binding()))
@@ -259,7 +259,6 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         commands: mut command_rx,
         provider,
         settings: initial_settings,
-        session: initial_session,
         mut live,
         prompt_modes,
         mode_id: initial_mode_id,
@@ -277,7 +276,6 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
             },
     } = config;
     let catalog = agent_catalog.as_deref();
-    live.publish(&initial_session);
     // Built once from the session's own kind: a delegated child never receives
     // a `RootSubagents`, so `subagents` only makes sense in the `Root` role;
     // handing one to a delegated session is rejected here, not dropped.
@@ -301,9 +299,9 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         || Scheduler::with_limits(tool_limits.concurrent_tools, &tool_limits),
         |admission| Scheduler::with_shared_admission_and_limits(admission, &tool_limits),
     );
-    live.update(|session| {
-        session.replace_settings(choice.settings().clone());
-        session.live_mut().set_mode(choice.mode().id());
+    live.change(|draft| {
+        draft.replace_settings(choice.settings().clone());
+        draft.live_mut().set_mode(choice.mode().id());
     });
     activate_session_rules(&rules, live.session());
     let mut state = LoopState {
@@ -339,7 +337,9 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         LoopRole::Child(child_run) => child_run.finish(&mut live, &mut state.work, &result).await,
         LoopRole::Root(_) => result.and(cleanup),
     };
-    finished.map(|()| live.session().clone())
+    let session = finished.map(|()| live.session().clone());
+    live.close().await;
+    session
 }
 
 /// The loop itself: serves commands, the provider call, children, rules, the scheduler and config
@@ -356,6 +356,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
     let mut had_awaiting = false;
     let mut rule_watch = RuleWatch::new(env.rules.reader());
     loop {
+        live.finish_request();
         // While the provider opens its stream the loop only serves events: the signals, the
         // launch refresh and the start latch below were decided before it began.
         if !matches!(state.call.stage(), CallStage::Starting { .. }) {
@@ -407,7 +408,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             () = live.closed() => Next::Shutdown,
             cmd = command_rx.recv() => {
                 if stage == CallStage::Streaming
-                    && cmd.as_ref().is_some_and(|cmd| is_cancel(cmd, live.session().id()))
+                    && cmd.as_ref().is_some_and(|cmd| cancels_stream(cmd, live))
                 {
                     state.call.cancel();
                 }
@@ -421,10 +422,10 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 match event {
                     CallEvent::Started { continuation_start } => {
                         if continuation_start {
-                            let _ = live.update(|session| session.resume_assistant_continuation());
+                            let _ = live.change(assistant_turns::resume);
                         }
                         if matches!(role, LoopRole::Child(_)) {
-                            live.update(|session| session.live_mut().clear_error());
+                            live.change(|draft| draft.live_mut().clear_error());
                         }
                     }
                     CallEvent::Event(maybe_event) => {
@@ -496,7 +497,7 @@ enum SessionRuleChange {
     Remove(PermissionRule),
 }
 
-/// Applies a shell rule change to the root Session: clone, transition, then swap and publish,
+/// Applies a shell rule change to the root Session: draft, decide, then commit and publish,
 /// the same order as a tool approval. A refused change reports an error and leaves both the
 /// Session and the live rules as they were.
 fn apply_session_rule_change(rules: &LoopRules, live: &mut LiveSession, change: SessionRuleChange) {
@@ -506,34 +507,25 @@ fn apply_session_rule_change(rules: &LoopRules, live: &mut LiveSession, change: 
             AgentError::Other("shell permission rules are not available here".to_string()),
         );
     };
-    let mut prepared = live.session().clone();
+    let mut prepared = live.draft();
     let changed = match change {
         SessionRuleChange::Add(added) => prepared
-            .add_shell_rules(&added)
-            .map(|()| prepared.shell_rules() != live.session().shell_rules()),
-        SessionRuleChange::Remove(rule) => prepared.remove_shell_rule(&rule),
+            .apply_decider(|s| s.add_shell_rules(&added))
+            .map(|()| true),
+        SessionRuleChange::Remove(rule) => prepared.apply_decider(|s| s.remove_shell_rule(&rule)),
     };
     match changed {
         Err(error) => {
-            return send_error(live, AgentError::Other(error.to_string()));
+            return send_error(live, AgentError::Other(error.request_message()));
         }
         Ok(false) => return,
         Ok(true) => {}
     }
-    live.update(|session| *session = prepared);
-    writer.replace(live.session().shell_rules().clone());
-}
-
-/// Whether `command` is `Cancel`, bare or addressed to the Session `session_id`.
-fn is_cancel(command: &Command, session_id: uuid::Uuid) -> bool {
-    match command {
-        Command::Cancel => true,
-        Command::SessionCommand {
-            session_id: target,
-            command,
-        } => *target == session_id && matches!(**command, Command::Cancel),
-        _ => false,
+    if prepared.events().is_empty() {
+        return;
     }
+    live.commit_or_report(prepared);
+    writer.replace(live.session().shell_rules().clone());
 }
 
 fn child_command_allowed(session: &Session, command: &Command) -> bool {
@@ -564,7 +556,7 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
     let continuation_start = live.session().has_assistant_continuation_ready();
 
     if !continuation_start && !live.session().has_submitting_user_turn() {
-        live.update(|session| session.select_ready_user_turns());
+        live.change(|draft| draft.apply_certain_decider(Session::select_ready_user_turns));
     }
     // A continuation reopens the earlier turn awaiting a tool response and streams
     // the model's reaction into it. Selecting a pending child result here would let
@@ -572,7 +564,9 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
     // alone (a pending Wake stays set): `can_start_provider_call` still starts a
     // fresh call for it once the continuation's turn finalizes.
     if !continuation_start {
-        live.update(|session| session.select_child_results(session.has_submitting_user_turn()));
+        live.change(|draft| {
+            draft.apply_certain_decider(|s| s.select_child_results(s.has_submitting_user_turn()))
+        });
         if let Some(children) = role.root_subagents_mut() {
             children.clear_wake();
         }
@@ -619,7 +613,7 @@ async fn begin_fresh_session(
     cancel_children(role.root_subagents_mut(), live);
     work.stop(live, StopPoint::NewSession(stage)).await?;
     drain_children(role.root_subagents_mut(), live, rules).await?;
-    live.begin_new_session(settings.clone());
+    live.begin_new_session(settings.clone()).await;
     activate_session_rules(rules, live.session());
     record_submission(
         live,
@@ -709,11 +703,11 @@ async fn dispatch_command<P>(
         return Ok(Next::Continue);
     }
     match cmd {
-        Command::SessionCommand { .. } => {}
+        Command::SessionCommand { .. } | Command::Request { .. } => {}
         Command::AcknowledgeRestoration {
             session_id,
             turn_ids,
-        } => acknowledge_restorations(live, session_id, &turn_ids),
+        } => acknowledge_restorations(live, session_id, &turn_ids).await,
         Command::QuestionResponse(response) => {
             if let Some(applied) = answer(live, response) {
                 applied.settle(live, work, call);
@@ -753,9 +747,9 @@ async fn dispatch_command<P>(
             tool_item_id,
             response,
         } => {
-            if let Err(err) =
-                live.update(|session| session.complete_tool_item(tool_item_id, response))
-            {
+            if let Err(err) = live.change(|draft| {
+                draft.apply_decider(|s| s.complete_tool_item(tool_item_id, response))
+            }) {
                 send_error(live, AgentError::from(err));
             } else {
                 work.after_tool_response(live);
@@ -808,12 +802,12 @@ async fn dispatch_command<P>(
     Ok(Next::Continue)
 }
 
-fn acknowledge_restorations(
+async fn acknowledge_restorations(
     live: &mut LiveSession,
     session_id: uuid::Uuid,
     turn_ids: &[crate::agent::types::TurnId],
 ) {
-    let acknowledged = live.acknowledge_restorations(session_id, turn_ids);
+    let acknowledged = live.acknowledge_restorations(session_id, turn_ids).await;
     if let Err(err) = acknowledged {
         // The stored copy keeps the restoration for redelivery if the acknowledgment cannot be written.
         send_error(
@@ -854,7 +848,7 @@ fn record_submission(
     submission_id: SubmissionId,
     result: Result<AcceptedSubmission, AgentError>,
 ) {
-    live.update(|session| session.live_mut().set_submission(submission_id, result));
+    live.change(|draft| draft.live_mut().set_submission(submission_id, result));
 }
 
 /// What the loop does once the calls of a response have all settled.
@@ -879,12 +873,13 @@ impl Settled {
 /// Turn interrupts the turn once no call is open, otherwise the turn continues when its
 /// continuation is ready. Every settle path (a scheduler result, a decision, an answer, the end
 /// of a response) goes through here.
-fn settle_turn(session: &mut Session) -> Settled {
+fn settle_turn(draft: &mut SessionDraft) -> Settled {
+    let session = draft.session();
     if session.has_open_tool_item() {
         return Settled::Waiting;
     }
     if session.has_ready_user_turn() {
-        session.interrupt_assistant_turn();
+        assistant_turns::interrupt(draft);
         Settled::Interrupted
     } else if session.has_assistant_continuation_ready() {
         Settled::Continue
@@ -902,15 +897,21 @@ fn fresh_child_assignment(session: &Session) -> bool {
 }
 
 /// Puts the submitting User Turns back to Ready, after a call that never accepted them.
-fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError> {
-    session
-        .revert_submitting_user_turns_to_ready(&session.submitting_user_turn_ids())
+fn revert_submitting_user_turns(draft: &mut SessionDraft) -> Result<(), AgentError> {
+    draft
+        .apply_decider(|s| s.revert_submitting_user_turns_to_ready(&s.submitting_user_turn_ids()))
         .map_err(AgentError::from)
+}
+
+/// Reports a refused model switch as an error and records it as the open request's rejection.
+fn refuse_switch(live: &mut LiveSession, message: String) {
+    send_error(live, AgentError::Other(message.clone()));
+    live.record_rejection(crate::agent::types::event::Rejection::SwitchFailed(message));
 }
 
 /// Records an error in the Session's live state, where the UI (root) or the root (child) reads it.
 fn send_error(live: &mut LiveSession, err: AgentError) {
-    live.update(|session| session.live_mut().set_error(err));
+    live.change(|draft| draft.live_mut().set_error(err));
 }
 
 #[cfg(test)]

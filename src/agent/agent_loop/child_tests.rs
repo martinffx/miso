@@ -1,7 +1,6 @@
-use super::harness::{ChannelProvider, HoldTool, LoopHarness, seed};
+use super::harness::{ChannelProvider, HoldTool, LoopHarness};
 use super::tool_call_assembly::TOOL_CALL_LIMIT_ERROR;
 use super::*;
-use crate::agent::live_session::StartupSessionMode;
 use crate::agent::protocol::Decision;
 use crate::agent::types::ToolItemStatus;
 use crate::agent::types::Turn;
@@ -96,12 +95,11 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
             dir.path().to_path_buf(),
             Project::from_cwd(dir.path()).unwrap(),
         );
-        let (runtime, session_view) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        let flush = runtime.flush_handle();
-        let mut session = session_view.observe();
+        let mut session = Session::default();
         let parent = child_session(&mut session);
-        seed(&store, &session);
+        let (runtime, _session_view) =
+            LiveSession::start_child(store.clone(), session.clone()).unwrap();
+        let flush = runtime.flush_handle();
         let id = session.id();
         let prompts = Arc::new(Mutex::new(Vec::new()));
         let provider = Scripted {
@@ -121,7 +119,6 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
             child_task(
                 rx,
                 provider,
-                session,
                 runtime,
                 settings,
                 ToolLimits::default(),
@@ -205,9 +202,9 @@ async fn child_tools_require_approval_then_continue_assignment() {
         dir.path().to_path_buf(),
         Project::from_cwd(dir.path()).unwrap(),
     );
-    let (runtime, session_view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
+    let mut session = Session::default();
     child_session(&mut session);
+    let (runtime, session_view) = LiveSession::start_child(store, session.clone()).unwrap();
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let provider = Scripted {
         events: Mutex::new(vec![
@@ -248,7 +245,6 @@ async fn child_tools_require_approval_then_continue_assignment() {
     let task = tokio::spawn(child_task(
         rx,
         provider,
-        session,
         runtime,
         child_settings(registry),
         ToolLimits::default(),
@@ -307,9 +303,9 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
         dir.path().to_path_buf(),
         Project::from_cwd(dir.path()).unwrap(),
     );
-    let (runtime, session_view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
+    let mut session = Session::default();
     child_session(&mut session);
+    let (runtime, session_view) = LiveSession::start_child(store, session.clone()).unwrap();
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let provider = Scripted {
         events: Mutex::new(vec![
@@ -334,7 +330,6 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
     let task = tokio::spawn(child_task(
         rx,
         provider,
-        session,
         runtime,
         child_settings(registry),
         ToolLimits::default(),
@@ -399,11 +394,11 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
         dir.path().to_path_buf(),
         Project::from_cwd(dir.path()).unwrap(),
     );
-    let (runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let flush = runtime.flush_handle();
-    let mut session = session_view.observe();
+    let mut session = Session::default();
     let parent = child_session(&mut session);
+    let (runtime, _session_view) =
+        LiveSession::start_child(store.clone(), session.clone()).unwrap();
+    let flush = runtime.flush_handle();
     let id = session.id();
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
@@ -429,7 +424,6 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
     let task = tokio::spawn(child_task(
         rx,
         provider,
-        session,
         runtime,
         child_settings(registry),
         ToolLimits::default(),
@@ -502,10 +496,9 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
             dir.path().to_path_buf(),
             Project::from_cwd(dir.path()).unwrap(),
         );
-        let (runtime, session_view) =
-            LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-        let mut session = session_view.observe();
+        let mut session = Session::default();
         child_session(&mut session);
+        let (runtime, session_view) = LiveSession::start_child(store, session.clone()).unwrap();
         let started = Arc::new(tokio::sync::Notify::new());
         let (commands, rx) = mpsc::unbounded_channel();
         let seen_text = started.clone();
@@ -529,7 +522,6 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
                 started: started.clone(),
                 startup,
             },
-            session,
             runtime,
             child_settings(ToolRegistry::default()),
             ToolLimits::default(),
@@ -562,14 +554,18 @@ async fn recovered_child_cannot_restart() {
         dir.path().to_path_buf(),
         Project::from_cwd(dir.path()).unwrap(),
     );
-    let (runtime, session_view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
+    let mut session = Session::default();
     child_session(&mut session);
-    session
-        .settle_delegation(RunOutcome::Interrupted {
-            incomplete_response: "old".into(),
-        })
-        .unwrap();
+    let (mut runtime, _session_view) = LiveSession::start_child(store, session).unwrap();
+    runtime.change(|draft| {
+        draft
+            .apply_decider(|s| {
+                s.settle_delegation(RunOutcome::Interrupted {
+                    incomplete_response: "old".into(),
+                })
+            })
+            .unwrap()
+    });
     let (_commands, rx) = mpsc::unbounded_channel();
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let provider = Scripted {
@@ -580,7 +576,6 @@ async fn recovered_child_cannot_restart() {
         child_task(
             rx,
             provider,
-            session,
             runtime,
             child_settings(ToolRegistry::default()),
             ToolLimits::default(),
@@ -600,11 +595,11 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
         dir.path().to_path_buf(),
         Project::from_cwd(dir.path()).unwrap(),
     );
-    let (runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let flush = runtime.flush_handle();
-    let mut session = session_view.observe();
+    let mut session = Session::default();
     let parent = child_session(&mut session);
+    let (runtime, _session_view) =
+        LiveSession::start_child(store.clone(), session.clone()).unwrap();
+    let flush = runtime.flush_handle();
     let id = session.id();
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let mut script = tool_events("unavailable", "{}");
@@ -626,7 +621,6 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
         child_task(
             rx,
             provider,
-            session,
             runtime,
             child_settings(ToolRegistry::default()),
             ToolLimits {
