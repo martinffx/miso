@@ -710,17 +710,19 @@ impl Session {
     }
 
     pub fn await_tool_response(&mut self) -> bool {
-        self.streaming_assistant_index().is_some_and(|index| {
-            self.transition_assistant_turn(index, AssistantTurn::await_tool_response)
-                .is_ok()
-        })
+        let Some(assistant) = self.streaming_assistant_turn_mut() else {
+            return false;
+        };
+        assistant.await_tool_response();
+        true
     }
 
     pub fn resume_assistant_continuation(&mut self) -> bool {
-        self.awaiting_assistant_index().is_some_and(|index| {
-            self.transition_assistant_turn(index, AssistantTurn::resume)
-                .is_ok()
-        })
+        let Some(assistant) = self.awaiting_assistant_turn_mut() else {
+            return false;
+        };
+        assistant.resume();
+        true
     }
 
     pub fn cancel_running_tool_items(&mut self) -> bool {
@@ -748,17 +750,18 @@ impl Session {
     }
 
     pub fn finalize_assistant_turn(&mut self) -> Result<(), AssistantTurnUpdateError> {
-        let index = self
-            .streaming_assistant_index()
+        let assistant = self
+            .streaming_assistant_turn_mut()
             .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
-        self.transition_assistant_turn(index, AssistantTurn::finalize)
+        assistant.finalize();
+        Ok(())
     }
 
     /// Interrupts the open assistant turn, settling every open tool and
     /// reasoning item so a terminal turn never holds one.
     pub fn interrupt_assistant_turn(&mut self) {
-        if let Some(index) = self.open_assistant_index() {
-            let _ = self.transition_assistant_turn(index, AssistantTurn::interrupt);
+        if let Some(assistant) = self.open_assistant_turn_mut() {
+            assistant.interrupt();
         }
     }
 
@@ -767,7 +770,7 @@ impl Session {
             |turn| turn.as_assistant().is_some_and(AssistantTurn::is_open),
             |turn| {
                 if let Some(assistant) = turn.as_assistant_mut() {
-                    let _ = assistant.interrupt();
+                    assistant.interrupt();
                 }
             },
         )
@@ -822,10 +825,6 @@ impl Session {
         self.last_assistant_index(AssistantTurn::is_open)
     }
 
-    fn streaming_assistant_index(&self) -> Option<usize> {
-        self.last_assistant_index(AssistantTurn::is_streaming)
-    }
-
     fn streaming_assistant_turn(&self) -> Option<&AssistantTurn> {
         self.last_assistant_turn(AssistantTurn::is_streaming)
     }
@@ -838,30 +837,16 @@ impl Session {
         self.last_assistant_turn(AssistantTurn::is_awaiting_tool_response)
     }
 
+    fn awaiting_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
+        self.last_assistant_turn_mut(AssistantTurn::is_awaiting_tool_response)
+    }
+
     fn open_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
         self.last_assistant_turn_mut(AssistantTurn::is_open)
     }
 
     fn open_assistant_turn(&self) -> Option<&AssistantTurn> {
         self.last_assistant_turn(AssistantTurn::is_open)
-    }
-
-    /// Applies `transition` to the Assistant Turn at `index` on a copy and swaps it in only
-    /// once it accepts, so a refusal leaves the turn's `Arc` alone (ADR-0012).
-    fn transition_assistant_turn(
-        &mut self,
-        index: usize,
-        transition: impl FnOnce(&mut AssistantTurn) -> Result<(), AssistantTurnUpdateError>,
-    ) -> Result<(), AssistantTurnUpdateError> {
-        let mut next = self
-            .turns
-            .get(index)
-            .and_then(|turn| turn.as_assistant())
-            .cloned()
-            .ok_or(AssistantTurnUpdateError::NoOpenAssistantTurn)?;
-        transition(&mut next)?;
-        self.turns[index] = Arc::new(Turn::Assistant(next));
-        Ok(())
     }
 
     fn has_tool_call_id(&self, call_id: &str) -> bool {

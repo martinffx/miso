@@ -1,3 +1,6 @@
+//! The Session's User Turn methods (intake, submission, materialization, recovery) beside
+//! `UserTurnIntake`. A child of `user_turn` so the `UserTurn` transitions stay private.
+
 use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -260,12 +263,7 @@ impl Session {
         }
         let indices = self.user_turn_indices_with(UserTurnStatus::Ready);
         let selected = self.user_turn_ids_at(&indices);
-        if self
-            .transition_user_turns(&indices, UserTurn::submit)
-            .is_err()
-        {
-            return Vec::new();
-        }
+        self.update_user_turns_with(UserTurnStatus::Ready, UserTurn::submit);
         self.intake.accumulation.close_if_any(&selected);
         selected
     }
@@ -285,9 +283,7 @@ impl Session {
     }
 
     pub fn recover_submitting_user_turns(&mut self) {
-        let indices = self.user_turn_indices_with(UserTurnStatus::Submitting);
-        // Every turn picked is Submitting, so the transition cannot be refused.
-        let _ = self.transition_user_turns(&indices, UserTurn::revert_submission);
+        self.update_user_turns_with(UserTurnStatus::Submitting, UserTurn::revert_submission);
         self.intake.accumulation.close();
     }
 
@@ -355,29 +351,16 @@ impl Session {
         Ok(())
     }
 
-    /// Applies `transition` to the User Turns at `indices`, all or none. Each is changed on a
-    /// copy and swapped in only once every one accepted, so a refusal (or an empty `indices`)
-    /// leaves every turn's `Arc` alone.
-    fn transition_user_turns(
-        &mut self,
-        indices: &[usize],
-        transition: impl Fn(&mut UserTurn) -> Result<(), UserTurnUpdateError>,
-    ) -> Result<(), UserTurnUpdateError> {
-        let mut next = Vec::with_capacity(indices.len());
-        for &index in indices {
-            let mut user = self
-                .turns
-                .get(index)
-                .and_then(|turn| turn.as_user())
-                .cloned()
-                .ok_or(UserTurnUpdateError::UnknownUserTurn)?;
-            transition(&mut user)?;
-            next.push((index, user));
-        }
-        for (index, user) in next {
-            self.turns.set(index, Arc::new(Turn::User(user)));
-        }
-        Ok(())
+    /// Applies `apply` to every User Turn in `status`; with none, no `Arc` is touched.
+    fn update_user_turns_with(&mut self, status: UserTurnStatus, apply: impl Fn(&mut UserTurn)) {
+        self.update_turns_where(
+            |turn| turn.as_user().is_some_and(|user| user.status() == status),
+            |turn| {
+                if let Turn::User(user) = turn {
+                    apply(user);
+                }
+            },
+        );
     }
 
     /// `turn_ids` must be exactly the caller's snapshot of
@@ -388,12 +371,13 @@ impl Session {
     fn transition_submitting_batch(
         &mut self,
         turn_ids: &[TurnId],
-        transition: impl Fn(&mut UserTurn) -> Result<(), UserTurnUpdateError>,
+        transition: impl Fn(&mut UserTurn),
     ) -> Result<(), UserTurnUpdateError> {
         let indices = self.user_turn_indices_with(UserTurnStatus::Submitting);
         if turn_ids.is_empty() || self.user_turn_ids_at(&indices) != turn_ids {
             return Err(UserTurnUpdateError::InvalidUserTurnBatch);
         }
-        self.transition_user_turns(&indices, transition)
+        self.update_user_turns_with(UserTurnStatus::Submitting, transition);
+        Ok(())
     }
 }
