@@ -42,7 +42,7 @@ use crate::ui::store::turn::{
 use crate::ui::store::turn::{TurnState, TurnSummary};
 use crate::ui::store::ui::{ActiveTheme, PromptAction, UiAction, phase, terminal_size, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::theme::{UiTheme, canonical_name, name_for};
+use crate::ui::theme::{UiTheme, name_for};
 use crate::ui::views::agent_header::{SessionTurns, TickReprojectionMemo};
 use crate::ui::views::banner;
 use crate::ui::views::footer::GitSnapshot;
@@ -52,7 +52,7 @@ use crate::ui::views::{
     SyncInputs,
 };
 use layout::{Layout, LayoutInputs};
-use pickers::{OpenSources, PickerEffect, PickerInput, Pickers, Preview};
+use pickers::{OpenSources, PickerEffect, PickerInput, Pickers};
 use ratatui::layout::Rect;
 use reported_failures::ReportedFailures;
 use restorations::Restorations;
@@ -287,7 +287,7 @@ impl<T: MisoTerminal> Model<T> {
     /// The one place a Model is put together; `new` and `new_test` differ only in `parts`.
     fn build(opts: ModelOpts<T>, parts: ModelParts) -> ApplicationResult<Self> {
         let configured = &opts.selection_metadata.current_theme;
-        let theme_name = canonical_name(&name_for(&opts.theme, configured));
+        let theme_name = name_for(&opts.theme, configured);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
         let ui = Shared::<UiStore>::default();
         ui.borrow_mut()
@@ -1099,7 +1099,7 @@ impl<T: MisoTerminal> Model<T> {
             AcceptedSubmission::UserTurn => {}
             AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Providers(entries))) => {
                 if !self.band.prompt_active() {
-                    self.open_provider_picker(entries);
+                    self.pickers.open_providers(entries);
                 }
             }
             AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)) => {
@@ -1464,7 +1464,9 @@ impl<T: MisoTerminal> Model<T> {
                 };
                 self.pickers.open_models(provider, &current);
             }
-            PickerEffect::Preview(preview) => self.write_preview(preview),
+            PickerEffect::Preview(preview) => {
+                self.write_composer(&preview.text, CursorPlacement::AfterToken(preview.cursor));
+            }
             PickerEffect::Close { restore } => {
                 if let Some(draft) = restore {
                     self.replace_composer(&draft, CursorPlacement::Start);
@@ -1504,7 +1506,7 @@ impl<T: MisoTerminal> Model<T> {
                 }
             }
             PickerEffect::InsertReference(path) => {
-                self.insert_file_reference_selection(&path);
+                self.composer.borrow_mut().insert_file_reference(&path);
                 self.close_picker();
             }
             PickerEffect::CredentialMissing(message) => {
@@ -1514,16 +1516,12 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    fn write_preview(&mut self, preview: Preview) {
-        self.write_composer(&preview.text, CursorPlacement::AfterToken(preview.cursor));
-    }
-
     fn picker_input(&mut self, input: PickerInput) {
         let effect = self.pickers.input(input);
         self.apply_picker_effect(effect);
     }
 
-    /// Opens `kind`. The Provider Picker needs the Agent's entries; `open_provider_picker` opens it.
+    /// Opens `kind`. The Provider Picker needs the Agent's entries; `open_providers` opens it.
     fn open_picker(&mut self, kind: PickerKind) {
         if self.submission.is_awaiting_any() {
             return;
@@ -1550,7 +1548,7 @@ impl<T: MisoTerminal> Model<T> {
                     provider,
                     model,
                     mode,
-                    theme: &theme_name,
+                    theme: theme_name,
                     draft,
                 },
             )
@@ -1576,11 +1574,6 @@ impl<T: MisoTerminal> Model<T> {
         self.picker_input(PickerInput::Select);
     }
 
-    /// Opens the Provider Picker on the Agent's list of providers.
-    fn open_provider_picker(&mut self, entries: Vec<ProviderEntry>) {
-        self.pickers.open_providers(entries);
-    }
-
     /// Sends `SetModel` and closes the picker. A same-provider pick shows at once; a
     /// cross-provider one waits for the Agent's snapshot, so the Status Bar never
     /// names a model the Agent has not switched to.
@@ -1600,10 +1593,6 @@ impl<T: MisoTerminal> Model<T> {
             self.set_pending_model(pending);
             self.close_picker();
         }
-    }
-
-    fn insert_file_reference_selection(&mut self, path: &str) {
-        self.composer.borrow_mut().insert_file_reference(path);
     }
 
     fn cycle_mode(&mut self) {
@@ -1648,7 +1637,7 @@ impl<T: MisoTerminal> Model<T> {
         self.band.set_theme(self.theme());
         self.composer
             .borrow_mut()
-            .set_theme_named(&self.current_theme_name());
+            .set_theme_named(self.current_theme_name());
     }
 
     fn theme(&self) -> UiTheme {
@@ -1695,8 +1684,8 @@ impl<T: MisoTerminal> Model<T> {
             .unwrap_or_else(|| self.selection_metadata.current_model.clone())
     }
 
-    fn current_theme_name(&self) -> String {
-        self.ui.borrow().select(|ui| ui.theme.name.to_string())
+    fn current_theme_name(&self) -> &'static str {
+        self.ui.borrow().select(|ui| ui.theme.name)
     }
 
     /// The animation phase of the current frame, read once in `begin_frame`: whole `PHASE_PERIOD`s
