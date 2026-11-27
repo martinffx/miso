@@ -139,26 +139,23 @@ impl UserTurn {
         self.items.into_iter().map(Arc::unwrap_or_clone).collect()
     }
 
-    fn submit(&mut self) -> Result<(), UserTurnUpdateError> {
-        self.transition(
-            |status| status == UserTurnStatus::Ready,
-            UserTurnStatus::Submitting,
-        )
+    /// Ready to Submitting. Callers pick Ready turns only.
+    fn submit(&mut self) {
+        debug_assert_eq!(self.status, UserTurnStatus::Ready);
+        self.status = UserTurnStatus::Submitting;
     }
 
-    fn finish_submission(&mut self) -> Result<(), UserTurnUpdateError> {
-        self.transition(
-            |status| status == UserTurnStatus::Submitting,
-            UserTurnStatus::Done,
-        )
+    /// Submitting to Done. Callers pick Submitting turns only.
+    fn finish_submission(&mut self) {
+        debug_assert_eq!(self.status, UserTurnStatus::Submitting);
+        self.status = UserTurnStatus::Done;
     }
 
     /// Submitting back to Ready: a rolled-back submission, or a Session found mid-submission.
-    fn revert_submission(&mut self) -> Result<(), UserTurnUpdateError> {
-        self.transition(
-            |status| status == UserTurnStatus::Submitting,
-            UserTurnStatus::Ready,
-        )
+    /// Callers pick Submitting turns only.
+    fn revert_submission(&mut self) {
+        debug_assert_eq!(self.status, UserTurnStatus::Submitting);
+        self.status = UserTurnStatus::Ready;
     }
 
     pub(super) fn has_tool_call_id(&self, call_id: &str) -> bool {

@@ -130,11 +130,8 @@ impl AssistantTurn {
     }
 
     /// Appends `delta` to the final Response Item, or starts one when the last item is not a
-    /// Response. An empty delta changes nothing.
+    /// Response. The caller has checked `delta` is not empty.
     pub(super) fn append_response_text(&mut self, delta: &str) {
-        if delta.is_empty() {
-            return;
-        }
         match self.last_item_mut() {
             Some(Item::Response(response)) => response.text.push_str(delta),
             Some(Item::Reasoning(_)) | Some(Item::Tool(_)) | None => {
@@ -246,45 +243,33 @@ impl AssistantTurn {
     }
 
     /// Streaming to AwaitingToolResponse: the response is complete and its tool calls run.
-    pub(super) fn await_tool_response(&mut self) -> Result<(), AssistantTurnUpdateError> {
-        if !self.is_streaming() {
-            return Err(AssistantTurnUpdateError::NoStreamingAssistantTurn);
-        }
+    pub(super) fn await_tool_response(&mut self) {
+        debug_assert!(self.is_streaming());
         self.status = AssistantTurnStatus::AwaitingToolResponse;
-        Ok(())
     }
 
     /// AwaitingToolResponse back to Streaming: the tool results go to the model again.
-    pub(super) fn resume(&mut self) -> Result<(), AssistantTurnUpdateError> {
-        if !self.is_awaiting_tool_response() {
-            return Err(AssistantTurnUpdateError::NoAwaitingAssistantTurn);
-        }
+    pub(super) fn resume(&mut self) {
+        debug_assert!(self.is_awaiting_tool_response());
         self.status = AssistantTurnStatus::Streaming;
-        Ok(())
     }
 
     /// Streaming to Finalized, settling every open item.
-    pub(super) fn finalize(&mut self) -> Result<(), AssistantTurnUpdateError> {
-        if !self.is_streaming() {
-            return Err(AssistantTurnUpdateError::NoStreamingAssistantTurn);
-        }
+    pub(super) fn finalize(&mut self) {
+        debug_assert!(self.is_streaming());
         self.settle_open_items();
         self.status = AssistantTurnStatus::Finalized {
             ended_at: super::end_time_after(self.started_at),
         };
-        Ok(())
     }
 
     /// An open turn to Interrupted, settling every open item so a terminal turn never holds one.
-    pub(super) fn interrupt(&mut self) -> Result<(), AssistantTurnUpdateError> {
-        if !self.is_open() {
-            return Err(AssistantTurnUpdateError::NoOpenAssistantTurn);
-        }
+    pub(super) fn interrupt(&mut self) {
+        debug_assert!(self.is_open());
         self.settle_open_items();
         self.status = AssistantTurnStatus::Interrupted {
             ended_at: super::end_time_after(self.started_at),
         };
-        Ok(())
     }
 
     /// The model's final answer: the Response text after the last tool call. Earlier narration
@@ -624,8 +609,6 @@ pub enum TurnStatus {
 pub enum AssistantTurnUpdateError {
     NoStreamingAssistantTurn,
     InvalidToolCall,
-    NoAwaitingAssistantTurn,
-    NoOpenAssistantTurn,
     /// An assistant turn is already Streaming or AwaitingToolResponse.
     AssistantTurnActive,
 }

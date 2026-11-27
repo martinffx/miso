@@ -271,13 +271,6 @@ pub struct DelegatedResultTurn {
     attribution: ResultAttribution,
 }
 
-/// The result was not in the delivery state the transition moves on from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("delegated result is not {expected:?}")]
-pub(crate) struct DeliveryRefused {
-    expected: ResultDeliveryState,
-}
-
 #[cfg(test)]
 impl DelegatedResultTurn {
     pub(crate) fn for_test(
@@ -334,20 +327,13 @@ impl DelegatedResultTurn {
                 ))
     }
 
-    fn move_delivery(
-        &mut self,
-        from: ResultDeliveryState,
-        to: ResultDeliveryState,
-    ) -> Result<(), DeliveryRefused> {
-        if !self.delivery_is(from) {
-            return Err(DeliveryRefused { expected: from });
-        }
+    fn move_delivery(&mut self, from: ResultDeliveryState, to: ResultDeliveryState) {
+        debug_assert!(self.delivery_is(from));
         self.attribution.delivery = to;
-        Ok(())
     }
 
     /// Pending -> Submitting.
-    fn submit(&mut self) -> Result<(), DeliveryRefused> {
+    fn submit(&mut self) {
         self.move_delivery(
             ResultDeliveryState::Pending,
             ResultDeliveryState::Submitting,
@@ -355,7 +341,7 @@ impl DelegatedResultTurn {
     }
 
     /// Submitting -> Accepted.
-    fn accept(&mut self) -> Result<(), DeliveryRefused> {
+    fn accept(&mut self) {
         self.move_delivery(
             ResultDeliveryState::Submitting,
             ResultDeliveryState::Accepted,
@@ -363,7 +349,7 @@ impl DelegatedResultTurn {
     }
 
     /// Submitting -> Pending.
-    fn revert(&mut self) -> Result<(), DeliveryRefused> {
+    fn revert(&mut self) {
         self.move_delivery(
             ResultDeliveryState::Submitting,
             ResultDeliveryState::Pending,
@@ -450,8 +436,7 @@ impl Session {
         for index in indices.into_iter().rev() {
             let mut turn = self.turns.remove(index);
             if let Turn::DelegatedResult(result) = Arc::make_mut(&mut turn) {
-                // Selectable implies Pending, so this cannot be refused.
-                let _ = result.submit();
+                result.submit();
             }
             selected.push(turn);
         }
@@ -468,11 +453,10 @@ impl Session {
     }
 
     /// Applies `transition` to exactly the Submitting results and reports whether there were
-    /// any. Other turns stay the same `Arc`, so a refused or empty transition leaves the
-    /// Session `Same`.
+    /// any. Other turns stay the same `Arc`, so an empty match leaves the Session `Same`.
     fn transition_submitting_child_results(
         &mut self,
-        transition: fn(&mut DelegatedResultTurn) -> Result<(), DeliveryRefused>,
+        transition: fn(&mut DelegatedResultTurn),
     ) -> bool {
         self.update_turns_where(
             |turn| {
@@ -481,7 +465,7 @@ impl Session {
             },
             |turn| {
                 if let Turn::DelegatedResult(result) = turn {
-                    let _ = transition(result);
+                    transition(result);
                 }
             },
         )
