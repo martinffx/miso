@@ -39,14 +39,19 @@ Follows the P3 refactor (bd `miso-7zfa.7`, merged to main), which extracted `Ban
   - No store holds a handle to another store. Components and steps fan out to several stores.
   - ADR-0014 is amended in PR 1.
 - **US-4 (must) No visible behaviour change.** As a user, I see no difference. These stay covered:
-  - A prompt arriving closes an open picker (it stays closed) and collapses the Checklist.
+  - Prompt precedence: a waiting question beats an approval, and either beats Config.
+  - A prompt appearing where none was shown closes an open picker (it stays closed). An approval replacing anything that was not an approval collapses the Checklist; a question never does.
+  - A question declined while the Agent is gone stays hidden, so Ctrl-C can reach exit.
+  - Prompt tabs, scroll and arming survive republishes; question drafts drop on a new Session.
+  - Exit confirmation arms and confirms as today; any draft edit cancels it. Checklist toggle, paging and scroll reset.
   - An accepted submit clears the draft only if it is unchanged, and records it in Composer History.
-  - Restorations are merged ahead of the draft and acknowledged.
-  - Interrupt order: the prompt, then active work, then the draft, then exit.
+  - Restorations are merged ahead of the draft after a settle or failure, inserted once, and acknowledged.
+  - Interrupt order: the prompt, then active work, then the draft, then exit; a prompt not yet drawn acts like the Composer.
   - Built-ins open Config, Permissions or a picker, or quit.
   - Agent blocks, hiding a child, and the inspector.
+  - A pending model pick survives a handled error; preparation-failure and error notices; hold release; Tick merging.
 - **US-5 (must) No Model.** `src/ui/realm/model.rs` is deleted and removed from `scripts/file-size-allowlist`. Each new file should be under 500 lines.
-- **US-6 (should) Four PRs.** Each piece is its own PR to main, green on `make lint` and `make test`.
+- **US-6 (should) Four stacked PRs.** Each piece is its own PR, based on the previous piece's branch and merged in order, green on `make lint` and `make test`.
 
 ## Constraints
 
@@ -68,7 +73,7 @@ Follows the P3 refactor (bd `miso-7zfa.7`, merged to main), which extracted `Ban
 | Restorations | `Model.restorations`, `insert_`/`flush_restorations` | modify → a step calls Composer Store `restore` then Agent Store `ack_restoration` | Upward flow pulled in a step |
 | Submission in flight, settle | `UiState.awaiting`, `Submission`, `apply_submission`, `finish_accepted_submission` | modify → Agent Store (awaiting, settle match); Composer Store `settle`; built-in outcomes in a step | Agent client owns in-flight state |
 | Prompt queue, sent set | `UiState.prompts` (`PromptQueue`, `prompts.rs:142`), `Model::decide`/`reply_to_question` | modify → Agent Store | Order is history the Session does not state |
-| Shown prompt, rows | `Band.held`, `Band.band`, `publish_rows` | delete → derived (Config open, else head of waiting prompts); rows via `Measure` | Screen, layout, gates |
+| Shown prompt, rows | `Band.held`, `Band.band`, `publish_rows` | delete → derived (head of waiting prompts, question over approval, else Config if open); rows via `Measure` | Screen, layout, gates |
 | Prompt payloads | pushed by `Band` into the prompt components | modify → prompts select from the Agent Store | Remove pushes |
 | Config / Permissions open | mount state plus `Band.config` | modify → UI Store flags | Screen input; one source of truth |
 | Pickers | `model/pickers.rs`, drawn by `render_picker_*` in `Model::view`; keys forwarded by the Composer through `PickerRoute` | modify → Picker component with focus; UI Store picker slice | A picker is a component |
@@ -101,24 +106,28 @@ State goes in a store only if someone besides its owner reads it: the layout, th
 
 | Store | Holds | Actions | Notes |
 |---|---|---|---|
-| **Agent Store** (`src/ui/store/agent.rs` + `agent/` by slice) | pinned root Session, agent gone, awaiting submission, pending model, waiting prompts (ordered) + sent set, child agents (launch order, delivered results) | `submit`, `cancel`, `decide`, `reply`, `set_mode`, `set_model`, `ack_restoration`, permission rule and setting Commands | The UI's agent client. Pinning the root each frame also reorders waiting prompts and child agents. A rejection or failure reported in the Session clears its sent mark. Knows nothing about width, theme or lines. |
-| **UI Store** (`src/ui/store/ui.rs`) | size, phase, theme, git, checklist expanded, exit armed, quit, Config open, Permissions open, picker (kind, modal), hidden children, inspected child, `transcript` | reducer actions per fact; `transcript.commit(session, insert)` | `transcript` is the existing `StreamSection`, unchanged, with `root_needs_tick` folded into its memo. Selectors `live_tail`, `live_line_count`. |
-| **Composer Store** (`src/ui/store/composer.rs`, new) | draft `Arc<str>` + cursor, Composer History, argument hint | `edit`, `write(text, placement)`, `clear`, `older`, `newer`, `settle(accepted)`, `restore(text)` | Owns the history rules and "clear only if unchanged". The `SkillCatalog` for the hint is given at construction. |
+| **Agent Store** (`src/ui/store/agent.rs` + `agent/` by slice) | pinned root Session, agent gone, awaiting submission, pending model, waiting prompts (ordered) + sent set, child agents (launch order, delivered results) | `submit`, `cancel`, `decide`, `reply`, `set_mode`, `set_model`, `ack_restoration`, permission rule and setting Commands | The UI's agent client. Gated steps (not the per-frame pin) update waiting prompts and child agents when their slice moves. Also holds the dismissed-question set, per-item failure text (including failures the UI makes when the Agent is gone) and restoration bookkeeping (buffered while awaiting, inserted set). `decide` accepts only open calls of the head, scoped to the head's owner; `reply` only the open question. A rejection or failure reported in the Session clears its sent mark. Knows nothing about width, theme or lines. |
+| **UI Store** (`src/ui/store/ui.rs`) | size, phase, theme, git, checklist expanded, exit armed, quit, Config open, Permissions open, picker (open request: kind, optional provider list, counter; navigation requests from the Composer), Checklist page requests, Config (`Option<providers>`), hidden children, inspected child, `transcript` | reducer actions per fact; `transcript.commit(session, insert)` | `transcript` is the existing `StreamSection`, unchanged, with `root_needs_tick` folded into its memo. Selectors `live_tail`, `live_line_count`. |
+| **Composer Store** (`src/ui/store/composer.rs`, new) | draft `Arc<str>` + cursor, Composer History, argument hint | `edit`, `write(text, placement)`, `clear`, `older`, `newer`, `settle(accepted)`, `restore(text)` | Owns the history rules and "clear only if unchanged". Selector `line_count` for layout. The `SkillCatalog` for the hint is given at construction. |
 
 ### Components
 
 | Component | Selects | Dispatches | Local state |
 |---|---|---|---|
-| Composer (controlled input) | Composer Store (draft, cursor, hint); Agent Store (awaiting → locked); UI Store (theme) | Composer Store `edit`; Agent Store `submit` then Composer Store (on Enter); UI Store (open picker, checklist); Agent Store `set_mode` | `TextArea`, blink, the draft `Arc` it last synced |
-| Picker (new) | UI Store (picker, hidden, theme); Agent Store (model, mode, children) | UI Store (close, hidden, inspected); Composer Store (`write` for preview, insert, restore); Agent Store (`set_model`, `set_mode`) | query, selection, rows, `FileSearch` worker and receiver |
+| Composer (controlled input) | Composer Store (draft, cursor, hint); Agent Store (awaiting → locked); UI Store (theme) | Composer Store `edit`; Agent Store `submit` then Composer Store (on Enter); UI Store (open picker, checklist); Agent Store `set_mode` | plain text editor, blink, the draft `Arc` it last synced |
+| Picker (new) | UI Store (picker, hidden, theme); Agent Store (model, mode, children) | UI Store (close, hidden, inspected); Composer Store (`write` for preview, insert, restore); Agent Store (`set_model`, `set_mode`) | query (read from the draft token for inline pickers), selection, rows, `FileSearch` worker and receiver |
 | Approval, Question | Agent Store (waiting prompts); UI Store (theme) | Agent Store (`decide`, `reply`, `cancel`) | tabs, notes editors, arming |
 | Config | Agent Store (settings); UI Store (theme) | Agent Store (setting); UI Store (theme, close) | panel drafts |
 | StreamSection | UI Store `transcript.live_tail` | — | — |
 | Inspector | Agent Store (child Session); UI Store (inspected, phase) | Agent Store `cancel`; UI Store (close, switch child) | scroll |
 | ActivityRow, Checklist, StatusBar, ModeLine, AgentBlocks, Permissions | unchanged, reading the moved fields from their new store | unchanged | unchanged |
 
-- **Controlled Composer.** Each keystroke edits the `TextArea` and dispatches `edit`. When the Composer Store's draft `Arc` is not `ptr_eq` to the one the Composer last synced, another writer changed it, so the Composer resets its `TextArea` to the store's text and cursor. No revision counter.
-- **Picker focus.** While a picker is open, the derived Screen gives it the keys. Up, Down, Enter and Esc are its own; typed text updates its query and, for `/` and `@`, writes the draft through the Composer Store. The Composer keeps drawing the draft and cursor without focus. `PickerRoute` and the Composer's picker messages go.
+- **Plain text editor.** The editing core (TextArea, cursor, paste limits) is extracted from the Composer and shared with the prompt notes, which stay plain text with no pickers.
+- **Controlled Composer.** Each keystroke edits the editor and dispatches `edit`. When the Composer Store's draft `Arc` is not `ptr_eq` to the one the Composer last synced, another writer changed it, so the Composer resets its editor to the store's text and cursor. It checks at the start of handling a key as well as when drawing, so a key never edits stale text. No revision counter.
+- **Exit confirmation** records the draft `Arc` it was armed on and counts as armed only while the draft is still that `Arc`, so any draft change cancels it without a fan-out.
+- **Picker keys.** A picker opens through a UI Store open request; the Picker sets itself up in `on`, never in its draw. Modal pickers (model, mode, theme, agents, providers) take focus from the derived Screen. Inline pickers (`/` and `@`) leave focus with the Composer, which keeps editing the draft and forwards Up, Down, Enter, Esc, Ctrl-N and Ctrl-P as UI Store navigation requests; the Picker reads its query from the draft token at the Composer Store cursor. `PickerRoute` and the Model's picker messages go.
+- **Prompts** select their head through a value memo and call their setters only when it changes, so tabs, scroll and arming survive republishes. The Question prompt reads its failure text from the Agent Store and drops drafts when the root Session id changes.
+- **Checklist** resets its own scroll when the todos, the settled count or its expansion change; paging is a UI Store request. Config and Permissions are mounted once and reset their drafts when opened.
 - **Interrupt.** `interrupt_action(&AgentStore, &UiStore, &ComposerStore) -> InterruptAction` is a pure function. The focused component calls it on Ctrl-C or Esc and carries out the result: deny or cancel its own prompt call, cancel active work, clear the draft, or arm or confirm exit.
 - **Measure.** `trait Measure { fn desired_height(&self, width: u16, budget: u16) -> u16; }` on the Composer, the prompts, the Picker, the StreamSection, the Checklist and AgentBlocks.
 
@@ -131,12 +140,12 @@ State goes in a store only if someone besides its owner reads it: the layout, th
   4. derive the Screen and set focus;
   5. `transcript.commit(session, terminal.insert_history)`, unless inspecting;
   6. draw via the App view.
-  The Runtime holds no UI state. Quit is the UI Store `quit` flag.
+  After every polled event, even one that returns no message, it re-derives the Screen and sets focus, so a key typed before the next frame reaches the right component. Ticks that pile up behind a slow frame are merged into it. The Runtime holds no UI state. Quit is the UI Store `quit` flag.
 - **Steps** (`src/ui/realm/steps.rs`) are free functions `(previous, &Session, &stores)`, each gated on its slice as today, in this order:
-  1. new Session → reset the stores' per-Session state;
+  1. new Session → reset the stores' per-Session state (Agent Store prompts and children; UI Store hidden and inspected children);
   2. submission settled → Composer Store `settle`; built-in outcome → UI Store (open Config, Permissions or a picker; quit);
-  3. restorations pending → Composer Store `restore`, then Agent Store `ack_restoration`;
-  4. shown prompt none→some → UI Store close picker, collapse Checklist;
+  3. restorations pending, run when restorations moved, a submission settled or failed this frame, or the Agent closed → Composer Store `restore`, then Agent Store `ack_restoration`;
+  4. shown prompt none→some → UI Store close picker; an approval replacing a non-approval → collapse Checklist;
   5. error and pending-model reconcile;
   6. release hold.
 - **App view** (`src/ui/realm/app.rs`) is a pure layout function: read the Screen, ask the mounted components for `desired_height` through typed access, run `layout::measure`, and call `app.view` per `Id`. Full-screen bases (Inspector, Permissions) and the fill-frame prompt route as today.
@@ -160,7 +169,7 @@ No schema or Session change and no migrations. In-memory state moves between own
 
 ## Delivery
 
-Four PRs to main, each dependent on the one before:
+Four stacked PRs, each based on the previous one's branch and merged in order:
 
 1. **ADR-0014 amendment + the Agent Store as agent client.** Amend ADR-0014 (dated note): stores never call stores; the store-or-local rule; no root Model; the Composer as a controlled input; the Agent Store as the agent client; reverse the `AgentViews` decision; narrow `UiMsg`. Move awaiting, pending model, the prompt queue and sent set, and `AgentViews` into the Agent Store and UI Store; prompts select their payloads and dispatch `decide`/`reply`; delete `Band`.
 2. **Composer Store + controlled Composer.** History, restorations, settle and the argument hint; delete `Submission` and `Restorations`.
@@ -177,7 +186,7 @@ Glossary: the Agent Store entry grows, and Composer Store and Picker are defined
 - **A controlled Composer over a write inbox.** Other writers write the store directly and the draft is selectable. Cost: a resync check each draw and a keystroke dispatch.
 - **Deleting the Model over a thin Model.** Nothing remains that would attract state again. Cost: three new modules (Runtime, App view, steps) to wire.
 - **The Stream Section as a UI Store slice over a new Transcript Store.** It renders at UI width and theme and tracks scrollback, which are UI facts; the existing type moves unchanged.
-- **Picker focus over Composer-routed keys.** Removes `PickerRoute` and about 10 Composer messages. Cost: the Composer must draw its cursor without focus.
+- **Modal pickers take focus; inline pickers stay with the Composer.** Modal pickers own their keys; inline pickers keep the Composer's text editing instead of re-implementing it. Cost: the Composer forwards navigation keys through the UI Store.
 - **Known limitation:** components draw from several stores, so a test of one component needs real stores and a fake Agent.
 
 ## Open Questions
