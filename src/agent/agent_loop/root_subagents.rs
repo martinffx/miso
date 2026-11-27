@@ -128,7 +128,7 @@ impl RootSubagents {
         (settings, prompt_mode): (&CallSettings, &PromptMode),
         call: &ProviderCall,
         env: LoopEnv<'_>,
-    ) -> impl std::future::Future<Output = Result<(), AgentError>> + Send + 'a {
+    ) -> impl std::future::Future<Output = Result<(), AgentError>> + Send + use<'a> {
         let generation = (
             session.id(),
             // The provider-qualified ID, so a provider change invalidates the context too.
@@ -202,13 +202,8 @@ impl RootSubagents {
     }
 }
 
-pub(super) fn root_scoped_command(
-    root: uuid::Uuid,
-    owner: uuid::Uuid,
-    command: Command,
-) -> Option<Command> {
-    (root == owner && matches!(command, Command::Cancel | Command::ToolApproval { .. }))
-        .then_some(command)
+pub(super) fn root_scoped_command(command: Command) -> Option<Command> {
+    matches!(command, Command::Cancel | Command::ToolApproval { .. }).then_some(command)
 }
 
 pub(super) async fn drain_children(
@@ -243,7 +238,7 @@ pub(super) async fn route_command(
         Command::SessionCommand {
             session_id,
             command,
-        } if session_id == root => root_scoped_command(root, session_id, *command)?,
+        } if session_id == root => root_scoped_command(*command)?,
         Command::SessionCommand {
             session_id,
             command,

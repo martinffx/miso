@@ -4,18 +4,13 @@ use super::*;
 
 #[test]
 fn session_rule_commands_are_not_wrapped_by_root_scoping() {
-    let root = uuid::Uuid::new_v4();
     for command in [
         Command::AddSessionShellRules(vec![rule("make *")]),
         Command::RemoveSessionShellRule(rule("make *")),
     ] {
         // Scoping only carries cancel and approval commands, so a rule command routed through a
         // `SessionCommand` wrapper is dropped rather than applied to some other session.
-        assert_eq!(root_scoped_command(root, root, command.clone()), None);
-        assert_eq!(
-            root_scoped_command(root, uuid::Uuid::new_v4(), command),
-            None
-        );
+        assert_eq!(root_scoped_command(command), None);
     }
 }
 

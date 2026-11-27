@@ -112,17 +112,18 @@ impl CallPhase {
 pub(super) struct CallOutcome {
     /// Tool calls that became admissible, for the scheduler.
     pub(super) admit: Vec<ToolInvocation>,
-    /// How the event moves the start latch.
-    pub(super) latch: LatchMove,
+    /// What follows the event: a start latch move, or the stream-failure drain.
+    pub(super) after: AfterEvent,
     /// The stream failure this event revealed: a stream error, an unterminated
     /// stream or a tool-call-limit overflow.
     pub(super) failure: Option<String>,
 }
 
-/// How an event moves the start latch, which says whether the loop may start its next provider
-/// call. The call names the move; `Work` makes it.
+/// What follows a provider event: one of the five start latch moves (the latch says whether the
+/// loop may start its next provider call) or `DrainThenFail`, the stream-failure drain. The call
+/// names it; `Work` carries it out.
 #[derive(Default)]
-pub(super) enum LatchMove {
+pub(super) enum AfterEvent {
     /// The event does not change the latch.
     #[default]
     Unchanged,
@@ -433,37 +434,37 @@ fn apply_event(
                 Ok::<(), AgentError>(())
             })?;
             outcome.admit = tool_calls.take_admissible();
-            outcome.latch = if overflowed {
+            outcome.after = if overflowed {
                 let _ = live.update(|session| session.await_tool_response());
                 // The turn ends once its executable calls settle; a question that is still
                 // waiting is withdrawn rather than offered.
                 live.update(|session| session.withdraw_asked_questions());
                 if live.session().has_open_tool_item() {
                     interrupt_after_tools_settle = true;
-                    LatchMove::Close
+                    AfterEvent::Close
                 } else {
                     live.update(|session| session.interrupt_assistant_turn());
-                    LatchMove::AfterInterrupt
+                    AfterEvent::AfterInterrupt
                 }
             } else if live.session().has_open_tool_item() || had_tool_calls {
                 let _ = live.update(|session| session.await_tool_response());
-                LatchMove::OpenIf(live.update(settle_turn).opens_latch())
+                AfterEvent::OpenIf(live.update(settle_turn).opens_latch())
             } else {
                 live.update(|session| session.finalize_assistant_turn())?;
-                LatchMove::AfterInterrupt
+                AfterEvent::AfterInterrupt
             };
             true
         }
         Some(ProviderEvent::Error(err)) => {
             outcome.failure = Some(err.to_string());
             live.update(|session| tool_calls.fail_incomplete(session));
-            outcome.latch = stream_failed(live, rejected_children, Some(err))?;
+            outcome.after = stream_failed(live, rejected_children, Some(err))?;
             true
         }
         None => {
             outcome.failure = Some("provider stream ended without a terminal event".into());
             live.update(|session| tool_calls.fail_incomplete(session));
-            outcome.latch = stream_failed(live, rejected_children, None)?;
+            outcome.after = stream_failed(live, rejected_children, None)?;
             true
         }
     };
@@ -481,7 +482,7 @@ fn stream_failed(
     live: &mut LiveSession,
     rejected_children: bool,
     error: Option<ProviderError>,
-) -> Result<LatchMove, AgentError> {
+) -> Result<AfterEvent, AgentError> {
     if (live.session().has_submitting_user_turn() || rejected_children)
         && !live.session().is_in_flight()
     {
@@ -491,9 +492,9 @@ fn stream_failed(
         if let Some(error) = error {
             send_error(live, AgentError::Provider(error));
         }
-        return Ok(LatchMove::Close);
+        return Ok(AfterEvent::Close);
     }
-    Ok(LatchMove::DrainThenFail(error))
+    Ok(AfterEvent::DrainThenFail(error))
 }
 
 fn accept_submitting_turn_on_first_provider_event(session: &mut Session) -> Result<(), AgentError> {

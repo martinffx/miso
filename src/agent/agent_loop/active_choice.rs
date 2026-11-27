@@ -91,7 +91,6 @@ pub(super) enum Change {
 
 /// What an idle `SetModel` needs to stay responsive while a provider switch resolves.
 pub(super) struct SwitchWait<'a> {
-    activity: TurnActivity,
     commands: &'a mut mpsc::UnboundedReceiver<Command>,
     /// Background children, so their approvals and answers still reach them.
     children: Option<&'a mut RootSubagents>,
@@ -100,13 +99,11 @@ pub(super) struct SwitchWait<'a> {
 
 impl<'a> SwitchWait<'a> {
     pub(super) fn new(
-        activity: TurnActivity,
         commands: &'a mut mpsc::UnboundedReceiver<Command>,
         children: Option<&'a mut RootSubagents>,
         skills: &'a crate::skills::SkillCatalog,
     ) -> Self {
         Self {
-            activity,
             commands,
             children,
             skills,
@@ -250,7 +247,7 @@ impl<P> ActiveChoice<P> {
         if model.provider() == self.settings.model.provider() {
             return self.apply_model(model, live);
         }
-        let Some(mut wait) = wait.filter(|wait| wait.activity == TurnActivity::Idle) else {
+        let Some(mut wait) = wait else {
             send_error(live, AgentError::Other(TURN_ACTIVE_REFUSAL.into()));
             return Change::Unchanged;
         };
