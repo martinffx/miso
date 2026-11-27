@@ -17,7 +17,7 @@ Who has the problem: anyone changing the Agent loop, recovery, the Session model
 ## Scope (agreed)
 
 - **In:** one spec, delivered as a three-layer stacked PR: Session, then the Agent loop on top, then Model on top. Each layer takes its file to 1000 lines or fewer and off the allowlist by finding deep modules, not by moving `impl` blocks. Callers may change.
-- **Out:** the Session Record format, config, and user-visible behaviour of the UI and the Agent, except the select order recorded under Layer 2 (a command now beats a child event or a finished save that becomes ready at the same moment) and the /clear failure path below.
+- **Out:** the Session Record format, config, and user-visible behaviour of the UI and the Agent, except the select order recorded under Layer 2 (a command now beats a child event or a finished save that becomes ready at the same moment, a provider startup now beats a child event, and a scheduler event now beats a finished save) and the /clear failure path below.
 
 ## Constraints
 
@@ -185,7 +185,7 @@ Dead or alias production methods: `append_tool_call` (`#[doc(hidden)]`, tests on
   - **Child signals:** a `ChildSignal` Cancel beats a Wake and is handled before the launch refresh, which runs before a startup call.
   - **Deferred interrupt:** it runs only once the scheduler is idle, or from `after_settle`.
   - **Approval recheck:** edge-triggered.
-  - **`select!` order:** biased, with `closed()` first. After T14 there is one select in every phase, in the order closed, command, call (startup or stream event), child event, rule watch, scheduler, saves. So a command now beats a child event or a finished save that becomes ready at the same moment. This order is deliberate and pinned by a test (T14d).
+  - **`select!` order:** biased, with `closed()` first. After T14 there is one select in every phase, in the order closed, command, call (startup or stream event), child event, rule watch, scheduler, saves. So a command now beats a child event or a finished save that becomes ready at the same moment. Likewise a provider startup now beats a child event, and a scheduler event now beats a finished save. This order is deliberate and pinned by a test (T14d).
   - **Teardown order:** drain children, shut down the coordinator, then (child loops only) drain the scheduler, then settle.
   - **Prepared-clone commits** (no publish on refusal, ADR-0012) at 1351, 1463, 1744 and 1862.
 - **Session compositions that Layer 1 will absorb:**
@@ -238,7 +238,7 @@ No single seam reaches 1000 lines. Projected with all four candidates plus the i
 | Entry points | 4 wrappers, 16 args | modify | −110 lines |
 | P2 revision after T14 (agent_loop.rs at 1578) | – | modify | Three more seams: T14b, Composer Submission module (about −180); T14c, Mode/model/provider-switch owner (about −300); T14d, in-file deduplication plus ChildRun start and finish (about −160). Rejected: an entry/wiring module (it only moves code) and Switching as a loop phase |
 | Tool registry assembly | `runtime_tools` | modify | Belongs in `src/agent/tools.rs` |
-| Session compositions | 1502–1514, 1993–1997, 2722–2774 | delete | Layer 1 absorbs them |
+| Session compositions | 1502–1514, 1993–1997, 2722–2774 | deferred: bd miso-p4xr | Layer 1 absorbs them |
 | Error maps | 2469–2497 | modify | `From` impls |
 | Subagent glue, rule watch, shell rules, submission | as is | reuse | Already fit |
 

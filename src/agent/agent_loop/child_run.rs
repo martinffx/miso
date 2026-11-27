@@ -1,5 +1,6 @@
 //! The run state of a delegated child loop and how it settles.
 
+use super::fresh_child_assignment;
 use super::provider_call::CallOutcome;
 use super::work::Work;
 use super::{LoopConfig, LoopWiring, run_agent_loop};
@@ -29,11 +30,7 @@ pub(crate) async fn child_task<P: Provider + Send + Sync + 'static>(
     shell_rules: ShellPermissions,
     remember: Option<RememberSink>,
 ) -> Result<Session, AgentError> {
-    if session
-        .delegation()
-        .is_none_or(|metadata| metadata.is_settled())
-        || !session.turns().is_empty()
-    {
+    if !fresh_child_assignment(&session) {
         return Err(AgentError::Config(
             "child execution requires a fresh delegated Session".into(),
         ));

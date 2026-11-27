@@ -5,7 +5,7 @@
 
 use super::provider_call::ProviderCall;
 use super::send_error;
-use super::work::{Settling, Work};
+use super::work::Work;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{AgentError, Command, Decision, DecisionRejection, QuestionResponse};
 use crate::agent::shell_permissions::{LoopRules, Verdict};
@@ -28,7 +28,7 @@ impl Applied {
         for tool_item_id in self.released {
             work.release_approval(tool_item_id, self.approved);
         }
-        work.settle_calls(live, call, Settling::NoOpenToolItem);
+        work.after_decision(live, call);
     }
 }
 

@@ -6,9 +6,9 @@
 //! The start latch moves only through five transitions: closed (`close`), opened on a child Wake
 //! (`wake`), read back from the queued User Turns after an interrupt (`after_interrupt`) or at a
 //! start (`resync`), and opened, never closed, by a settled call (`open_if`). A provider call
-//! names the transition it wants as a `LatchMove`; it never writes the latch.
+//! names the transition it wants as a `AfterEvent`; it never writes the latch.
 
-use super::provider_call::{CallOutcome, CallStage, LatchMove, ProviderCall};
+use super::provider_call::{AfterEvent, CallOutcome, CallStage, ProviderCall};
 use super::{
     LoopEnv, fresh_child_assignment, revert_submitting_user_turns, send_error, settle_turn,
 };
@@ -109,16 +109,6 @@ fn restore_cancelled_materialization(
     Ok(true)
 }
 
-/// What a caller of `Work::settle_calls` knows has settled.
-pub(super) enum Settling {
-    /// A scheduler result arrived; the scheduler may now be idle.
-    SchedulerIdle,
-    /// A decision or an answer settled a call.
-    NoOpenToolItem,
-    /// A command arrived while idle.
-    Dropped,
-}
-
 /// The tool and materialization machinery a loop drives, plus the start latch saying whether the
 /// next provider call may start.
 pub(super) struct Work {
@@ -206,7 +196,7 @@ impl Work {
 
     /// Carries out what a provider event asks beyond the Session: admit the calls that became
     /// ready and move the start latch.
-    pub(super) async fn settle_call(
+    pub(super) async fn apply_call_outcome(
         &mut self,
         live: &mut LiveSession,
         outcome: CallOutcome,
@@ -214,12 +204,12 @@ impl Work {
         for invocation in outcome.admit {
             self.admit(invocation);
         }
-        match outcome.latch {
-            LatchMove::Unchanged => {}
-            LatchMove::Close => self.close(),
-            LatchMove::AfterInterrupt => self.after_interrupt(live.session()),
-            LatchMove::OpenIf(allow) => self.open_if(allow),
-            LatchMove::DrainThenFail(error) => {
+        match outcome.after {
+            AfterEvent::Unchanged => {}
+            AfterEvent::Close => self.close(),
+            AfterEvent::AfterInterrupt => self.after_interrupt(live.session()),
+            AfterEvent::OpenIf(allow) => self.open_if(allow),
+            AfterEvent::DrainThenFail(error) => {
                 self.drain_provider_tools(live).await?;
                 live.update(|session| session.interrupt_assistant_turn());
                 self.after_interrupt(live.session());
@@ -233,49 +223,43 @@ impl Work {
 
     /// Opens the start latch if settling the turn lets it continue, or a queued User Turn
     /// interrupts it.
-    pub(super) fn settle(&mut self, live: &mut LiveSession) {
+    pub(super) fn after_tool_response(&mut self, live: &mut LiveSession) {
         self.open_if(live.update(settle_turn).opens_latch());
     }
 
-    /// The one place a response's settled calls end or continue its turn: runs the interrupt
-    /// deferred until they settled (a response that overflowed its limits ends its turn once the
-    /// calls it did admit have results), or else continues the turn (see `settle_turn`). `by` says
-    /// what the caller knows has settled.
-    pub(super) fn settle_calls(
+    /// A scheduler result settled calls the Session may still hold open (a call awaiting a tool
+    /// response), so the scheduler going idle is what runs the interrupt a response that
+    /// overflowed its limits deferred until its admitted calls had results.
+    pub(super) fn after_scheduler_event(
         &mut self,
         live: &mut LiveSession,
         call: &mut ProviderCall,
-        by: Settling,
     ) {
-        match by {
-            // A scheduler result settled calls the Session may still hold open (a call awaiting a
-            // tool response), so the scheduler going idle is what runs the interrupt.
-            Settling::SchedulerIdle => {
-                if self.is_idle() && call.take_interrupt() {
-                    live.update(|session| self.interrupt(session));
-                }
+        if self.is_idle() && call.take_interrupt() {
+            live.update(|session| self.interrupt(session));
+        }
+    }
+
+    /// A decision or an answer settled a call: the response is settled once no tool item is
+    /// open, so run the deferred interrupt, or else continue the turn (see `settle_turn`).
+    pub(super) fn after_decision(&mut self, live: &mut LiveSession, call: &mut ProviderCall) {
+        live.update(|session| {
+            if session.has_open_tool_item() {
+                return;
             }
-            // A decision or an answer settled a call: the response is settled once no tool item
-            // is open.
-            Settling::NoOpenToolItem => {
-                live.update(|session| {
-                    if session.has_open_tool_item() {
-                        return;
-                    }
-                    if call.take_interrupt() {
-                        self.interrupt(session);
-                    } else {
-                        self.open_if(settle_turn(session).opens_latch());
-                    }
-                });
+            if call.take_interrupt() {
+                self.interrupt(session);
+            } else {
+                self.open_if(settle_turn(session).opens_latch());
             }
-            // A command while idle with no work in flight: nothing is left for a deferred
-            // interrupt to wait on, so it is dropped.
-            Settling::Dropped => {
-                if self.is_idle() {
-                    call.take_interrupt();
-                }
-            }
+        });
+    }
+
+    /// A command arrived while idle with no work in flight: nothing is left for a deferred
+    /// interrupt to wait on, so it is dropped.
+    pub(super) fn after_idle_command(&mut self, call: &mut ProviderCall) {
+        if self.is_idle() {
+            call.take_interrupt();
         }
     }
 

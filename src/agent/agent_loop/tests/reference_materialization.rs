@@ -28,34 +28,19 @@ fn seeded_root(workspace: &std::path::Path) -> (tempfile::TempDir, SessionStore,
 #[test]
 fn scoped_commands_cannot_retarget_root_or_nest_envelopes() {
     let root = uuid::Uuid::new_v4();
+    assert_eq!(root_scoped_command(Command::Cancel), Some(Command::Cancel));
     assert_eq!(
-        root_scoped_command(root, root, Command::Cancel),
-        Some(Command::Cancel)
-    );
-    assert_eq!(
-        root_scoped_command(root, uuid::Uuid::new_v4(), Command::Cancel),
+        root_scoped_command(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "/clear".into()
+        }),
         None
     );
     assert_eq!(
-        root_scoped_command(
-            root,
-            root,
-            Command::SubmitComposer {
-                submission_id: uuid::Uuid::new_v4(),
-                text: "/clear".into()
-            }
-        ),
-        None
-    );
-    assert_eq!(
-        root_scoped_command(
-            root,
-            root,
-            Command::SessionCommand {
-                session_id: root,
-                command: Box::new(Command::Cancel),
-            }
-        ),
+        root_scoped_command(Command::SessionCommand {
+            session_id: root,
+            command: Box::new(Command::Cancel),
+        }),
         None
     );
 }

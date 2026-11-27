@@ -38,7 +38,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use submission::{SubmissionStep, handle_submission, prepare_activated_session};
 use tokio::sync::mpsc;
-use work::{Settling, StopPoint, Work};
+use work::{StopPoint, Work};
 
 /// Everything one agent loop needs to run. Tests build it with `LoopConfig::new` and override
 /// fields; production builds the root's through `agent_task_with_subagents` and a child's
@@ -413,7 +413,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 }
                 let next = dispatch_command(role, env, live, cmd, state, stage, command_rx).await?;
                 if stage == CallStage::Idle {
-                    state.work.settle_calls(live, &mut state.call, Settling::Dropped);
+                    state.work.after_idle_command(&mut state.call);
                 }
                 next
             }
@@ -432,7 +432,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                         if let LoopRole::Child(child_run) = &mut *role {
                             child_run.observe(&outcome);
                         }
-                        state.work.settle_call(live, outcome).await?;
+                        state.work.apply_call_outcome(live, outcome).await?;
                     }
                 }
                 Next::Continue
@@ -454,7 +454,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             }
             scheduler_event = state.work.next_event(), if !state.work.is_idle() => {
                 state.work.reduce(live, scheduler_event)?;
-                state.work.settle_calls(live, &mut state.call, Settling::SchedulerIdle);
+                state.work.after_scheduler_event(live, &mut state.call);
                 Next::Continue
             }
             saved = state.saves.next(), if !state.saves.is_empty() => {
@@ -638,7 +638,8 @@ enum Next {
     Shutdown,
 }
 
-/// What a Model change needs to resolve a provider switch: only the idle stage can switch.
+/// What a Model change needs to resolve a provider switch: only an idle stage with no active
+/// turn can switch.
 fn switch_wait<'a>(
     stage: CallStage,
     commands: &'a mut mpsc::UnboundedReceiver<Command>,
@@ -648,14 +649,8 @@ fn switch_wait<'a>(
     work: &Work,
     call: &ProviderCall,
 ) -> Option<SwitchWait<'a>> {
-    (stage == CallStage::Idle).then(|| {
-        SwitchWait::new(
-            TurnActivity::of(live.session(), work, call),
-            commands,
-            role.root_subagents_mut(),
-            skills,
-        )
-    })
+    (stage == CallStage::Idle && TurnActivity::of(live.session(), work, call) == TurnActivity::Idle)
+        .then(|| SwitchWait::new(commands, role.root_subagents_mut(), skills))
 }
 
 /// The one command dispatcher, given the `stage` of the Provider Call the command arrives in
@@ -763,7 +758,7 @@ async fn dispatch_command<P>(
             {
                 send_error(live, AgentError::from(err));
             } else {
-                work.settle(live);
+                work.after_tool_response(live);
             }
         }
         Command::ToolApproval {
