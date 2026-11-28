@@ -23,7 +23,7 @@ impl Run {
         }
     }
 
-    fn step<T, E: From<ApplyError> + std::fmt::Debug>(
+    fn step<T, E: std::fmt::Debug>(
         &mut self,
         decider: impl FnOnce(&Session) -> Result<Decided<T>, E>,
     ) -> T {

@@ -90,7 +90,10 @@ impl ChildRun {
         })
         .map_err(|error| AgentError::Other(error.to_string()))?;
         // The outcome is on disk before the root imports it.
-        live.flush().await;
+        if let Err(error) = live.flush().await {
+            live.report_write_failure(&error);
+            return Err(AgentError::Other(error.to_string()));
+        }
         Ok(())
     }
 

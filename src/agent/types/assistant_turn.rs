@@ -180,6 +180,14 @@ impl AssistantTurn {
         tools
     }
 
+    /// The position of the turn's last Tool Item: the boundary of what a tool call has logged,
+    /// since logging a tool call logs every item before it. `None` when no tool call has.
+    pub(crate) fn last_tool_position(&self) -> Option<usize> {
+        self.items
+            .iter()
+            .rposition(|item| matches!(&**item, Item::Tool(_)))
+    }
+
     pub fn items(&self) -> &imbl::Vector<Arc<Item>> {
         &self.items
     }
@@ -378,20 +386,12 @@ pub enum TurnStatus {
     Interrupted,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssistantTurnUpdateError {
     NoStreamingAssistantTurn,
     InvalidToolCall,
     /// An assistant turn is already Streaming or AwaitingToolResponse.
     AssistantTurnActive,
-    /// The decided events did not apply to the Session; a bug. Carries the apply error.
-    EventNotApplied(String),
-}
-
-impl From<super::event::ApplyError> for AssistantTurnUpdateError {
-    fn from(error: super::event::ApplyError) -> Self {
-        Self::EventNotApplied(error.to_string())
-    }
 }
 
 #[cfg(test)]

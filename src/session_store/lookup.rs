@@ -2,7 +2,7 @@
 //! through `read_log`, never taking a writer's lock. A v4/v5 `<id>.json` with no log beside it is
 //! still found and read as a record; opening it for writing imports it (`SessionLog::open_writer`).
 
-use super::log::{LogError, LogLine, latest_origin, read_log, replay};
+use super::log::{LogError, LogLine, latest_origin, probe_log, read_log, replay};
 use super::{
     SessionStore, SessionStoreError, StoredSession, check_persistable, parse_record,
     repair_private_directory, repair_private_file,
@@ -109,9 +109,9 @@ fn unimported_records(dir: &Path) -> Result<Vec<(Uuid, PathBuf)>, SessionStoreEr
     Ok(files)
 }
 
-/// Where `latest` found the newest root; a log carries the lines the scan already read.
+/// Where `latest` found a root: a log is read in full only if it is the best left.
 enum Candidate {
-    Log(Uuid, PathBuf, Vec<LogLine>),
+    Log(Uuid, PathBuf),
     Record(Box<StoredSession>),
 }
 
@@ -209,44 +209,33 @@ impl SessionStore {
         )
     }
 
-    /// The root of this Workspace Root whose log was written last. Each root log is scanned for
-    /// its `Created` line, the latest `SessionSet(Origin)` and the last line's `at`, so this is
-    /// O(total log bytes), accepted because the origin may be on any line. A log whose first line
-    /// does not parse is skipped.
-    /// A v4/v5 record not imported yet competes by its `updated_at`. Only `.json` files from an
-    /// older miso is an error, so the user learns why `--continue` found nothing.
+    /// The root of this Workspace Root whose log was written last. Every root log is probed for
+    /// its `Created` line, its latest `SessionSet(Origin)` and the `at` of its last complete
+    /// line, without parsing the Session, so one log whose Session cannot be replayed does not
+    /// stop the listing; a log that cannot be probed is skipped with a warning. Probed logs and v4/v5
+    /// records not imported yet then compete by when they were last written (a record by its
+    /// `updated_at`), and the best is read in full. If that log does not replay, it is skipped with
+    /// a warning and the next best is tried; the first such error is returned when none of them reads.
+    /// Only `.json` files from an older miso is an error, so the user learns why `--continue`
+    /// found nothing.
     pub fn latest(&self) -> Result<Option<StoredSession>, SessionStoreError> {
         let dir = self.project_dir();
-        let mut best: Option<(chrono::DateTime<chrono::Utc>, Candidate)> = None;
+        let mut candidates: Vec<(chrono::DateTime<chrono::Utc>, Candidate)> = Vec::new();
         for (id, path) in session_files(&dir, "jsonl")? {
-            let lines = match read_log(&path) {
-                Ok(lines) => lines,
-                Err(LogError::Corrupt { line: 1, .. }) => {
-                    tracing::warn!(path = %path.display(), "skipping a session log with an unreadable first line");
+            self.repair_for_read(&path, id)?;
+            let probe = match probe_log(&path) {
+                Ok(Some(probe)) => probe,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(path = %path.display(), %error, "skipping a session log that cannot be read");
                     continue;
                 }
-                Err(error) => return Err(error.into()),
             };
-            let (
-                Some(SessionEvent::Created {
-                    id: created_id,
-                    kind,
-                    ..
-                }),
-                Some(origin),
-                Some(last),
-            ) = (created(&lines), latest_origin(&lines), lines.last())
-            else {
-                continue;
-            };
-            if *created_id != id
-                || !matches!(kind, SessionKind::Root { .. })
-                || origin.workspace_root() != self.origin.workspace_root()
+            if probe.id == id
+                && matches!(probe.kind, SessionKind::Root { .. })
+                && probe.origin.workspace_root() == self.origin.workspace_root()
             {
-                continue;
-            }
-            if best.as_ref().is_none_or(|(at, _)| last.at > *at) {
-                best = Some((last.at, Candidate::Log(id, path, lines)));
+                candidates.push((probe.last_at, Candidate::Log(id, path)));
             }
         }
         let mut unsupported = 0;
@@ -261,17 +250,27 @@ impl SessionStore {
             };
             if matches!(record.session.kind(), SessionKind::Root { .. })
                 && record.origin.workspace_root() == self.origin.workspace_root()
-                && best.as_ref().is_none_or(|(at, _)| record.updated_at > *at)
             {
-                best = Some((record.updated_at, Candidate::Record(Box::new(record))));
+                candidates.push((record.updated_at, Candidate::Record(Box::new(record))));
             }
         }
-        match best {
-            Some((_, Candidate::Record(record))) => Ok(Some(*record)),
-            Some((_, Candidate::Log(id, path, lines))) => {
-                self.repair_for_read(&path, id)?;
-                self.stored_from_lines(&lines, id).map(Some)
+        // Stable: of equal times, a log (scanned first) wins over a record.
+        candidates.sort_by(|(a, _), (b, _)| b.cmp(a));
+        let mut failure = None;
+        for (_, candidate) in candidates {
+            match candidate {
+                Candidate::Record(record) => return Ok(Some(*record)),
+                Candidate::Log(id, path) => match self.read_log_at(&path, id) {
+                    Ok(record) => return Ok(Some(record)),
+                    Err(error) => {
+                        tracing::warn!(path = %path.display(), %error, "skipping a session log that does not replay");
+                        failure.get_or_insert(error);
+                    }
+                },
             }
+        }
+        match failure {
+            Some(error) => Err(error),
             None if unsupported > 0 => {
                 Err(SessionStoreError::OnlyUnsupportedSessions { count: unsupported })
             }

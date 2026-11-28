@@ -239,6 +239,45 @@ fn latest_from_logs_skips_a_log_with_an_unparseable_first_line() {
 }
 
 #[test]
+fn latest_ignores_a_corrupt_line_past_the_first_in_another_roots_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = log_store(&dir, "/work/b");
+    let broken = session_record(Utc::now()).session;
+    seeded_at(&other, &broken);
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(other.log_path(broken.id()))
+        .unwrap();
+    writeln!(file, "not json").unwrap();
+    let store = log_store(&dir, "/work/a");
+    let good = session_record(Utc::now()).session;
+    seeded_at(&store, &good);
+
+    assert_eq!(store.latest().unwrap().unwrap().id(), good.id());
+}
+
+#[test]
+fn latest_falls_back_when_the_newest_log_does_not_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let good = session_record(Utc::now()).session;
+    seeded_at(&store, &good);
+    let newer = session_record(Utc::now()).session;
+    seeded_at(&store, &newer);
+    // A second `Created` probes fine and is written last, but the log does not replay.
+    let path = store.log_path(newer.id());
+    let mut line = crate::session_store::log::read_log(&path)
+        .unwrap()
+        .remove(0);
+    line.seq = 2;
+    line.at = Utc::now() + Duration::seconds(30);
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{}", serde_json::to_string(&line).unwrap()).unwrap();
+
+    assert_eq!(store.latest().unwrap().unwrap().id(), good.id());
+}
+
+#[test]
 fn reading_a_log_works_while_another_handle_holds_the_writer_lock() {
     let dir = tempfile::tempdir().unwrap();
     let store = log_store(&dir, "/work/a");

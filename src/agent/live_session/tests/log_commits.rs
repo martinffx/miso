@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::types::event::SessionEvent;
-use crate::session_store::log::SessionLog;
+use crate::session_store::log::{LogError, SessionLog};
 
 fn jsonl_files(store: &SessionStore) -> Vec<PathBuf> {
     let dir = store
@@ -63,15 +63,14 @@ async fn one_request_with_chained_steps_publishes_once() {
     add_finished_user_turn(&mut draft, "one");
     add_finished_user_turn(&mut draft, "two");
     draft.set_model("openai/a/b".parse().unwrap());
-    let seqs = live.commit(draft).unwrap();
+    live.commit(draft).unwrap();
 
     assert!(woken.has_changed().unwrap());
     woken.borrow_and_update();
     assert!(!woken.has_changed().unwrap());
     assert_eq!(live.session().turns().len(), 2);
-    live.flush().await;
+    live.flush().await.unwrap();
     let lines = log_lines(live.store(), live.session().id());
-    assert_eq!(lines.len() as u64, *seqs.end());
     assert_eq!(
         lines.iter().filter(|line| line.end).count(),
         1,
@@ -86,9 +85,8 @@ fn a_commit_with_nothing_to_change_publishes_and_writes_nothing() {
     let woken = subscribe(&live);
     let before = view.observe();
 
-    let seqs = live.commit(live.draft()).unwrap();
+    live.commit(live.draft()).unwrap();
 
-    assert!(seqs.is_empty());
     assert!(!woken.has_changed().unwrap());
     assert!(before.same(&view.observe()));
     assert!(jsonl_files(live.store()).is_empty());
@@ -145,7 +143,7 @@ async fn a_rejected_first_submission_once_acknowledged_leaves_no_jsonl() {
     assert_eq!(jsonl_files(&store).len(), 1);
 
     live.change(|draft| draft.apply_decider(|s| s.reject_user_turn(turn)).unwrap());
-    live.flush().await;
+    live.flush().await.unwrap();
     assert_eq!(
         jsonl_files(&store).len(),
         1,
@@ -157,7 +155,7 @@ async fn a_rejected_first_submission_once_acknowledged_leaves_no_jsonl() {
     assert!(store.latest().unwrap().is_none());
     // A later turn starts a log again for the same Session.
     live.change(|draft| add_finished_user_turn(draft, "again"));
-    live.flush().await;
+    live.flush().await.unwrap();
     assert_eq!(store.latest().unwrap().unwrap().id(), id);
 }
 
@@ -207,7 +205,7 @@ async fn a_childs_outcome_is_on_disk_after_flush_and_before_the_parent_imports_i
             })
             .unwrap()
     });
-    live.flush().await;
+    live.flush().await.unwrap();
 
     let on_disk = store.read_child(parent, child.id()).unwrap().session;
     assert!(on_disk.delegation().unwrap().is_settled());
@@ -235,7 +233,7 @@ async fn new_session_releases_the_old_logs_lock_and_starts_a_new_log() {
         "the new Session has no log until its first commit"
     );
     live.change(|draft| add_finished_user_turn(draft, "fresh"));
-    live.flush().await;
+    live.flush().await.unwrap();
     assert_eq!(jsonl_files(&store).len(), 2);
     let lines = log_lines(&store, fresh.id());
     assert!(matches!(
@@ -265,7 +263,7 @@ async fn a_crash_after_the_settled_lines_reopens_with_them_and_the_turn_interrup
             .unwrap();
         draft.apply_certain_decider(|s| s.await_tool_response());
     });
-    live.flush().await;
+    live.flush().await.unwrap();
     // The disk image at the kill: the flushed log, copied to a store no dead process locked.
     let crashed = tempfile::tempdir().unwrap();
     let crashed_store = SessionStore::for_test(crashed.path().into(), project());
@@ -310,14 +308,14 @@ async fn streamed_text_is_published_but_never_written() {
         let delta = draft.session().start_assistant_turn().unwrap();
         draft.stream(&delta).unwrap();
     });
-    live.flush().await;
+    live.flush().await.unwrap();
     let before = log_lines(live.store(), id).len();
 
     for _ in 0..10 {
         let delta = live.session().response_text_delta("delta ").unwrap();
         live.stream(delta).unwrap();
     }
-    live.flush().await;
+    live.flush().await.unwrap();
 
     assert_eq!(log_lines(live.store(), id).len(), before);
     assert!(
@@ -340,7 +338,7 @@ async fn a_flush_handle_flushes_after_the_live_session_moved_to_another_task() {
         std::future::pending::<()>().await;
     });
     tokio::task::yield_now().await;
-    handle.flush().await;
+    handle.flush().await.unwrap();
     assert_eq!(store.read(id).unwrap().session.turns().len(), 1);
 }
 
@@ -348,10 +346,10 @@ async fn a_flush_handle_flushes_after_the_live_session_moved_to_another_task() {
 async fn the_first_failed_write_is_published_once_and_the_change_is_kept() {
     let (_dir, mut live, view) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
-    live.flush().await;
-    live.fail_next_write_for_test();
+    live.flush().await.unwrap();
+    live.log_for_test().fail_write_after_for_test(0);
     live.change(|draft| add_finished_user_turn(draft, "two"));
-    live.flush().await;
+    assert!(live.flush().await.is_err(), "the writer failed");
     assert!(view.observe().live().error().is_none());
 
     live.change(|draft| add_finished_user_turn(draft, "three"));
@@ -416,15 +414,18 @@ fn a_child_whose_log_already_exists_is_refused() {
     assert_eq!(lines.len(), 1, "no second Created was appended");
 }
 
-#[cfg(debug_assertions)]
 #[test]
-#[should_panic(expected = "after the Session changed")]
-fn committing_a_stale_draft_panics_in_debug_builds() {
+fn committing_a_stale_draft_is_an_error_that_writes_nothing() {
     let (_dir, mut live, _view) = new_live();
-    let stale = live.draft();
+    let mut stale = live.draft();
+    add_finished_user_turn(&mut stale, "stale");
     live.change(|draft| draft.live_mut().set_mode("plan"));
 
-    let _ = live.commit(stale);
+    let result = live.commit(stale);
+
+    assert!(matches!(result, Err(LogError::StaleDraft)), "{result:?}");
+    assert!(live.session().turns().is_empty());
+    assert!(jsonl_files(live.store()).is_empty());
 }
 
 #[cfg(debug_assertions)]
@@ -480,13 +481,13 @@ async fn a_request_holds_its_commits_and_writes_them_as_one_batch_with_its_id() 
 async fn a_request_whose_write_failed_replies_failed_and_is_not_applied_twice() {
     let (_dir, mut live, _view) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "hello"));
-    live.flush().await;
+    live.flush().await.unwrap();
     let request_id = Uuid::new_v4();
     let (reply, replied) = crate::agent::protocol::ReplySender::channel();
 
     assert!(live.begin_request(request_id, reply));
     live.change(|draft| add_finished_user_turn(draft, "again"));
-    live.fail_next_write_for_test();
+    live.log_for_test().fail_write_after_for_test(0);
     live.finish_request();
 
     let reply = replied.await.unwrap();
@@ -561,7 +562,7 @@ async fn a_log_first_opened_during_a_streaming_turn_keeps_the_items_before_its_l
             .apply_decider(|s| s.finalize_assistant_turn())
             .unwrap();
     });
-    live.flush().await;
+    live.flush().await.unwrap();
 
     let replayed = crate::session_store::log::replay_log(&live.store().log_path(id))
         .unwrap()

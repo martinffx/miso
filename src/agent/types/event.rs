@@ -135,8 +135,7 @@ impl From<crate::agent::protocol::SubmissionError> for Rejection {
 }
 
 /// A streaming change: applied and published, never logged.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LiveDelta {
     AssistantTurnStarted {
         turn_id: TurnId,
@@ -167,7 +166,6 @@ pub(crate) enum LiveDelta {
     },
     ToolProgress {
         item_id: ItemId,
-        #[serde(with = "tool_progress_wire")]
         progress: ToolProgress,
     },
 }
@@ -207,42 +205,6 @@ fn session_from_raw<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Box<Se
         .map_err(serde::de::Error::custom)
 }
 
-/// `ToolProgress` lives in the tool layer without serde; this is its wire form.
-mod tool_progress_wire {
-    use super::ToolProgress;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    #[derive(Serialize)]
-    struct WireRef<'a> {
-        text: &'a str,
-        data: &'a Option<Box<serde_json::Value>>,
-    }
-
-    #[derive(Deserialize)]
-    struct Wire {
-        text: String,
-        data: Option<Box<serde_json::Value>>,
-    }
-
-    pub(super) fn serialize<S: Serializer>(
-        progress: &ToolProgress,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        WireRef {
-            text: &progress.text,
-            data: &progress.data,
-        }
-        .serialize(serializer)
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<ToolProgress, D::Error> {
-        let Wire { text, data } = Wire::deserialize(deserializer)?;
-        Ok(ToolProgress { text, data })
-    }
-}
-
 pub(super) fn turn_id(turn: &Turn) -> TurnId {
     match turn {
         Turn::User(user) => user.id,
@@ -266,10 +228,7 @@ pub(super) fn is_logged(turn: &Turn) -> bool {
     match turn {
         Turn::Assistant(assistant) => {
             assistant.status != super::AssistantTurnStatus::Streaming
-                || assistant
-                    .items
-                    .iter()
-                    .any(|item| matches!(&**item, Item::Tool(_)))
+                || assistant.last_tool_position().is_some()
         }
         Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => true,
     }
@@ -676,7 +635,7 @@ impl Session {
 /// order, and the in-memory-only changes (accumulation, settings, `LiveState`) that are never
 /// events. Chained steps apply one decider result at a time, so a later step reads the earlier
 /// one's result.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct SessionDraft {
     /// The Session the draft was made from: a commit checks it is still the held one.
     base: Session,

@@ -336,7 +336,7 @@ fn check_persistable(record: &StoredSession) -> Result<(), SessionStoreError> {
             &**turn,
             crate::agent::types::Turn::Assistant(assistant)
                 if assistant.status() == crate::agent::types::TurnStatus::Streaming
-                    && !assistant.items().iter().any(|item| matches!(&**item, crate::agent::types::Item::Tool(_)))
+                    && assistant.last_tool_position().is_none()
         )
     }) {
         return Err(SessionStoreError::Validation(
@@ -361,7 +361,7 @@ pub(crate) mod log;
 mod lookup;
 
 #[doc(hidden)]
-pub use log::{seed_log, seed_record};
+pub use log::{LogError, seed_log, seed_record};
 
 #[cfg(test)]
 mod tests;

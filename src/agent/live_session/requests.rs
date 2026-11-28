@@ -146,15 +146,16 @@ impl LiveSession {
         let written = match open.before {
             Some(before) => self.write(&before, Some(open.id), open.events, Vec::new()),
             None => Ok(Written {
-                batch: RangeInclusive::new(1, 0),
                 own: RangeInclusive::new(1, 0),
+                #[cfg(feature = "daemon")]
+                created: false,
                 #[cfg(feature = "daemon")]
                 lines: Vec::new(),
             }),
         };
         let wrote = written
             .as_ref()
-            .is_ok_and(|written| !written.batch.is_empty());
+            .is_ok_and(|written| !written.own.is_empty());
         let reply = match (written, rejection) {
             (Err(error), _) => {
                 self.report_write_failure(&error);

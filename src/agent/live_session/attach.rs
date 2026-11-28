@@ -127,7 +127,7 @@ impl LiveSession {
 
     /// The written lines after `since`, which is at most the last written seq.
     async fn lines_after(&self, since: Seq) -> Result<Vec<LogLine>, LogError> {
-        let Some(log) = self.log.as_ref().filter(|_| since < self.written_seq()) else {
+        let Some(log) = self.log().filter(|_| since < self.written_seq()) else {
             return Ok(Vec::new());
         };
         let path = log.path().to_path_buf();
@@ -139,12 +139,12 @@ impl LiveSession {
             Ok(lines.into_iter().filter(|line| line.seq > since).collect())
         })
         .await
-        .map_err(|error| LogError::Io(std::io::Error::other(error.to_string())))?
+        .map_err(super::join_error)?
     }
 
     /// The seq of the last line handed to the log; 0 with no log.
     fn written_seq(&self) -> Seq {
-        self.log.as_ref().map_or(0, |log| log.next_seq() - 1)
+        self.log().map_or(0, |log| log.next_seq() - 1)
     }
 
     /// The Session as of the last written line: while a request holds commits, the Session before

@@ -52,7 +52,10 @@ impl ApplyError {
 impl Session {
     /// Records the terminal outcome of a delegated child run. Refused on a root and on a child
     /// that already settled.
-    pub(crate) fn settle_delegation(&self, outcome: RunOutcome) -> Result<Decided<()>, ApplyError> {
+    pub(crate) fn settle_delegation(
+        &self,
+        outcome: RunOutcome,
+    ) -> Result<Decided<()>, SettleError> {
         // Settling a copy of the kind is the check; the event applies the same change.
         settle_kind(&mut self.kind.clone(), outcome.clone())?;
         Ok(Decided::new(

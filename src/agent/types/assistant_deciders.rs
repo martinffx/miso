@@ -129,10 +129,7 @@ impl Session {
         };
         let turn = self.streaming_assistant_turn()?;
         let position = turn.items.iter().position(|item| item_id(item) == *id)?;
-        let last_tool = turn
-            .items
-            .iter()
-            .rposition(|item| matches!(&**item, Item::Tool(_)))?;
+        let last_tool = turn.last_tool_position()?;
         if position > last_tool {
             return None;
         }
@@ -235,9 +232,7 @@ pub(super) fn leaving<T>(
 ) -> Decided<T> {
     let mut events = vec![header(session, &after)];
     let tail_starts = after
-        .items
-        .iter()
-        .rposition(|item| matches!(&**item, Item::Tool(_)))
+        .last_tool_position()
         .map_or(0, |last_tool| last_tool + 1);
     let mut previous = None;
     for (index, item) in after.items.iter().enumerate() {

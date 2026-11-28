@@ -134,7 +134,7 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
             final_session.delegation().unwrap().outcome(),
             Some(&expected)
         );
-        flush.flush().await;
+        flush.flush().await.unwrap();
         assert_eq!(
             store
                 .read_child(parent, id)
@@ -436,7 +436,7 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
         .unwrap();
     commands.send(Command::Cancel).unwrap();
     assert!(!task.is_finished());
-    flush.flush().await;
+    flush.flush().await.unwrap();
     assert!(
         store
             .read_child(parent, id)
@@ -643,7 +643,7 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
         final_session.delegation().unwrap().outcome().cloned(),
         expected
     );
-    flush.flush().await;
+    flush.flush().await.unwrap();
     assert_eq!(
         store
             .read_child(parent, id)

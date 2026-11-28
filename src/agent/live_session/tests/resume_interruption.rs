@@ -182,7 +182,7 @@ async fn the_log_drops_text_streamed_after_a_tool_checkpoint_and_retains_the_che
             .unwrap();
         draft.stream(&delta).unwrap();
     });
-    runtime.flush().await;
+    runtime.flush().await.unwrap();
     let id = session_view.observe().id();
     let stored = store.read(id).unwrap();
 

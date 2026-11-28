@@ -128,7 +128,7 @@ mod tests {
         let startup = start(f, launch, StartupSessionMode::New).unwrap();
         let (mut live, _view) = LiveSession::start(startup.store, startup.target.session).unwrap();
         live.change(|draft| add_turn(draft, "hello"));
-        live.flush().await;
+        live.flush().await.unwrap();
         live.session().id()
     }
 
@@ -157,7 +157,7 @@ mod tests {
         let store = startup.store.clone();
         let (mut live, _view) = LiveSession::start(startup.store, startup.target.session).unwrap();
         live.change(|draft| add_turn(draft, "again"));
-        live.flush().await;
+        live.flush().await.unwrap();
 
         assert_eq!(store.read(id).unwrap().origin.launch_directory(), f.a);
         assert_eq!(store.read(id).unwrap().session.turns().len(), 2);

@@ -33,7 +33,7 @@ fn turn(session: &Session) -> &AssistantTurn {
 }
 
 /// Runs `decider` on a draft of `session`: the value, the Session it leaves and its events.
-fn decide<T, E: From<crate::agent::types::event::ApplyError>>(
+fn decide<T, E>(
     session: &Session,
     decider: impl FnOnce(&Session) -> Result<Decided<T>, E>,
 ) -> Result<(T, Session, Vec<SessionEvent>), E> {

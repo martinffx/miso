@@ -18,8 +18,8 @@ fn add_turn_request(live: &mut LiveSession, text: &str) -> tokio::sync::oneshot:
 async fn a_retry_before_the_ack_gets_the_same_reply_as_the_original() {
     let (_dir, mut live, _view) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
-    live.flush().await;
-    let pause = live.pause_writer_for_test();
+    live.flush().await.unwrap();
+    let pause = live.log_for_test().pause_writer_for_test();
     let request_id = Uuid::new_v4();
     let (reply, replied) = ReplySender::channel();
     assert!(live.begin_request(request_id, reply));
@@ -41,9 +41,9 @@ async fn a_retry_before_the_ack_gets_the_same_reply_as_the_original() {
 async fn a_retry_before_a_failing_ack_is_failed_like_the_original() {
     let (_dir, mut live, _view) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
-    live.flush().await;
-    let pause = live.pause_writer_for_test();
-    live.fail_next_write_for_test();
+    live.flush().await.unwrap();
+    let pause = live.log_for_test().pause_writer_for_test();
+    live.log_for_test().fail_write_after_for_test(0);
     let request_id = Uuid::new_v4();
     let (reply, replied) = ReplySender::channel();
     assert!(live.begin_request(request_id, reply));
@@ -63,8 +63,8 @@ async fn a_retry_before_a_failing_ack_is_failed_like_the_original() {
 async fn a_request_settled_right_before_new_is_accepted() {
     let (_dir, mut live, _view) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
-    live.flush().await;
-    let pause = live.pause_writer_for_test();
+    live.flush().await.unwrap();
+    let pause = live.log_for_test().pause_writer_for_test();
     let replied = add_turn_request(&mut live, "two");
     // The writer is released only while the old log is being closed.
     tokio::spawn(async move {
@@ -82,10 +82,10 @@ async fn a_request_settled_right_before_new_is_accepted() {
 async fn an_earlier_synced_request_is_not_failed_by_a_later_failing_batch() {
     let (_dir, mut live, _view) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
-    live.flush().await;
+    live.flush().await.unwrap();
     // Both requests reach the writer in one drain cycle; its second write fails.
-    let pause = live.pause_writer_for_test();
-    live.fail_write_after_for_test(1);
+    let pause = live.log_for_test().pause_writer_for_test();
+    live.log_for_test().fail_write_after_for_test(1);
     let earlier = add_turn_request(&mut live, "two");
     let later = add_turn_request(&mut live, "three");
     drop(pause);
@@ -102,9 +102,9 @@ async fn a_batch_that_fails_to_serialise_is_final_for_the_log() {
     let id = live.session().id();
     let store = live.store().clone();
     live.change(|draft| add_finished_user_turn(draft, "one"));
-    live.flush().await;
+    live.flush().await.unwrap();
     let lines = log_lines(&store, id).len();
-    live.fail_next_serialize_for_test();
+    live.log_for_test().fail_next_serialize_for_test();
 
     live.change(|draft| add_finished_user_turn(draft, "two"));
     let error = view.observe().live().error().cloned().expect("reported");
@@ -116,7 +116,7 @@ async fn a_batch_that_fails_to_serialise_is_final_for_the_log() {
     let mut draft = live.draft();
     add_finished_user_turn(&mut draft, "three");
     assert!(matches!(live.commit(draft), Err(LogError::Poisoned)));
-    live.flush().await;
+    assert!(live.flush().await.is_err(), "the writer failed");
 
     assert_eq!(log_lines(&store, id).len(), lines, "nothing was appended");
 }
@@ -127,7 +127,7 @@ async fn a_log_that_cannot_be_removed_is_not_reopened_by_a_later_commit() {
     let id = live.session().id();
     let store = live.store().clone();
     live.change(|draft| add_finished_user_turn(draft, "one"));
-    live.flush().await;
+    live.flush().await.unwrap();
     let lines = log_lines(&store, id).len();
     let kept = live.session().clone();
     // A root with no turns has no log: the next commit removes it, and the removal fails.
@@ -172,10 +172,10 @@ fn a_new_log_refuses_a_file_that_already_holds_lines() {
 async fn a_write_failure_in_the_new_session_after_new_is_reported_again() {
     let (_dir, mut live, view) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
-    live.flush().await;
-    live.fail_next_write_for_test();
+    live.flush().await.unwrap();
+    live.log_for_test().fail_write_after_for_test(0);
     live.change(|draft| add_finished_user_turn(draft, "two"));
-    live.flush().await;
+    assert!(live.flush().await.is_err(), "the writer failed");
     live.change(|draft| add_finished_user_turn(draft, "three"));
     assert!(view.observe().live().error().is_some());
 
@@ -183,7 +183,7 @@ async fn a_write_failure_in_the_new_session_after_new_is_reported_again() {
     assert!(view.observe().live().error().is_none());
     crate::session_store::log::fail_next_write_on_open_for_test();
     live.change(|draft| add_finished_user_turn(draft, "fresh"));
-    live.flush().await;
+    assert!(live.flush().await.is_err(), "the writer failed");
     live.change(|draft| add_finished_user_turn(draft, "again"));
 
     assert!(

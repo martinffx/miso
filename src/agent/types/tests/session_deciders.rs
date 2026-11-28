@@ -182,7 +182,7 @@ fn settling_a_delegation_is_forward_only_and_refused_on_a_root() {
     let root = Session::default();
     assert!(matches!(
         root.settle_delegation(completed("x")),
-        Err(ApplyError::Settle(SettleError::NotDelegated))
+        Err(SettleError::NotDelegated)
     ));
     let mut child = child_of(&root, None);
     let decided = child.settle_delegation(completed("x")).unwrap();
@@ -196,7 +196,7 @@ fn settling_a_delegation_is_forward_only_and_refused_on_a_root() {
     assert_eq!(child.delegation().unwrap().outcome(), Some(&completed("x")));
     assert!(matches!(
         apply_decider(&mut child, |s| s.settle_delegation(completed("y"))),
-        Err(ApplyError::Settle(SettleError::AlreadySettled(_)))
+        Err(SettleError::AlreadySettled(_))
     ));
     assert_eq!(child.delegation().unwrap().outcome(), Some(&completed("x")));
 }

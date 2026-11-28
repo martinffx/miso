@@ -158,7 +158,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     };
     assert_eq!(user.status(), UserTurnStatus::Materializing);
     assert!(user.tool_items().is_empty());
-    runtime.flush().await;
+    runtime.flush().await.unwrap();
     assert_eq!(
         store.read(session.id()).unwrap().session.turns(),
         session.turns()

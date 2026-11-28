@@ -64,7 +64,7 @@ This spec re-cuts the rest of the epic:
 ## Constraints
 
 - **ADR-0003:** parse, don't validate. A log line is parsed into a `LogLine` at the edge, and `update` rejects an event that would break a Session invariant.
-- **ADR-0008:** events, deciders and `update` live in `agent::types` (pure), the log is an IO edge under `session_store`, and the UI is untouched.
+- **ADR-0008:** events, deciders and `update` live in `agent::types` (no IO), the log is an IO edge under `session_store`, and the UI is untouched.
 - **ADR-0011** is amended:
   - Inside the Agent, a Session changes only by events.
   - The saver is replaced by an ordered log writer.
@@ -98,7 +98,7 @@ Lessons taken:
 
 | Concern | Existing solution | Decision | Current requirement |
 |---|---|---|---|
-| Session mutation | 46 `&mut self` methods on `Session` (`src/agent/types.rs`) plus 15 on `LiveState` (`live.rs`), reached through `LiveSession::update` from about 90 call sites, mostly in `loop_task.rs` | delete the `&mut` mutators: pure deciders return `Vec<SessionEvent>` and `Session::update` folds them | Replay reproduces the live Session (US-1) |
+| Session mutation | 46 `&mut self` methods on `Session` (`src/agent/types.rs`) plus 15 on `LiveState` (`live.rs`), reached through `LiveSession::update` from about 90 call sites, mostly in `loop_task.rs` | delete the `&mut` mutators: side-effect-free deciders return `Vec<SessionEvent>` and `Session::update` folds them | Replay reproduces the live Session (US-1) |
 | Ids and clocks inside transitions | `create_pending_user_turn`, `start_assistant_turn`, `append_response_text`, `append_provider_tool_call` and `import_child_result` mint Uuids; `complete_reasoning_item` reads `SystemTime::now()` and `settings.model` | modify: values are minted when the event is built and carried inside it | Deterministic replay (US-1) |
 | Batched changes | Clone-then-swap sites: shell rules (`loop_task.rs:1758`), enqueue (`:1864`), decide (`:1398`), answer (`:1470`), todo settle (`scheduler_reducer.rs`) | modify: one request becomes one ordered batch, committed together | One request, one atomic effect (US-6) |
 | Paths outside `update` | `publish` at loop start, `begin_new_session`, startup recovery (`recover_startup_session`, `recover_children_in`), `acknowledge_restorations` on a stored Session | modify: all go through `commit` | Crash decisions in the log (US-1) |
@@ -123,9 +123,9 @@ Lessons taken:
 
 ## Architecture
 
-### Functional core: `src/agent/types/event.rs` (pure, no IO)
+### Functional core: `src/agent/types/event.rs` (no IO)
 
-A Session has exactly two kinds of pure function. Nothing changes a Session in place.
+A Session has exactly two kinds of side-effect-free function. Nothing changes a Session in place.
 
 - **Deciders** replace today's 46 durable `&mut` mutators, which are deleted:
   - each is `fn x(&self, …) -> Result<(R, Vec<SessionEvent>), Rejection>` (or returns a `LiveDelta`);
@@ -144,7 +144,7 @@ A Session has exactly two kinds of pure function. Nothing changes a Session in p
   - chained steps fold onto it one decider at a time, so a later step reads the earlier one's result;
   - `LiveState` mutators stay `&mut` methods on the draft.
 
-### What gets logged: the log mirrors `durable_snapshot`
+### What gets logged: the log mirrors `logged_snapshot`
 
 - **Streaming turns:** a Streaming assistant turn, with its text and reasoning, is live-only (`LiveDelta`s) until its first tool item. The decider for that first tool call emits `TurnUpserted` (the turn header), an `ItemUpserted` for every earlier item not yet logged, then the tool's `ItemUpserted`, so a crash keeps the text before the last tool call.
 - **Late turn headers:** a new turn's `TurnUpserted` carries `after: Option<TurnId>`, its nearest logged predecessor, so an assistant header logged late replays before turns (such as Steering) logged while it streamed.
@@ -220,7 +220,7 @@ A Session has exactly two kinds of pure function. Nothing changes a Session in p
   - truncate and poison on a write error;
   - empty-root deletion.
 - **`LiveSession`:** one publish per commit, the request index across reopen, and the attach paths (snapshot, since N, future N, lag).
-- **Replay check:** in `LiveSession`'s `Drop` (debug builds, skipped while panicking), after the final flush, read the log with `read_log` and compare `serde_json::to_value(durable_snapshot())` of the replayed Session with the final published Session's. It compares by value, because a replayed Session shares no pointers. It runs under every `LoopHarness` test and the 125 integration tests, and is the safety net for the conversion.
+- **Replay check:** in `LiveSession`'s `Drop` (debug builds, skipped while panicking), after the final flush, read the log with `read_log` and compare `serde_json::to_value(logged_snapshot())` of the replayed Session with the final published Session's. It compares by value, because a replayed Session shares no pointers. It runs under every `LoopHarness` test and the 125 integration tests, and is the safety net for the conversion.
 - **Seeding:** a test-only `seed_log(store, &Session)` writes a log starting with `Created`. It replaces today's `store.write` seeds.
 
 ## API Design
@@ -256,7 +256,7 @@ A Session has exactly two kinds of pure function. Nothing changes a Session in p
 - `stream(delta: LiveDelta) -> Result<(), ApplyError>`
 - `reply_for(request_id) -> Option<Reply>` (test-only; retries are answered through `knows_request` and the index with its pending deliveries) reads the index, where `Reply` is `Accepted{seqs: SeqRange}` (the request's own lines; the seqs exclude a `Created` line), `Rejected{reason: Rejection}` or `Failed{message}` (the log write failed; the change stays in memory).
   - A cancelled or failed model switch is `Rejected{SwitchCancelled}` or `Rejected{SwitchFailed{message}}`.
-  - Known limitation (for spec 3): a refusal reported only through live state (an error) comes back as `Accepted` with an empty range. A request addressed to a child is answered `Accepted` once it is delivered to the child, not once it took effect there.
+  - Known limitation (for spec 3, tracked in miso-qk46.39): a refusal reported only through live state (an error) comes back as `Accepted` with an empty range. A request addressed to a child is answered `Accepted` once it is delivered to the child, not once it took effect there.
 - `async fn flush(&self)`: waits for the writer's ack; it returns nothing.
 - `async fn attach(&mut self, since: Option<Seq>) -> Result<Attachment, LogError>` (`daemon` feature):
   - `Attachment{session_id, start, ..}`, read with `Attachment::recv()`, which drops overlap lines and returns `None` when the log closes;
@@ -294,7 +294,7 @@ A Session has exactly two kinds of pure function. Nothing changes a Session in p
   - A child's log is written before the parent gets its receipt, as today.
 - **Listing:** the first line gives the id, kind and origin, a later `SessionSet(Origin)` replaces the origin; the last line's `at` is the updated time.
 - **Validation:** replay folds every event and validates once at the end; a live draft validates once per decider result.
-- **No compaction or stored snapshots.** Open replays the whole log. The log holds about what a v5 file holds today: deltas are not logged, text is logged once when its turn leaves Streaming, and a status change re-logs only a small turn header or the one item that changed.
+- **No compaction or stored snapshots.** Open replays the whole log. The log holds about what a v5 file holds today, plus superseded values a v5 rewrite dropped (withdrawn input, acknowledged restorations, earlier item states): deltas are not logged, text is logged once when its turn leaves Streaming, and a status change re-logs only a small turn header or the one item that changed.
 
 ## Terminology
 
@@ -303,7 +303,7 @@ These are new terms. `CONTEXT.md` is updated when the code lands, not by this sp
 - **Live Delta:** a streaming change applied and published but never logged.
 - **Session Log:** the append-only, numbered sequence of Session Events that is a Session's stored form.
 - **Request Id:** a Client-generated id on a Session-changing request, kept with its effect.
-- **Decider:** a pure function that checks a change against the Session's rules and returns the Session Events for it.
+- **Decider:** a side-effect-free function (it may mint ids and timestamps) that checks a change against the Session's rules and returns the Session Events for it.
 
 These replace **Session Record**, which is retired in the glossary, and the **saver**.
 
@@ -320,7 +320,7 @@ These replace **Session Record**, which is retired in the glossary, and the **sa
 - **Request ids never expire:** one index entry per request for the Session's life.
 - **`Rejected` lines:** they cost a line for a request that changed nothing, so a retry gets the same answer.
 - **Pure deciders with no `&mut` wrappers:** about 470 test call sites move to decide-then-update. That is more churn than keeping wrappers or deriving events by diffing the Session, but it leaves exactly one way to change a Session. The conversion runs in parallel, one mutator group per worktree.
-- **The log mirrors `durable_snapshot`:** a Streaming turn's text reaches the log only when the turn leaves Streaming or gains a tool call, exactly what reaches disk today. Items carry `after` so replay keeps their order without logging whole turns.
+- **The log mirrors `logged_snapshot`:** a Streaming turn's text reaches the log only when the turn leaves Streaming or gains a tool call. Items carry `after` so replay keeps their order without logging whole turns.
 - **Writer thread, not a synchronous append:** commits publish before the line is written, so a SIGKILL can lose a published but unwritten tail, which recovery handles like a crash today. `Drop` and child completion wait for the writer's flush ack.
 - **ADR-0011 is amended:** events return as the only way a Session changes inside the Agent, and as its stored form. The immutable published Session and ADR-0012 change detection stay.
 

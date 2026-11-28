@@ -584,7 +584,7 @@ async fn a_resumed_session_runs_in_its_stored_root_not_the_launch_directory() {
         resolve(&base, &a, StartupSessionMode::New).into_parts();
     let (mut live, _view) = LiveSession::start(created_store, created_target.session).unwrap();
     live.change(|draft| crate::agent::live_session::add_turn(draft, "hi"));
-    live.flush().await;
+    live.flush().await.unwrap();
     let id = live.session().id();
     drop(live);
 

@@ -61,20 +61,14 @@ struct DurableParts<'a> {
     streaming: Option<(usize, &'a AssistantTurn)>,
 }
 
-/// The Tool Items of a Streaming turn: all of it that is durable.
-fn durable_tools(turn: &AssistantTurn) -> impl Iterator<Item = &Arc<Item>> {
-    turn.items()
-        .iter()
-        .filter(|item| matches!(&***item, Item::Tool(_)))
-}
-
 impl Session {
-    /// The Session as it may be checkpointed: in-flight streamed text is not
-    /// a durable state, so a Streaming assistant turn keeps only its Tool
-    /// Items (the checkpointed tool calls) and is dropped entirely when it
-    /// has none. Every other turn is unchanged.
+    /// A test comparison helper, not what the log holds (that is `logged_snapshot`): the Session
+    /// with a Streaming assistant turn reduced to its Tool Items (dropped entirely when it has
+    /// none). Every other turn is unchanged.
     pub fn durable_snapshot(&self) -> Session {
-        self.snapshot_with(|items| items.retain(|item| matches!(&**item, Item::Tool(_))))
+        self.snapshot_with(|turn| {
+            turn.items.retain(|item| matches!(&**item, Item::Tool(_)));
+        })
     }
 
     /// The Session as its log holds it: a Streaming assistant turn keeps its items up to and
@@ -82,25 +76,22 @@ impl Session {
     /// and is dropped when it has none. `Created` carries this, so a log first opened during
     /// such a turn starts with what the tool calls already counted as logged.
     pub(crate) fn logged_snapshot(&self) -> Session {
-        self.snapshot_with(|items| {
-            if let Some(last) = items
-                .iter()
-                .rposition(|item| matches!(&**item, Item::Tool(_)))
-            {
-                items.truncate(last + 1);
+        self.snapshot_with(|turn| {
+            if let Some(last) = turn.last_tool_position() {
+                turn.items.truncate(last + 1);
             }
         })
     }
 
-    /// `durable_snapshot`'s shape: a Streaming turn with a Tool Item has its items trimmed by
+    /// The shape of `durable_snapshot` and `logged_snapshot`: a Streaming turn with a Tool Item has its items trimmed by
     /// `trim`; one without is dropped. Every other turn is unchanged.
-    fn snapshot_with(&self, trim: impl FnOnce(&mut imbl::Vector<Arc<Item>>)) -> Session {
+    fn snapshot_with(&self, trim: impl FnOnce(&mut AssistantTurn)) -> Session {
         let parts = self.durable_parts();
         let mut turns = parts.turns.clone();
         if let Some((index, streaming)) = parts.streaming {
-            if durable_tools(streaming).next().is_some() {
+            if streaming.last_tool_position().is_some() {
                 let mut durable = streaming.clone();
-                trim(&mut durable.items);
+                trim(&mut durable);
                 turns.set(index, Arc::new(Turn::Assistant(durable)));
             } else {
                 turns.remove(index);
@@ -117,7 +108,7 @@ impl Session {
         }
     }
 
-    /// The durable fields, the single definition `durable_snapshot` uses. Destructures `Session` exhaustively: a new field does not compile
+    /// The durable fields, the single definition `durable_snapshot` and `logged_snapshot` use. Destructures `Session` exhaustively: a new field does not compile
     /// until it is classified here as durable or not.
     fn durable_parts(&self) -> DurableParts<'_> {
         let Session {

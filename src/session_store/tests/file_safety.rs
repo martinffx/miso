@@ -153,3 +153,53 @@ fn latest_returns_none_when_project_directory_is_missing_on_unix() {
 
     assert_eq!(store.latest().unwrap(), None);
 }
+
+/// A log seeded in another store and made world-readable, with a symlink to it where `store`
+/// keeps that Session's log. Returns the record's id and the target.
+#[cfg(unix)]
+fn symlinked_log(dir: &Path, store: &SessionStore) -> (Uuid, PathBuf) {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let record = session_record(Utc::now());
+    let other = SessionStore::for_test(dir.join("other"), project());
+    seed_record(&other, &record);
+    let target = other.log_path(record.id());
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+    let link = store.log_path(record.id());
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    fs::set_permissions(link.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(&target, link).unwrap();
+    (record.id(), target)
+}
+
+#[cfg(unix)]
+#[test]
+fn read_rejects_symlinked_log_files_without_repairing_the_target() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().join("root"), project());
+    let (id, target) = symlinked_log(dir.path(), &store);
+
+    assert!(matches!(store.read(id), Err(SessionStoreError::Io(_))));
+    assert_eq!(
+        fs::metadata(target).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn latest_rejects_symlinked_log_files_without_repairing_the_target() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().join("root"), project());
+    let (_, target) = symlinked_log(dir.path(), &store);
+
+    assert!(matches!(store.latest(), Err(SessionStoreError::Io(_))));
+    assert_eq!(
+        fs::metadata(target).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}

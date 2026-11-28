@@ -185,7 +185,7 @@ impl SubagentCoordinator {
     pub(crate) async fn flush_children(&self) {
         let handles = self.flushers.lock().unwrap().clone();
         for handle in handles {
-            handle.flush().await;
+            handle.flush().await.unwrap();
         }
     }
     pub async fn command(&self, id: Uuid, command: Command) -> Result<(), AgentError> {
