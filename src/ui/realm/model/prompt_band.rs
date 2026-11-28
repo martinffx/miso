@@ -6,7 +6,7 @@
 //! precedence between the prompts and the rule that a prompt must have been drawn before it can
 //! decide live here and nowhere else.
 
-use crate::agent::protocol::{Command, Decision, QuestionId};
+use crate::agent::protocol::{Command, QuestionId};
 use crate::agent::types::ItemId;
 use crate::ui::realm::components::config_prompt::ConfigPrompt;
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
@@ -26,7 +26,7 @@ pub(super) enum Shown {
 enum Held {
     Nothing,
     Calls(Owner, Vec<(ApprovalCall, ItemState)>),
-    Question(QuestionId, ItemState),
+    Question(QuestionId),
 }
 
 /// What the Model does after the band was told to show something.
@@ -126,7 +126,7 @@ impl Band {
             }
             Some(Shown::Question(question, state)) => {
                 self.question.borrow_mut().set_question(&question, state);
-                self.held = Held::Question(question.id, state);
+                self.held = Held::Question(question.id);
                 BandChange::Shown {
                     closes_picker: !was_active,
                     collapses_checklist: false,
@@ -135,36 +135,11 @@ impl Band {
         }
     }
 
-    /// The command that carries the user's `decision` for call `id`, scoped to the session that
-    /// owns the prompt on screen; `None` unless that call is waiting for one.
-    pub(super) fn decide(&self, id: ItemId, decision: Decision) -> Option<Command> {
-        let Held::Calls(owner, calls) = &self.held else {
-            return None;
-        };
-        let waiting = calls
-            .iter()
-            .any(|(call, state)| call.tool_item_id == id && *state == ItemState::Open);
-        waiting.then(|| {
-            scoped_to(
-                *owner,
-                Command::ToolApproval {
-                    tool_item_id: id,
-                    decision,
-                },
-            )
-        })
-    }
-
-    /// Whether a reply to question `id` can go to the agent: it is on screen and not yet sent.
-    pub(super) fn accepts_reply(&self, id: QuestionId) -> bool {
-        matches!(self.held, Held::Question(shown, ItemState::Open) if shown == id)
-    }
-
     /// Offers question `id` again with `error`, keeping what the user answered. Whether it is the
     /// question on screen (when it is not, the Model tells the user why).
     pub(super) fn fail_question(&mut self, id: QuestionId, error: &str) -> bool {
         self.question.borrow_mut().fail(&id, error);
-        matches!(self.held, Held::Question(shown, _) if shown == id)
+        matches!(self.held, Held::Question(shown) if shown == id)
     }
 
     /// What an interrupt does while a prompt is on screen. A prompt that has the keyboard but
@@ -261,7 +236,7 @@ impl Band {
     /// The question on screen.
     pub(super) fn question_id(&self) -> Option<QuestionId> {
         match self.held {
-            Held::Question(id, _) => Some(id),
+            Held::Question(id) => Some(id),
             _ => None,
         }
     }
@@ -478,54 +453,11 @@ mod tests {
     }
 
     #[test]
-    fn only_an_open_call_of_the_prompt_on_screen_takes_a_decision() {
-        let mut band = band();
-        let (open, sent) = (call(), call());
-        let (open_id, sent_id) = (open.tool_item_id, sent.tool_item_id);
-        let owner = Owner::Child(uuid::Uuid::new_v4());
-        assert!(
-            band.decide(open_id, Decision::Approve { note: None })
-                .is_none()
-        );
-        show(
-            &mut band,
-            Some(Shown::Calls(
-                owner,
-                vec![(open, ItemState::Open), (sent, ItemState::Sent)],
-            )),
-        );
-        let Some(Command::SessionCommand { session_id, .. }) =
-            band.decide(open_id, Decision::Approve { note: None })
-        else {
-            panic!("an open call takes a decision");
-        };
-        let Owner::Child(child) = owner else {
-            unreachable!()
-        };
-        assert_eq!(session_id, child);
-        assert!(
-            band.decide(sent_id, Decision::Deny { note: None })
-                .is_none()
-        );
-        assert!(
-            band.decide(uuid::Uuid::new_v4(), Decision::Deny { note: None })
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn a_reply_is_accepted_only_for_the_open_question_on_screen() {
+    fn a_failed_question_is_offered_again_only_while_it_is_on_screen() {
         let mut band = band();
         let asked = question();
         let id = asked.id;
-        assert!(!band.accepts_reply(id));
-        show(
-            &mut band,
-            Some(Shown::Question(asked.clone(), ItemState::Sent)),
-        );
-        assert!(!band.accepts_reply(id));
         show(&mut band, Some(Shown::Question(asked, ItemState::Open)));
-        assert!(band.accepts_reply(id));
         assert!(band.fail_question(id, "refused"));
         let other = QuestionId {
             tool_item_id: uuid::Uuid::new_v4(),

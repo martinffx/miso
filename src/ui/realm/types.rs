@@ -3,8 +3,6 @@ use crate::ui::realm::slash::PickerKind;
 use crate::ui::views::footer::GitSnapshot;
 use tuirealm::application::Application;
 
-pub(crate) use crate::ui::realm::prompts::{AppliedPrompt, PromptQueue, WaitingSession};
-
 /// A Composer submission sent to the Agent and not yet answered. One value
 /// carries what the UI needs to keep the Composer locked and to react to the
 /// matching result.
