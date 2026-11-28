@@ -132,6 +132,8 @@ impl UiHarness {
                     tuirealm::event::KeyEvent { code, modifiers },
                 ));
         self.model.process_realm_messages(msg.into_iter().collect());
+        // As `frame_or_wake` does: a key that sent no message may still have moved the Screen.
+        self.model.sync_focus(false);
     }
 
     /// Decides the call the approval prompt has selected, the way the user does.
@@ -410,7 +412,8 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Gives both prompts a real dwell; a test Model starts with none.
     pub(super) fn set_prompt_dwell(&mut self, dwell: std::time::Duration) {
-        self.band.set_dwell(dwell);
+        self.permission_prompt.borrow_mut().set_dwell(dwell);
+        self.question_prompt.borrow_mut().set_dwell(dwell);
     }
 
     pub(super) fn validation_app() -> ApplicationResult<RealmApp> {

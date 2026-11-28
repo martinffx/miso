@@ -8,8 +8,7 @@ use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
-/// Turns the events no Component owns into the messages for effects the Model still owns. It
-/// holds no state of its own.
+/// Turns the frame Tick into its message. It holds no state of its own.
 pub struct GlobalEvents;
 
 impl Component for GlobalEvents {
@@ -33,7 +32,6 @@ impl Component for GlobalEvents {
 impl AppComponent<UiMsg, NoUserEvent> for GlobalEvents {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         match ev {
-            Event::Keyboard(key) => Some(UiMsg::InspectKey(*key)),
             Event::Tick => Some(UiMsg::Tick),
             _ => None,
         }

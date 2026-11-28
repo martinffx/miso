@@ -24,7 +24,7 @@ use crate::config::{
 };
 use crate::ui::realm::slash::{ModeCatalogEntry, theme_catalog};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{config_open, config_opening, theme};
+use crate::ui::store::ui::{UiAction, config_opening, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use ratatui::{Frame, layout::Rect};
@@ -203,11 +203,6 @@ impl ConfigPrompt {
         prompt.config = prompt.published_config();
         prompt.refresh();
         prompt
-    }
-
-    /// Whether the UI Store has the prompt open.
-    pub(crate) fn is_open(&self) -> bool {
-        self.ui.borrow().select(config_open)
     }
 
     fn fresh_panel(theme: UiTheme, clock: Clock) -> PromptPanel<TabKey> {
@@ -580,7 +575,10 @@ impl ConfigPrompt {
     fn back(&mut self) -> Option<PromptEvent> {
         let tab = self.panel.selected()?;
         match self.views.remove(&tab) {
-            None | Some(View::Form) => Some(PromptEvent::Msg(UiMsg::ConfigClose)),
+            None | Some(View::Form) => {
+                self.ui.borrow_mut().dispatch(UiAction::CloseConfig);
+                None
+            }
             Some(View::Values(values)) => {
                 self.refresh();
                 self.panel.set_draft(tab, values.back, String::new());
@@ -723,7 +721,10 @@ impl ConfigPrompt {
         self.panel.view(frame, area);
     }
 
-    pub(crate) fn desired_height(&self, width: u16) -> u16 {
+    /// The rows the prompt wants at `width`. A prompt opened since the last call is rebuilt first,
+    /// so the frame it opens in measures the fresh panel.
+    pub(crate) fn desired_height(&mut self, width: u16) -> u16 {
+        self.sync();
         self.panel.desired_height(width)
     }
 }

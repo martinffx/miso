@@ -17,8 +17,11 @@ use crate::agent::types::Session;
 use crate::agent::types::normalize_note;
 use crate::ui::realm::prompts::{ItemState, WaitingQuestion};
 use crate::ui::realm::types::{InterruptSource, UiMsg};
-use crate::ui::store::agent::{ReplyOutcome, prompt_head, question_failure};
-use crate::ui::store::ui::theme;
+use crate::ui::store::agent::{
+    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, ReplyOutcome, prompt_head, question_failure,
+};
+use crate::ui::store::turn::{TurnAction, TurnInputs, TurnOverride, TurnSummary};
+use crate::ui::store::ui::{UiAction, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::{Frame, layout::Rect};
@@ -313,16 +316,23 @@ impl QuestionPrompt {
         })
     }
 
-    /// Sends `response` through the Agent Store and says what became of it, unless the store
-    /// took it for no open question. The failure text is read again afterwards: a reply that
-    /// failed again with the same text is shown again, and one that was sent clears it.
+    /// Sends `response` through the Agent Store. The failure text is read again afterwards: a
+    /// reply that failed again with the same text is shown again, and one that was sent clears
+    /// it. A declined question the Agent could not hear is hidden, and the turn shows why.
     fn reply(&mut self, response: QuestionResponse) -> Option<PromptEvent> {
-        let id = response.id;
         let outcome = self.agent.borrow_mut().reply(response);
         self.failure_seen = None;
         self.sync();
-        (outcome != ReplyOutcome::Refused)
-            .then_some(PromptEvent::Msg(UiMsg::QuestionReply(id, outcome)))
+        if outcome == (ReplyOutcome::Failed { declined: true }) {
+            let inputs = self.agent.borrow().select(TurnInputs::of);
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::Turn(TurnAction::Override(TurnOverride {
+                    summary: TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into()),
+                    inputs,
+                })));
+        }
+        None
     }
 
     pub(crate) fn view(&mut self, frame: &mut Frame, area: Rect) {

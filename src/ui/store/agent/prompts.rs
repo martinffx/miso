@@ -8,9 +8,7 @@ use super::{AgentState, AgentStore, agent_gone};
 use crate::agent::protocol::{Command, Decision, QuestionId, QuestionResponse};
 use crate::agent::question::QuestionReply;
 use crate::agent::types::{ItemId, PromptFailure, PromptKey};
-use crate::ui::realm::prompts::{
-    AppliedPrompt, ItemState, Owner, PromptHead, PromptQueue, waiting_sessions,
-};
+use crate::ui::realm::prompts::{ItemState, Owner, PromptHead, PromptQueue, waiting_sessions};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -20,8 +18,6 @@ pub(super) struct Prompts {
     queue: PromptQueue,
     /// The failure text of each question the Agent did not apply, until it is sent again.
     failures: HashMap<ItemId, String>,
-    /// The head and chip count last handed to the screen: `sync_prompts` says whether they moved.
-    applied: AppliedPrompt,
     /// The prompt failures already offered, by prompt. Not reset by a new Session: an entry the
     /// new root does not list is dropped on the next offer.
     reported: HashMap<PromptKey, Arc<PromptFailure>>,
@@ -57,9 +53,8 @@ pub(crate) fn question_failure(state: &AgentState, id: ItemId) -> Option<&str> {
 }
 
 impl AgentStore {
-    /// Reads what waits from the pinned root and its children, and says whether the head or the
-    /// chip count differs from what the last call returned `true` for. Idempotent.
-    pub(crate) fn sync_prompts(&mut self) -> bool {
+    /// Reads what waits from the pinned root and its children. Idempotent.
+    pub(crate) fn sync_prompts(&mut self) {
         let AgentState { root, prompts, .. } = &mut self.state;
         let waiting = root
             .as_ref()
@@ -70,13 +65,6 @@ impl AgentStore {
         prompts.queue.observe(waiting);
         let queue = &prompts.queue;
         prompts.failures.retain(|id, _| queue.lists(*id));
-        let now = AppliedPrompt {
-            head: queue.head(),
-            waiting: queue.sessions_waiting(),
-        };
-        let moved = prompts.applied != now;
-        prompts.applied = now;
-        moved
     }
 
     /// Forgets every waiting prompt, sent mark, dismissal and failure, as a new Session starts.
@@ -300,6 +288,9 @@ mod tests {
         root: &Session,
         children: &[&Session],
     ) -> bool {
+        let waiting =
+            |store: &AgentStore| (prompt_head(store.state()), sessions_waiting(store.state()));
+        let before = waiting(store);
         fixture.live.update(|live| {
             *live = root.clone();
             for child in children {
@@ -307,7 +298,8 @@ mod tests {
             }
         });
         store.pin_root();
-        store.sync_prompts()
+        store.sync_prompts();
+        waiting(store) != before
     }
 
     /// The head's items as `(id, state)`: calls first, then questions.

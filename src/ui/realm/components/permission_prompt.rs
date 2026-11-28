@@ -342,9 +342,9 @@ impl PermissionPrompt {
             Choice::Deny => Decision::Deny { note },
         };
         // The Agent Store takes only an open call of the head and marks it sent.
-        let sent = self.agent.borrow_mut().decide(id, decision);
+        self.agent.borrow_mut().decide(id, decision);
         self.sync();
-        sent.then_some(PromptEvent::Msg(UiMsg::Decide))
+        None
     }
 
     pub(crate) fn view(&mut self, frame: &mut Frame, area: Rect) {

@@ -188,14 +188,6 @@ pub(crate) fn interrupt(head: Option<&PromptHead>, drawn: bool) -> Interrupt {
     }
 }
 
-/// The prompt head and the number of waiting sessions the chip counts, as last applied. It is the
-/// cursor of the prompt step: a head equal to it (compared by value) changes nothing on screen.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct AppliedPrompt {
-    pub head: Option<PromptHead>,
-    pub waiting: usize,
-}
-
 /// The prompt queue the Agent Store holds: the sessions in the order they first had something
 /// waiting, one overlay of decisions and replies already sent, and the questions the user
 /// declined with nobody left to hear it, keyed by item.

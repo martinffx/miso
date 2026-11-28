@@ -135,7 +135,7 @@ fn the_prompt_keeps_its_rows_when_subagent_blocks_compete_for_them() {
 
     sync_agent_blocks(&mut harness.model, 80);
     let metrics = harness.model.measure_layout(80, 34, 0);
-    let wanted = harness.model.band.measure(80);
+    let wanted = harness.model.prompt_rows(80).unwrap();
     assert!(metrics.agents_height > 0, "{metrics:?}");
     assert!(
         metrics.prompt_height >= wanted.min(14),

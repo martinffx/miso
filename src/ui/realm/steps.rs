@@ -10,6 +10,7 @@
 
 use crate::agent::types::Session;
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
+use crate::ui::store::screen::PromptKind;
 use crate::ui::store::turn::TurnInputs;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -47,6 +48,33 @@ pub(super) struct AgentsMoved {
     pub children: bool,
     /// The turns or the children changed: record delivered results.
     pub delivery: bool,
+}
+
+/// What the shown-prompt step does when what the Agent waits on moved. Focus is re-derived either
+/// way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PromptMove {
+    /// A prompt appeared where none was shown: it replaces the Composer, so a picker has nothing
+    /// to offer.
+    pub closes_picker: bool,
+    /// An approval replaced a non-approval: the Checklist goes back to its compact view so the
+    /// prompt has room. A question leaves it as it is.
+    pub collapses_checklist: bool,
+}
+
+/// Shown-prompt step: what to do when the approval or question on screen went from `previous` to
+/// `now` (the Config Prompt is not counted), or `None` when it did not move. Unlike the Session
+/// steps it is gated on this cursor, because the prompt queue also moves on a decision, a reply
+/// or a failure, with no publish.
+pub(super) fn prompt_moved(
+    previous: Option<PromptKind>,
+    now: Option<PromptKind>,
+) -> Option<PromptMove> {
+    (previous != now).then_some(PromptMove {
+        closes_picker: previous.is_none() && now.is_some(),
+        collapses_checklist: now == Some(PromptKind::Approval)
+            && previous != Some(PromptKind::Approval),
+    })
 }
 
 /// New-session step: the Session id was replaced. A first Session is not a replacement.
@@ -184,6 +212,46 @@ mod tests {
             content: content.into(),
             status: TodoStatus::Todo,
         }
+    }
+
+    #[test]
+    fn a_prompt_appearing_where_none_was_closes_the_picker() {
+        for kind in [PromptKind::Approval, PromptKind::Question] {
+            assert_eq!(
+                prompt_moved(None, Some(kind)).map(|m| m.closes_picker),
+                Some(true)
+            );
+        }
+        // One prompt replacing another, or hiding, has no picker to close.
+        let replaced = prompt_moved(Some(PromptKind::Question), Some(PromptKind::Approval));
+        assert_eq!(replaced.map(|m| m.closes_picker), Some(false));
+        assert_eq!(
+            prompt_moved(Some(PromptKind::Approval), None).map(|m| m.closes_picker),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn a_question_never_collapses_the_checklist_but_an_approval_after_one_does() {
+        let collapses = |previous, now| prompt_moved(previous, now).map(|m| m.collapses_checklist);
+        assert_eq!(collapses(None, Some(PromptKind::Question)), Some(false));
+        assert_eq!(
+            collapses(Some(PromptKind::Approval), Some(PromptKind::Question)),
+            Some(false)
+        );
+        assert_eq!(
+            collapses(Some(PromptKind::Question), Some(PromptKind::Approval)),
+            Some(true)
+        );
+        assert_eq!(collapses(None, Some(PromptKind::Approval)), Some(true));
+        assert_eq!(collapses(Some(PromptKind::Approval), None), Some(false));
+    }
+
+    #[test]
+    fn an_unmoved_prompt_does_nothing() {
+        assert_eq!(prompt_moved(None, None), None);
+        let approval = Some(PromptKind::Approval);
+        assert_eq!(prompt_moved(approval, approval), None);
     }
 
     /// What moves from `previous` to `now`, as `observe_session` decides it.

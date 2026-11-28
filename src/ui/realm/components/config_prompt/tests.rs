@@ -3,7 +3,7 @@ use crate::auth::CredentialStatus;
 use crate::config::EnvLock;
 use crate::ui::realm::components::prompt::{system_clock, test_support};
 use crate::ui::store::test_support::LiveFixture;
-use crate::ui::store::ui::UiAction;
+use crate::ui::store::ui::{UiAction, config_open};
 use crate::ui::theme::default_theme;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -454,10 +454,29 @@ fn escape_steps_back_then_closes() {
     assert_eq!(rig.tap(Key::Esc), None);
     assert!(shows(&rig.draw(), "max agents: 4"));
 
-    assert_eq!(
-        rig.tap(Key::Esc),
-        Some(PromptEvent::Msg(UiMsg::ConfigClose))
-    );
+    // Esc from the form closes the prompt itself, through the UI Store.
+    assert!(rig.ui.borrow().select(config_open));
+    assert_eq!(rig.tap(Key::Esc), None);
+    assert!(!rig.ui.borrow().select(config_open));
+}
+
+#[test]
+fn a_reopened_prompt_measures_its_fresh_panel_before_any_draw() {
+    let mut rig = rig(Some(state(|_| {})));
+    go_to(&mut rig, 1);
+    rig.tap(Key::Enter);
+    rig.draw();
+    let on_the_list = rig.prompt.desired_height(80);
+
+    rig.ui.borrow_mut().dispatch(UiAction::CloseConfig);
+    rig.ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenConfig(providers()));
+    // No draw in between: the measure alone rebuilds the panel on its first tab.
+    let fresh = rig.prompt.desired_height(80);
+    assert_ne!(fresh, on_the_list);
+    let screen = rig.draw();
+    assert!(!shows(&screen, "signed in"), "{screen:?}");
 }
 
 #[test]

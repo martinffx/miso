@@ -436,36 +436,35 @@ fn todos_rebuilt_with_the_same_content_keep_the_checklist_scroll_and_replaced_on
     assert_eq!(rendered_todos(&mut model), paged);
 }
 
-/// The rows the prompt band was given by the last `prepare_frame`.
-fn published_prompt_rows<T: MisoTerminal>(model: &Model<T>) -> Option<u16> {
-    model.screen().prompt.map(|band| band.rows)
+/// The rows the prompt on screen wants at the terminal's width now.
+fn prompt_rows_now<T: MisoTerminal>(model: &Model<T>) -> Option<u16> {
+    model.prompt_rows(model.terminal_width())
 }
 
 #[test]
-fn the_prompt_band_is_wrapped_at_the_frames_width_for_the_prompt_on_screen() {
+fn the_shown_prompt_is_measured_at_the_frames_width() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     let long = format!("run {}", "a long command ".repeat(8));
     let first = simple_call(uuid::Uuid::new_v4(), &long);
     harness.waiting(root, vec![first.clone()]);
     harness.frame();
-    let wide = harness.model.band.measure(80);
-    assert_eq!(published_prompt_rows(&harness.model), Some(wide));
+    let wide = harness.model.prompt_rows(80).unwrap();
+    assert_eq!(prompt_rows_now(&harness.model), Some(wide));
 
     // A resize is wrapped at the new width in the very next frame.
     harness.model.terminal.as_mut().unwrap().width = 30;
     harness.frame();
-    let narrow = harness.model.band.measure(30);
+    let narrow = harness.model.prompt_rows(30).unwrap();
     assert!(narrow > wide, "{narrow} rows at 30 columns, {wide} at 80");
-    assert_eq!(published_prompt_rows(&harness.model), Some(narrow));
+    assert_eq!(prompt_rows_now(&harness.model), Some(narrow));
 
-    // After a key moves the prompt's selection, the next frame publishes the rows the prompt
-    // now wants at the same width.
+    // After a key moves the prompt's selection, the rows are what the prompt now wants.
     harness.key(tuirealm::event::Key::Down);
     harness.frame();
     assert_eq!(
-        published_prompt_rows(&harness.model),
-        Some(harness.model.band.measure(30))
+        prompt_rows_now(&harness.model),
+        harness.model.prompt_rows(30)
     );
 
     // A second call on the prompt changes its body.
@@ -475,44 +474,41 @@ fn the_prompt_band_is_wrapped_at_the_frames_width_for_the_prompt_on_screen() {
     );
     harness.frame();
     assert_eq!(
-        published_prompt_rows(&harness.model),
-        Some(harness.model.band.measure(30))
+        prompt_rows_now(&harness.model),
+        harness.model.prompt_rows(30)
     );
 
     // A question replaces the approval with a prompt of another kind.
     harness.clear_waiting(root);
     harness.waiting(root, vec![asked_two_questions(uuid::Uuid::new_v4())]);
     harness.frame();
-    assert!(harness.model.band.question_active());
+    assert_eq!(harness.model.waiting_prompt(), Some(PromptKind::Question));
     assert_eq!(
-        published_prompt_rows(&harness.model),
-        Some(harness.model.band.measure(30))
+        prompt_rows_now(&harness.model),
+        harness.model.prompt_rows(30)
     );
 }
 
 #[test]
-fn the_layout_sizes_the_prompt_from_the_rows_published_for_the_frame() {
+fn the_layout_sizes_the_prompt_from_the_rows_the_prompt_wants() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "a call")]);
     harness.frame();
-    let wanted = harness.model.band.measure(80);
+    let wanted = harness.model.prompt_rows(80).unwrap();
     assert_eq!(
         harness.model.measure_layout(80, 40, 0).prompt_height,
         wanted
     );
 
-    // The draw reads the band `prepare_frame` published; it does not wrap the prompt again.
-    harness.model.band.set_published_rows(wanted + 2);
-    assert_eq!(
-        harness.model.measure_layout(80, 40, 0).prompt_height,
-        wanted + 2
-    );
-
-    // The next frame publishes what the prompt wants again.
+    // A prompt that wants more rows is given more: the layout asks the prompt, it keeps no copy.
+    let long = format!("run {}", "a long command ".repeat(8));
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), &long)]);
     harness.frame();
-    assert_eq!(
-        harness.model.measure_layout(80, 40, 0).prompt_height,
-        wanted
+    let more = harness.model.prompt_rows(80).unwrap();
+    assert!(
+        more > wanted,
+        "{more} rows for a long call, {wanted} for a short one"
     );
+    assert_eq!(harness.model.measure_layout(80, 40, 0).prompt_height, more);
 }
