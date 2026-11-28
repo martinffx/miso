@@ -185,18 +185,15 @@ pub(crate) fn interrupt(head: Option<&PromptHead>, drawn: bool) -> Interrupt {
 }
 
 /// The prompt queue the Agent Store holds: the sessions in the order they first had something
-/// waiting, one overlay of decisions and replies already sent, and the questions the user
-/// declined with nobody left to hear it, keyed by item.
+/// waiting, and one overlay of decisions and replies already sent, keyed by item.
 ///
 /// Snapshots say what waits. The overlay only says which of those items the user has already
 /// answered, so an entry is dropped as soon as a snapshot stops listing the item or the agent
-/// rejects the answer. A generic error clears nothing. A dismissed question stays out of the head
-/// until the queue is cleared by a new Session.
+/// rejects the answer. A generic error clears nothing.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PromptQueue {
     waiting: Vec<WaitingSession>,
     sent: HashSet<ItemId>,
-    dismissed: HashSet<ItemId>,
 }
 
 impl PromptQueue {
@@ -205,7 +202,6 @@ impl PromptQueue {
     pub(crate) fn observe(&mut self, mut waiting: Vec<WaitingSession>) {
         let listed: HashSet<ItemId> = waiting.iter().flat_map(WaitingSession::item_ids).collect();
         self.sent.retain(|id| listed.contains(id));
-        self.dismissed.retain(|id| listed.contains(id));
 
         let previous = std::mem::take(&mut self.waiting);
         waiting.sort_by_key(|session| {
@@ -234,31 +230,14 @@ impl PromptQueue {
             .any(|session| session.item_ids().any(|listed| listed == id))
     }
 
-    /// Hides question `id` until a new Session: it was declined and no answer can be heard.
-    pub(crate) fn dismiss(&mut self, id: ItemId) {
-        self.dismissed.insert(id);
-    }
-
-    /// Whether session `session` still has something to show.
-    fn shows(&self, session: &WaitingSession) -> bool {
-        !session.calls.is_empty()
-            || session
-                .questions
-                .iter()
-                .any(|question| !self.dismissed.contains(&question.id.tool_item_id))
-    }
-
-    /// How many sessions have something waiting that is not dismissed.
+    /// How many sessions have something waiting.
     pub(crate) fn sessions_waiting(&self) -> usize {
-        self.waiting
-            .iter()
-            .filter(|session| self.shows(session))
-            .count()
+        self.waiting.len()
     }
 
     /// The session to prompt for, or `None` when nothing waits.
     pub(crate) fn head(&self) -> Option<PromptHead> {
-        let session = self.waiting.iter().find(|session| self.shows(session))?;
+        let session = self.waiting.first()?;
         let state = |id| {
             if self.sent.contains(&id) {
                 ItemState::Sent
@@ -276,7 +255,6 @@ impl PromptQueue {
             questions: session
                 .questions
                 .iter()
-                .filter(|question| !self.dismissed.contains(&question.id.tool_item_id))
                 .map(|question| (question.clone(), state(question.id.tool_item_id)))
                 .collect(),
         })

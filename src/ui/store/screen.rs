@@ -60,8 +60,8 @@ pub(crate) fn waiting_prompt(head: Option<&PromptHead>) -> Option<PromptKind> {
     head.shown_question().map(|_| PromptKind::Question)
 }
 
-/// Selector: the prompt shown over the base. What the Agent waits on comes first (a question over
-/// an approval), then the Config Prompt when it is open.
+/// Selector: the prompt shown over the base. What the Agent waits on comes first (the head
+/// session's approvals, then its question), then the Config Prompt when it is open.
 pub(crate) fn shown_prompt(head: Option<&PromptHead>, config_open: bool) -> Option<PromptKind> {
     waiting_prompt(head).or(config_open.then_some(PromptKind::Config))
 }
@@ -145,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shown_prompt_is_a_question_over_an_approval_over_config() {
+    fn the_shown_prompt_is_the_heads_approval_then_its_question_then_config() {
         let table = [
             (None, false, None),
             (None, true, Some(PromptKind::Config)),
