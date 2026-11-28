@@ -134,6 +134,11 @@ impl UiHarness {
         self.model.process_realm_messages(msg.into_iter().collect());
     }
 
+    /// Decides the call the approval prompt has selected, the way the user does.
+    pub(super) fn decide(&mut self, decision: Decision) {
+        self.model.decide_by_key(decision);
+    }
+
     /// Publishes the root session, the way the real agent loop publishes its own.
     pub(super) fn root(&mut self, session: Session) -> uuid::Uuid {
         let id = session.id();
@@ -372,14 +377,35 @@ impl<T: MisoTerminal> Model<T> {
             // The view is attached by the first `publish`, so a Model that never publishes
             // sees no Session.
             publisher: Some(crate::ui::store::test_support::LiveFixture::new()),
-            permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone())
-                .without_dwell(),
-            question_prompt: QuestionPrompt::new(opts.theme.clone(), opts.clock.clone())
-                .without_dwell(),
             git_probe: None,
             spawn_file_reference_search: false,
         };
-        Self::build(opts, parts)
+        let mut model = Self::build(opts, parts)?;
+        model.set_prompt_dwell(Duration::ZERO);
+        Ok(model)
+    }
+
+    /// Decides the call the approval prompt has selected with the key of its option, as the user
+    /// does: the prompt acts only once drawn. "Run once" is option 1, "Deny" option 2 on a call
+    /// that offers no rules to remember (none of these tests' calls do).
+    pub(super) fn decide_by_key(&mut self, decision: Decision) {
+        self.draw();
+        let digit = match decision {
+            Decision::Approve { .. } => '1',
+            Decision::Remember { .. } | Decision::Deny { .. } => '2',
+        };
+        let id = *self.app.focus().unwrap();
+        let msg = self
+            .app
+            .get_component_mut(&id)
+            .unwrap()
+            .on(&tuirealm::event::Event::Keyboard(
+                tuirealm::event::KeyEvent {
+                    code: tuirealm::event::Key::Char(digit),
+                    modifiers: tuirealm::event::KeyModifiers::NONE,
+                },
+            ));
+        self.process_realm_messages(msg.into_iter().collect());
     }
 
     /// Gives both prompts a real dwell; a test Model starts with none.

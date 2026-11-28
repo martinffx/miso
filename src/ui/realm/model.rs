@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 use super::steps::{self, ChecklistMove};
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
+use crate::agent::protocol::QuestionId;
 use crate::agent::protocol::{Command, Decision, DecisionRejection};
 use crate::agent::protocol::{ProviderEntry, UiPicker};
-use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::types::{PromptFailure, Session};
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
@@ -28,6 +28,7 @@ use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::components::todos::{Checklist, checklist_props};
 use crate::ui::realm::components::{Composer, GlobalEvents};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
+use crate::ui::realm::prompts::{Interrupt, interrupt};
 use crate::ui::realm::slash::{
     ModeCatalogEntry, PickerItem, PickerKind, render_modal, render_picker_inline,
 };
@@ -35,7 +36,7 @@ use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, InterruptSource, RealmApp, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{
     AGENT_COMMAND_CHANNEL_CLOSED_ERROR, ReplyOutcome, agent_error, agent_gone, pending_model,
-    prompt_head, session_label, sessions_waiting,
+    prompt_head,
 };
 use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
 use crate::ui::store::turn::{
@@ -221,8 +222,6 @@ struct ModelParts {
     listener_cfg: EventListenerCfg<NoUserEvent>,
     #[cfg(test)]
     publisher: Option<crate::ui::store::test_support::LiveFixture>,
-    permission_prompt: PermissionPrompt,
-    question_prompt: QuestionPrompt,
     git_probe: Option<GitProbeFn>,
     spawn_file_reference_search: bool,
 }
@@ -278,8 +277,6 @@ impl<T: MisoTerminal> Model<T> {
             listener_cfg: Self::event_listener_config(),
             #[cfg(test)]
             publisher: None,
-            permission_prompt: PermissionPrompt::new(opts.theme.clone(), opts.clock.clone()),
-            question_prompt: QuestionPrompt::new(opts.theme.clone(), opts.clock.clone()),
             git_probe: Some(Arc::new(git_probe::probe) as GitProbeFn),
             spawn_file_reference_search: true,
         };
@@ -312,6 +309,9 @@ impl<T: MisoTerminal> Model<T> {
             opts.theme.clone(),
             opts.clock.clone(),
         );
+        let permission_prompt =
+            PermissionPrompt::new(agent.clone(), ui.clone(), opts.clock.clone());
+        let question_prompt = QuestionPrompt::new(agent.clone(), ui.clone(), opts.clock.clone());
         let submission = Submission::new(composer.clone(), agent.clone());
         let mut model = Self {
             app: Self::app_with_composer(composer.clone(), parts.listener_cfg)?,
@@ -321,11 +321,7 @@ impl<T: MisoTerminal> Model<T> {
             #[cfg(test)]
             publisher: parts.publisher,
             observed: None,
-            band: Band::new(
-                parts.permission_prompt,
-                parts.question_prompt,
-                config_prompt,
-            ),
+            band: Band::new(permission_prompt, question_prompt, config_prompt),
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             composer,
@@ -710,7 +706,6 @@ impl<T: MisoTerminal> Model<T> {
             return false;
         }
         self.dispatch_turn(TurnAction::Notice(None));
-        self.band.forget_other_sessions(session.id());
         let had_children = self.agent.borrow_mut().clear_children();
         self.ui.borrow_mut().dispatch(UiAction::ForgetChildren);
         self.dispatch_turn(TurnAction::Hold(None));
@@ -948,9 +943,9 @@ impl<T: MisoTerminal> Model<T> {
     fn handle(&mut self, msg: UiMsg) {
         match msg {
             UiMsg::InspectKey(key) => self.inspect_key(key),
-            UiMsg::QuestionReply(response) => self.reply_to_question(response),
+            UiMsg::QuestionReply(id, outcome) => self.question_replied(id, outcome),
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
-            UiMsg::Decide(id, decision) => self.decide(id, decision),
+            UiMsg::Decide => self.refresh_prompts(),
             UiMsg::PermissionsClose => self.close_permissions(),
             UiMsg::ConfigClose => self.close_config(),
             UiMsg::ApplyTheme(name) => self.apply_theme(&name),
@@ -1043,16 +1038,14 @@ impl<T: MisoTerminal> Model<T> {
     /// Offers question `id` again with `error`, keeping what the user answered.
     fn fail_question(&mut self, id: QuestionId, error: &str) {
         self.agent.borrow_mut().fail_question(id, error);
-        if !self.band.fail_question(id, error) {
+        if self.band.question_id() != Some(id) {
             self.show_failure(format!("the answer was not applied: {error}"));
         }
         self.refresh_prompts();
     }
 
-    /// Sends the user's reply to the question on screen. The Agent Store takes only the open one.
-    fn reply_to_question(&mut self, response: QuestionResponse) {
-        let id = response.id;
-        let outcome = self.agent.borrow_mut().reply(response);
+    /// Follows a reply the Question prompt sent through the Agent Store.
+    fn question_replied(&mut self, id: QuestionId, outcome: ReplyOutcome) {
         match outcome {
             ReplyOutcome::Refused => {}
             ReplyOutcome::Sent | ReplyOutcome::Dismissed => self.refresh_prompts(),
@@ -1222,24 +1215,17 @@ impl<T: MisoTerminal> Model<T> {
         // A session shows its calls first, and a question only once none of its calls remain.
         let shown = head.and_then(|head| {
             if !head.calls.is_empty() {
-                return Some(Shown::Calls(head.owner, head.calls));
+                return Some(Shown::Approval);
             }
-            let (question, state) = head.shown_question()?;
-            Some(Shown::Question(question.clone(), *state))
+            let (question, _) = head.shown_question()?;
+            Some(Shown::Question(question.id))
         });
         self.show_prompt(shown);
     }
 
     /// Shows the head's prompt, or hides whatever is shown when nothing waits.
     fn show_prompt(&mut self, next: Option<Shown>) {
-        let waiting = sessions_waiting(self.agent.borrow().state());
-        let agent = self.agent.clone();
-        let label = move |id| {
-            session_label(agent.borrow().state(), id)
-                .unwrap_or("Subagent")
-                .to_owned()
-        };
-        match self.band.show(next, label, waiting) {
+        match self.band.show(next) {
             BandChange::Hidden { refocus } => {
                 if refocus {
                     self.sync_focus(true);
@@ -1264,8 +1250,8 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// Sends the user's decision for a call of the prompt on screen. The agent applies it at
-    /// once, so the call is marked sent until a snapshot reflects it.
+    /// Denies a call of the prompt on screen for an interrupt. The agent applies it at once, so
+    /// the call is marked sent until a snapshot reflects it.
     fn decide(&mut self, id: crate::agent::types::ItemId, decision: Decision) {
         if self.agent.borrow_mut().decide(id, decision) {
             self.refresh_prompts();
@@ -1554,7 +1540,6 @@ impl<T: MisoTerminal> Model<T> {
     /// The prompts and the Composer own editors and keep their theme; this is the one place
     /// they are told it moved.
     fn restyle_prompts_and_composer(&mut self) {
-        self.band.set_theme(self.theme());
         self.composer
             .borrow_mut()
             .set_theme_named(self.current_theme_name());
@@ -1619,7 +1604,8 @@ impl<T: MisoTerminal> Model<T> {
 
     fn interrupt(&mut self, source: InterruptSource) {
         let head = prompt_head(self.agent.borrow().state());
-        match self.band.interrupt(head.as_ref()) {
+        let drawn = self.band.prompt_active() && self.band.drawn();
+        match interrupt(head.as_ref(), drawn) {
             Interrupt::NotMine => {}
             Interrupt::Handled => return,
             Interrupt::Cancel(command) => {
@@ -1955,7 +1941,7 @@ impl<T: MisoTerminal> Model<T> {
 mod layout;
 mod pickers;
 mod prompt_band;
-use prompt_band::{Band, BandChange, Interrupt, Shown};
+use prompt_band::{Band, BandChange, Shown};
 mod reported_failures;
 mod restorations;
 mod submission;

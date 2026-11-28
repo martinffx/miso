@@ -1,8 +1,10 @@
 //! The question prompt: one tab per question of an asked question call, drawn by the shared
 //! [`PromptPanel`].
 //!
-//! Answers are kept here until every tab has one; then a single [`QuestionResponse`] goes out.
-//! There is no review step and no way to skip a question. Esc declines the whole call.
+//! The adapter selects the question to show, and why the Agent did not apply its reply, from the
+//! Agent Store. Answers are kept here until every tab has one; then a single [`QuestionResponse`]
+//! goes out through the Agent Store. There is no review step and no way to skip a question. Esc
+//! declines the whole call. Drafts are dropped when the root Session id changes.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -11,11 +13,13 @@ use super::prompt::{
 };
 use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::question::{QuestionReply, QuestionSelection, ValidatedQuestionRequest};
+use crate::agent::types::Session;
 use crate::agent::types::normalize_note;
 use crate::ui::realm::prompts::{ItemState, WaitingQuestion};
 use crate::ui::realm::types::{InterruptSource, UiMsg};
-use crate::ui::store::Shared;
-use crate::ui::theme::UiTheme;
+use crate::ui::store::agent::{ReplyOutcome, prompt_head, question_failure};
+use crate::ui::store::ui::theme;
+use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
@@ -29,7 +33,17 @@ use tuirealm::state::State;
 const NONE_OF_THE_ABOVE: &str = "None of the above";
 
 pub(crate) struct QuestionPrompt {
+    agent: Shared<AgentStore>,
+    ui: Shared<UiStore>,
     panel: PromptPanel<usize>,
+    /// The question `sync` last turned into tabs, so a republish of it changes nothing.
+    pushed: Option<(WaitingQuestion, ItemState)>,
+    /// The failure text `sync` last applied, so the same text is applied once.
+    failure_seen: Option<(QuestionId, String)>,
+    /// The root Session the drafts belong to.
+    root: Option<uuid::Uuid>,
+    /// The theme the panel was last given, by name.
+    theme_name: &'static str,
     current: Option<(QuestionId, ValidatedQuestionRequest)>,
     /// What the user answered per question call, kept while another call is shown. A
     /// [`QuestionId`] names its session, so a new session never finds an older one's answers;
@@ -49,18 +63,74 @@ struct Answers {
 }
 
 impl QuestionPrompt {
-    pub(crate) fn new(theme: UiTheme, clock: super::prompt::Clock) -> Self {
+    pub(crate) fn new(
+        agent: Shared<AgentStore>,
+        ui: Shared<UiStore>,
+        clock: super::prompt::Clock,
+    ) -> Self {
+        let (theme_name, active) = ui
+            .borrow()
+            .select(|ui| (ui.theme.name, ui.theme.theme.clone()));
         Self {
-            panel: PromptPanel::new(theme, clock),
+            agent,
+            ui,
+            panel: PromptPanel::new(active, clock),
+            pushed: None,
+            failure_seen: None,
+            root: None,
+            theme_name,
             current: None,
             states: HashMap::new(),
             sent: false,
         }
     }
 
+    /// Follows the stores: the theme, the root Session (a new one drops the drafts), the question
+    /// the head shows when it differs from the last one, and the failure text of the Agent's
+    /// refusal of it when that is new. A head with no question leaves the tabs as they are.
+    fn sync(&mut self) {
+        let name = self.ui.borrow().select(|ui| ui.theme.name);
+        if name != self.theme_name {
+            self.theme_name = name;
+            let active = self.ui.borrow().select(theme);
+            self.panel.set_theme(active);
+        }
+        let agent = self.agent.clone();
+        let agent = agent.borrow();
+        let root = agent.select(Session::id);
+        if root != self.root {
+            self.root = root;
+            if let Some(id) = root {
+                self.forget_other_sessions(id);
+            }
+        }
+        let state = agent.state();
+        if let Some(shown) = prompt_head(state).and_then(|head| head.shown_question().cloned())
+            && self.pushed.as_ref() != Some(&shown)
+        {
+            self.set_question(&shown.0, shown.1);
+            self.pushed = Some(shown);
+        }
+        let failure = self
+            .current
+            .as_ref()
+            .and_then(|(id, _)| question_failure(state, id.tool_item_id).map(|error| (*id, error)));
+        let seen = self
+            .failure_seen
+            .as_ref()
+            .map(|(id, error)| (*id, error.as_str()));
+        if failure != seen {
+            let failure = failure.map(|(id, error)| (id, error.to_owned()));
+            if let Some((id, error)) = &failure {
+                self.fail(id, error);
+            }
+            self.failure_seen = failure;
+        }
+    }
+
     /// Shows `question`. Answers already given to it are kept, even after another call was
     /// shown in between; highlights and notes start fresh when it is a different call.
-    pub(crate) fn set_question(&mut self, question: &WaitingQuestion, state: ItemState) {
+    fn set_question(&mut self, question: &WaitingQuestion, state: ItemState) {
         if self.current.as_ref().map(|(id, _)| id) != Some(&question.id) {
             self.panel.clear();
             // Restore what was answered, so sending again repeats the same reply.
@@ -87,14 +157,14 @@ impl QuestionPrompt {
 
     /// Forgets the answers to every question not asked in session `session_id`, so the drafts
     /// of a Session that was replaced do not outlive it.
-    pub(crate) fn forget_other_sessions(&mut self, session_id: uuid::Uuid) {
+    fn forget_other_sessions(&mut self, session_id: uuid::Uuid) {
         self.states.retain(|id, _| id.session_id == session_id);
     }
 
     /// The agent refused the reply to question `id`. Its last answered tab (the first when none
     /// was answered, as after a refused decline) shows `error` and can be answered again; every
     /// draft is kept.
-    pub(crate) fn fail(&mut self, id: &QuestionId, error: &str) {
+    fn fail(&mut self, id: &QuestionId, error: &str) {
         let state = self.states.entry(*id).or_default();
         state.rejected = Some((
             state.last_answered.unwrap_or(0),
@@ -177,6 +247,7 @@ impl QuestionPrompt {
     }
 
     pub(crate) fn on_key(&mut self, key: &KeyEvent) -> Option<PromptEvent> {
+        self.sync();
         match self.panel.on_key(key)? {
             PanelOutcome::Commit { key, option, note } => self.answer(key, option, &note),
             // Before the tab was drawn the key was meant for the composer, not for a question
@@ -228,7 +299,7 @@ impl QuestionPrompt {
             reply: QuestionReply::Answered { answers },
         };
         self.refresh();
-        Some(PromptEvent::Msg(UiMsg::QuestionReply(response)))
+        self.reply(response)
     }
 
     fn decline(&mut self) -> Option<PromptEvent> {
@@ -236,22 +307,37 @@ impl QuestionPrompt {
             return None;
         }
         let (id, _) = self.current.as_ref()?;
-        Some(PromptEvent::Msg(UiMsg::QuestionReply(QuestionResponse {
+        self.reply(QuestionResponse {
             id: *id,
             reply: QuestionReply::Declined {},
-        })))
+        })
+    }
+
+    /// Sends `response` through the Agent Store and says what became of it, unless the store
+    /// took it for no open question. The failure text is read again afterwards: a reply that
+    /// failed again with the same text is shown again, and one that was sent clears it.
+    fn reply(&mut self, response: QuestionResponse) -> Option<PromptEvent> {
+        let id = response.id;
+        let outcome = self.agent.borrow_mut().reply(response);
+        self.failure_seen = None;
+        self.sync();
+        (outcome != ReplyOutcome::Refused)
+            .then_some(PromptEvent::Msg(UiMsg::QuestionReply(id, outcome)))
     }
 
     pub(crate) fn view(&mut self, frame: &mut Frame, area: Rect) {
+        self.sync();
         self.panel.view(frame, area);
     }
 
-    pub(crate) fn desired_height(&self, width: u16) -> u16 {
+    pub(crate) fn desired_height(&mut self, width: u16) -> u16 {
+        self.sync();
         self.panel.desired_height(width)
     }
 
     /// Whether a frame has drawn the selected tab since it took the keyboard.
-    pub(crate) fn is_drawn(&self) -> bool {
+    pub(crate) fn is_drawn(&mut self) -> bool {
+        self.sync();
         self.panel.is_drawn()
     }
 
@@ -265,15 +351,11 @@ impl QuestionPrompt {
         self.panel.set_dwell(std::time::Duration::ZERO);
         self
     }
-
-    pub(crate) fn set_theme(&mut self, theme: UiTheme) {
-        self.panel.set_theme(theme);
-    }
 }
 
-/// The mounted component: the prompt on screen. It draws itself and takes its own keys, and
-/// hands the Model a message for each; the Model pushes the shown question in through the
-/// shared handle and reads the height and whether a frame drew it back.
+/// The mounted component: the prompt on screen. It draws itself, takes its own keys and sends
+/// each reply through the Agent Store, then tells the Model what became of it; the Model reads
+/// the height and whether a frame drew it through the shared handle.
 pub(crate) struct QuestionMount(pub(crate) Shared<QuestionPrompt>);
 
 impl Component for QuestionMount {
@@ -304,407 +386,4 @@ impl AppComponent<UiMsg, NoUserEvent> for QuestionMount {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agent::protocol::{QuestionId, QuestionResponse};
-    use crate::agent::question::{
-        Question, QuestionOption, QuestionReply, QuestionRequest, QuestionSelection,
-    };
-    use crate::ui::realm::components::prompt::test_support::{self, shows};
-    use crate::ui::realm::types::UiMsg;
-    use crate::ui::theme::default_theme;
-    use std::collections::BTreeMap;
-    use tuirealm::event::{Key, KeyEvent, KeyModifiers};
-
-    fn waiting() -> WaitingQuestion {
-        let request = QuestionRequest {
-            questions: ["a", "b"]
-                .into_iter()
-                .map(|id| Question {
-                    id: id.into(),
-                    header: Some(format!("Header {id}")),
-                    question: format!("Choose {id}"),
-                    options: vec![
-                        QuestionOption {
-                            label: format!("First {id}"),
-                            description: Some("the first".into()),
-                        },
-                        QuestionOption {
-                            label: format!("Second {id}"),
-                            description: None,
-                        },
-                    ],
-                })
-                .collect(),
-        }
-        .validated()
-        .unwrap();
-        WaitingQuestion {
-            id: QuestionId {
-                session_id: uuid::Uuid::new_v4(),
-                tool_item_id: uuid::Uuid::new_v4(),
-            },
-            request,
-        }
-    }
-
-    fn prompt_for(question: &WaitingQuestion) -> QuestionPrompt {
-        let mut prompt = QuestionPrompt::new(
-            default_theme(),
-            crate::ui::realm::components::prompt::system_clock(),
-        )
-        .without_dwell();
-        prompt.set_question(question, ItemState::Open);
-        draw(&mut prompt, 80, 24);
-        prompt
-    }
-
-    fn draw(prompt: &mut QuestionPrompt, width: u16, height: u16) -> Vec<String> {
-        test_support::rows(width, height, |frame| {
-            prompt.view(frame, frame.area());
-        })
-    }
-
-    fn tap(prompt: &mut QuestionPrompt, code: Key) -> Option<PromptEvent> {
-        prompt.on_key(&KeyEvent {
-            code,
-            modifiers: KeyModifiers::NONE,
-        })
-    }
-
-    fn type_text(prompt: &mut QuestionPrompt, text: &str) {
-        for ch in text.chars() {
-            tap(prompt, Key::Char(ch));
-        }
-    }
-
-    fn response(question: &WaitingQuestion, reply: QuestionReply) -> Option<PromptEvent> {
-        Some(PromptEvent::Msg(UiMsg::QuestionReply(QuestionResponse {
-            id: question.id,
-            reply,
-        })))
-    }
-
-    fn answered(pairs: [(&str, QuestionSelection); 2]) -> QuestionReply {
-        QuestionReply::Answered {
-            answers: pairs
-                .into_iter()
-                .map(|(id, selection)| (id.to_owned(), selection))
-                .collect::<BTreeMap<_, _>>(),
-        }
-    }
-
-    /// Answers tab "a" with its second option and a note, then tab "b" with "None of the above".
-    fn answer_both(prompt: &mut QuestionPrompt) -> Option<PromptEvent> {
-        tap(prompt, Key::Down);
-        tap(prompt, Key::Tab);
-        type_text(prompt, "because");
-        tap(prompt, Key::Tab);
-        assert_eq!(tap(prompt, Key::Char('2')), None);
-        draw(prompt, 80, 24);
-        tap(prompt, Key::Char('3'))
-    }
-
-    #[test]
-    fn answering_the_last_tab_sends_one_reply_with_every_selection() {
-        let question = waiting();
-        let mut prompt = prompt_for(&question);
-        assert_eq!(
-            answer_both(&mut prompt),
-            response(
-                &question,
-                answered([
-                    (
-                        "a",
-                        QuestionSelection::Option {
-                            option_index: 1,
-                            note: Some("because".into())
-                        }
-                    ),
-                    ("b", QuestionSelection::None { note: None }),
-                ])
-            )
-        );
-    }
-
-    #[test]
-    fn an_answered_tab_can_be_revised_before_the_reply_goes_out() {
-        let question = waiting();
-        let mut prompt = prompt_for(&question);
-        assert_eq!(tap(&mut prompt, Key::Enter), None);
-        draw(&mut prompt, 80, 24);
-
-        // Back to the first tab and pick the second option instead.
-        tap(&mut prompt, Key::Left);
-        draw(&mut prompt, 80, 24);
-        assert_eq!(tap(&mut prompt, Key::Char('2')), None);
-        draw(&mut prompt, 80, 24);
-
-        assert_eq!(
-            tap(&mut prompt, Key::Enter),
-            response(
-                &question,
-                answered([
-                    (
-                        "a",
-                        QuestionSelection::Option {
-                            option_index: 1,
-                            note: None
-                        }
-                    ),
-                    (
-                        "b",
-                        QuestionSelection::Option {
-                            option_index: 0,
-                            note: None
-                        }
-                    ),
-                ])
-            )
-        );
-    }
-
-    #[test]
-    fn a_tab_left_unanswered_blocks_the_reply() {
-        let question = waiting();
-        let mut prompt = prompt_for(&question);
-        assert_eq!(tap(&mut prompt, Key::Enter), None);
-        draw(&mut prompt, 80, 24);
-
-        // Back on the answered tab nothing is sent, and the unanswered one stays open.
-        tap(&mut prompt, Key::Left);
-        draw(&mut prompt, 80, 24);
-        assert_eq!(tap(&mut prompt, Key::Enter), None);
-        let screen = draw(&mut prompt, 80, 24);
-        assert!(shows(&screen, "□ Header b"), "{screen:#?}");
-        assert!(shows(&screen, "✔ Header a"));
-    }
-
-    #[test]
-    fn escape_declines_the_whole_call() {
-        let question = waiting();
-        let mut prompt = prompt_for(&question);
-        assert_eq!(tap(&mut prompt, Key::Enter), None);
-        draw(&mut prompt, 80, 24);
-        assert_eq!(
-            tap(&mut prompt, Key::Esc),
-            response(&question, QuestionReply::Declined {})
-        );
-    }
-
-    #[test]
-    fn nothing_is_sent_while_the_reply_is_in_flight() {
-        let question = waiting();
-        let mut prompt = prompt_for(&question);
-        answer_both(&mut prompt);
-        prompt.set_question(&question, ItemState::Sent);
-        draw(&mut prompt, 80, 24);
-        assert_eq!(tap(&mut prompt, Key::Enter), None);
-        assert_eq!(tap(&mut prompt, Key::Esc), None);
-    }
-
-    #[test]
-    fn a_failure_reopens_the_prompt_with_the_error_and_keeps_the_drafts() {
-        let question = waiting();
-        let mut prompt = prompt_for(&question);
-        let first = answer_both(&mut prompt);
-        prompt.set_question(&question, ItemState::Sent);
-
-        prompt.fail(&question.id, "could not save the answer");
-        prompt.set_question(&question, ItemState::Open);
-        let screen = draw(&mut prompt, 80, 24);
-        assert!(shows(&screen, "could not save the answer"), "{screen:#?}");
-
-        // The same answers go out again without being retyped.
-        assert_eq!(tap(&mut prompt, Key::Enter), first);
-    }
-
-    #[test]
-    fn a_different_question_starts_with_no_answers() {
-        let (one, two) = (waiting(), waiting());
-        let mut prompt = prompt_for(&one);
-        tap(&mut prompt, Key::Enter);
-
-        prompt.set_question(&two, ItemState::Open);
-        let screen = draw(&mut prompt, 80, 24);
-        assert!(!shows(&screen, "✔"), "{screen:#?}");
-    }
-
-    #[test]
-    fn model_options_and_none_of_the_above_are_numbered() {
-        let question = waiting();
-        let screen = draw(&mut prompt_for(&question), 80, 24);
-        for text in [
-            "Choose a",
-            "1. First a",
-            "the first",
-            "2. Second a",
-            "3. None of the above",
-        ] {
-            assert!(shows(&screen, text), "{text} missing from {screen:#?}");
-        }
-    }
-
-    #[test]
-    fn tab_labels_are_the_header_without_a_number() {
-        let question = waiting();
-        let screen = draw(&mut prompt_for(&question), 80, 24);
-        assert!(shows(&screen, "□ Header a"), "{screen:#?}");
-        assert!(shows(&screen, "□ Header b"), "{screen:#?}");
-        assert!(!shows(&screen, "1. Header"), "{screen:#?}");
-        assert!(!shows(&screen, "2. Header"), "{screen:#?}");
-    }
-
-    #[test]
-    fn model_text_is_sanitized() {
-        let mut question = waiting();
-        let request = QuestionRequest {
-            questions: vec![Question {
-                id: "a".into(),
-                header: Some("Head\u{1b}[2Jer".into()),
-                question: "Why\u{7}?".into(),
-                options: vec![QuestionOption {
-                    label: "Yes\u{1b}[31m".into(),
-                    description: None,
-                }],
-            }],
-        }
-        .validated()
-        .unwrap();
-        question.request = request;
-        let screen = draw(&mut prompt_for(&question), 80, 24);
-        assert!(shows(&screen, "Why?"), "{screen:#?}");
-        assert!(shows(&screen, "1. Yes"), "{screen:#?}");
-        assert!(
-            !shows(&screen, "[2J") && !shows(&screen, "[31m"),
-            "{screen:#?}"
-        );
-    }
-
-    #[test]
-    fn an_answered_tab_marks_the_recorded_answer_apart_from_the_highlight() {
-        let question = waiting();
-        let mut prompt = prompt_for(&question);
-        assert_eq!(tap(&mut prompt, Key::Char('2')), None);
-        draw(&mut prompt, 80, 24);
-
-        tap(&mut prompt, Key::Left);
-        draw(&mut prompt, 80, 24);
-        tap(&mut prompt, Key::Up);
-        let screen = draw(&mut prompt, 80, 24);
-
-        let recorded = screen.iter().find(|row| row.contains("Second a"));
-        assert!(recorded.is_some_and(|row| row.contains('✔')), "{screen:#?}");
-        let highlighted = screen.iter().find(|row| row.contains("First a"));
-        assert!(
-            highlighted.is_some_and(|row| row.contains('❯') && !row.contains('✔')),
-            "{screen:#?}"
-        );
-    }
-
-    #[test]
-    fn escape_before_the_question_was_drawn_is_the_composers_interrupt() {
-        let question = waiting();
-        let mut prompt = QuestionPrompt::new(
-            default_theme(),
-            crate::ui::realm::components::prompt::system_clock(),
-        )
-        .without_dwell();
-        prompt.set_question(&question, ItemState::Open);
-
-        assert_eq!(
-            tap(&mut prompt, Key::Esc),
-            Some(PromptEvent::Msg(UiMsg::Interrupt(InterruptSource::Esc)))
-        );
-    }
-
-    #[test]
-    fn ctrl_c_declines_like_escape() {
-        let question = waiting();
-        let mut prompt = prompt_for(&question);
-        assert_eq!(
-            prompt.on_key(&KeyEvent {
-                code: Key::Char('c'),
-                modifiers: KeyModifiers::CONTROL
-            }),
-            response(&question, QuestionReply::Declined {})
-        );
-    }
-
-    #[test]
-    fn a_refused_decline_reopens_with_the_error() {
-        let question = waiting();
-        let mut prompt = prompt_for(&question);
-        assert!(matches!(
-            tap(&mut prompt, Key::Esc),
-            Some(PromptEvent::Msg(UiMsg::QuestionReply(_)))
-        ));
-        prompt.fail(&question.id, "agent said no");
-        let rows = draw(&mut prompt, 80, 24);
-        assert!(shows(&rows, "agent said no"), "{rows:#?}");
-    }
-
-    #[test]
-    fn answers_survive_switching_to_another_question_and_back() {
-        let (first, second) = (waiting(), waiting());
-        let mut prompt = prompt_for(&first);
-        assert_eq!(tap(&mut prompt, Key::Enter), None);
-
-        prompt.set_question(&second, ItemState::Open);
-        assert!(!shows(&draw(&mut prompt, 80, 24), "✔"));
-        prompt.set_question(&first, ItemState::Open);
-        let rows = draw(&mut prompt, 80, 24);
-        assert!(shows(&rows, "✔"), "{rows:#?}");
-    }
-
-    #[test]
-    fn a_question_offered_again_repeats_the_reply_that_was_refused() {
-        let (first, second) = (waiting(), waiting());
-        let mut prompt = prompt_for(&first);
-        tap(&mut prompt, Key::Tab);
-        type_text(&mut prompt, "why");
-        tap(&mut prompt, Key::Tab);
-        tap(&mut prompt, Key::Char('2'));
-        draw(&mut prompt, 80, 24);
-        let original = tap(&mut prompt, Key::Char('3'));
-        assert!(original.is_some());
-
-        prompt.set_question(&second, ItemState::Open);
-        draw(&mut prompt, 80, 24);
-        prompt.fail(&first.id, "disk full");
-        prompt.set_question(&first, ItemState::Open);
-        draw(&mut prompt, 80, 24);
-        tap(&mut prompt, Key::Right);
-        let rows = draw(&mut prompt, 80, 24);
-        assert!(shows(&rows, "disk full"), "{rows:#?}");
-
-        assert_eq!(tap(&mut prompt, Key::Enter), original);
-    }
-
-    #[test]
-    fn a_new_session_forgets_the_answers_of_the_sessions_before_it() {
-        let (old, mut kept) = (waiting(), waiting());
-        let new_session = uuid::Uuid::new_v4();
-        kept.id.session_id = new_session;
-        let mut prompt = prompt_for(&old);
-        assert_eq!(tap(&mut prompt, Key::Enter), None);
-        prompt.set_question(&kept, ItemState::Open);
-        draw(&mut prompt, 80, 24);
-        assert_eq!(tap(&mut prompt, Key::Enter), None);
-
-        prompt.forget_other_sessions(new_session);
-
-        prompt.set_question(&old, ItemState::Open);
-        let rows = draw(&mut prompt, 80, 24);
-        assert!(
-            !shows(&rows, "✔"),
-            "the old session's answer is gone: {rows:#?}"
-        );
-        prompt.set_question(&kept, ItemState::Open);
-        let rows = draw(&mut prompt, 80, 24);
-        assert!(
-            shows(&rows, "✔"),
-            "the new session's answer is kept: {rows:#?}"
-        );
-    }
-}
+mod tests;

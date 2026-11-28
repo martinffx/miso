@@ -34,7 +34,7 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
 
     model.publish(session.clone());
     model.update(UiMsg::SubmitComposer("must not enqueue".to_string()));
-    model.update(UiMsg::Decide(first_id, Decision::Approve { note: None }));
+    model.decide_by_key(Decision::Approve { note: None });
 
     assert_eq!(model.app.focus(), Some(&Id::Approval));
     assert_eq!(
@@ -49,11 +49,13 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
     );
     assert!(rx.try_recv().is_err());
 
-    // Each decision takes effect on its own, with no confirm step: the decided call shows as
-    // sent while the other one stays open.
+    // Each decision takes effect on its own, with no confirm step: the prompt moves on to the
+    // call still open, and the decided one is marked sent in the tab strip.
     let next = frame_text(&mut model);
-    assert!(next.contains("Sent; waiting for the agent"), "{next}");
-    model.update(UiMsg::Decide(second_id, Decision::Deny { note: None }));
+    assert!(next.contains("… Run shell command"), "{next}");
+    assert!(next.contains("printf"), "{next}");
+    assert!(!next.contains("Sent; waiting for the agent"), "{next}");
+    model.decide_by_key(Decision::Deny { note: None });
     assert_eq!(
         rx.try_recv().unwrap(),
         Command::SessionCommand {
