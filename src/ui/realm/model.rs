@@ -651,7 +651,8 @@ impl<T: MisoTerminal> Model<T> {
         self.finish_failed_submission();
         // Unlocks the shown question: a reply sent but never answered would stay locked.
         if let Some(id) = self.shown_question_id() {
-            self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR, Some(id));
+            let error = AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
+            self.agent.borrow_mut().fail_question(id, error);
         }
         if (self.composer_text().is_empty()
             || crate::command::registry::is_quit(&self.composer_text()))
@@ -785,7 +786,7 @@ impl<T: MisoTerminal> Model<T> {
         for (key, failure) in fresh {
             match &*failure {
                 PromptFailure::Decision(reason) => self.decision_rejected(*reason),
-                PromptFailure::Question(error) => self.fail_question(
+                PromptFailure::Question(error) => self.question_failed(
                     QuestionId {
                         session_id: key.session_id,
                         tool_item_id: key.tool_item_id,
@@ -1079,8 +1080,8 @@ impl<T: MisoTerminal> Model<T> {
         true
     }
 
-    /// Derives who has the keys and gives them the keyboard if they do not have it already. The
-    /// one place the keyboard moves. `reassert` gives it again even then: rewriting the
+    /// Runs the shown-prompt step, derives who has the keys and gives them the keyboard if they
+    /// do not have it already. The one place the keyboard moves. `reassert` gives it again even then: rewriting the
     /// Composer's text rebuilds its input and drops its focus, and the caller just did that.
     fn sync_focus(&mut self, reassert: bool) {
         let reassert = self.observe_shown_prompt() || reassert;
@@ -1097,10 +1098,9 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// Offers question `id` again with `error`, keeping what the user answered.
-    /// The user is told when `id` was not the question `shown` before its failure was applied.
-    fn fail_question(&mut self, id: QuestionId, error: &str, shown: Option<QuestionId>) {
-        self.agent.borrow_mut().fail_question(id, error);
+    /// Tells the user why question `id` was not answered when it was not the question `shown`
+    /// before its failure was applied; the Agent Store already offers it again.
+    fn question_failed(&mut self, id: QuestionId, error: &str, shown: Option<QuestionId>) {
         if shown != Some(id) {
             self.show_failure(format!("the answer was not applied: {error}"));
         }
@@ -1505,7 +1505,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// Makes `theme_name` the active theme. The UI Store carries it to every Component that
-    /// selects it; the prompts and the Composer restyle from it here.
+    /// selects it; the Composer restyles from it here.
     fn apply_theme(&mut self, theme_name: &str) {
         let active = ActiveTheme::named(theme_name);
         self.ui
@@ -1514,8 +1514,8 @@ impl<T: MisoTerminal> Model<T> {
         self.restyle_prompts_and_composer();
     }
 
-    /// The prompts and the Composer own editors and keep their theme; this is the one place
-    /// they are told it moved.
+    /// The Composer owns its editor and keeps its theme; this is the one place it is told it
+    /// moved.
     fn restyle_prompts_and_composer(&mut self) {
         self.composer
             .borrow_mut()

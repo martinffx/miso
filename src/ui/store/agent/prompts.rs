@@ -16,11 +16,28 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Default)]
 pub(super) struct Prompts {
     queue: PromptQueue,
+    /// A question was declined with the Agent gone: nothing shows until a new Session, so a
+    /// later session's prompt cannot take the keys and Ctrl-C reaches exit.
+    silenced: bool,
     /// The failure text of each question the Agent did not apply, until it is sent again.
     failures: HashMap<ItemId, String>,
     /// The prompt failures already offered, by prompt. Not reset by a new Session: an entry the
     /// new root does not list is dropped on the next offer.
     reported: HashMap<PromptKey, Arc<PromptFailure>>,
+}
+
+impl Prompts {
+    fn head(&self) -> Option<PromptHead> {
+        (!self.silenced).then(|| self.queue.head()).flatten()
+    }
+
+    fn sessions_waiting(&self) -> usize {
+        if self.silenced {
+            0
+        } else {
+            self.queue.sessions_waiting()
+        }
+    }
 }
 
 /// What became of a reply to a question.
@@ -39,12 +56,12 @@ pub(crate) enum ReplyOutcome {
 
 /// Selector: the Waiting Session to prompt for, with each item marked sent or open.
 pub(crate) fn prompt_head(state: &AgentState) -> Option<PromptHead> {
-    state.prompts.queue.head()
+    state.prompts.head()
 }
 
 /// Selector: how many Waiting Sessions have something to show.
 pub(crate) fn sessions_waiting(state: &AgentState) -> usize {
-    state.prompts.queue.sessions_waiting()
+    state.prompts.sessions_waiting()
 }
 
 /// Selector: why the Agent did not apply the reply to question `id`, until it is sent again.
@@ -120,7 +137,7 @@ impl AgentStore {
     /// marks it sent. Refused (false) unless `id` is an open call of the head, or when the Agent
     /// cannot be reached.
     pub(crate) fn decide(&mut self, id: ItemId, decision: Decision) -> bool {
-        let Some(head) = self.state.prompts.queue.head() else {
+        let Some(head) = self.state.prompts.head() else {
             return false;
         };
         let open = head
@@ -149,7 +166,7 @@ impl AgentStore {
     /// cannot be sent offers the question again.
     pub(crate) fn reply(&mut self, response: QuestionResponse) -> ReplyOutcome {
         let id = response.id;
-        let open = self.state.prompts.queue.head().is_some_and(|head| {
+        let open = self.state.prompts.head().is_some_and(|head| {
             head.shown_question()
                 .is_some_and(|(question, state)| question.id == id && *state == ItemState::Open)
         });
@@ -158,7 +175,7 @@ impl AgentStore {
         }
         let declined = matches!(response.reply, QuestionReply::Declined {});
         if agent_gone(&self.state) && declined {
-            self.dismiss_head_questions();
+            self.state.prompts.silenced = true;
             return ReplyOutcome::Dismissed;
         }
         if self.dispatch(Command::QuestionResponse(response)) {
@@ -167,21 +184,8 @@ impl AgentStore {
             return ReplyOutcome::Sent;
         }
         self.fail_question(id, super::AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
-        if declined {
-            self.dismiss_head_questions();
-        }
+        self.state.prompts.silenced |= declined;
         ReplyOutcome::Failed { declined }
-    }
-
-    /// Hides every question of the head: a declined question with nobody to hear it hides the
-    /// whole prompt until the head changes.
-    fn dismiss_head_questions(&mut self) {
-        let Some(head) = self.state.prompts.queue.head() else {
-            return;
-        };
-        for (question, _) in head.questions {
-            self.state.prompts.queue.dismiss(question.id.tool_item_id);
-        }
     }
 
     /// Offers question `id` again with `error`: it is no longer sent.
@@ -609,19 +613,27 @@ mod tests {
     }
 
     #[test]
-    fn declining_one_question_with_the_agent_gone_hides_the_whole_head() {
+    fn declining_with_the_agent_gone_hides_every_waiting_session_until_a_new_session() {
         let (mut store, rx, mut fixture) = store();
         let (mut root, ids) = asking(2);
         root.set_id_for_test(fixture.live.session().id());
-        publish(&mut fixture, &mut store, &root, &[]);
+        let (child, _) = approving(1);
+        publish(&mut fixture, &mut store, &root, &[&child]);
         drop(rx);
         store.dispatch(Command::Cancel);
 
         let outcome = store.reply(answer(&root, ids[0], QuestionReply::Declined {}));
 
+        // Neither the root's other question nor the child's approval behind it takes over.
         assert_eq!(outcome, ReplyOutcome::Dismissed);
         assert_eq!(prompt_head(store.state()), None);
         assert_eq!(sessions_waiting(store.state()), 0);
+        publish(&mut fixture, &mut store, &root, &[&child]);
+        assert_eq!(prompt_head(store.state()), None);
+
+        store.clear_prompts();
+        publish(&mut fixture, &mut store, &root, &[&child]);
+        assert_eq!(sessions_waiting(store.state()), 2);
     }
 
     #[test]

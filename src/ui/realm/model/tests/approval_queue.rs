@@ -345,3 +345,24 @@ fn an_inspector_whose_child_is_gone_derives_to_the_root() {
         "the inspector is not drawn"
     );
 }
+
+#[test]
+fn a_question_declined_after_the_agent_is_gone_hides_the_queue_so_ctrl_c_reaches_exit() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.waiting(root, vec![asked_item(uuid::Uuid::new_v4())]);
+    harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "test")]);
+    assert!(harness.frame().contains("── Question "));
+
+    harness.model.disconnect_agent();
+    harness.frame();
+    harness.key(tuirealm::event::Key::Esc);
+
+    // The child's approval behind the question must not take the keys.
+    let frame = harness.frame();
+    assert!(!frame.contains("Approve"), "{frame}");
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    harness.send(UiMsg::Interrupt(InterruptSource::CtrlC));
+    harness.send(UiMsg::Interrupt(InterruptSource::CtrlC));
+    assert!(harness.model.quit());
+}

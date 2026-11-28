@@ -436,9 +436,10 @@ fn todos_rebuilt_with_the_same_content_keep_the_checklist_scroll_and_replaced_on
     assert_eq!(rendered_todos(&mut model), paged);
 }
 
-/// The rows the prompt on screen wants at the terminal's width now.
-fn prompt_rows_now<T: MisoTerminal>(model: &Model<T>) -> Option<u16> {
-    model.prompt_rows(model.terminal_width())
+/// The rows the layout gives the prompt on screen at `width`, in a terminal tall enough not to
+/// cap it.
+fn laid_out_prompt_rows<T: MisoTerminal>(model: &Model<T>, width: u16) -> u16 {
+    model.measure_layout(width, 40, 0).prompt_height
 }
 
 #[test]
@@ -450,43 +451,39 @@ fn the_shown_prompt_is_measured_at_the_frames_width() {
     harness.waiting(root, vec![first.clone()]);
     harness.frame();
     let wide = harness.model.prompt_rows(80).unwrap();
-    assert_eq!(prompt_rows_now(&harness.model), Some(wide));
+    assert_eq!(laid_out_prompt_rows(&harness.model, 80), wide);
 
     // A resize is wrapped at the new width in the very next frame.
     harness.model.terminal.as_mut().unwrap().width = 30;
     harness.frame();
     let narrow = harness.model.prompt_rows(30).unwrap();
     assert!(narrow > wide, "{narrow} rows at 30 columns, {wide} at 80");
-    assert_eq!(prompt_rows_now(&harness.model), Some(narrow));
+    assert_eq!(laid_out_prompt_rows(&harness.model, 30), narrow);
+    assert_ne!(laid_out_prompt_rows(&harness.model, 30), wide);
 
-    // After a key moves the prompt's selection, the rows are what the prompt now wants.
-    harness.key(tuirealm::event::Key::Down);
-    harness.frame();
-    assert_eq!(
-        prompt_rows_now(&harness.model),
-        harness.model.prompt_rows(30)
-    );
-
-    // A second call on the prompt changes its body.
+    // A second call on the prompt changes its body, and the layout follows.
     harness.waiting(
         root,
-        vec![first, simple_call(uuid::Uuid::new_v4(), "another call")],
+        vec![
+            first,
+            simple_call(
+                uuid::Uuid::new_v4(),
+                &format!("run {}", "more words ".repeat(12)),
+            ),
+        ],
     );
     harness.frame();
-    assert_eq!(
-        prompt_rows_now(&harness.model),
-        harness.model.prompt_rows(30)
-    );
+    let two_calls = harness.model.prompt_rows(30).unwrap();
+    assert_eq!(laid_out_prompt_rows(&harness.model, 30), two_calls);
 
     // A question replaces the approval with a prompt of another kind.
     harness.clear_waiting(root);
     harness.waiting(root, vec![asked_two_questions(uuid::Uuid::new_v4())]);
     harness.frame();
     assert_eq!(harness.model.waiting_prompt(), Some(PromptKind::Question));
-    assert_eq!(
-        prompt_rows_now(&harness.model),
-        harness.model.prompt_rows(30)
-    );
+    let question = harness.model.prompt_rows(30).unwrap();
+    assert_eq!(laid_out_prompt_rows(&harness.model, 30), question);
+    assert_ne!(question, narrow, "a question wants rows of its own");
 }
 
 #[test]
