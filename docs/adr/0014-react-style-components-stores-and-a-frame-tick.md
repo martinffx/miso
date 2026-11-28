@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Refines [ADR-0008](0008-event-driven-layered-architecture.md) and amends [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) (the blocking wake and `WatchPort` go; typed access and `Same`-gated change detection stand). Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). An earlier draft of this ADR, "Elm Architecture for UI Components", was never merged and is replaced by this text.
+Accepted. Refines [ADR-0008](0008-event-driven-layered-architecture.md) and amends [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) (the blocking wake and `WatchPort` go; typed access and `Same`-gated change detection stand). Amended 2026-11-28 (leaf stores, no root Model). Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). An earlier draft of this ADR, "Elm Architecture for UI Components", was never merged and is replaced by this text.
 
 ## Context
 
@@ -28,7 +28,20 @@ ADR-0008 says `update` is the one place UI state changes, but a draw also record
 - Idle CPU runs at the frame rate: the loop wakes 60 times a second even when nothing changed.
 - An unchanged draw is not free: ratatui writes no cells, but each draw still writes about 25 bytes (SGR reset, cursor hide) and flushes the tty, so an idle Miso writes to the terminal about 60 times a second (before this ADR, about 4). Accepted.
 - Component handlers are no longer pure: state changes in `on`, in the frame steps and in a component's own draw.
-- Layout depends on state lifted into the UI Store (checklist expansion, the frame phase). The Screen reads Model-owned state (the prompt band, the mounted permissions panel, the inspected child), none of it copied into the UI Store.
+- Layout depends on state lifted into the UI Store (checklist expansion, the frame phase, the open picker, the inspected child). The Screen reads the stores only; no component or root object holds state for it.
 - A keypress or a publish shows up to one frame (16 ms) later; each event is still handled fully, one per `app.tick`, before the next.
-- `UiMsg` stays the components' output channel: `on` returns a `UiMsg` when the effect needs state the Model owns (the picker, history, the composer, the prompt queue), and `Model::update` handles it. A component that already holds the store it acts on dispatches to it directly (the permissions panel sends its rule Commands to the Agent Store). `AgentViews` is decided: it stays Model-held behind a `Shared` handle, components select from it, and nothing is copied into the UI Store (miso-n7i6.45).
+- A component acts on the stores it holds and returns no message for state it can reach; `UiMsg` is `Tick` and background results only (see the 2026-11-28 amendment).
 - Resolves miso-tksp by ownership, not by rule: the prompt's arming (`Arming` in `src/ui/realm/components/prompt.rs`) is the prompt component's own state.
+
+## Amendment 2026-11-28: leaf stores and no root Model
+
+Refines the Decision; the spec is [`docs/specs/2026-11-27-model-god-object/design.md`](../specs/2026-11-27-model-god-object/design.md). `src/ui/realm/model.rs` had become the hub this ADR rejected: it held the Composer, the prompt band, the pickers, the Stream Section and `AgentViews`, and pushed state into components. It is deleted.
+
+- **Stores never call stores.** Every store is a leaf: none holds or calls another, so a `Shared` (`RefCell`) double borrow cannot be written. A component, a step or the Runtime that changes two stores calls each in turn (submit is an Agent Store call, then a Composer Store call).
+- **Store or local.** State goes in a store only if someone besides its owner reads it: the layout, the Screen, a step or another component. Otherwise it is component-local (picker query and rows, prompt tabs and arming, the Inspector's scroll).
+- **No root Model.** Its work splits into the Runtime (terminal, Application, store handles, the frame), the App view (a pure layout function over the Screen) and free step functions gated on their slice. The Runtime holds no UI state.
+- **The Composer is a controlled input.** Its draft, cursor, history and argument hint live in a Composer Store. The Composer edits its plain text editor, dispatches `edit`, and resets the editor when the store's draft is no longer the one it last synced, so other writers write the store directly.
+- **The Agent Store is the agent client.** It holds everything the UI knows about the Agent: the pinned Session, awaiting submission, pending model, waiting prompts and child agents. Prompts select their payloads and dispatch `decide` and `reply`.
+- **`AgentViews` is reversed** (miso-n7i6.45): it is deleted. Child agents and delivered results move to the Agent Store; hidden and inspected children to the UI Store; scroll to the Inspector.
+- **`UiMsg` narrows** to `Tick` and background results. Components no longer return intent messages and `Model::handle` goes.
+- **Pickers.** A Picker is a component driven by a UI Store open request. Modal pickers take focus; inline pickers (`/`, `@`) leave it with the Composer, which forwards navigation keys through the UI Store.
