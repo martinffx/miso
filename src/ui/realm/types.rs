@@ -50,15 +50,6 @@ pub enum InterruptSource {
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiMsg {
     SubmitComposer(String),
-    /// A reply left the Question prompt, sent through the Agent Store: what became of it.
-    QuestionReply(
-        crate::agent::protocol::QuestionId,
-        crate::ui::store::agent::ReplyOutcome,
-    ),
-    /// A decision left the Approval prompt, sent through the Agent Store.
-    Decide,
-    PermissionsClose,
-    ConfigClose,
     /// A theme chosen in the Config Prompt: show it now. The prompt saves it itself.
     ApplyTheme(String),
     ComposerChanged,
@@ -91,7 +82,6 @@ pub enum UiMsg {
     PickerSelect,
     PickerClose,
     CycleMode,
-    InspectKey(tuirealm::event::KeyEvent),
     Interrupt(InterruptSource),
     Tick,
     /// A background git probe finished. `None` means it failed or timed out, and the

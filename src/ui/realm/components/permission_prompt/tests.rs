@@ -149,7 +149,8 @@ impl Waiting {
     }
 }
 
-const DECIDED: Option<PromptEvent> = Some(PromptEvent::Msg(UiMsg::Decide));
+/// A decision leaves as a command through the Agent Store, and the prompt returns no message.
+const DECIDED: Option<PromptEvent> = None;
 
 fn prompt_for(calls: &[ApprovalCall]) -> PermissionPrompt {
     let mut prompt = bare();
@@ -464,7 +465,9 @@ fn republish(waiting: &mut Waiting) {
     waiting.live.live.update(|_| {});
     let mut agent = waiting.agent.borrow_mut();
     agent.pin_root();
-    assert!(!agent.sync_prompts());
+    let before = prompt_head(agent.state());
+    agent.sync_prompts();
+    assert_eq!(prompt_head(agent.state()), before);
 }
 
 #[test]

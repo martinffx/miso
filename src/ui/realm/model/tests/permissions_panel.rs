@@ -11,10 +11,7 @@ fn a_question_over_an_open_permissions_panel_is_one_screen() {
 
     let screen = harness.model.screen();
     assert_eq!(screen.base, Base::Permissions);
-    assert_eq!(
-        screen.prompt.map(|band| band.kind),
-        Some(PromptKind::Question)
-    );
+    assert_eq!(screen.prompt, Some(PromptKind::Question));
     assert_eq!(screen.keys, Keys::Prompt(PromptKind::Question));
     assert_eq!(harness.focus(), Some(Id::Question));
     let frame = harness.frame();
@@ -43,10 +40,7 @@ fn config_opens_the_config_prompt_in_the_band() {
 
     let screen = harness.model.screen();
     assert_eq!(screen.base, Base::Root);
-    assert_eq!(
-        screen.prompt.map(|band| band.kind),
-        Some(PromptKind::Config)
-    );
+    assert_eq!(screen.prompt, Some(PromptKind::Config));
     assert_eq!(screen.keys, Keys::Prompt(PromptKind::Config));
     assert_eq!(harness.focus(), Some(Id::Config));
     let frame = harness.frame();
@@ -73,7 +67,7 @@ fn a_question_pre_empts_the_config_prompt_and_it_returns_with_its_state() {
     assert!(harness.frame().contains("── Question "));
 
     harness.model.agent.borrow_mut().clear_prompts();
-    harness.model.show_prompt(None);
+    harness.model.sync_focus(false);
 
     assert_eq!(
         harness.model.screen().keys,
@@ -82,6 +76,32 @@ fn a_question_pre_empts_the_config_prompt_and_it_returns_with_its_state() {
     assert_eq!(harness.focus(), Some(Id::Config));
     let frame = harness.frame();
     assert!(frame.contains("provider: openai"), "{frame}");
+}
+
+#[test]
+fn an_approval_arriving_while_config_is_open_takes_the_band_and_config_returns_after_it() {
+    use crate::ui::store::screen::{Keys, PromptKind};
+    let mut harness = UiHarness::new();
+    root_with_config(&mut harness);
+    harness.open_config();
+    harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Config));
+
+    let root = harness.model.root().unwrap().id();
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "a call")]);
+    harness.frame();
+
+    assert_eq!(harness.model.screen().prompt, Some(PromptKind::Approval));
+    assert_eq!(
+        harness.model.screen().keys,
+        Keys::Prompt(PromptKind::Approval)
+    );
+    assert_eq!(harness.focus(), Some(Id::Approval));
+
+    harness.clear_waiting(root);
+    harness.frame();
+    assert_eq!(harness.model.screen().prompt, Some(PromptKind::Config));
+    assert_eq!(harness.focus(), Some(Id::Config));
 }
 
 #[test]
@@ -140,16 +160,16 @@ fn a_permissions_key_that_sends_no_message_still_shows_on_screen() {
 }
 
 #[test]
-fn a_permissions_message_after_the_panel_closed_is_dropped() {
+fn an_esc_after_the_permissions_panel_closed_reaches_the_composer() {
     let mut harness = UiHarness::new();
     harness.root(session_with_rules(&["make *"]));
     harness.open_permissions();
     harness.key(tuirealm::event::Key::Esc);
     assert!(!harness.model.permissions_open());
 
-    harness
-        .model
-        .process_realm_messages(vec![UiMsg::PermissionsClose]);
+    // An Esc that arrives after the panel closed goes to the Composer.
+    harness.key(tuirealm::event::Key::Esc);
+    assert!(!harness.model.permissions_open());
 
     assert_eq!(harness.model.composer_text(), "");
     assert_eq!(harness.focus(), Some(Id::Composer));

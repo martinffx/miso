@@ -19,8 +19,7 @@ const HINT: &str = "↑↓ scroll · ←→ siblings · Esc root · Ctrl-C stop 
 /// The Agent Inspector Component: one child's transcript, scrolled by its own keys. It selects
 /// its props (the viewed child, its outcome, the width, the phase) in its draw and owns the
 /// scroll, which it clamps there and resets when the inspector opens or the viewed child
-/// changes. The Model routes Esc, Ctrl-C and the sibling keys here through `handle_key` after
-/// `update` has seen the message, so it can re-derive focus.
+/// changes. Esc, Ctrl-C and the sibling keys act through the stores in `on`.
 pub(crate) struct AgentInspector {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
@@ -121,10 +120,10 @@ impl Component for AgentInspector {
 }
 
 impl AppComponent<UiMsg, NoUserEvent> for AgentInspector {
-    /// Scroll keys change the scroll here. Every other key is the Model's (Esc, Ctrl-C, the
-    /// sibling keys, the prompt focus key), because it moves focus, cancels a child or switches
-    /// the viewed child. A sibling key also starts the scroll afresh here, so keys after it in
-    /// the same frame scroll the new child rather than the old one.
+    /// Scroll keys change the scroll here. Every other key acts through the stores (Esc closes,
+    /// Ctrl-C stops the viewed child, a sibling key switches the viewed child) and the Screen
+    /// re-derives focus. A sibling key also starts the scroll afresh, so keys after it in the same
+    /// frame scroll the new child rather than the old one.
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         let Event::Keyboard(key) = ev else {
             return None;
@@ -138,7 +137,8 @@ impl AppComponent<UiMsg, NoUserEvent> for AgentInspector {
                 if matches!(key.code, Key::Left | Key::Right) {
                     self.state = InspectorState::default();
                 }
-                Some(UiMsg::InspectKey(*key))
+                self.handle_key(*key);
+                None
             }
         }
     }
@@ -165,16 +165,20 @@ mod tests {
     }
 
     #[test]
-    fn esc_is_the_models_so_focus_is_rederived() {
-        let esc = KeyEvent::new(Key::Esc, KeyModifiers::NONE);
-        assert_eq!(inspector().on(&key(Key::Esc)), Some(UiMsg::InspectKey(esc)));
+    fn esc_closes_the_inspector_through_the_ui_store() {
+        let mut inspector = inspector();
+        let viewed = uuid::Uuid::new_v4();
+        inspector.open(viewed);
+        assert_eq!(inspector.ui.borrow().select(inspected), Some(viewed));
+        assert_eq!(inspector.on(&key(Key::Esc)), None);
+        assert_eq!(inspector.ui.borrow().select(inspected), None);
     }
 
     #[test]
     fn a_sibling_key_and_opening_start_the_scroll_afresh() {
         let mut inspector = inspector();
         inspector.on(&key(Key::PageDown));
-        assert!(inspector.on(&key(Key::Right)).is_some());
+        assert_eq!(inspector.on(&key(Key::Right)), None);
         assert_eq!(inspector.state, InspectorState::default());
 
         inspector.on(&key(Key::PageDown));

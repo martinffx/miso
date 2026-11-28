@@ -151,10 +151,6 @@ impl Asking {
     }
 }
 
-fn replied(question: &WaitingQuestion, outcome: ReplyOutcome) -> Option<PromptEvent> {
-    Some(PromptEvent::Msg(UiMsg::QuestionReply(question.id, outcome)))
-}
-
 fn draw(prompt: &mut QuestionPrompt, width: u16, height: u16) -> Vec<String> {
     test_support::rows(width, height, |frame| {
         prompt.view(frame, frame.area());
@@ -205,10 +201,7 @@ fn answer_both(prompt: &mut QuestionPrompt) -> Option<PromptEvent> {
 fn answering_the_last_tab_sends_one_reply_with_every_selection() {
     let mut asking = asking(1);
     let question = asking.questions().remove(0);
-    assert_eq!(
-        answer_both(&mut asking.prompt),
-        replied(&question, ReplyOutcome::Sent)
-    );
+    assert_eq!(answer_both(&mut asking.prompt), None);
     assert_eq!(
         asking.sent(),
         vec![response(
@@ -241,10 +234,7 @@ fn an_answered_tab_can_be_revised_before_the_reply_goes_out() {
     assert_eq!(tap(prompt, Key::Char('2')), None);
     draw(prompt, 80, 24);
 
-    assert_eq!(
-        tap(prompt, Key::Enter),
-        replied(&question, ReplyOutcome::Sent)
-    );
+    assert_eq!(tap(prompt, Key::Enter), None);
     assert_eq!(
         asking.sent(),
         vec![response(
@@ -291,10 +281,7 @@ fn escape_declines_the_whole_call() {
     let question = asking.questions().remove(0);
     assert_eq!(tap(&mut asking.prompt, Key::Enter), None);
     draw(&mut asking.prompt, 80, 24);
-    assert_eq!(
-        tap(&mut asking.prompt, Key::Esc),
-        replied(&question, ReplyOutcome::Sent)
-    );
+    assert_eq!(tap(&mut asking.prompt, Key::Esc), None);
     assert_eq!(
         asking.sent(),
         vec![response(&question, QuestionReply::Declined {})]
@@ -329,10 +316,7 @@ fn a_failure_reopens_the_prompt_with_the_error_and_keeps_the_drafts() {
     assert!(shows(&screen, "could not save the answer"), "{screen:#?}");
 
     // The same answers go out again without being retyped.
-    assert_eq!(
-        tap(&mut asking.prompt, Key::Enter),
-        replied(&question, ReplyOutcome::Sent)
-    );
+    assert_eq!(tap(&mut asking.prompt, Key::Enter), None);
     assert_eq!(asking.sent(), first);
 }
 
@@ -440,7 +424,7 @@ fn ctrl_c_declines_like_escape() {
             code: Key::Char('c'),
             modifiers: KeyModifiers::CONTROL
         }),
-        replied(&question, ReplyOutcome::Sent)
+        None
     );
     assert_eq!(
         asking.sent(),
@@ -452,10 +436,7 @@ fn ctrl_c_declines_like_escape() {
 fn a_refused_decline_reopens_with_the_error() {
     let mut asking = asking(1);
     let question = asking.questions().remove(0);
-    assert_eq!(
-        tap(&mut asking.prompt, Key::Esc),
-        replied(&question, ReplyOutcome::Sent)
-    );
+    assert_eq!(tap(&mut asking.prompt, Key::Esc), None);
     asking
         .agent
         .borrow_mut()
@@ -487,7 +468,7 @@ fn a_question_offered_again_repeats_the_reply_that_was_refused() {
     tap(prompt, Key::Tab);
     tap(prompt, Key::Char('2'));
     draw(prompt, 80, 24);
-    assert!(tap(prompt, Key::Char('3')).is_some());
+    assert_eq!(tap(prompt, Key::Char('3')), None);
     let original = asking.sent();
     assert_eq!(original.len(), 1);
 
@@ -503,10 +484,7 @@ fn a_question_offered_again_repeats_the_reply_that_was_refused() {
     let rows = draw(&mut asking.prompt, 80, 24);
     assert!(shows(&rows, "disk full"), "{rows:#?}");
 
-    assert_eq!(
-        tap(&mut asking.prompt, Key::Enter),
-        replied(&first, ReplyOutcome::Sent)
-    );
+    assert_eq!(tap(&mut asking.prompt, Key::Enter), None);
     assert_eq!(asking.sent(), original);
 }
 
@@ -620,18 +598,39 @@ fn a_reply_that_fails_again_with_the_same_text_shows_it_again() {
 #[test]
 fn a_reply_that_cannot_reach_the_agent_is_offered_again_with_its_error() {
     let mut asking = asking(1);
-    let question = asking.questions().remove(0);
     // The Agent's receiver is gone: the store reports the reply failed.
     drop(std::mem::replace(
         &mut asking.commands,
         tokio::sync::mpsc::unbounded_channel().1,
     ));
-    assert_eq!(
-        answer_both(&mut asking.prompt),
-        replied(&question, ReplyOutcome::Failed { declined: false })
-    );
+    assert_eq!(answer_both(&mut asking.prompt), None);
     let rows = draw(&mut asking.prompt, 80, 24);
     assert!(shows(&rows, "agent command channel closed"), "{rows:#?}");
+}
+
+#[test]
+fn a_decline_that_cannot_reach_the_agent_hides_the_question_and_shows_the_error_summary() {
+    use crate::ui::store::turn::TurnSummary;
+    let mut asking = asking(1);
+    drop(std::mem::replace(
+        &mut asking.commands,
+        tokio::sync::mpsc::unbounded_channel().1,
+    ));
+    assert_eq!(tap(&mut asking.prompt, Key::Esc), None);
+
+    let head = prompt_head(asking.agent.borrow().state());
+    assert_eq!(
+        crate::ui::store::screen::waiting_prompt(head.as_ref()),
+        None
+    );
+    let summary = asking
+        .ui
+        .borrow()
+        .select(|ui| ui.turn.turn_override.as_ref().map(|o| o.summary.clone()));
+    assert_eq!(
+        summary,
+        Some(TurnSummary::Error("agent command channel closed".into()))
+    );
 }
 
 #[test]

@@ -246,7 +246,7 @@ fn a_prompt_in_a_published_session_is_shown_without_any_event() {
         vec![simple_call(uuid::Uuid::new_v4(), "Run")],
     ));
 
-    assert!(model.band.prompt_active());
+    assert!(model.prompt_active());
     assert_eq!(model.app.focus(), Some(&Id::Approval));
 }
 
@@ -442,7 +442,7 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
     let id = submit_pasted(&mut model, &mut rx, "/permissions");
     model.accept_published(id, AcceptedSubmission::Builtin(Builtin::OpenPermissions));
     assert!(model.permissions_open());
-    model.close_permissions();
+    model.ui.borrow_mut().dispatch(UiAction::ClosePermissions);
     republish_unrelated(&mut model, 3);
     assert!(!model.permissions_open());
 

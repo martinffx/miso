@@ -10,7 +10,7 @@
 use crate::agent::protocol::Command;
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{permissions_opens, theme};
+use crate::ui::store::ui::{UiAction, permissions_opens, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::{PermissionsData, PermissionsProps, PermissionsSources, PermissionsView};
 use std::sync::Arc;
@@ -143,7 +143,10 @@ impl PermissionsPanel {
         }
 
         match key.code {
-            Key::Esc => Some(UiMsg::PermissionsClose),
+            Key::Esc => {
+                self.ui.borrow_mut().dispatch(UiAction::ClosePermissions);
+                None
+            }
             Key::Up => {
                 self.selected = self.selected.saturating_sub(1);
                 None
@@ -395,12 +398,16 @@ mod tests {
 
     #[test]
     fn escape_cancels_adding_before_it_closes_the_panel() {
+        use crate::ui::store::ui::permissions_open;
         let mut panel = panel(&["make *"]);
+        panel.ui.borrow_mut().dispatch(UiAction::OpenPermissions);
         panel.on(&key(Key::Char('a')));
         type_text(&mut panel, "partial");
         assert_eq!(panel.on(&key(Key::Esc)), None, "cancels the entry only");
         assert!(!rendered(&mut panel).contains("Add rule:"));
-        assert_eq!(panel.on(&key(Key::Esc)), Some(UiMsg::PermissionsClose));
+        assert!(panel.ui.borrow().select(permissions_open));
+        assert_eq!(panel.on(&key(Key::Esc)), None);
+        assert!(!panel.ui.borrow().select(permissions_open));
     }
 
     #[test]
@@ -436,7 +443,6 @@ mod tests {
 
     #[test]
     fn reopening_the_panel_drops_the_selection_and_the_rule_being_typed() {
-        use crate::ui::store::ui::UiAction;
         let mut panel = panel(&["make *", "just build", "cargo *"]);
         panel.ui.borrow_mut().dispatch(UiAction::OpenPermissions);
         panel.on(&key(Key::Down));

@@ -35,10 +35,11 @@ use crate::ui::realm::slash::{
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, InterruptSource, RealmApp, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{
-    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, ReplyOutcome, agent_error, agent_gone, pending_model,
-    prompt_head,
+    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone, pending_model, prompt_head,
 };
-use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
+use crate::ui::store::screen::{
+    Base, Keys, PromptKind, Screen, screen, shown_prompt, waiting_prompt,
+};
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnInputs, TurnOverride, shown_turn,
 };
@@ -176,9 +177,13 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// The root the last `observe_session` applied: what each named step compares the new root
     /// with (`steps`).
     observed: Option<Session>,
-    /// The prompt band: the approval, question and Config prompts (shared with their mounted
-    /// components), which one is on screen and the rows it wants.
-    band: Band,
+    /// The approval, question and Config prompts, shared with their mounted components so the
+    /// layout can ask each for its rows.
+    permission_prompt: Shared<PermissionPrompt>,
+    question_prompt: Shared<QuestionPrompt>,
+    config_prompt: Shared<ConfigPrompt>,
+    /// The approval or question the shown-prompt step last acted on (`steps::prompt_moved`).
+    observed_prompt: Option<PromptKind>,
     /// The Checklist's wrapped rows, shared with its Component so the layout reads their height.
     checklist_rows: Shared<ChecklistView>,
     /// The agent blocks' view, shared with their Component; the layout reads its height.
@@ -321,7 +326,10 @@ impl<T: MisoTerminal> Model<T> {
             #[cfg(test)]
             publisher: parts.publisher,
             observed: None,
-            band: Band::new(permission_prompt, question_prompt, config_prompt),
+            permission_prompt: Shared::new(permission_prompt),
+            question_prompt: Shared::new(question_prompt),
+            config_prompt: Shared::new(config_prompt),
+            observed_prompt: None,
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             composer,
@@ -426,17 +434,17 @@ impl<T: MisoTerminal> Model<T> {
     fn mount_prompts(&mut self) -> ApplicationResult<()> {
         self.app.mount(
             Id::Approval,
-            Box::new(ApprovalMount(self.band.permission_handle())),
+            Box::new(ApprovalMount(self.permission_prompt.clone())),
             Vec::new(),
         )?;
         self.app.mount(
             Id::Question,
-            Box::new(QuestionMount(self.band.question_handle())),
+            Box::new(QuestionMount(self.question_prompt.clone())),
             Vec::new(),
         )?;
         self.app.mount(
             Id::Config,
-            Box::new(ConfigMount(self.band.config_handle())),
+            Box::new(ConfigMount(self.config_prompt.clone())),
             Vec::new(),
         )?;
         self.app.mount(
@@ -642,12 +650,12 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.finish_failed_submission();
         // Unlocks the shown question: a reply sent but never answered would stay locked.
-        if let Some(id) = self.band.question_id() {
-            self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
+        if let Some(id) = self.shown_question_id() {
+            self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR, Some(id));
         }
         if (self.composer_text().is_empty()
             || crate::command::registry::is_quit(&self.composer_text()))
-            && !self.band.question_active()
+            && self.waiting_prompt() != Some(PromptKind::Question)
         {
             self.request_quit();
         } else {
@@ -710,7 +718,6 @@ impl<T: MisoTerminal> Model<T> {
         self.ui.borrow_mut().dispatch(UiAction::ForgetChildren);
         self.dispatch_turn(TurnAction::Hold(None));
         self.agent.borrow_mut().clear_prompts();
-        self.show_prompt(None);
         self.sync_focus(true);
         had_children
     }
@@ -737,11 +744,11 @@ impl<T: MisoTerminal> Model<T> {
         picker_stale
     }
 
-    /// Takes the waiting sessions into the prompt queue when the turns or the children changed,
-    /// and shows the head unless it is the one already shown.
+    /// Takes the waiting sessions into the prompt queue when the turns or the children changed.
+    /// What is shown follows from the queue (`sync_focus`).
     fn observe_prompts(&mut self, previous: Option<&Session>, session: &Session) {
         if steps::prompts(previous, session) {
-            self.refresh_prompts();
+            self.agent.borrow_mut().sync_prompts();
         }
     }
 
@@ -772,6 +779,8 @@ impl<T: MisoTerminal> Model<T> {
         if !steps::prompt_failures(previous, session) {
             return;
         }
+        // Which question the user saw before the failures reopened any of them.
+        let shown = self.shown_question_id();
         let fresh = self.agent.borrow_mut().take_prompt_failures();
         for (key, failure) in fresh {
             match &*failure {
@@ -782,6 +791,7 @@ impl<T: MisoTerminal> Model<T> {
                         tool_item_id: key.tool_item_id,
                     },
                     &error.to_string(),
+                    shown,
                 ),
             }
         }
@@ -875,8 +885,6 @@ impl<T: MisoTerminal> Model<T> {
     /// `begin_frame` and before the draw. While an Agent Inspector is open the
     /// root transcript is left alone.
     fn prepare_frame(&mut self) {
-        self.band.sync();
-        self.band.publish_rows(self.terminal_width());
         if matches!(self.screen().base, Base::Inspector(_)) {
             return;
         }
@@ -942,12 +950,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn handle(&mut self, msg: UiMsg) {
         match msg {
-            UiMsg::InspectKey(key) => self.inspect_key(key),
-            UiMsg::QuestionReply(id, outcome) => self.question_replied(id, outcome),
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
-            UiMsg::Decide => self.refresh_prompts(),
-            UiMsg::PermissionsClose => self.close_permissions(),
-            UiMsg::ConfigClose => self.close_config(),
             UiMsg::ApplyTheme(name) => self.apply_theme(&name),
             UiMsg::Tick => {}
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
@@ -994,7 +997,6 @@ impl<T: MisoTerminal> Model<T> {
     /// A decision the agent did not apply leaves its call as it was. Only that call is offered
     /// again, and only if a snapshot still lists it as waiting; the user is told why either way.
     fn decision_rejected(&mut self, reason: DecisionRejection) {
-        self.refresh_prompts();
         let message = match reason {
             DecisionRejection::AlreadyDecided => {
                 "that call was already decided and can no longer be changed"
@@ -1013,15 +1015,75 @@ impl<T: MisoTerminal> Model<T> {
             self.root().as_ref(),
             self.ui.borrow().select(inspected),
             self.permissions_open(),
-            self.band.band(),
+            self.shown_prompt(),
         )
+    }
+
+    /// The approval or question the Agent waits on.
+    fn waiting_prompt(&self) -> Option<PromptKind> {
+        waiting_prompt(prompt_head(self.agent.borrow().state()).as_ref())
+    }
+
+    /// The prompt over the base: what the Agent waits on, else the Config Prompt when open.
+    fn shown_prompt(&self) -> Option<PromptKind> {
+        let config_open = self.ui.borrow().select(config_open);
+        shown_prompt(
+            prompt_head(self.agent.borrow().state()).as_ref(),
+            config_open,
+        )
+    }
+
+    /// The question on screen.
+    fn shown_question_id(&self) -> Option<QuestionId> {
+        let head = prompt_head(self.agent.borrow().state())?;
+        head.shown_question().map(|(question, _)| question.id)
+    }
+
+    /// Whether an approval or a question is on screen (not the Config Prompt).
+    fn prompt_active(&self) -> bool {
+        self.waiting_prompt().is_some()
+    }
+
+    /// Rows the shown prompt wants at `width`, asked once a frame (wrapping is the costly part).
+    fn prompt_rows(&self, width: u16) -> Option<u16> {
+        Some(match self.shown_prompt()? {
+            PromptKind::Approval => self.permission_prompt.borrow_mut().desired_height(width),
+            PromptKind::Question => self.question_prompt.borrow_mut().desired_height(width),
+            PromptKind::Config => self.config_prompt.borrow_mut().desired_height(width),
+        })
+    }
+
+    /// Whether a frame has drawn the approval or question on screen since it took the keyboard.
+    fn prompt_drawn(&self) -> bool {
+        match self.waiting_prompt() {
+            Some(PromptKind::Question) => self.question_prompt.borrow_mut().is_drawn(),
+            Some(_) => self.permission_prompt.borrow_mut().is_drawn(),
+            None => false,
+        }
+    }
+
+    /// The shown-prompt step: when the approval or question on screen moved, closes the picker
+    /// and collapses the Checklist as `steps::prompt_moved` says. Returns whether it moved.
+    fn observe_shown_prompt(&mut self) -> bool {
+        let now = self.waiting_prompt();
+        let Some(moved) = steps::prompt_moved(self.observed_prompt, now) else {
+            return false;
+        };
+        self.observed_prompt = now;
+        if moved.closes_picker {
+            self.close_picker();
+        }
+        if moved.collapses_checklist {
+            self.collapse_checklist();
+        }
+        true
     }
 
     /// Derives who has the keys and gives them the keyboard if they do not have it already. The
     /// one place the keyboard moves. `reassert` gives it again even then: rewriting the
     /// Composer's text rebuilds its input and drops its focus, and the caller just did that.
     fn sync_focus(&mut self, reassert: bool) {
-        self.band.sync();
+        let reassert = self.observe_shown_prompt() || reassert;
         let target = match self.screen().keys {
             Keys::Prompt(PromptKind::Question) => Id::Question,
             Keys::Prompt(PromptKind::Approval) => Id::Approval,
@@ -1036,27 +1098,11 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// Offers question `id` again with `error`, keeping what the user answered.
-    fn fail_question(&mut self, id: QuestionId, error: &str) {
+    /// The user is told when `id` was not the question `shown` before its failure was applied.
+    fn fail_question(&mut self, id: QuestionId, error: &str, shown: Option<QuestionId>) {
         self.agent.borrow_mut().fail_question(id, error);
-        if self.band.question_id() != Some(id) {
+        if shown != Some(id) {
             self.show_failure(format!("the answer was not applied: {error}"));
-        }
-        self.refresh_prompts();
-    }
-
-    /// Follows a reply the Question prompt sent through the Agent Store.
-    fn question_replied(&mut self, id: QuestionId, outcome: ReplyOutcome) {
-        match outcome {
-            ReplyOutcome::Refused => {}
-            ReplyOutcome::Sent | ReplyOutcome::Dismissed => self.refresh_prompts(),
-            ReplyOutcome::Failed { declined } => {
-                self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
-                if declined {
-                    self.write_turn(TurnSummary::Error(
-                        AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
-                    ));
-                }
-            }
         }
     }
 
@@ -1076,24 +1122,24 @@ impl<T: MisoTerminal> Model<T> {
         match accepted {
             AcceptedSubmission::UserTurn => {}
             AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Providers(entries))) => {
-                if !self.band.prompt_active() {
+                if !self.prompt_active() {
                     self.pickers.open_providers(entries);
                 }
             }
             AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)) => {
                 // A Question or Approval that arrived while the built-in was in
                 // flight owns the keys; a picker opened now would hide it.
-                if !self.band.prompt_active() {
+                if !self.prompt_active() {
                     self.open_picker(picker.into());
                 }
             }
             AcceptedSubmission::Builtin(Builtin::OpenConfig(providers)) => {
-                if !self.band.prompt_active() {
+                if !self.prompt_active() {
                     self.open_config(providers);
                 }
             }
             AcceptedSubmission::Builtin(Builtin::OpenPermissions) => {
-                if !self.band.prompt_active() {
+                if !self.prompt_active() {
                     self.open_permissions();
                 }
             }
@@ -1133,7 +1179,7 @@ impl<T: MisoTerminal> Model<T> {
     /// History keys only apply to a free Composer: not while a submission is
     /// awaited, an approval or question owns the keys, or a picker is open.
     fn history_keys_enabled(&self) -> bool {
-        !self.submission.is_awaiting_any() && !self.band.prompt_active() && !self.pickers.is_open()
+        !self.submission.is_awaiting_any() && !self.prompt_active() && !self.pickers.is_open()
     }
 
     fn history_older(&mut self) {
@@ -1177,7 +1223,7 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
 
-        if self.band.prompt_active() {
+        if self.prompt_active() {
             return;
         }
         self.disarm_exit();
@@ -1204,58 +1250,10 @@ impl<T: MisoTerminal> Model<T> {
         self.dispatch_turn(TurnAction::Notice(None));
     }
 
-    /// Derives what is waiting on the user from the latest root and child snapshots and shows
-    /// the first prompt, unless it is the one already shown.
-    fn refresh_prompts(&mut self) {
-        if !self.agent.borrow_mut().sync_prompts() {
-            return;
-        }
-        let head = prompt_head(self.agent.borrow().state());
-
-        // A session shows its calls first, and a question only once none of its calls remain.
-        let shown = head.and_then(|head| {
-            if !head.calls.is_empty() {
-                return Some(Shown::Approval);
-            }
-            let (question, _) = head.shown_question()?;
-            Some(Shown::Question(question.id))
-        });
-        self.show_prompt(shown);
-    }
-
-    /// Shows the head's prompt, or hides whatever is shown when nothing waits.
-    fn show_prompt(&mut self, next: Option<Shown>) {
-        match self.band.show(next) {
-            BandChange::Hidden { refocus } => {
-                if refocus {
-                    self.sync_focus(true);
-                }
-            }
-            BandChange::Shown {
-                closes_picker,
-                collapses_checklist,
-            } => {
-                // A prompt replaces the composer and has the keyboard, so a picker has nothing
-                // to offer.
-                if closes_picker {
-                    self.close_picker();
-                }
-                // A new permission prompt resets the checklist to its compact view so the prompt
-                // has room; a question leaves it as it is.
-                if collapses_checklist {
-                    self.collapse_checklist();
-                }
-                self.sync_focus(true);
-            }
-        }
-    }
-
     /// Denies a call of the prompt on screen for an interrupt. The agent applies it at once, so
     /// the call is marked sent until a snapshot reflects it.
     fn decide(&mut self, id: crate::agent::types::ItemId, decision: Decision) {
-        if self.agent.borrow_mut().decide(id, decision) {
-            self.refresh_prompts();
-        }
+        self.agent.borrow_mut().decide(id, decision);
     }
 
     /// Whether the UI Store has the `/permissions` panel open.
@@ -1302,25 +1300,9 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    fn close_config(&mut self) {
-        self.ui.borrow_mut().dispatch(UiAction::CloseConfig);
-        self.sync_focus(true);
-    }
-
-    fn close_permissions(&mut self) {
-        self.ui.borrow_mut().dispatch(UiAction::ClosePermissions);
-        self.sync_focus(true);
-    }
-
-    fn inspect_key(&mut self, key: tuirealm::event::KeyEvent) {
-        if let Some(inspector) = self.component_mut::<AgentInspector>(Id::AgentInspector) {
-            inspector.handle_key(key);
-        }
-    }
-
     fn view_inspector(&mut self) -> io::Result<()> {
-        // The band `prepare_frame` published for this frame, so the draw does not wrap the prompt again.
-        let band = self.screen().prompt;
+        let prompt = self.shown_prompt();
+        let wanted = self.prompt_rows(self.terminal_width());
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
@@ -1329,13 +1311,13 @@ impl<T: MisoTerminal> Model<T> {
         terminal.draw_with_height(height, |frame| {
             let area = frame.area();
             app.view(&Id::AgentInspector, frame, area);
-            if let Some(band) = band {
-                let prompt_id = match band.kind {
+            if let Some(kind) = prompt {
+                let prompt_id = match kind {
                     PromptKind::Question => Id::Question,
                     PromptKind::Approval => Id::Approval,
                     PromptKind::Config => Id::Config,
                 };
-                let rows = band.rows.min(area.height / 2);
+                let rows = wanted.unwrap_or(0).min(area.height / 2);
                 let at = Rect::new(area.x, area.bottom().saturating_sub(rows), area.width, rows);
                 app.view(&prompt_id, frame, at);
             }
@@ -1444,7 +1426,7 @@ impl<T: MisoTerminal> Model<T> {
         }
         // Keys queued in the same frame behind the one that showed the prompt can still reach
         // the composer; a picker opened by them would sit under a prompt that answers its keys.
-        if self.band.prompt_active() {
+        if self.prompt_active() {
             return;
         }
         let theme_name = self.current_theme_name();
@@ -1604,7 +1586,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn interrupt(&mut self, source: InterruptSource) {
         let head = prompt_head(self.agent.borrow().state());
-        let drawn = self.band.prompt_active() && self.band.drawn();
+        let drawn = self.prompt_drawn();
         match interrupt(head.as_ref(), drawn) {
             Interrupt::NotMine => {}
             Interrupt::Handled => return,
@@ -1643,7 +1625,7 @@ impl<T: MisoTerminal> Model<T> {
         } else if !self.composer_text().is_empty() {
             self.clear_composer();
             self.disarm_exit();
-        } else if source == InterruptSource::CtrlC && !self.band.prompt_active() {
+        } else if source == InterruptSource::CtrlC && !self.prompt_active() {
             // While a prompt is on screen Ctrl-C belongs to the prompt or the composer
             // (see the early returns above), so the exit confirmation is not armed here.
             let now = self.now();
@@ -1805,12 +1787,14 @@ impl<T: MisoTerminal> Model<T> {
             return self.view_inspector();
         }
         let prompt_active = screen.prompt.is_some();
-        let prompt_id = match screen.prompt.map(|band| band.kind) {
+        let prompt_id = match screen.prompt {
             Some(PromptKind::Question) => Id::Question,
             Some(PromptKind::Config) => Id::Config,
             _ => Id::Approval,
         };
-        let prompt_rows_wanted = screen.prompt.map_or(0, |band| band.rows);
+        let (terminal_width, terminal_height) = self.ui.borrow().select(terminal_size);
+        let wanted = self.prompt_rows(terminal_width);
+        let prompt_rows_wanted = wanted.unwrap_or(0);
         let prompt_rows = prompt_rows_wanted.min(layout::PROMPT_MAX_HEIGHT);
         let shown_picker = self.pickers.shown();
         let modal = shown_picker.as_ref().is_some_and(|shown| shown.modal());
@@ -1820,17 +1804,20 @@ impl<T: MisoTerminal> Model<T> {
             return Ok(());
         }
 
-        let (terminal_width, terminal_height) = self.ui.borrow().select(terminal_size);
-        let metrics = self.measure_layout(
+        let metrics = self.layout_with_prompt(
             terminal_width,
             terminal_height,
             self.stream.borrow().live_line_count(),
+            wanted,
         );
         let permissions_open = screen.base == Base::Permissions;
         // A prompt squeezed below a usable height cannot show what it asks about, so it takes
         // the whole frame and can be read.
-        let prompt_fills_frame =
-            screen.prompt_fills_frame(metrics.prompt_height, layout::PROMPT_MIN_ROWS);
+        let prompt_fills_frame = screen.prompt_fills_frame(
+            metrics.prompt_height,
+            layout::PROMPT_MIN_ROWS,
+            prompt_rows_wanted,
+        );
         let viewport_height = if permissions_open || prompt_fills_frame {
             terminal_height
         } else {
@@ -1907,7 +1894,19 @@ impl<T: MisoTerminal> Model<T> {
 
     /// The frame's layout at `width` by `height`: this Model's stores read into plain values for
     /// `layout::measure`.
+    #[cfg(test)]
     fn measure_layout(&self, width: u16, height: u16, stream_line_count: usize) -> Layout {
+        self.layout_with_prompt(width, height, stream_line_count, self.prompt_rows(width))
+    }
+
+    /// `measure_layout` for a prompt that wants `prompt_rows`, asked once by the caller.
+    fn layout_with_prompt(
+        &self,
+        width: u16,
+        height: u16,
+        stream_line_count: usize,
+        prompt_rows: Option<u16>,
+    ) -> Layout {
         let props = checklist_props(&self.agent, &self.ui, &self.theme());
         let todo_rows = self
             .checklist_rows
@@ -1921,8 +1920,7 @@ impl<T: MisoTerminal> Model<T> {
             activity_visible: self.activity_visible(),
             picker,
             todo_rows,
-            // The rows `prepare_frame` published for this frame, so the draw does not wrap the prompt again.
-            prompt_rows: self.band.published_rows(),
+            prompt_rows,
         };
         layout::measure(inputs, |budget| {
             let blocks =
@@ -1940,8 +1938,6 @@ impl<T: MisoTerminal> Model<T> {
 
 mod layout;
 mod pickers;
-mod prompt_band;
-use prompt_band::{Band, BandChange, Shown};
 mod reported_failures;
 mod restorations;
 mod submission;
