@@ -15,7 +15,7 @@ use super::prompt::{
     BodyLine, Clock, PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState,
     prompt_msg,
 };
-use crate::agent::protocol::{Command, ProviderEntry};
+use crate::agent::protocol::ProviderEntry;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Effort;
 use crate::auth::CredentialStatus;
@@ -710,9 +710,7 @@ impl ConfigPrompt {
             Setting::Theme(name) => Some(name.clone()),
             _ => None,
         };
-        self.agent
-            .borrow_mut()
-            .dispatch(Command::SetSetting(setting));
+        self.agent.borrow_mut().set_setting(setting);
         theme.map(|name| PromptEvent::Msg(UiMsg::ApplyTheme(name)))
     }
 

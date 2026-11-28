@@ -24,7 +24,7 @@ _Avoid_: Model, global state.
 Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or because the Session it publishes closed. It never returns to connected.
 
 **Agent Store**:
-The UI's one seam to the Agent: it holds the latest published Session, accepts Commands for the Agent, and records the Agent Link, the submission awaiting the Agent's answer, the Model ID picked and sent until the Session carries it, and the child agents with the history the Session no longer states: their launch order and the results the root delivered; and the Waiting Sessions in the order each first had something waiting, with the decisions and replies already sent, the questions declined with no Agent to hear it, and why the Agent did not apply a reply.
+The UI's one seam to the Agent: it holds the latest published Session, sends the Agent every Command through its actions (submit, cancel, decide, reply, set mode, set model, acknowledge a restoration, edit the shell Permission Rules, save a setting) and nothing else builds one, and records the Agent Link, the submission awaiting the Agent's answer, the Model ID picked and sent until the Session carries it, and the child agents with the history the Session no longer states: their launch order and the results the root delivered; and the Waiting Sessions in the order each first had something waiting, with the decisions and replies already sent, the questions declined with no Agent to hear it, and why the Agent did not apply a reply.
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Session View (the unrendered read access it wraps), Agent handle.
 
 **UI Store**:

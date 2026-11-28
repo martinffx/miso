@@ -3,10 +3,13 @@
 
 use crate::agent::live_session::SessionView;
 use crate::agent::protocol::Command;
+use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Session;
-use crate::config::ModelId;
+use crate::agent::types::TurnId;
+use crate::config::{ModelId, Setting};
 use crate::ui::realm::types::AwaitingSubmission;
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 mod children;
 mod prompts;
@@ -58,6 +61,30 @@ pub(crate) fn agent_gone(state: &AgentState) -> bool {
 /// Selector: the error to show when the Agent is gone, none while it is connected.
 pub(crate) fn agent_error(state: &AgentState) -> Option<&'static str> {
     agent_gone(state).then_some(AGENT_COMMAND_CHANNEL_CLOSED_ERROR)
+}
+
+/// Selector: the mode in force. The Session's once published (a blank mode changes nothing), the
+/// `startup` mode before that.
+pub(crate) fn mode(agent: &AgentStore, startup: &str) -> String {
+    agent
+        .select(|session| session.live().mode().to_owned())
+        .filter(|mode| !mode.is_empty())
+        .unwrap_or_else(|| startup.to_owned())
+}
+
+/// Selector: the Model ID in force, spelled by `spell`. A Model ID picked and not yet in force
+/// wins over the Session's; before a Session is published it is the `startup` name.
+pub(crate) fn model_name(
+    agent: &AgentStore,
+    startup: &str,
+    spell: fn(&ModelId) -> String,
+) -> String {
+    match pending_model(agent.state()) {
+        Some(model) => spell(model),
+        None => agent
+            .select(|session| spell(&session.settings().model))
+            .unwrap_or_else(|| startup.to_owned()),
+    }
 }
 
 #[derive(Debug)]
@@ -135,9 +162,49 @@ impl AgentStore {
         std::mem::replace(&mut self.state.link, AgentLink::Closed) != AgentLink::Closed
     }
 
+    /// Cancels the active work of `session` (the root Session when none) and says whether the
+    /// Cancel reached the Agent.
+    pub(crate) fn cancel(&mut self, session: Option<Uuid>) -> bool {
+        self.dispatch(match session {
+            Some(session_id) => Command::SessionCommand {
+                session_id,
+                command: Box::new(Command::Cancel),
+            },
+            None => Command::Cancel,
+        })
+    }
+
+    /// Asks the Agent to switch to the prompt Mode `mode` and says whether it reached the Agent.
+    pub(crate) fn set_mode(&mut self, mode: String) -> bool {
+        self.dispatch(Command::SetMode(mode))
+    }
+
+    /// Tells the Agent the restored text of `turn_ids` is in the Composer.
+    pub(crate) fn ack_restoration(&mut self, session_id: Uuid, turn_ids: Vec<TurnId>) -> bool {
+        self.dispatch(Command::AcknowledgeRestoration {
+            session_id,
+            turn_ids,
+        })
+    }
+
+    /// Adds `rule` to the root Session's shell Permission Rules.
+    pub(crate) fn add_shell_rule(&mut self, rule: PermissionRule) -> bool {
+        self.dispatch(Command::AddSessionShellRules(vec![rule]))
+    }
+
+    /// Removes `rule` from the root Session's shell Permission Rules.
+    pub(crate) fn remove_shell_rule(&mut self, rule: PermissionRule) -> bool {
+        self.dispatch(Command::RemoveSessionShellRule(rule))
+    }
+
+    /// Asks the Agent to save `setting` to `miso.toml`.
+    pub(crate) fn set_setting(&mut self, setting: Setting) -> bool {
+        self.dispatch(Command::SetSetting(setting))
+    }
+
     /// Sends `command` and says whether it reached the Agent. If the Agent is gone, the link
     /// says so. A store with no sink delivers nothing and reports no error.
-    pub(crate) fn dispatch(&mut self, command: Command) -> bool {
+    fn dispatch(&mut self, command: Command) -> bool {
         let sent = self
             .sink
             .as_ref()
@@ -188,6 +255,143 @@ mod tests {
 
         assert!(!store.dispatch(Command::Cancel));
         assert_eq!(agent_error(store.state()), None);
+    }
+
+    type Action = Box<dyn FnOnce(&mut AgentStore) -> bool>;
+    type Repeatable = Box<dyn Fn(&mut AgentStore) -> bool>;
+
+    fn sent(act: impl FnOnce(&mut AgentStore) -> bool) -> (bool, Option<Command>, AgentStore) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut store = AgentStore::detached().with_sink(tx);
+        let reached = act(&mut store);
+        (reached, rx.try_recv().ok(), store)
+    }
+
+    fn rule(text: &str) -> PermissionRule {
+        PermissionRule::try_from(text.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn each_action_sends_its_command() {
+        let id = Uuid::new_v4();
+        let turn = Uuid::new_v4();
+        let setting = Setting::Theme("dracula".into());
+        let cases: Vec<(Action, Command)> = vec![
+            (Box::new(|s| s.cancel(None)), Command::Cancel),
+            (
+                Box::new(move |s| s.cancel(Some(id))),
+                Command::SessionCommand {
+                    session_id: id,
+                    command: Box::new(Command::Cancel),
+                },
+            ),
+            (
+                Box::new(|s| s.set_mode("plan".into())),
+                Command::SetMode("plan".into()),
+            ),
+            (
+                Box::new(move |s| s.ack_restoration(id, vec![turn])),
+                Command::AcknowledgeRestoration {
+                    session_id: id,
+                    turn_ids: vec![turn],
+                },
+            ),
+            (
+                Box::new(|s| s.add_shell_rule(rule("make"))),
+                Command::AddSessionShellRules(vec![rule("make")]),
+            ),
+            (
+                Box::new(|s| s.remove_shell_rule(rule("make"))),
+                Command::RemoveSessionShellRule(rule("make")),
+            ),
+            (
+                Box::new({
+                    let setting = setting.clone();
+                    move |s| s.set_setting(setting)
+                }),
+                Command::SetSetting(setting),
+            ),
+        ];
+        for (act, expected) in cases {
+            let (reached, command, store) = sent(act);
+            assert!(reached);
+            assert_eq!(command, Some(expected));
+            assert_eq!(agent_error(store.state()), None);
+        }
+    }
+
+    #[test]
+    fn each_action_reports_a_closed_link() {
+        let id = Uuid::new_v4();
+        let actions: Vec<Repeatable> = vec![
+            Box::new(|s| s.cancel(None)),
+            Box::new(move |s| s.cancel(Some(id))),
+            Box::new(|s| s.set_mode("plan".into())),
+            Box::new(move |s| s.ack_restoration(id, vec![])),
+            Box::new(|s| s.add_shell_rule(rule("make"))),
+            Box::new(|s| s.remove_shell_rule(rule("make"))),
+            Box::new(|s| s.set_setting(Setting::Theme("dracula".into()))),
+        ];
+        for act in actions {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            drop(rx);
+            let mut store = AgentStore::detached().with_sink(tx);
+            assert!(!act(&mut store));
+            assert_eq!(
+                agent_error(store.state()),
+                Some(AGENT_COMMAND_CHANNEL_CLOSED_ERROR)
+            );
+        }
+    }
+
+    #[test]
+    fn mode_is_the_sessions_once_published_else_the_startup_mode() {
+        let fixture = LiveFixture::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let store = AgentStore::new(fixture.view.clone(), tx);
+        let published = fixture.live.session().live().mode().to_owned();
+
+        assert_eq!(mode(&AgentStore::detached(), "startup"), "startup");
+        let shown = mode(&store, "startup");
+        assert_eq!(
+            shown,
+            if published.is_empty() {
+                "startup"
+            } else {
+                &published
+            }
+        );
+    }
+
+    #[test]
+    fn model_name_is_pending_then_the_sessions_then_the_startup_name() {
+        let fixture = LiveFixture::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut store = AgentStore::new(fixture.view.clone(), tx);
+        let spell: fn(&ModelId) -> String = |model| model.to_string();
+        let current = fixture.live.session().settings().model.clone();
+
+        assert_eq!(
+            model_name(&AgentStore::detached(), "startup", spell),
+            "startup"
+        );
+        assert_eq!(model_name(&store, "startup", spell), current.to_string());
+
+        let other: ModelId = if current.to_string() == "openai/gpt-5.5" {
+            "openai/gpt-6.1-sol"
+        } else {
+            "openai/gpt-5.5"
+        }
+        .parse()
+        .unwrap();
+        store.pin_root();
+        store.set_model(other.clone(), None);
+        assert_eq!(model_name(&store, "startup", spell), other.to_string());
+        let bare: fn(&ModelId) -> String = |model| model.model().to_string();
+        assert_eq!(
+            model_name(&store, "startup", bare),
+            other.model().to_string()
+        );
     }
 
     /// `session` with a checklist, a change `LiveSession::publish` keeps.

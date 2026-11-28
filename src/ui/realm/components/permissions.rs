@@ -7,7 +7,6 @@
 //! without reopening the panel. It keeps the selection, the rule being typed, the error and its
 //! scroll as local state; its draw clamps the selection and follows it with the scroll.
 
-use crate::agent::protocol::Command;
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::{UiAction, permissions_opens, theme};
@@ -116,9 +115,7 @@ impl PermissionsPanel {
                     Ok(rule) => {
                         self.adding = None;
                         self.error = None;
-                        self.agent
-                            .borrow_mut()
-                            .dispatch(Command::AddSessionShellRules(vec![rule]));
+                        self.agent.borrow_mut().add_shell_rule(rule);
                         None
                     }
                     Err(error) => {
@@ -162,9 +159,7 @@ impl PermissionsPanel {
             }
             Key::Char('d' | 'D') | Key::Delete => {
                 if let Some(rule) = session.iter().nth(self.selected).cloned() {
-                    self.agent
-                        .borrow_mut()
-                        .dispatch(Command::RemoveSessionShellRule(rule));
+                    self.agent.borrow_mut().remove_shell_rule(rule);
                 }
                 None
             }
@@ -207,6 +202,7 @@ impl AppComponent<UiMsg, NoUserEvent> for PermissionsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::protocol::Command;
     use crate::ui::views::PermissionsSources;
     use std::sync::Arc;
 

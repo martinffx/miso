@@ -3,6 +3,7 @@
 use crate::ui::component::Memo;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::types::UiMsg;
+use crate::ui::store::agent::mode;
 use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
@@ -30,13 +31,8 @@ pub(crate) fn mode_line_props(
     now: Instant,
     theme: &UiTheme,
 ) -> ModeLineProps {
-    let mode = agent
-        .borrow()
-        .select(|session| session.live().mode().to_owned())
-        .filter(|mode| !mode.is_empty())
-        .unwrap_or_else(|| startup_mode.to_owned());
     ModeLineProps {
-        mode,
+        mode: mode(&agent.borrow(), startup_mode),
         exit_armed: ui.borrow().select(|ui| ui.exit.is_armed(now)),
         theme: theme.clone(),
     }
