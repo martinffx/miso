@@ -147,7 +147,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         if scenario == "switch" {
             next_delivery_event(&mut session_view, |session| session.id() != root).await;
             assert!(prompts.try_recv().is_err());
-            flush.flush().await;
+            flush.flush().await.unwrap();
             assert!(
                 store
                     .read(root)
@@ -250,7 +250,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             assert!(inputs.iter().any(|text| text.contains("human steering")));
         }
 
-        flush.flush().await;
+        flush.flush().await.unwrap();
         assert!(
             store
                 .read(root)
@@ -274,7 +274,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         })
         .await;
         assert!(prompts.try_recv().is_err());
-        flush.flush().await;
+        flush.flush().await.unwrap();
         assert!(
             store
                 .read(root)
@@ -319,7 +319,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                     .any(|turn| matches!(turn, Turn::DelegatedResult(_)))
         })
         .await;
-        flush.flush().await;
+        flush.flush().await.unwrap();
         let durable = store.read(root).unwrap().session;
         assert!(!durable.has_pending_child_results() && !durable.has_submitting_child_results());
         commands.send(Command::Shutdown).unwrap();
@@ -448,7 +448,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
         .await
         .unwrap()
     );
-    flush.flush().await;
+    flush.flush().await.unwrap();
     assert!(
         store
             .read(root)

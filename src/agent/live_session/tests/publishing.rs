@@ -45,12 +45,12 @@ async fn no_op_changes_write_nothing_more() {
     let (_dir, mut live, _view) = new_live();
     let id = live.session().id();
     live.change(|draft| add_finished_user_turn(draft, "hello"));
-    live.flush().await;
+    live.flush().await.unwrap();
     let lines = log_lines(live.store(), id).len();
     for _ in 0..10 {
         live.change(|_| {});
     }
-    live.flush().await;
+    live.flush().await.unwrap();
     assert_eq!(log_lines(live.store(), id).len(), lines);
 }
 
@@ -96,7 +96,7 @@ async fn live_state_is_never_written_to_the_log() {
     live.change(|draft| draft.live_mut().set_mode("plan-mode"));
     let session = live.session().clone();
     assert_eq!(session.live().mode(), "plan-mode");
-    live.flush().await;
+    live.flush().await.unwrap();
     let stored = live.store().read(session.id()).unwrap().session;
     assert_eq!(stored.live().mode(), "");
     assert!(

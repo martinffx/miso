@@ -329,7 +329,7 @@ fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded
 
 impl Forwarded {
     async fn flush(&self) {
-        self.flush.flush().await;
+        self.flush.flush().await.unwrap();
     }
 }
 

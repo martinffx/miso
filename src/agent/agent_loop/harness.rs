@@ -545,7 +545,7 @@ impl LoopHarness {
     /// Waits until the loop's latest durable state is on disk. Reads of the store go through
     /// this, because the log writer writes in the background.
     pub(super) async fn flush(&self) {
-        self.flush.flush().await;
+        self.flush.flush().await.unwrap();
     }
 
     /// The durable record for `id`: the root's own record for a root harness,

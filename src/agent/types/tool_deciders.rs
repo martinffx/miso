@@ -288,10 +288,7 @@ impl<T> Decided<T> {
 /// The events that log `tool` as the newest item of `turn`: the header when no tool has been
 /// logged yet, each item since the last logged tool, then the tool, each after its predecessor.
 fn logged_with(session: &Session, turn: &AssistantTurn, tool: ToolItem) -> Vec<SessionEvent> {
-    let last_tool = turn
-        .items
-        .iter()
-        .rposition(|item| matches!(&**item, Item::Tool(_)));
+    let last_tool = turn.last_tool_position();
     let mut events = Vec::new();
     if last_tool.is_none() {
         events.push(header(session, turn));

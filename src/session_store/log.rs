@@ -31,8 +31,13 @@ pub(crate) type Seq = u64;
 
 pub(crate) use crate::agent::protocol::RequestId;
 
+mod probe;
+pub(super) use probe::probe_log;
+
+/// A failed Session Log operation.
+#[doc(hidden)]
 #[derive(Debug, Error)]
-pub(crate) enum LogError {
+pub enum LogError {
     #[error("session log I/O error: {0}")]
     Io(#[from] io::Error),
     #[error("Session {session_id} is open in another Miso process")]
@@ -47,10 +52,13 @@ pub(crate) enum LogError {
     Import(#[from] SessionStoreError),
     #[error("an earlier write to the session log failed")]
     Poisoned,
+    #[error("a draft was committed after the Session changed since it was made")]
+    StaleDraft,
     #[error("a session log already exists at {}", .0.display())]
     Exists(PathBuf),
 }
 
+// review-decision: the Session Log carries no format marker — no older log format exists and a later one can add a marker read as v1 when absent (ADR-0006). Reconsider before the first breaking change to SessionEvent or LogLine, or when Miso leaves alpha.
 /// One line of a log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LogLine {
@@ -68,37 +76,55 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// What `parse_contents` needs of a line: its position and whether it ends a commit. A full
+/// `LogLine` is one; so is the cheaper line a listing reads.
+trait Numbered {
+    fn seq(&self) -> Seq;
+    fn ends_commit(&self) -> bool;
+}
+
+impl Numbered for LogLine {
+    fn seq(&self) -> Seq {
+        self.seq
+    }
+
+    fn ends_commit(&self) -> bool {
+        self.end
+    }
+}
+
 /// What a log holds up to the end of its last complete commit.
-struct Contents {
-    lines: Vec<LogLine>,
+struct Contents<L = LogLine> {
+    lines: Vec<L>,
     /// Byte length of the complete commits; anything after is a torn line or an unfinished commit.
     complete_len: u64,
     /// Whether bytes follow `complete_len`.
     torn: bool,
 }
 
-fn parse_contents(bytes: &[u8]) -> Result<Contents, LogError> {
+fn parse_contents<L: serde::de::DeserializeOwned + Numbered>(
+    bytes: &[u8],
+) -> Result<Contents<L>, LogError> {
     let mut lines = Vec::new();
     let mut offset = 0;
     let mut commit_lines = 0;
     let mut commit_len = 0;
     while let Some(end) = bytes[offset..].iter().position(|&byte| byte == b'\n') {
         let number = lines.len() + 1;
-        let line: LogLine =
-            serde_json::from_slice(&bytes[offset..offset + end]).map_err(|error| {
-                LogError::Corrupt {
-                    line: number,
-                    reason: error.to_string(),
-                }
-            })?;
+        let line: L = serde_json::from_slice(&bytes[offset..offset + end]).map_err(|error| {
+            LogError::Corrupt {
+                line: number,
+                reason: error.to_string(),
+            }
+        })?;
         let expected = number as Seq;
-        if line.seq != expected {
+        if line.seq() != expected {
             return Err(LogError::Gap {
                 expected,
-                found: line.seq,
+                found: line.seq(),
             });
         }
-        let ends_commit = line.end;
+        let ends_commit = line.ends_commit();
         lines.push(line);
         offset += end + 1;
         if ends_commit {
@@ -174,6 +200,18 @@ pub(crate) fn read_log(path: &Path) -> Result<Vec<LogLine>, LogError> {
     Ok(parse_contents(&bytes)?.lines)
 }
 
+/// The `Created` event of the Session `record` holds.
+fn created_from_record(record: super::StoredSession) -> SessionEvent {
+    SessionEvent::Created {
+        id: record.id(),
+        kind: record.session.kind().clone(),
+        origin: record.origin,
+        branch: record.branch,
+        created_at: record.created_at,
+        session: Box::new(record.session),
+    }
+}
+
 /// Writes the one-line `Created` log for the v4/v5 record at `json` into the empty, locked
 /// `file`, syncs it and its directory, then removes the record. Returns the bytes written.
 fn import_record(
@@ -189,19 +227,13 @@ fn import_record(
     let record =
         parse_record(&std::fs::read_to_string(json)?, handle_origin)?.ensure_id(session_id)?;
     check_persistable(&record)?;
+    let at = record.updated_at;
     let line = LogLine {
         seq: 1,
-        at: record.updated_at,
+        at,
         request_id: None,
         end: true,
-        event: SessionEvent::Created {
-            id: record.id(),
-            kind: record.session.kind().clone(),
-            origin: record.origin,
-            branch: record.branch,
-            created_at: record.created_at,
-            session: Box::new(record.session),
-        },
+        event: created_from_record(record),
     };
     let mut bytes = serde_json::to_vec(&line).map_err(io::Error::from)?;
     bytes.push(b'\n');
@@ -533,12 +565,6 @@ impl SessionLog {
         std::mem::take(&mut self.requests)
     }
 
-    /// Test support: the writer fails its next write.
-    #[cfg(test)]
-    pub(crate) fn fail_next_write_for_test(&self) {
-        self.fail_write_after_for_test(0);
-    }
-
     /// Test support: the writer fails the write after the next `passing` writes.
     #[cfg(test)]
     pub(crate) fn fail_write_after_for_test(&self, passing: usize) {
@@ -865,14 +891,7 @@ pub fn seed_record(store: &super::SessionStore, record: &super::StoredSession) {
     };
     let (mut log, _) = SessionLog::open_writer(&log_path, session.id(), store.origin())
         .expect("seed_log opens the log");
-    let created = SessionEvent::Created {
-        id: session.id(),
-        kind: session.kind().clone(),
-        origin: record.origin.clone(),
-        branch: record.branch.clone(),
-        created_at: record.created_at,
-        session: Box::new(session.clone()),
-    };
+    let created = created_from_record(record.clone());
     log.append_at(record.updated_at, None, vec![created])
         .expect("seed_log appends");
     log.flush().expect("seed_log flushes");

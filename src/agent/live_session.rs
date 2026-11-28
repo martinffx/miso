@@ -28,21 +28,15 @@ pub(crate) type SeqRange = RangeInclusive<Seq>;
 
 /// What one write put in the log.
 struct Written {
-    /// Every line of the batch, including a `Created` line that opened the log.
-    batch: SeqRange,
-    /// The lines of the commit's own events: the batch without that `Created` line.
+    /// The lines of the commit's own events: the batch without a `Created` line that opened
+    /// the log. Empty when nothing was written.
     own: SeqRange,
+    /// Whether the batch opened the log with a `Created` line of its own.
+    #[cfg(feature = "daemon")]
+    created: bool,
     /// The lines the log took, for followers.
     #[cfg(feature = "daemon")]
     lines: Vec<crate::session_store::log::LogLine>,
-}
-
-impl Written {
-    /// Whether the batch opened the log with a `Created` line of its own.
-    #[cfg(feature = "daemon")]
-    fn created(&self) -> bool {
-        self.own.start() != self.batch.start()
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +44,16 @@ pub enum StartupSessionMode {
     New,
     Continue,
     Resume(Uuid),
+}
+
+/// Where a Live Session's log stands.
+enum LogState {
+    /// No log is open: a new Session's is made by its first durable commit.
+    Unopened,
+    Open(SessionLog),
+    /// The log could not be removed, or a file that is not this Session's is in its place: it is
+    /// not ours to reopen, so every later write fails.
+    Broken,
 }
 
 /// The Live Session: the one writer of a Session. A change is a `SessionDraft`, committed once;
@@ -60,14 +64,11 @@ pub struct LiveSession {
     published: watch::Sender<Session>,
     /// The Session's log: a stored Session's is opened at start, a new one's by its first
     /// durable commit.
-    log: Option<SessionLog>,
+    log: LogState,
     /// A barrier on whichever log is open now, shared with every `FlushHandle`.
     flusher: Arc<Mutex<Option<LogFlusher>>>,
     /// Whether a failed log write has been published as an error: it is told once.
     write_failure_reported: bool,
-    /// Set when the log could not be removed: the file that survives is not this Session's to
-    /// reopen, so every later write fails.
-    log_broken: bool,
     /// The reply each request was given, so a retry gets it again. Built from the log on open,
     /// kept in memory after. It lives as long as the Live Session, across `/new`; after a restart
     /// only the reopened Session's ids are loaded, so an older id's `Accepted` seqs point into the
@@ -112,8 +113,9 @@ impl SessionView {
     }
 }
 
-/// Test-support barrier on a `LiveSession`'s log. It follows whichever log is open, so it is not
-/// a `SessionView` and holding one never keeps `closed()` from resolving.
+/// A barrier on a `LiveSession`'s log that outlives moving the `LiveSession` into a loop. It
+/// follows whichever log is open, so it is not a `SessionView` and holding one never keeps
+/// `closed()` from resolving.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct FlushHandle {
@@ -121,13 +123,24 @@ pub struct FlushHandle {
 }
 
 impl FlushHandle {
-    /// Returns once every commit so far is written and synced.
-    pub async fn flush(&self) {
+    /// Returns once every commit so far is written and synced, or the error the writer hit.
+    pub async fn flush(&self) -> Result<(), LogError> {
         let flusher = lock(&self.flusher).clone();
-        if let Some(flusher) = flusher {
-            let _ = tokio::task::spawn_blocking(move || flusher.flush()).await;
-        }
+        let Some(flusher) = flusher else {
+            return Ok(());
+        };
+        tokio::task::spawn_blocking(move || flusher.flush())
+            .await
+            .map_err(join_error)?
     }
+}
+
+/// A blocking task that did not finish: a panic is raised again here, a cancellation is an error.
+fn join_error(error: tokio::task::JoinError) -> LogError {
+    if error.is_panic() {
+        std::panic::resume_unwind(error.into_panic());
+    }
+    LogError::Io(std::io::Error::other(error.to_string()))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -254,11 +267,7 @@ impl LiveSession {
         let (mut log, existing) = SessionLog::open_writer(&path, session.id(), store.origin())?;
         if existing.is_some() {
             // A child's log is made here once; a second `Created` would corrupt it.
-            return Err(SessionStoreError::Validation(format!(
-                "the log of child Session {} already exists",
-                session.id()
-            ))
-            .into());
+            return Err(LogError::Exists(path).into());
         }
         let first = created_event(&store, &session);
         let written = log.append(None, vec![first]).and_then(|_| log.flush());
@@ -284,10 +293,9 @@ impl LiveSession {
                 store,
                 session,
                 published,
-                log,
+                log: log.map_or(LogState::Unopened, LogState::Open),
                 flusher,
                 write_failure_reported: false,
-                log_broken: false,
                 requests: Arc::default(),
                 open_request: None,
                 #[cfg(feature = "daemon")]
@@ -309,18 +317,17 @@ impl LiveSession {
 
     /// Commits `draft`: sends its events to the log writer as one batch (the last line ends the
     /// commit), takes its in-memory changes, and publishes once, only if the Session changed. The
-    /// draft must come from `draft()` with nothing committed since (checked in debug builds). A
-    /// write failure leaves the
-    /// in-memory change in place and published; the error says the log did not take it.
+    /// draft must come from `draft()` with nothing committed since, else nothing is changed or
+    /// written and the commit is `StaleDraft`. A write failure leaves the in-memory change in
+    /// place and published; the error says the log did not take it.
     ///
     /// A log is created by its first durable commit, with `Created` as its first line. A root
     /// left with no turns and no Pending Restorations has no log, and a commit made only of
     /// `Rejected` on a root with no log is not written.
-    pub(crate) fn commit(&mut self, draft: SessionDraft) -> Result<SeqRange, LogError> {
-        debug_assert!(
-            draft.base().same(&self.session),
-            "a draft was committed after the Session changed since it was made"
-        );
+    pub(crate) fn commit(&mut self, draft: SessionDraft) -> Result<(), LogError> {
+        if !draft.base().same(&self.session) {
+            return Err(LogError::StaleDraft);
+        }
         let (after, events, deltas) = draft.into_parts();
         let before = std::mem::replace(&mut self.session, after);
         let written = match &mut self.open_request {
@@ -335,11 +342,9 @@ impl LiveSession {
                 for held in &deltas {
                     self.broadcast_delta(&held.delta);
                 }
-                Ok(RangeInclusive::new(1, 0))
+                Ok(())
             }
-            None => self
-                .write(&before, None, events, deltas)
-                .map(|written| written.batch),
+            None => self.write(&before, None, events, deltas).map(|_| ()),
         };
         self.publish_if_changed(&before);
         written
@@ -363,7 +368,7 @@ impl LiveSession {
         }
     }
 
-    fn report_write_failure(&mut self, error: &LogError) {
+    pub(crate) fn report_write_failure(&mut self, error: &LogError) {
         tracing::warn!(%error, session = %self.session.id(), "failed to write the session log");
         if !std::mem::replace(&mut self.write_failure_reported, true) {
             // No events, so this commit writes nothing and cannot fail again.
@@ -376,40 +381,13 @@ impl LiveSession {
         }
     }
 
-    /// Test support: the open log's writer fails its next write.
+    /// Test support: the open log, for its fault-injection hooks.
     #[cfg(test)]
-    pub(crate) fn fail_next_write_for_test(&self) {
-        self.log
-            .as_ref()
-            .expect("the log is open")
-            .fail_next_write_for_test();
-    }
-
-    /// Test support: the open log's writer fails the write after the next `passing` writes.
-    #[cfg(test)]
-    pub(crate) fn fail_write_after_for_test(&self, passing: usize) {
-        self.log
-            .as_ref()
-            .expect("the log is open")
-            .fail_write_after_for_test(passing);
-    }
-
-    /// Test support: the open log's writer holds what it receives until the guard is dropped.
-    #[cfg(test)]
-    pub(crate) fn pause_writer_for_test(&self) -> crate::session_store::log::WriterPause {
-        self.log
-            .as_ref()
-            .expect("the log is open")
-            .pause_writer_for_test()
-    }
-
-    /// Test support: the open log's next batch fails to serialise.
-    #[cfg(test)]
-    pub(crate) fn fail_next_serialize_for_test(&self) {
-        self.log
-            .as_ref()
-            .expect("the log is open")
-            .fail_next_serialize_for_test();
+    pub(crate) fn log_for_test(&self) -> &SessionLog {
+        match &self.log {
+            LogState::Open(log) => log,
+            LogState::Unopened | LogState::Broken => panic!("the log is open"),
+        }
     }
 
     /// Test support: makes `session` the published Session. Nothing is written, so it is for a
@@ -450,6 +428,26 @@ impl LiveSession {
         Ok(())
     }
 
+    /// The open log, if there is one.
+    fn log(&self) -> Option<&SessionLog> {
+        match &self.log {
+            LogState::Open(log) => Some(log),
+            LogState::Unopened | LogState::Broken => None,
+        }
+    }
+
+    /// Takes the open log, leaving the state `Unopened`. A `Broken` state stays broken.
+    fn take_log(&mut self) -> Option<SessionLog> {
+        match std::mem::replace(&mut self.log, LogState::Unopened) {
+            LogState::Open(log) => Some(log),
+            LogState::Unopened => None,
+            LogState::Broken => {
+                self.log = LogState::Broken;
+                None
+            }
+        }
+    }
+
     fn publish_if_changed(&self, before: &Session) {
         if !before.same(&self.session) {
             self.published.send_replace(self.session.clone());
@@ -469,7 +467,7 @@ impl LiveSession {
         #[cfg(feature = "daemon")]
         {
             let lines = written.as_ref().map_or(&[][..], |written| &written.lines);
-            let created = written.as_ref().is_ok_and(Written::created);
+            let created = written.as_ref().is_ok_and(|written| written.created);
             self.broadcast_batch(lines, created, deltas);
         }
         #[cfg(not(feature = "daemon"))]
@@ -483,17 +481,18 @@ impl LiveSession {
         request_id: Option<RequestId>,
         events: Vec<SessionEvent>,
     ) -> Result<Written, LogError> {
-        let nothing = |log: &Option<SessionLog>| {
-            let next = log.as_ref().map_or(1, SessionLog::next_seq);
+        let nothing = |log: Option<&SessionLog>| {
+            let next = log.map_or(1, SessionLog::next_seq);
             Written {
-                batch: next..=next - 1,
                 own: next..=next - 1,
+                #[cfg(feature = "daemon")]
+                created: false,
                 #[cfg(feature = "daemon")]
                 lines: Vec::new(),
             }
         };
         if events.is_empty() {
-            return Ok(nothing(&self.log));
+            return Ok(nothing(self.log()));
         }
         if self.session.is_root_without_turns() {
             // A root with no turns has no log, as today's record: one that held turns keeps its
@@ -501,16 +500,16 @@ impl LiveSession {
             if self.session.pending_restorations().is_empty() {
                 self.delete_log()?;
             }
-            if self.log.is_none() {
-                return Ok(nothing(&self.log));
+            if self.log().is_none() {
+                return Ok(nothing(None));
             }
         }
-        if self.log.is_none()
+        if self.log().is_none()
             && events
                 .iter()
                 .all(|event| matches!(event, SessionEvent::Rejected { .. }))
         {
-            return Ok(nothing(&self.log));
+            return Ok(nothing(None));
         }
         let created = self.open_log()?.is_empty();
         let mut batch = Vec::with_capacity(events.len() + 1);
@@ -527,8 +526,9 @@ impl LiveSession {
             batch.clone()
         };
         Ok(Written {
-            batch,
             own,
+            #[cfg(feature = "daemon")]
+            created,
             #[cfg(feature = "daemon")]
             lines,
         })
@@ -548,35 +548,38 @@ impl LiveSession {
     /// directory) and no wait on a lock nobody holds, so it is bounded and done in place rather
     /// than on the blocking pool.
     fn open_log(&mut self) -> Result<&mut SessionLog, LogError> {
-        if self.log_broken {
+        if matches!(self.log, LogState::Broken) {
             return Err(LogError::Poisoned);
         }
-        if self.log.is_none() {
+        if matches!(self.log, LogState::Unopened) {
             let path = self.log_path();
             let (log, existing) =
                 SessionLog::open_writer(&path, self.session.id(), self.store.origin())?;
             if existing.is_some() {
                 // This log is made here once; appending to a survivor would skip its `Created`.
                 // The file is not ours to reopen, so later commits must not try again.
-                self.log_broken = true;
+                self.log = LogState::Broken;
                 return Err(LogError::Exists(path));
             }
             *lock(&self.flusher) = log.flusher().ok();
-            self.log = Some(log);
+            self.log = LogState::Open(log);
         }
-        Ok(self.log.as_mut().expect("the log was just opened"))
+        match &mut self.log {
+            LogState::Open(log) => Ok(log),
+            LogState::Unopened | LogState::Broken => unreachable!("the log was just opened"),
+        }
     }
 
     /// Removes the log file, if there is one, while this Live Session still holds its lock.
     fn delete_log(&mut self) -> Result<(), LogError> {
         *lock(&self.flusher) = None;
-        match self.log.take() {
+        match self.take_log() {
             Some(log) => {
                 // Followers of the deleted log must attach again.
                 #[cfg(feature = "daemon")]
                 self.restart_followers();
                 // A file that survives is not ours to reopen: the failure is final.
-                log.delete().inspect_err(|_| self.log_broken = true)
+                log.delete().inspect_err(|_| self.log = LogState::Broken)
             }
             None => Ok(()),
         }
@@ -588,14 +591,16 @@ impl LiveSession {
     }
 
     /// Waits until every commit so far is written and synced, off the runtime's threads.
-    pub async fn flush(&self) {
-        self.flush_handle().flush().await;
+    pub async fn flush(&self) -> Result<(), LogError> {
+        self.flush_handle().flush().await
     }
 
     /// Flushes, then drops this Live Session on the blocking pool: the drop joins the writer
     /// and, in debug builds, replays the log, so a runtime thread never waits for it.
     pub(crate) async fn close(self) {
-        self.flush().await;
+        if let Err(error) = self.flush().await {
+            tracing::warn!(%error, "the session log did not flush on close");
+        }
         if let Err(error) = tokio::task::spawn_blocking(move || drop(self)).await
             && error.is_panic()
         {
@@ -617,10 +622,10 @@ impl LiveSession {
         // What the request committed so far belongs to the Session being left. Its reply is
         // delivered before the writer stops.
         let delivery = self.settle_request();
-        self.log_broken = false;
         self.write_failure_reported = false;
         *lock(&self.flusher) = None;
-        let log = self.log.take();
+        let log = self.take_log();
+        self.log = LogState::Unopened;
         if delivery.is_some() || log.is_some() {
             let _ = tokio::task::spawn_blocking(move || {
                 if let Some(delivery) = delivery {
@@ -669,7 +674,7 @@ impl LiveSession {
             })
         })
         .await
-        .map_err(|error| LogError::Io(std::io::Error::other(error.to_string())))?
+        .map_err(join_error)?
     }
 
     pub fn store(&self) -> &SessionStore {
@@ -686,7 +691,7 @@ impl Drop for LiveSession {
             delivery();
         }
         *lock(&self.flusher) = None;
-        let Some(log) = self.log.take() else {
+        let Some(log) = self.take_log() else {
             return;
         };
         #[cfg(debug_assertions)]
@@ -812,7 +817,7 @@ fn start_stored(
             ))])
             .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
     }
-    recover_startup_session(&mut draft)?;
+    recover_startup_session(&mut draft);
     // Children first: each one's outcome is in its own log before the root imports it.
     let settled = recover_children_in(&store, &mut draft)?;
     write_child_settlements(&store, session_id, settled)?;
@@ -842,9 +847,7 @@ fn recover_children_in(
             .is_some_and(|metadata| !metadata.is_settled())
         {
             let mut child = SessionDraft::new(record.session.clone());
-            child
-                .apply_decider(|s| Ok::<_, ApplyError>(s.recover_open_tool_response_turns()))
-                .map_err(SessionStoreError::from)?;
+            child.apply_certain_decider(|s| s.recover_open_tool_response_turns());
             let incomplete_response = child
                 .session()
                 .turns()
@@ -861,16 +864,14 @@ fn recover_children_in(
                         incomplete_response,
                     })
                 })
-                .map_err(SessionStoreError::from)?;
+                .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
             let (recovered, events, _) = child.into_parts();
             settled.push((recovered.id(), events));
             record.session = recovered;
         }
     }
     for record in &records {
-        draft
-            .apply_decider(|s| Ok::<_, ApplyError>(s.import_child_result(&record.session)))
-            .map_err(SessionStoreError::from)?;
+        draft.apply_certain_decider(|s| s.import_child_result(&record.session));
     }
     Ok(settled)
 }
@@ -921,20 +922,11 @@ fn ensure_root(session: &Session) -> Result<(), LiveSessionError> {
 }
 
 /// The root's own recovery steps, decided onto `draft`.
-fn recover_startup_session(draft: &mut SessionDraft) -> Result<(), LiveSessionError> {
-    draft
-        .apply_decider(|s| Ok::<_, ApplyError>(s.revert_child_results()))
-        .map_err(SessionStoreError::from)?;
-    draft
-        .apply_decider(|s| Ok::<_, ApplyError>(s.recover_submitting_user_turns()))
-        .map_err(SessionStoreError::from)?;
-    draft
-        .apply_decider(|s| Ok::<_, ApplyError>(s.recover_open_tool_response_turns()))
-        .map_err(SessionStoreError::from)?;
-    draft
-        .apply_decider(|s| Ok::<_, ApplyError>(s.recover_materializing_user_turns()))
-        .map_err(SessionStoreError::from)?;
-    Ok(())
+fn recover_startup_session(draft: &mut SessionDraft) {
+    draft.apply_certain_decider(|s| s.revert_child_results());
+    draft.apply_certain_decider(|s| s.recover_submitting_user_turns());
+    draft.apply_certain_decider(|s| s.recover_open_tool_response_turns());
+    draft.apply_certain_decider(|s| s.recover_materializing_user_turns());
 }
 
 #[cfg(test)]

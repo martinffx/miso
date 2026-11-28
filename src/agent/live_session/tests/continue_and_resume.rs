@@ -148,7 +148,7 @@ async fn resume_checkpoints_materializing_removal_and_exposes_restoration() {
             ],
         }]
     );
-    runtime.flush().await;
+    runtime.flush().await.unwrap();
     assert!(store.read(record.id()).unwrap().session.turns().is_empty());
 }
 
@@ -355,13 +355,13 @@ async fn the_first_commit_creates_the_log_and_later_commits_keep_created_at() {
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("hello")))
             .unwrap()
     });
-    runtime.flush().await;
+    runtime.flush().await.unwrap();
     let id = session_view.observe().id();
     let first = store.read(id).unwrap();
 
     std::thread::sleep(std::time::Duration::from_millis(5));
     runtime.change(|draft| draft.set_model("openai/other/model".parse().unwrap()));
-    runtime.flush().await;
+    runtime.flush().await.unwrap();
     let second = store.read(id).unwrap();
 
     assert_eq!(first.created_at, second.created_at);
@@ -388,7 +388,7 @@ async fn a_saved_resumed_session_keeps_the_stored_origin() {
     let (mut runtime, _view) = LiveSession::start(store.clone(), target.session).unwrap();
 
     runtime.change(|draft| draft.set_model("openai/other/model".parse().unwrap()));
-    runtime.flush().await;
+    runtime.flush().await.unwrap();
 
     assert_eq!(
         store.read(session.id()).unwrap().origin,

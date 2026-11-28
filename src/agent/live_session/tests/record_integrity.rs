@@ -74,7 +74,7 @@ async fn a_root_that_loses_its_last_turn_leaves_no_resumable_log() {
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("@missing.txt")))
             .unwrap()
     });
-    live.flush().await;
+    live.flush().await.unwrap();
     assert_eq!(live.store().read(id).unwrap().session.turns().len(), 1);
 
     live.change(|draft| {
@@ -85,13 +85,13 @@ async fn a_root_that_loses_its_last_turn_leaves_no_resumable_log() {
     live.acknowledge_restorations(id, &[rejected])
         .await
         .unwrap();
-    live.flush().await;
+    live.flush().await.unwrap();
     assert!(live.store().read(id).is_err());
     assert!(live.store().latest().unwrap().is_none());
 
     // A later turn is logged again, as a new log for the same Session.
     live.change(|draft| add_finished_user_turn(draft, "again"));
-    live.flush().await;
+    live.flush().await.unwrap();
     assert_eq!(live.store().latest().unwrap().unwrap().id(), id);
 }
 
@@ -109,7 +109,7 @@ async fn acknowledging_a_restoration_never_writes_an_empty_root() {
     live.acknowledge_restorations(id, &[rejected])
         .await
         .unwrap();
-    live.flush().await;
+    live.flush().await.unwrap();
     assert!(live.store().latest().unwrap().is_none());
 }
 
@@ -138,7 +138,7 @@ async fn acknowledging_a_recovered_restoration_removes_the_turnless_log() {
     live.acknowledge_restorations(record.id(), &[turn])
         .await
         .unwrap();
-    live.flush().await;
+    live.flush().await.unwrap();
     assert!(store.latest().unwrap().is_none());
 }
 
@@ -182,14 +182,14 @@ async fn an_in_memory_only_commit_keeps_a_recovered_log_until_its_restoration_is
     let (mut live, _view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(record.id())).unwrap();
     live.change(|draft| draft.live_mut().set_mode("plan"));
-    live.flush().await;
+    live.flush().await.unwrap();
     let kept = store.read(record.id()).unwrap();
     assert_eq!(kept.session.pending_restorations().len(), 1);
 
     live.acknowledge_restorations(record.id(), &[turn])
         .await
         .unwrap();
-    live.flush().await;
+    live.flush().await.unwrap();
     assert!(store.read(record.id()).is_err());
 }
 
@@ -204,7 +204,7 @@ async fn a_turnless_root_has_a_log_only_while_restorations_are_pending() {
             .unwrap();
         draft.apply_decider(|s| s.reject_user_turn(turn)).unwrap();
     });
-    live.flush().await;
+    live.flush().await.unwrap();
     assert!(live.store().read(id).is_err());
 
     // An existing log keeps the restorations, then is removed on acknowledgment.
@@ -215,14 +215,14 @@ async fn a_turnless_root_has_a_log_only_while_restorations_are_pending() {
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("@missing.txt")))
             .unwrap()
     });
-    live.flush().await;
+    live.flush().await.unwrap();
     assert_eq!(live.store().read(id).unwrap().session.turns().len(), 1);
     live.change(|draft| {
         draft
             .apply_decider(|s| s.reject_user_turn(rejected))
             .unwrap()
     });
-    live.flush().await;
+    live.flush().await.unwrap();
     let rewritten = live.store().read(id).unwrap();
     assert!(rewritten.session.turns().is_empty());
     assert_eq!(rewritten.session.pending_restorations().len(), 1);
@@ -230,7 +230,7 @@ async fn a_turnless_root_has_a_log_only_while_restorations_are_pending() {
     live.acknowledge_restorations(id, &[rejected])
         .await
         .unwrap();
-    live.flush().await;
+    live.flush().await.unwrap();
     assert!(live.store().read(id).is_err());
 }
 
@@ -239,14 +239,14 @@ async fn live_only_changes_write_nothing() {
     let (_dir, mut live, _view) = new_live();
     let id = live.session().id();
     live.change(|draft| add_finished_user_turn(draft, "hello"));
-    live.flush().await;
+    live.flush().await.unwrap();
     let lines = log_lines(live.store(), id).len();
     live.change(|draft| {
         draft
             .live_mut()
             .set_tool_progress(Uuid::new_v4(), progress())
     });
-    live.flush().await;
+    live.flush().await.unwrap();
     assert_eq!(log_lines(live.store(), id).len(), lines);
 }
 

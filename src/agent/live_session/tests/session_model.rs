@@ -27,7 +27,7 @@ async fn the_log_stores_the_settings_model() {
         .begin_new_session(CallSettings::with_model(model.clone()))
         .await;
     runtime.change(|draft| add_finished_user_turn(draft, "hello"));
-    runtime.flush().await;
+    runtime.flush().await.unwrap();
 
     let record = store.read(fresh.id()).unwrap();
     let SessionKind::Root { model: stored, .. } = record.session.kind() else {

@@ -107,7 +107,7 @@ pub(crate) async fn flush_store(store: &SessionStore) {
         .map(|(_, handle)| handle.clone())
         .collect();
     for handle in handles {
-        handle.flush().await;
+        handle.flush().await.unwrap();
     }
 }
 

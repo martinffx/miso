@@ -202,7 +202,7 @@ A streaming change to a Live Session (an Assistant Turn started, response or rea
 _Avoid_: Session Event, Event.
 
 **Decider**:
-A pure function that checks a change against the Session's invariants and returns the Session Events for it, or a rejection.
+A side-effect-free function (no IO, no mutation) that checks a change against the Session's invariants and returns the Session Events for it, or a rejection. It may mint ids and timestamps, which travel in the events, so replay stays deterministic.
 _Avoid_: Mutator, handler, reducer.
 
 **Agent Command**:
@@ -249,7 +249,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 - Open Provider Tool Items are valid only inside an active Assistant Turn. Approval states require stored approval facts, regardless of tool name.
 - Tool execution uses one registry, gate, and terminal result. Calls without approval requirements, including Shell Calls permitted by a Permission Rule, can run during Provider streaming and while other calls await approval. The scheduler admits ready calls under the shared `concurrent_tools` limit; approval waits reserve neither capacity nor mutation targets. Same-target mutations never overlap, but Provider order is not an execution dependency.
 - Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and are never prompted.
-- A Session is stored as its Session Log. Opening a `miso-session-v4` or `miso-session-v5` file imports it into a new Session Log and removes the file, so older Miso builds can no longer open it. Older files are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format are skipped; corrupt files still fail strictly. Valid tool results remain usable without a registered implementation.
+- A Session is stored as its Session Log. Opening a `miso-session-v4` or `miso-session-v5` file imports it into a new Session Log and removes the file, so older Miso builds can no longer open it. Files older than v4 are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format, and unreadable child Session Logs, are skipped with a warning; `--continue` also skips an unreadable root Session Log with a warning. Valid tool results remain usable without a registered implementation.
 - A Session's `kind` (Root | Delegated) is required, so a child Session cannot load as a root.
 - A request carrying a Request Id gets one reply: accepted, rejected, or failed when its Session Events could not be logged. A retry with a known Request Id gets the original reply and changes nothing; after a restart this holds only when the request's effect reached the Session Log (a request that wrote no line, or ended Failed, is answered only by the live process).
 - The UI sees only the latest published Session, so each outcome is acted on once and skipped versions lose nothing.

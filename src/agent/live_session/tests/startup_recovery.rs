@@ -36,7 +36,7 @@ fn startup_recovery_gives_the_preserved_outcome_by_value() {
     let (session, submitting, materializing, tool_id) = crashed_session();
 
     let mut draft = SessionDraft::new(session);
-    recover_startup_session(&mut draft).unwrap();
+    recover_startup_session(&mut draft);
     let recovered = draft.session().clone();
 
     assert_eq!(

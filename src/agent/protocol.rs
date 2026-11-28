@@ -295,9 +295,6 @@ impl From<ToolItemUpdateError> for AgentError {
                 ToolItemUpdateError::InvalidToolStatus => {
                     "tool item cannot transition to that status"
                 }
-                ToolItemUpdateError::EventNotApplied(detail) => {
-                    return Self::Other(format!("tool item change did not apply: {detail}"));
-                }
             }
             .to_string(),
         )

@@ -5,7 +5,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::decider::Decided;
-use super::event::{ApplyError, SessionEvent, SessionField};
+use super::event::{SessionEvent, SessionField};
 use super::tool_item::ToolItem;
 use super::{Item, Session, TurnHeader, TurnId, end_time_after};
 use std::collections::HashSet;
@@ -253,14 +253,6 @@ pub enum UserTurnUpdateError {
     InvalidUserSnapshot,
     #[error("user turn batch does not match the current submission")]
     InvalidUserTurnBatch,
-    #[error("the decided events do not apply: {0}")]
-    Apply(String),
-}
-
-impl From<ApplyError> for UserTurnUpdateError {
-    fn from(error: ApplyError) -> Self {
-        Self::Apply(error.to_string())
-    }
 }
 
 /// The deciders for user turns: each reads the Session and returns the Session Events that make
@@ -379,6 +371,7 @@ impl Session {
         })
     }
 
+    // review-decision: a rejected User Turn's text stays in the Session Log after its restoration is acknowledged — the log is append-only with no compaction, it stays private to the user (0600/0700, ADR-0002), and ADR-0011 records the retention. Reconsider if compaction is added or Session Logs leave the user's machine.
     /// Removes a Pending or Materializing turn and records its text for restoration.
     pub fn reject_user_turn(
         &self,

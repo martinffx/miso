@@ -180,7 +180,7 @@ async fn child_log_keeps_terminal_response_and_discards_uncommitted_streaming_te
         let delta = draft.session().response_text_delta("uncommitted").unwrap();
         draft.stream(&delta).unwrap();
     });
-    runtime.flush().await;
+    runtime.flush().await.unwrap();
     assert!(
         store
             .read_child(parent, child.id())
@@ -200,7 +200,7 @@ async fn child_log_keeps_terminal_response_and_discards_uncommitted_streaming_te
             })
             .unwrap();
     });
-    runtime.flush().await;
+    runtime.flush().await.unwrap();
     let settled = view.observe();
     assert_eq!(
         store.read_child(parent, child.id()).unwrap().session,

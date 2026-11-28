@@ -107,7 +107,7 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
     .await
     .unwrap();
     assert_eq!(serde_json::json!(session.todos()), expected["todos"]);
-    runtime.flush().await;
+    runtime.flush().await.unwrap();
     let stored = store.read(session.id()).unwrap().session;
     assert_eq!(stored.todos(), session.todos());
     assert_eq!(
@@ -242,7 +242,7 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
         let id = running_todo(&mut session, &format!("replace_{index}"));
         finish_todo(&mut session, &mut runtime, &mut work, id, todo_success(snapshot.clone())).await.unwrap();
         assert_eq!(serde_json::json!(session.todos()), snapshot["todos"]);
-        runtime.flush().await;
+        runtime.flush().await.unwrap();
         assert_eq!(store.read(session.id()).unwrap().session.todos(), session.todos());
     }
 }
@@ -318,7 +318,7 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
         } else {
             assert_eq!(serde_json::json!(session.todos()), expected["todos"]);
         }
-        runtime.flush().await;
+        runtime.flush().await.unwrap();
         let stored = store.read(original_id).unwrap().session;
         assert_eq!(serde_json::json!(stored.todos()), expected["todos"]);
         assert_eq!(stored.tool_item_status(id), Some(ToolItemStatus::Completed));

@@ -46,7 +46,7 @@ Design: [Session Log](../specs/2026-11-15-session-log/design.md).
 
 The Decision's saving paragraph and the record format are replaced:
 
-- Inside the Agent a Session changes only by Session Events. Pure Deciders check a change and return its events; the Session folds them copy-on-write by id, with no business logic. Streaming text, reasoning and tool progress are Live Deltas: applied and published, never logged.
+- Inside the Agent a Session changes only by Session Events. Side-effect-free Deciders (they may mint ids and timestamps) check a change and return its events; the Session folds them copy-on-write by id, with no business logic. Streaming text, reasoning and tool progress are Live Deltas: applied and published, never logged.
 - Each Session, child included, is stored as an append-only Session Log of numbered JSON lines (`<id>.jsonl`). It replaces the whole-file `miso-session-v5` record and the background saver. A writer thread appends each commit in order and fsyncs at turn and tool settle points; shutdown, `/clear` and a child's completion wait for it. A failed write is reported once and the Session continues in memory, unsaved.
 - A v4 or v5 file is imported into a log on first open and removed, so older builds cannot open it.
 - An exclusive lock on the log allows one Miso process per Session. This closes the overwrite gap noted above.
@@ -60,4 +60,5 @@ Consequences that change:
 - A request's commits are applied and published at once but written as one batch when the request ends. A handler that awaits (Cancel draining the scheduler, `/clear` draining children, Shutdown, a model switch resolving a provider) holds every commit made meanwhile, settled tool results and child imports included; a crash in that window loses them, and recovery marks those tools Interrupted or Cancelled. This is accepted so each request has one atomic effect. Recovery's decisions (Interrupted turn, Cancelled or Interrupted tools) are logged as events.
 - Saving costs one append per settled change rather than a rewrite of the whole Session.
 - The log only grows; there are no stored snapshots or compaction, and open replays the whole log.
+- Text of a withdrawn (rejected) User Turn and acknowledged Pending Restorations stay in the Session Log for the Session's life; the old record rewrite dropped them. Only a root left with no turns and no restorations deletes its log.
 - The lock is advisory and unreliable on network filesystems.

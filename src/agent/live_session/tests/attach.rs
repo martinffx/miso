@@ -21,7 +21,7 @@ fn chunk(live: &LiveSession) -> LiveDelta {
 
 /// The lines on disk once every commit so far is written.
 async fn logged(live: &LiveSession) -> Vec<crate::session_store::log::LogLine> {
-    live.flush().await;
+    live.flush().await.unwrap();
     log_lines(live.store(), live.session().id())
 }
 

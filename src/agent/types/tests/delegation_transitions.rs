@@ -2,7 +2,6 @@
 //! guarantee that a refused or no-op transition publishes nothing (`Same`).
 use super::*;
 use crate::agent::types::delegation::SettleError;
-use crate::agent::types::event::ApplyError;
 use crate::identity::Same;
 
 fn child_of(parent: &Session, outcome: RunOutcome) -> Session {
@@ -126,7 +125,7 @@ fn refused_import_and_settlement_leave_the_session_same() {
     let root_before = root.clone();
     assert!(matches!(
         apply_decider(&mut root, |s| s.settle_delegation(completed())),
-        Err(ApplyError::Settle(SettleError::NotDelegated))
+        Err(SettleError::NotDelegated)
     ));
     assert!(root.same(&root_before));
 

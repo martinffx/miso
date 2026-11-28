@@ -30,8 +30,9 @@ impl<T> Decided<T> {
 }
 
 impl SessionDraft {
-    /// Applies one decider's events and accumulation to the draft. Nothing changes on error.
-    pub(crate) fn apply_decider<T, E: From<ApplyError>>(
+    /// Applies one decider's events and accumulation to the draft. A decider's refusal is its
+    /// error, with nothing changed; its events not applying is a bug, so that panics.
+    pub(crate) fn apply_decider<T, E>(
         &mut self,
         decider: impl FnOnce(&Session) -> Result<Decided<T>, E>,
     ) -> Result<T, E> {
@@ -40,7 +41,8 @@ impl SessionDraft {
             events,
             accumulation,
         } = decider(self.session())?;
-        self.apply(events)?;
+        self.apply(events)
+            .expect("a decider's events apply to the Session it decided against");
         if let Some(accumulation) = accumulation {
             *self.accumulation_mut() = accumulation;
         }
@@ -61,7 +63,7 @@ impl SessionDraft {
 /// Test support: runs `decider` against `session` and folds the result in: decide, then
 /// `update`. A refused decision leaves `session` untouched.
 #[doc(hidden)]
-pub fn apply_decider<T, E: From<ApplyError>>(
+pub fn apply_decider<T, E>(
     session: &mut Session,
     decider: impl FnOnce(&Session) -> Result<Decided<T>, E>,
 ) -> Result<T, E> {
@@ -113,7 +115,9 @@ fn apply_delta(
     decide: impl FnOnce(&Session) -> Option<LiveDelta>,
 ) -> Result<(), AssistantTurnUpdateError> {
     if let Some(delta) = decide(session) {
-        *session = session.stream(&delta)?;
+        *session = session
+            .stream(&delta)
+            .expect("a decider's delta applies to the Session it decided against");
     }
     Ok(())
 }
@@ -122,7 +126,9 @@ fn apply_delta(
 #[doc(hidden)]
 pub fn apply_start_assistant_turn(session: &mut Session) -> Result<(), AssistantTurnUpdateError> {
     let delta = session.start_assistant_turn()?;
-    *session = session.stream(&delta)?;
+    *session = session
+        .stream(&delta)
+        .expect("a decider's delta applies to the Session it decided against");
     Ok(())
 }
 

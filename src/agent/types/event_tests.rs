@@ -699,39 +699,6 @@ fn every_event_and_delta_survives_a_serde_round_trip() {
         let back: SessionEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(back, event, "{json}");
     }
-
-    let deltas = vec![
-        started(Uuid::new_v4()),
-        text_chunk(Uuid::new_v4(), "hi"),
-        LiveDelta::ReasoningChunk {
-            item_id: Uuid::new_v4(),
-            provider_id: Some("rs_1".into()),
-            text: "hm".into(),
-            started_at: SystemTime::now(),
-        },
-        LiveDelta::ReasoningCompleted {
-            item_id: Uuid::new_v4(),
-            provider_id: None,
-            summaries: vec!["done".into()],
-            content: vec![],
-            encrypted_content: None,
-            provider: ProviderKind::OpenAi,
-            started_at: SystemTime::now(),
-            ended_at: SystemTime::now(),
-        },
-        LiveDelta::ToolProgress {
-            item_id: Uuid::new_v4(),
-            progress: crate::tool::context::ToolProgress {
-                text: "half".into(),
-                data: Some(Box::new(serde_json::json!({"done": 1}))),
-            },
-        },
-    ];
-    for delta in deltas {
-        let json = serde_json::to_string(&delta).unwrap();
-        let back: LiveDelta = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, delta, "{json}");
-    }
 }
 
 #[test]

@@ -928,21 +928,13 @@ impl ToolItem {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolItemUpdateError {
     NoActiveAssistantTurn,
     UnknownToolItem,
     RunningToolItem,
     TerminalToolItem,
     InvalidToolStatus,
-    /// The decided events did not apply to the Session; a bug. Carries the apply error.
-    EventNotApplied(String),
-}
-
-impl From<super::event::ApplyError> for ToolItemUpdateError {
-    fn from(error: super::event::ApplyError) -> Self {
-        Self::EventNotApplied(error.to_string())
-    }
 }
 
 #[cfg(test)]
