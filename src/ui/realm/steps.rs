@@ -65,7 +65,7 @@ fn settled_todo_calls(session: &Session) -> usize {
 /// What the agents step has to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct AgentsMoved {
-    /// The children changed: read them (`AgentViews::sync`).
+    /// The children changed: read them (`AgentStore::sync_children`).
     pub children: bool,
     /// The turns or the children changed: record delivered results.
     pub delivery: bool,

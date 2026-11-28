@@ -1,6 +1,11 @@
 //! Test fixture: a real `LiveSession` over a throwaway store, standing in for the Agent.
 
 use crate::agent::live_session::{LiveSession, SessionView, StartupSessionMode};
+use crate::agent::types::{
+    AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, Item, RunOutcome,
+    Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
+};
+use crate::ui::store::AgentStore;
 
 pub(crate) struct LiveFixture {
     pub live: LiveSession,
@@ -21,4 +26,77 @@ impl LiveFixture {
             _dir: dir,
         }
     }
+}
+
+/// A delegated child of `root` running `definition`, settled with `outcome` if given.
+pub(crate) fn child_with_outcome(
+    root: &Session,
+    definition: &str,
+    outcome: Option<RunOutcome>,
+) -> Session {
+    Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            root.id(),
+            "spawn".into(),
+            definition.into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "assignment".into(),
+            },
+            format!("{definition} label"),
+        )
+        .with_outcome(outcome),
+    )
+}
+
+/// A clone of `session` with its delegation outcome replaced, keeping the same session id: the
+/// shape a later published version of the same child arrives in.
+pub(crate) fn with_outcome(session: &Session, outcome: Option<RunOutcome>) -> Session {
+    let metadata = session
+        .delegation()
+        .expect("session under test is always delegated")
+        .clone()
+        .with_outcome(outcome);
+    Session::delegated_from(session.clone(), metadata)
+}
+
+/// Plays the Agent: lists `child` in the root's live state and publishes, then has `store` pin
+/// the root and read its children. Reports whether the store's children changed.
+pub(crate) fn publish_child(
+    fixture: &mut LiveFixture,
+    store: &mut AgentStore,
+    child: Session,
+) -> bool {
+    fixture.live.update(|root| root.live_mut().put_child(child));
+    store.pin_root();
+    store.sync_children()
+}
+
+/// Plays the Agent: the root's turns now carry `settled`'s result, published; `store` pins the
+/// root and reconciles its children. Reports whether the store's children changed.
+pub(crate) fn deliver(
+    fixture: &mut LiveFixture,
+    store: &mut AgentStore,
+    settled: &Session,
+) -> bool {
+    assert!(
+        fixture
+            .live
+            .update(|root| root.import_child_result(settled))
+    );
+    store.pin_root();
+    store.record_delivered_results()
+}
+
+/// An assistant turn still streaming, with one running shell call `item_id`.
+pub(crate) fn running_tool_turn(item_id: uuid::Uuid) -> Turn {
+    Turn::Assistant(AssistantTurn::for_test(
+        TurnStatus::Streaming,
+        chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+        vec![Item::Tool(
+            ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None).with_id(item_id),
+        )],
+    ))
 }

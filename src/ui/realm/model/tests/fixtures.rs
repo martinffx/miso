@@ -222,7 +222,7 @@ pub(super) fn viewport_child_labeled(
 pub(super) fn sync_agent_blocks<T: MisoTerminal>(model: &mut Model<T>, width: u16) {
     let props = crate::ui::realm::components::agent_blocks::agent_blocks_props(
         &model.agent,
-        &model.agents,
+        &model.ui,
         model.phase(),
         width,
         &model.theme(),

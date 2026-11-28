@@ -8,7 +8,9 @@ use crate::config::ModelId;
 use crate::ui::realm::types::AwaitingSubmission;
 use tokio::sync::mpsc;
 
+mod children;
 mod submission;
+pub(crate) use children::{ChildView, child, children_in_launch_order, delivered, session_label};
 pub(crate) use submission::{awaiting, is_awaiting, pending_model};
 
 /// The Agent's command channel, as the UI holds it.
@@ -30,7 +32,7 @@ pub(crate) enum AgentLink {
 }
 
 /// What the Agent Store holds: the pinned root Session, the Agent Link, the submission awaiting
-/// the Agent's answer and the Model ID picked and sent.
+/// the Agent's answer, the Model ID picked and sent, and the child agents.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AgentState {
     /// The root Session pinned by the last `pin_root`; every selector reads it until the next pin.
@@ -40,6 +42,8 @@ pub(crate) struct AgentState {
     awaiting: Option<AwaitingSubmission>,
     /// The Model ID picked and sent, shown until the Session carries it.
     pending_model: Option<ModelId>,
+    /// The child agents, with their launch order and delivered results.
+    children: children::Children,
 }
 
 /// Selector: the Agent can no longer be reached.

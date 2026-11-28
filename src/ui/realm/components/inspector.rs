@@ -1,13 +1,13 @@
 use crate::agent::protocol::Command;
-use crate::ui::realm::agents::{AgentViews, InspectAction, InspectorMsg, InspectorState};
+use crate::ui::realm::agents::{InspectorMsg, InspectorState, inspector_props, sibling};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{phase, terminal_size, theme};
+use crate::ui::store::ui::{UiAction, inspected, phase, terminal_size, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::InspectorView;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::NoUserEvent;
-use tuirealm::event::{Event, Key};
+use tuirealm::event::{Event, Key, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -24,17 +24,15 @@ const HINT: &str = "↑↓ scroll · ←→ siblings · Esc root · Ctrl-C stop 
 pub(crate) struct AgentInspector {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
-    views: Shared<AgentViews>,
     view: InspectorView,
     state: InspectorState,
 }
 
 impl AgentInspector {
-    pub fn new(agent: Shared<AgentStore>, ui: Shared<UiStore>, views: Shared<AgentViews>) -> Self {
+    pub fn new(agent: Shared<AgentStore>, ui: Shared<UiStore>) -> Self {
         Self {
             agent,
             ui,
-            views,
             view: InspectorView::default(),
             state: InspectorState::default(),
         }
@@ -42,18 +40,32 @@ impl AgentInspector {
 
     /// Opens the inspector on `session_id`, scrolled to the top.
     pub fn open(&mut self, session_id: uuid::Uuid) {
-        self.views.borrow_mut().open_inspector(session_id);
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::Inspect(Some(session_id)));
         self.state = InspectorState::default();
     }
 
     /// Esc closes, Ctrl-C stops the viewed child, a sibling key switches to the next child.
     pub fn handle_key(&mut self, key: tuirealm::event::KeyEvent) {
-        let action = self.views.borrow_mut().inspect_key(key);
-        if let InspectAction::Cancel(session_id) = action {
-            self.agent.borrow_mut().dispatch(Command::SessionCommand {
-                session_id,
-                command: Box::new(Command::Cancel),
-            });
+        let Some(viewed) = self.ui.borrow().select(inspected) else {
+            return;
+        };
+        match key.code {
+            Key::Esc => self.ui.borrow_mut().dispatch(UiAction::Inspect(None)),
+            Key::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.agent.borrow_mut().dispatch(Command::SessionCommand {
+                    session_id: viewed,
+                    command: Box::new(Command::Cancel),
+                });
+            }
+            Key::Left | Key::Right => {
+                let next = sibling(self.agent.borrow().state(), viewed, key.code == Key::Right);
+                if let Some(next) = next {
+                    self.ui.borrow_mut().dispatch(UiAction::Inspect(Some(next)));
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -77,7 +89,8 @@ impl Component for AgentInspector {
             let ui = self.ui.borrow();
             (ui.select(phase), ui.select(terminal_size), ui.select(theme))
         };
-        let props = self.views.borrow().inspector_props(width, tick, &theme);
+        let viewed = self.ui.borrow().select(inspected);
+        let props = inspector_props(self.agent.borrow().state(), viewed, width, tick, &theme);
         let view = &mut self.view;
         if let Some(props) = props {
             view.apply_props(props);
@@ -137,11 +150,7 @@ mod tests {
     use tuirealm::event::{KeyEvent, KeyModifiers};
 
     fn inspector() -> AgentInspector {
-        AgentInspector::new(
-            Shared::new(AgentStore::detached()),
-            Shared::default(),
-            Shared::default(),
-        )
+        AgentInspector::new(Shared::new(AgentStore::detached()), Shared::default())
     }
 
     fn key(code: Key) -> Event<NoUserEvent> {
@@ -171,5 +180,113 @@ mod tests {
         inspector.on(&key(Key::PageDown));
         inspector.open(uuid::Uuid::new_v4());
         assert_eq!(inspector.state, InspectorState::default());
+    }
+
+    /// An inspector over a fake Agent whose root lists two children, `first` launched before
+    /// `second`; the commands the Agent receives come back on the receiver.
+    fn with_siblings() -> (
+        AgentInspector,
+        Shared<UiStore>,
+        tokio::sync::mpsc::UnboundedReceiver<Command>,
+        [uuid::Uuid; 2],
+        crate::ui::store::test_support::LiveFixture,
+    ) {
+        use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
+        let mut fixture = LiveFixture::new();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut agent = AgentStore::new(fixture.view.clone(), tx);
+        let first = child_with_outcome(fixture.live.session(), "first-agent", None);
+        let second = child_with_outcome(fixture.live.session(), "second-agent", None);
+        publish_child(&mut fixture, &mut agent, first.clone());
+        publish_child(&mut fixture, &mut agent, second.clone());
+        let ui = Shared::<UiStore>::default();
+        let inspector = AgentInspector::new(Shared::new(agent), ui.clone());
+        (inspector, ui, rx, [first.id(), second.id()], fixture)
+    }
+
+    fn viewed(ui: &Shared<UiStore>) -> Option<uuid::Uuid> {
+        ui.borrow().select(inspected)
+    }
+
+    fn ctrl_c() -> KeyEvent {
+        KeyEvent::new(Key::Char('c'), KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn keys_without_an_open_inspector_do_nothing() {
+        let (mut inspector, ui, mut rx, _, _fixture) = with_siblings();
+
+        for key in [
+            KeyEvent::new(Key::Esc, KeyModifiers::NONE),
+            KeyEvent::new(Key::Right, KeyModifiers::NONE),
+            ctrl_c(),
+        ] {
+            inspector.handle_key(key);
+        }
+
+        assert_eq!(viewed(&ui), None);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn esc_closes_the_inspector() {
+        let (mut inspector, ui, _rx, [first, _], _fixture) = with_siblings();
+        inspector.open(first);
+        assert_eq!(viewed(&ui), Some(first));
+
+        inspector.handle_key(KeyEvent::new(Key::Esc, KeyModifiers::NONE));
+
+        assert_eq!(viewed(&ui), None);
+    }
+
+    #[test]
+    fn ctrl_c_stops_the_viewed_child_without_closing() {
+        let (mut inspector, ui, mut rx, [first, _], _fixture) = with_siblings();
+        inspector.open(first);
+
+        inspector.handle_key(ctrl_c());
+
+        assert_eq!(viewed(&ui), Some(first));
+        let Command::SessionCommand {
+            session_id,
+            command,
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("expected a scoped command");
+        };
+        assert_eq!(session_id, first);
+        assert!(matches!(*command, Command::Cancel));
+    }
+
+    #[test]
+    fn scroll_keys_leave_the_inspector_open_and_send_nothing() {
+        let (mut inspector, ui, mut rx, [first, _], _fixture) = with_siblings();
+        inspector.open(first);
+
+        for code in [
+            Key::Up,
+            Key::Down,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Home,
+            Key::End,
+        ] {
+            assert_eq!(inspector.on(&key(code)), None);
+            assert_eq!(viewed(&ui), Some(first));
+        }
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn sibling_keys_cycle_by_launch_order() {
+        let (mut inspector, ui, _rx, [first, second], _fixture) = with_siblings();
+        inspector.open(first);
+
+        inspector.handle_key(KeyEvent::new(Key::Right, KeyModifiers::NONE));
+        assert_eq!(viewed(&ui), Some(second));
+        inspector.handle_key(KeyEvent::new(Key::Right, KeyModifiers::NONE));
+        assert_eq!(viewed(&ui), Some(first));
+        inspector.handle_key(KeyEvent::new(Key::Left, KeyModifiers::NONE));
+        assert_eq!(viewed(&ui), Some(second));
     }
 }

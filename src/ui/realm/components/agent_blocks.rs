@@ -1,9 +1,9 @@
 //! The Agent Blocks Component: a header and the last few lines of each child still running or
 //! awaiting delivery, below the stream.
 
-use crate::ui::realm::agents::AgentViews;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{phase, terminal_size, theme};
+use crate::ui::store::agent::delivered;
+use crate::ui::store::ui::{hidden_children, phase, terminal_size, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{AgentBlocksProps, AgentBlocksView};
@@ -16,24 +16,23 @@ use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
-/// Selector: the blocks' props from the root's children, the Model's hidden and delivered sets,
-/// the animation `tick` and the terminal width.
+/// Selector: the blocks' props from the root's children, the Agent Store's delivered set, the UI
+/// Store's hidden set, the animation `tick` and the terminal width.
 pub(crate) fn agent_blocks_props(
     agent: &Shared<AgentStore>,
-    views: &Shared<AgentViews>,
+    ui: &Shared<UiStore>,
     tick: usize,
     width: u16,
     theme: &UiTheme,
 ) -> AgentBlocksProps {
+    let agent = agent.borrow();
     let children = agent
-        .borrow()
         .select(|session| session.live().children().clone())
         .unwrap_or_default();
-    let views = views.borrow();
     AgentBlocksProps::new(
         children,
-        views.hidden(),
-        views.delivered(),
+        ui.borrow().select(hidden_children),
+        delivered(agent.state()),
         tick,
         width,
         theme,
@@ -46,7 +45,6 @@ pub(crate) fn agent_blocks_props(
 pub(crate) struct AgentBlocks {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
-    views: Shared<AgentViews>,
     view: Shared<AgentBlocksView>,
 }
 
@@ -54,15 +52,9 @@ impl AgentBlocks {
     pub fn new(
         agent: Shared<AgentStore>,
         ui: Shared<UiStore>,
-        views: Shared<AgentViews>,
         view: Shared<AgentBlocksView>,
     ) -> Self {
-        Self {
-            agent,
-            ui,
-            views,
-            view,
-        }
+        Self { agent, ui, view }
     }
 }
 
@@ -72,7 +64,7 @@ impl Component for AgentBlocks {
             let ui = self.ui.borrow();
             (ui.select(phase), ui.select(terminal_size), ui.select(theme))
         };
-        let props = agent_blocks_props(&self.agent, &self.views, tick, width, &theme);
+        let props = agent_blocks_props(&self.agent, &self.ui, tick, width, &theme);
         self.view.borrow_mut().draw(&props, area, frame);
     }
 
