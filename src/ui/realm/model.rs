@@ -12,6 +12,7 @@ use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::types::{PromptFailure, Session};
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
+use crate::ui::realm::agents::{picker_items, toggle_hidden};
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
 use crate::ui::realm::components::composer::ComposerMount;
@@ -31,11 +32,13 @@ use crate::ui::realm::components::todos::{
 use crate::ui::realm::components::{Composer, GlobalEvents};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
 use crate::ui::realm::prompts::{AppliedPrompt, ItemState, waiting_sessions};
-use crate::ui::realm::slash::{ModeCatalogEntry, PickerKind, render_modal, render_picker_inline};
+use crate::ui::realm::slash::{
+    ModeCatalogEntry, PickerItem, PickerKind, render_modal, render_picker_inline,
+};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, InterruptSource, RealmApp, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{
-    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone, pending_model,
+    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone, pending_model, session_label,
 };
 use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
 use crate::ui::store::turn::{
@@ -43,7 +46,7 @@ use crate::ui::store::turn::{
 };
 use crate::ui::store::turn::{TurnState, TurnSummary};
 use crate::ui::store::ui::{
-    ActiveTheme, PromptAction, UiAction, phase, quit, terminal_size, theme,
+    ActiveTheme, PromptAction, UiAction, inspected, phase, quit, terminal_size, theme,
 };
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, name_for};
@@ -175,7 +178,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// The root the last `observe_session` applied: what each named step compares the new root
     /// with (`steps`).
     observed: Option<Session>,
-    agents: Shared<super::agents::AgentViews>,
     /// The prompt band: the approval, question and Config prompts (shared with their mounted
     /// components), which one is on screen and the rows it wants.
     band: Band,
@@ -310,7 +312,6 @@ impl<T: MisoTerminal> Model<T> {
             #[cfg(test)]
             publisher: parts.publisher,
             observed: None,
-            agents: Default::default(),
             band: Band::new(parts.permission_prompt, parts.question_prompt),
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
@@ -359,11 +360,7 @@ impl<T: MisoTerminal> Model<T> {
     fn mount_inspector(&mut self) -> ApplicationResult<()> {
         self.app.mount(
             Id::AgentInspector,
-            Box::new(AgentInspector::new(
-                self.agent.clone(),
-                self.ui.clone(),
-                self.agents.clone(),
-            )),
+            Box::new(AgentInspector::new(self.agent.clone(), self.ui.clone())),
             Vec::new(),
         )
     }
@@ -390,7 +387,6 @@ impl<T: MisoTerminal> Model<T> {
             Box::new(AgentBlocks::new(
                 self.agent.clone(),
                 self.ui.clone(),
-                self.agents.clone(),
                 self.agent_blocks.clone(),
             )),
             Vec::new(),
@@ -692,8 +688,8 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.dispatch_turn(TurnAction::Notice(None));
         self.band.forget_other_sessions(session.id());
-        let had_children = self.agents.borrow().has_children();
-        self.agents.borrow_mut().clear();
+        let had_children = self.agent.borrow_mut().clear_children();
+        self.ui.borrow_mut().dispatch(UiAction::ForgetChildren);
         self.dispatch_turn(TurnAction::Hold(None));
         self.dispatch_prompts(PromptAction::Cleared);
         self.show_prompt(None);
@@ -718,10 +714,10 @@ impl<T: MisoTerminal> Model<T> {
         let moved = steps::agents(previous, session);
         let mut picker_stale = false;
         if moved.children {
-            picker_stale |= self.agents.borrow_mut().sync(session.live().children());
+            picker_stale |= self.agent.borrow_mut().sync_children();
         }
         if moved.delivery {
-            picker_stale |= self.agents.borrow_mut().record_delivered_results(session);
+            picker_stale |= self.agent.borrow_mut().record_delivered_results();
         }
         picker_stale
     }
@@ -1024,7 +1020,7 @@ impl<T: MisoTerminal> Model<T> {
     fn screen(&self) -> Screen {
         screen(
             self.root().as_ref(),
-            self.agents.borrow().inspected(),
+            self.ui.borrow().select(inspected),
             self.permissions_open(),
             self.band.band(),
         )
@@ -1282,11 +1278,9 @@ impl<T: MisoTerminal> Model<T> {
     /// Shows the head's prompt, or hides whatever is shown when nothing waits.
     fn show_prompt(&mut self, next: Option<Shown>) {
         let waiting = self.ui.borrow().select(|ui| ui.prompts.sessions_waiting());
-        let agents = self.agents.clone();
+        let agent = self.agent.clone();
         let label = move |id| {
-            agents
-                .borrow()
-                .session_label(id)
+            session_label(agent.borrow().state(), id)
                 .unwrap_or("Subagent")
                 .to_owned()
         };
@@ -1434,10 +1428,14 @@ impl<T: MisoTerminal> Model<T> {
         })
     }
 
+    /// The `/agents` picker's rows: the Agent Store's children shown with the UI Store's hidden set.
+    fn agent_picker_rows(&self) -> Vec<PickerItem> {
+        agent_rows(&self.agent, &self.ui)
+    }
+
     fn refresh_agent_picker(&mut self) {
-        let agents = &self.agents;
-        self.pickers
-            .refresh_agents(|| agents.borrow().picker_items());
+        let (agent, ui) = (&self.agent, &self.ui);
+        self.pickers.refresh_agents(|| agent_rows(agent, ui));
     }
 
     /// Writes the Composer text and cursor on the user's behalf. Callers that are not
@@ -1505,7 +1503,7 @@ impl<T: MisoTerminal> Model<T> {
                 }
             }
             PickerEffect::ToggleAgent(id) => {
-                if self.agents.borrow_mut().toggle_hidden(id) {
+                if toggle_hidden(&self.agent, &self.ui, id) {
                     self.refresh_agent_picker();
                 }
             }
@@ -1542,21 +1540,18 @@ impl<T: MisoTerminal> Model<T> {
             self.current_model_name(),
             self.current_mode(),
         );
-        let effect = {
-            let agents = self.agents.borrow();
-            self.pickers.open(
-                kind,
-                OpenSources {
-                    agents: &agents,
-                    metadata: &self.selection_metadata,
-                    provider,
-                    model,
-                    mode,
-                    theme: theme_name,
-                    draft,
-                },
-            )
-        };
+        let effect = self.pickers.open(
+            kind,
+            OpenSources {
+                agents: self.agent_picker_rows(),
+                metadata: &self.selection_metadata,
+                provider,
+                model,
+                mode,
+                theme: theme_name,
+                draft,
+            },
+        );
         self.apply_picker_effect(effect);
     }
 
@@ -1852,7 +1847,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn restore_terminal(&mut self) -> io::Result<()> {
-        self.agents.borrow_mut().close_inspector();
+        self.ui.borrow_mut().dispatch(UiAction::Inspect(None));
         if let Some(terminal) = self.terminal.as_mut() {
             terminal.set_inspection(false)?;
         }
@@ -2024,13 +2019,8 @@ impl<T: MisoTerminal> Model<T> {
             prompt_rows: self.band.published_rows(),
         };
         layout::measure(inputs, |budget| {
-            let blocks = agent_blocks_props(
-                &self.agent,
-                &self.agents,
-                self.phase(),
-                width,
-                &self.theme(),
-            );
+            let blocks =
+                agent_blocks_props(&self.agent, &self.ui, self.phase(), width, &self.theme());
             self.agent_blocks
                 .borrow_mut()
                 .desired_height(&blocks, budget)
@@ -2051,3 +2041,9 @@ mod restorations;
 mod submission;
 #[cfg(test)]
 mod tests;
+
+/// The `/agents` picker's rows: the Agent Store's children shown with the UI Store's hidden set.
+fn agent_rows(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) -> Vec<PickerItem> {
+    let agent = agent.borrow();
+    ui.borrow().select(|ui| picker_items(agent.state(), ui))
+}

@@ -23,7 +23,6 @@ use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::ProviderEntry;
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
-use crate::ui::realm::agents::AgentViews;
 use crate::ui::realm::components::composer::PickerRoute;
 use crate::ui::realm::file_reference::{FileReference, FileSearch, rank_file_references};
 use crate::ui::realm::slash::catalog::command_catalog;
@@ -205,7 +204,8 @@ impl ActivePicker {
 
 /// What the Model knows that a picker's rows are built from, read when one opens.
 pub(super) struct OpenSources<'a> {
-    pub agents: &'a AgentViews,
+    /// The `/agents` rows, one per child in launch order; none until a child launches.
+    pub agents: Vec<PickerItem>,
     pub metadata: &'a StartupSelectionMetadata,
     /// The provider of the Session's model; `None` before the first snapshot.
     pub provider: Option<ProviderKind>,
@@ -362,7 +362,7 @@ impl Pickers {
         let Ok(kind) = OpenablePicker::try_from(kind) else {
             return PickerEffect::None;
         };
-        if kind == OpenablePicker::Agents && !sources.agents.has_children() {
+        if kind == OpenablePicker::Agents && sources.agents.is_empty() {
             return PickerEffect::None;
         }
         let mut builtins = HashSet::new();
@@ -373,7 +373,7 @@ impl Pickers {
                 catalog.items
             }
             OpenablePicker::Help => Vec::new(),
-            OpenablePicker::Agents => sources.agents.picker_items(),
+            OpenablePicker::Agents => sources.agents,
             OpenablePicker::Files => {
                 self.start_search(sources.metadata);
                 let mut items = self.file_items("");

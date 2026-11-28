@@ -6,12 +6,11 @@ fn pickers() -> Pickers {
 }
 
 fn open_with(pickers: &mut Pickers, kind: PickerKind, draft: &str) -> PickerEffect {
-    let agents = AgentViews::default();
     let metadata = StartupSelectionMetadata::default();
     pickers.open(
         kind,
         OpenSources {
-            agents: &agents,
+            agents: Vec::new(),
             metadata: &metadata,
             provider: None,
             model: "gpt-5.5".to_string(),

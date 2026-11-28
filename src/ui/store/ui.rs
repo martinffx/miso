@@ -9,6 +9,7 @@ use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
 use std::time::Instant;
+use uuid::Uuid;
 
 /// The size used until the terminal has been read, and when it cannot be.
 pub(crate) const FALLBACK_TERMINAL_SIZE: (u16, u16) = (0, 24);
@@ -64,6 +65,10 @@ pub(crate) struct UiState {
     pub applied_prompt: AppliedPrompt,
     /// The active theme, written by `/theme`, the Themes picker and `/config`.
     pub theme: ActiveTheme,
+    /// Running children the user hid from the agent blocks.
+    pub hidden_children: imbl::HashSet<Uuid>,
+    /// The child the inspector is showing, if it is open.
+    pub inspected: Option<Uuid>,
 }
 
 impl Default for UiState {
@@ -79,6 +84,8 @@ impl Default for UiState {
             prompts: PromptQueue::default(),
             applied_prompt: AppliedPrompt::default(),
             theme: ActiveTheme::default(),
+            hidden_children: imbl::HashSet::new(),
+            inspected: None,
         }
     }
 }
@@ -121,6 +128,12 @@ pub(crate) enum UiAction {
     Prompts(PromptAction),
     /// This theme is now active.
     Theme(Box<ActiveTheme>),
+    /// Child `id` is hidden from the agent blocks if it was shown, shown if it was hidden.
+    ToggleChildHidden(Uuid),
+    /// The inspector shows this child, or is closed.
+    Inspect(Option<Uuid>),
+    /// A new Session has no children to hide and none to inspect.
+    ForgetChildren,
 }
 
 /// The pure reducer: `fn(state, action) -> state`.
@@ -158,6 +171,19 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
         },
         UiAction::Theme(theme) => UiState {
             theme: *theme,
+            ..state
+        },
+        UiAction::ToggleChildHidden(id) => {
+            let mut state = state;
+            if state.hidden_children.remove(&id).is_none() {
+                state.hidden_children.insert(id);
+            }
+            state
+        }
+        UiAction::Inspect(inspected) => UiState { inspected, ..state },
+        UiAction::ForgetChildren => UiState {
+            hidden_children: imbl::HashSet::new(),
+            inspected: None,
             ..state
         },
         UiAction::Prompts(action) => {
@@ -200,6 +226,16 @@ pub(crate) fn checklist_expanded(state: &UiState) -> bool {
 /// Selector: the resolved theme.
 pub(crate) fn theme(state: &UiState) -> UiTheme {
     state.theme.theme.clone()
+}
+
+/// Selector: the running children the user hid.
+pub(crate) fn hidden_children(state: &UiState) -> imbl::HashSet<Uuid> {
+    state.hidden_children.clone()
+}
+
+/// Selector: the child the inspector is showing, if it is open.
+pub(crate) fn inspected(state: &UiState) -> Option<Uuid> {
+    state.inspected
 }
 
 #[derive(Debug, Default)]
@@ -293,5 +329,25 @@ mod tests {
         store.dispatch(UiAction::Resized(10, 10));
         assert_eq!(store.select(|ui| ui.theme.name), "dracula");
         assert_eq!(store.select(theme), theme::resolve("dracula"));
+    }
+
+    #[test]
+    fn hiding_toggles_inspecting_replaces_and_a_new_session_forgets_both() {
+        let mut store = UiStore::default();
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        store.dispatch(UiAction::ToggleChildHidden(first));
+        store.dispatch(UiAction::ToggleChildHidden(second));
+        store.dispatch(UiAction::ToggleChildHidden(first));
+        let hidden = store.select(hidden_children);
+        assert!(hidden.contains(&second) && !hidden.contains(&first));
+
+        assert_eq!(store.select(inspected), None);
+        store.dispatch(UiAction::Inspect(Some(first)));
+        store.dispatch(UiAction::Inspect(Some(second)));
+        assert_eq!(store.select(inspected), Some(second));
+
+        store.dispatch(UiAction::ForgetChildren);
+        assert!(store.select(hidden_children).is_empty());
+        assert_eq!(store.select(inspected), None);
     }
 }
