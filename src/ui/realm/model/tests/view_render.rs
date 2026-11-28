@@ -107,7 +107,7 @@ fn a_signal_quits_the_run_loop_despite_an_unsent_draft_and_an_open_question() {
 
     model.run_loop().unwrap();
 
-    assert!(model.quit);
+    assert!(model.quit());
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn run_loop_inserts_startup_banner_before_rendering() {
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
-    model.quit = true;
+    model.request_quit();
 
     model.run_loop().unwrap();
 

@@ -34,13 +34,17 @@ use crate::ui::realm::prompts::{AppliedPrompt, ItemState, waiting_sessions};
 use crate::ui::realm::slash::{ModeCatalogEntry, PickerKind, render_modal, render_picker_inline};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, InterruptSource, RealmApp, SubmissionSource, UiMsg};
-use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone};
+use crate::ui::store::agent::{
+    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone, pending_model,
+};
 use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnInputs, TurnOverride, shown_turn,
 };
 use crate::ui::store::turn::{TurnState, TurnSummary};
-use crate::ui::store::ui::{ActiveTheme, PromptAction, UiAction, phase, terminal_size, theme};
+use crate::ui::store::ui::{
+    ActiveTheme, PromptAction, UiAction, phase, quit, terminal_size, theme,
+};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, name_for};
 use crate::ui::views::agent_header::{SessionTurns, TickReprojectionMemo};
@@ -203,7 +207,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// When the last frame Tick finished drawing, so Ticks that stacked up behind a slow frame
     /// are merged into it instead of each drawing again.
     last_tick_frame: Option<Instant>,
-    quit: bool,
     /// Set by the process when a signal ends the run; the UI then quits whatever is unsent.
     external_quit: Option<Arc<std::sync::atomic::AtomicBool>>,
     selection_metadata: StartupSelectionMetadata,
@@ -297,11 +300,12 @@ impl<T: MisoTerminal> Model<T> {
             })));
         let pickers = Pickers::new(parts.spawn_file_reference_search, background_tx.clone());
         let composer = Shared::new(parts.composer.with_picker_route(pickers.route()));
-        let submission = Submission::new(composer.clone(), ui.clone());
+        let agent = Shared::new(opts.agent);
+        let submission = Submission::new(composer.clone(), agent.clone());
         let mut model = Self {
             app: Self::app_with_composer(composer.clone(), parts.listener_cfg)?,
             terminal: opts.terminal,
-            agent: Shared::new(opts.agent),
+            agent,
             ui,
             #[cfg(test)]
             publisher: parts.publisher,
@@ -322,7 +326,6 @@ impl<T: MisoTerminal> Model<T> {
             git_schedule: ProbeSchedule::Idle,
             clock: opts.clock.clone(),
             last_tick_frame: None,
-            quit: false,
             external_quit: None,
             selection_metadata: opts.selection_metadata,
             pickers,
@@ -549,6 +552,14 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
+    fn quit(&self) -> bool {
+        self.ui.borrow().select(quit)
+    }
+
+    fn request_quit(&mut self) {
+        self.ui.borrow_mut().dispatch(UiAction::Quit(true));
+    }
+
     fn disarm_exit(&mut self) {
         self.ui.borrow_mut().dispatch(UiAction::Exit(None));
     }
@@ -623,7 +634,7 @@ impl<T: MisoTerminal> Model<T> {
             || crate::command::registry::is_quit(&self.composer_text()))
             && !self.band.question_active()
         {
-            self.quit = true;
+            self.request_quit();
         } else {
             if !matches!(self.turn_summary(), TurnSummary::Error(_)) {
                 self.write_turn(TurnSummary::Error(
@@ -774,9 +785,7 @@ impl<T: MisoTerminal> Model<T> {
         let inputs_moved = steps::turn_inputs(previous, session);
         // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
         // model already in force, which changes no Session slice.
-        if self.pending_model().as_ref() == Some(&session.settings().model) {
-            self.set_pending_model(None);
-        }
+        self.agent.borrow_mut().reconcile_pending_model();
         let reported = preparation_moved && self.report_preparation_failures(session);
         let Some(error) = session.live().error() else {
             return;
@@ -797,7 +806,7 @@ impl<T: MisoTerminal> Model<T> {
             .is_some_and(|handled| Arc::ptr_eq(handled, error))
         {
             self.dispatch_turn(TurnAction::ErrorHandled(Arc::clone(error)));
-            self.set_pending_model(None);
+            self.agent.borrow_mut().clear_pending_model();
         }
     }
 
@@ -837,7 +846,7 @@ impl<T: MisoTerminal> Model<T> {
             && self.submission.is_awaiting(outcome.id)
         {
             match &outcome.result {
-                Ok(accepted) => self.finish_accepted_submission(accepted.clone()),
+                Ok(accepted) => self.finish_accepted_submission(outcome.id, accepted.clone()),
                 Err(error) => {
                     self.finish_failed_submission();
                     self.show_failure(error.to_string());
@@ -990,7 +999,7 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::CycleMode => self.cycle_mode(),
             UiMsg::Interrupt(source) => self.interrupt(source),
             #[cfg(test)]
-            UiMsg::Quit => self.quit = true,
+            UiMsg::Quit => self.request_quit(),
         }
     }
 
@@ -1087,8 +1096,8 @@ impl<T: MisoTerminal> Model<T> {
         self.flush_restorations();
     }
 
-    fn finish_accepted_submission(&mut self, accepted: AcceptedSubmission) {
-        let Some(awaiting) = self.submission.end() else {
+    fn finish_accepted_submission(&mut self, id: uuid::Uuid, accepted: AcceptedSubmission) {
+        let Some(awaiting) = self.submission.end_for(id) else {
             return;
         };
         if self.submission.settle(&awaiting) {
@@ -1123,7 +1132,7 @@ impl<T: MisoTerminal> Model<T> {
             AcceptedSubmission::Builtin(Builtin::NewSession) => {}
             // The Agent answers `/provider` with a picker or a failure, never this.
             AcceptedSubmission::Builtin(Builtin::ChooseProvider) => {}
-            AcceptedSubmission::Builtin(Builtin::Exit) => self.quit = true,
+            AcceptedSubmission::Builtin(Builtin::Exit) => self.request_quit(),
         }
         self.flush_restorations();
     }
@@ -1210,24 +1219,19 @@ impl<T: MisoTerminal> Model<T> {
         }
         // Without an Agent to answer, `/quit` is the one built-in the UI can honour.
         if agent_gone(self.agent.borrow().state()) && crate::command::registry::is_quit(&text) {
-            self.quit = true;
+            self.request_quit();
             return;
         }
-        let submission_id = uuid::Uuid::new_v4();
         // The Agent owns what the text means and whether it is acceptable
         // (blank, oversized, blocked Skill); the UI sends it unchanged.
-        self.agent.borrow_mut().dispatch(Command::SubmitComposer {
-            submission_id,
-            text: text.clone(),
-        });
-        if agent_error(self.agent.borrow().state()).is_some() {
-            if crate::command::registry::is_quit(&text) {
-                self.quit = true;
+        let is_quit = crate::command::registry::is_quit(&text);
+        if !self.submission.begin(text, source) {
+            if is_quit {
+                self.request_quit();
             }
             return;
         }
         self.close_picker();
-        self.submission.begin(submission_id, source);
         self.dispatch_turn(TurnAction::Notice(None));
     }
 
@@ -1578,19 +1582,12 @@ impl<T: MisoTerminal> Model<T> {
     /// cross-provider one waits for the Agent's snapshot, so the Status Bar never
     /// names a model the Agent has not switched to.
     fn set_model(&mut self, model_id: ModelId) {
-        let same_provider = self.current_provider() == Some(model_id.provider());
+        let startup_provider = self.current_provider();
         if self
             .agent
             .borrow_mut()
-            .dispatch(Command::SetModel(model_id.clone()))
+            .set_model(model_id, startup_provider)
         {
-            // Selecting the model in force publishes nothing, so no change would clear it, unless
-            // an earlier pick is still in flight: that one will publish first, so keep showing
-            // this pick until its own snapshot arrives.
-            let in_flight = self.pending_model().is_some();
-            let pending = (same_provider && (in_flight || !self.is_current_model(&model_id)))
-                .then_some(model_id);
-            self.set_pending_model(pending);
             self.close_picker();
         }
     }
@@ -1654,16 +1651,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// The Model ID picked and sent, shown until the Session carries it.
     fn pending_model(&self) -> Option<ModelId> {
-        self.ui.borrow().select(|ui| ui.pending_model.clone())
-    }
-
-    fn set_pending_model(&mut self, model: Option<ModelId>) {
-        self.ui.borrow_mut().dispatch(UiAction::PendingModel(model));
-    }
-
-    fn is_current_model(&self, model: &ModelId) -> bool {
-        self.root()
-            .is_some_and(|session| &session.settings().model == model)
+        pending_model(self.agent.borrow().state()).cloned()
     }
 
     /// The mode in force: the Session's once published, the startup mode before that.
@@ -1751,7 +1739,7 @@ impl<T: MisoTerminal> Model<T> {
             // (see the early returns above), so the exit confirmation is not armed here.
             let now = self.now();
             if self.ui.borrow().select(|ui| ui.exit.is_armed(now)) {
-                self.quit = true;
+                self.request_quit();
             } else {
                 self.ui.borrow_mut().dispatch(UiAction::Exit(Some(now)));
             }
@@ -1793,13 +1781,13 @@ impl<T: MisoTerminal> Model<T> {
         self.request_git_probe();
         self.draw_frame()?;
 
-        while !self.quit {
+        while !self.quit() {
             if self
                 .external_quit
                 .as_ref()
                 .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
             {
-                self.quit = true;
+                self.request_quit();
                 break;
             }
             let messages = self

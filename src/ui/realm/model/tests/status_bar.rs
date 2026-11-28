@@ -273,7 +273,7 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
         !model.submission.is_awaiting_any(),
         "the submission is failed and the Composer unlocked"
     );
-    assert!(!model.quit, "a draft is left to send, so Miso stays");
+    assert!(!model.quit(), "a draft is left to send, so Miso stays");
     assert_eq!(model.composer_text(), "keep me");
     assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
     // Further frames do nothing more.
@@ -315,11 +315,11 @@ fn a_frame_quits_when_the_agent_is_gone_and_nothing_is_left_to_send() {
     model.publish(Session::default());
     let publisher = model.publisher.take().unwrap();
     drop(publisher.live);
-    assert!(!model.quit);
+    assert!(!model.quit());
 
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
-    assert!(model.quit);
+    assert!(model.quit());
 }
 
 #[test]

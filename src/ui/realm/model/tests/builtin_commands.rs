@@ -83,9 +83,9 @@ fn quit_and_exit_end_the_ui_only_after_exit_is_accepted() {
     for text in ["/quit", "/exit"] {
         let (mut model, mut rx) = sink_model();
         let id = submit_pasted(&mut model, &mut rx, text);
-        assert!(!model.quit, "{text}: not before the Agent shuts down");
+        assert!(!model.quit(), "{text}: not before the Agent shuts down");
         accept(&mut model, id, AcceptedSubmission::Builtin(Builtin::Exit));
-        assert!(model.quit, "{text}");
+        assert!(model.quit(), "{text}");
     }
 }
 

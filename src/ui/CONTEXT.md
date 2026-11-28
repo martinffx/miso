@@ -24,11 +24,11 @@ _Avoid_: Model, global state.
 Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or because the Session it publishes closed. It never returns to connected.
 
 **Agent Store**:
-The UI's one seam to the Agent: it holds the latest published Session, accepts Commands for the Agent, and records the Agent Link.
+The UI's one seam to the Agent: it holds the latest published Session, accepts Commands for the Agent, and records the Agent Link, the submission awaiting the Agent's answer and the Model ID picked and sent until the Session carries it.
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Session View (the unrendered read access it wraps), Agent handle.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase and the submission awaiting an answer. Each fact has one owner and is written by the event that changes it, never copied in from the Model. It changes only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase and whether Miso is to quit. Each fact has one owner and is written by the event that changes it, never copied in from the Model. It changes only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:

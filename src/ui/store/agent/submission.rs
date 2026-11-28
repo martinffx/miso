@@ -1,0 +1,251 @@
+//! The Agent Store's submission slice: the submission awaiting the Agent's answer, and the Model
+//! ID picked and sent but not yet in the Session.
+
+use super::{AgentState, AgentStore};
+use crate::agent::protocol::Command;
+use crate::config::{ModelId, ProviderKind};
+use crate::ui::realm::types::{AwaitingSubmission, SubmissionSource};
+use uuid::Uuid;
+
+/// Selector: the submission awaiting the Agent's answer.
+pub(crate) fn awaiting(state: &AgentState) -> Option<&AwaitingSubmission> {
+    state.awaiting.as_ref()
+}
+
+/// Selector: the submission `id` is the one awaiting the Agent's answer.
+pub(crate) fn is_awaiting(state: &AgentState, id: Uuid) -> bool {
+    awaiting(state).is_some_and(|awaiting| awaiting.id == id)
+}
+
+/// Selector: the Model ID picked and sent, shown until the Session carries it.
+pub(crate) fn pending_model(state: &AgentState) -> Option<&ModelId> {
+    state.pending_model.as_ref()
+}
+
+impl AgentStore {
+    /// Sends `text` to the Agent unchanged and records the submission as awaiting its answer.
+    /// None when the Agent is gone: nothing is awaited, and the link says so.
+    pub(crate) fn submit(&mut self, text: String, source: SubmissionSource) -> Option<Uuid> {
+        let id = Uuid::new_v4();
+        self.dispatch(Command::SubmitComposer {
+            submission_id: id,
+            text,
+        });
+        if super::agent_error(&self.state).is_some() {
+            return None;
+        }
+        self.state.awaiting = Some(AwaitingSubmission { id, source });
+        Some(id)
+    }
+
+    /// Ends the wait for the outcome of `id`; none, and the wait stands, for any other submission.
+    pub(crate) fn settle(&mut self, id: Uuid) -> Option<AwaitingSubmission> {
+        is_awaiting(&self.state, id)
+            .then(|| self.state.awaiting.take())
+            .flatten()
+    }
+
+    /// Ends the wait whatever the submission, as when the Agent is gone.
+    pub(crate) fn abandon_awaiting(&mut self) -> Option<AwaitingSubmission> {
+        self.state.awaiting.take()
+    }
+
+    /// Sends `SetModel` and says whether it reached the Agent. A same-provider pick shows at
+    /// once; a cross-provider one waits for the Agent's Session, so nothing names a model the
+    /// Agent has not switched to.
+    /// `startup_provider` stands for the provider in force until the first Session is pinned.
+    pub(crate) fn set_model(
+        &mut self,
+        model_id: ModelId,
+        startup_provider: Option<ProviderKind>,
+    ) -> bool {
+        let (provider, is_current) = match self.root() {
+            Some(root) => (
+                Some(root.settings().model.provider()),
+                root.settings().model == model_id,
+            ),
+            None => (startup_provider, false),
+        };
+        let same_provider = provider == Some(model_id.provider());
+        if !self.dispatch(Command::SetModel(model_id.clone())) {
+            return false;
+        }
+        // Selecting the model in force publishes nothing, so no change would clear it, unless an
+        // earlier pick is still in flight: that one publishes first, so keep showing this pick
+        // until its own Session arrives.
+        let in_flight = self.state.pending_model.is_some();
+        self.state.pending_model =
+            (same_provider && (in_flight || !is_current)).then_some(model_id);
+        true
+    }
+
+    /// Drops the pending Model ID once the pinned root carries it. Level-triggered, so it also
+    /// settles a switch to the model already in force, which changes no Session slice.
+    pub(crate) fn reconcile_pending_model(&mut self) {
+        let carried = self.root().map(|root| &root.settings().model);
+        if self.state.pending_model.as_ref() == carried {
+            self.state.pending_model = None;
+        }
+    }
+
+    /// Drops the pending Model ID: the Agent reported an error, and a rejected switch leaves the
+    /// old model in force.
+    pub(crate) fn clear_pending_model(&mut self) {
+        self.state.pending_model = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::protocol::AgentError;
+    use crate::ui::store::test_support::LiveFixture;
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    fn store() -> (AgentStore, UnboundedReceiver<Command>, LiveFixture) {
+        let fixture = LiveFixture::new();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut store = AgentStore::new(fixture.view.clone(), tx);
+        store.pin_root();
+        (store, rx, fixture)
+    }
+
+    fn model_other_than_current(fixture: &LiveFixture) -> ModelId {
+        let current = fixture.live.session().settings().model.to_string();
+        let other = if current == "openai/gpt-5.5" {
+            "openai/gpt-6.1-sol"
+        } else {
+            "openai/gpt-5.5"
+        };
+        other.parse().unwrap()
+    }
+
+    #[test]
+    fn submit_sends_the_command_and_records_the_wait() {
+        let (mut store, mut rx, _fixture) = store();
+
+        let id = store.submit("hi".into(), SubmissionSource::Picker).unwrap();
+
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::SubmitComposer {
+                submission_id: id,
+                text: "hi".into()
+            }
+        );
+        assert!(is_awaiting(store.state(), id));
+        assert_eq!(awaiting(store.state()).map(|a| a.id), Some(id));
+    }
+
+    #[test]
+    fn submit_to_a_gone_agent_awaits_nothing() {
+        let (mut store, rx, _fixture) = store();
+        drop(rx);
+
+        assert!(
+            store
+                .submit("hi".into(), SubmissionSource::Picker)
+                .is_none()
+        );
+        assert!(awaiting(store.state()).is_none());
+    }
+
+    #[test]
+    fn a_settled_submission_clears_the_wait_only_for_its_id() {
+        let (mut store, _rx, _fixture) = store();
+        let id = store.submit("hi".into(), SubmissionSource::Picker).unwrap();
+
+        assert!(store.settle(Uuid::new_v4()).is_none());
+        assert!(is_awaiting(store.state(), id));
+        assert_eq!(store.settle(id).map(|a| a.id), Some(id));
+        assert!(awaiting(store.state()).is_none());
+        assert!(store.settle(id).is_none());
+    }
+
+    #[test]
+    fn abandoning_ends_the_wait_whatever_it_is() {
+        let (mut store, _rx, _fixture) = store();
+        store.submit("hi".into(), SubmissionSource::Picker);
+
+        assert!(store.abandon_awaiting().is_some());
+        assert!(awaiting(store.state()).is_none());
+        assert!(store.abandon_awaiting().is_none());
+    }
+
+    #[test]
+    fn the_pending_model_clears_when_the_session_carries_it() {
+        let (mut store, mut rx, mut fixture) = store();
+        let other = model_other_than_current(&fixture);
+
+        assert!(store.set_model(other.clone(), None));
+        assert_eq!(rx.try_recv().unwrap(), Command::SetModel(other.clone()));
+        assert_eq!(pending_model(store.state()), Some(&other));
+
+        store.reconcile_pending_model();
+        assert_eq!(pending_model(store.state()), Some(&other));
+
+        let mut next = fixture.live.session().clone();
+        next.set_model(other.clone());
+        fixture.live.publish(&next);
+        store.pin_root();
+        store.reconcile_pending_model();
+        assert_eq!(pending_model(store.state()), None);
+    }
+
+    #[test]
+    fn picking_the_model_in_force_stays_unpending_until_an_earlier_pick_is_in_flight() {
+        let (mut store, _rx, fixture) = store();
+        let current = fixture.live.session().settings().model.clone();
+        let other = model_other_than_current(&fixture);
+
+        store.set_model(current.clone(), None);
+        assert_eq!(pending_model(store.state()), None);
+
+        store.set_model(other, None);
+        store.set_model(current.clone(), None);
+        assert_eq!(pending_model(store.state()), Some(&current));
+        store.reconcile_pending_model();
+        assert_eq!(pending_model(store.state()), None);
+    }
+
+    #[test]
+    fn a_pending_model_survives_the_reconcile_and_is_dropped_by_a_handled_error() {
+        let (mut store, _rx, mut fixture) = store();
+        let other = model_other_than_current(&fixture);
+        let mut errored = fixture.live.session().clone();
+        errored
+            .live_mut()
+            .set_error(AgentError::Other("boom".into()));
+        fixture.live.publish(&errored);
+        store.pin_root();
+
+        store.set_model(other.clone(), None);
+        store.reconcile_pending_model();
+        assert_eq!(pending_model(store.state()), Some(&other));
+
+        store.clear_pending_model();
+        assert_eq!(pending_model(store.state()), None);
+    }
+
+    #[test]
+    fn before_the_first_session_the_startup_provider_decides_whether_a_pick_shows() {
+        let mut store = AgentStore::detached();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        store = store.with_sink(tx);
+        let model: ModelId = "openai/gpt-5.5".parse().unwrap();
+
+        store.set_model(model.clone(), Some(ProviderKind::OpenRouter));
+        assert_eq!(pending_model(store.state()), None);
+        store.set_model(model.clone(), Some(model.provider()));
+        assert_eq!(pending_model(store.state()), Some(&model));
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_sent_is_not_pending() {
+        let (mut store, rx, fixture) = store();
+        drop(rx);
+
+        assert!(!store.set_model(model_other_than_current(&fixture), None));
+        assert_eq!(pending_model(store.state()), None);
+    }
+}

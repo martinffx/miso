@@ -2,6 +2,7 @@
 
 use crate::ui::component::Memo;
 use crate::ui::realm::types::UiMsg;
+use crate::ui::store::agent::pending_model;
 use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
@@ -26,17 +27,14 @@ pub(crate) fn status_bar_props(
     startup_model: &str,
     theme: &UiTheme,
 ) -> StatusBarProps {
-    let (pending_model, git) = ui
-        .borrow()
-        .select(|ui| (ui.pending_model.clone(), ui.git.clone()));
-    let model = pending_model
-        .map(|model| model.to_string())
-        .unwrap_or_else(|| {
-            agent
-                .borrow()
-                .select(|session| session.settings().model.to_string())
-                .unwrap_or_else(|| startup_model.to_owned())
-        });
+    let git = ui.borrow().select(|ui| ui.git.clone());
+    let pending = pending_model(agent.borrow().state()).cloned();
+    let model = pending.map(|model| model.to_string()).unwrap_or_else(|| {
+        agent
+            .borrow()
+            .select(|session| session.settings().model.to_string())
+            .unwrap_or_else(|| startup_model.to_owned())
+    });
     StatusBarProps {
         model,
         git,
@@ -107,7 +105,9 @@ impl AppComponent<UiMsg, NoUserEvent> for StatusBar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::protocol::Command;
     use crate::config::ModelId;
+    use crate::ui::store::test_support::LiveFixture;
     use crate::ui::store::ui::{ActiveTheme, UiAction};
     use crate::ui::views::footer::{DiffStat, GitSnapshot};
 
@@ -121,20 +121,44 @@ mod tests {
         }
     }
 
-    fn set_footer(ui: &Shared<UiStore>, model: &str, git: Option<GitSnapshot>) {
-        let mut ui = ui.borrow_mut();
-        ui.dispatch(UiAction::PendingModel(Some(
-            format!("openai/{model}").parse::<ModelId>().unwrap(),
-        )));
+    /// An Agent Store whose Session carries a model other than the ones the tests pick, so a pick
+    /// is pending; the fixture and the receiver keep the Agent reachable.
+    struct Agent {
+        store: Shared<AgentStore>,
+        _fixture: LiveFixture,
+        _rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    }
+
+    fn agent() -> Agent {
+        let mut fixture = LiveFixture::new();
+        let mut session = fixture.live.session().clone();
+        session.set_model("openai/current".parse().unwrap());
+        fixture.live.publish(&session);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut store = AgentStore::new(fixture.view.clone(), tx);
+        store.pin_root();
+        Agent {
+            store: Shared::new(store),
+            _fixture: fixture,
+            _rx: rx,
+        }
+    }
+
+    fn set_footer(agent: &Agent, ui: &Shared<UiStore>, model: &str, git: Option<GitSnapshot>) {
+        agent
+            .store
+            .borrow_mut()
+            .set_model(format!("openai/{model}").parse::<ModelId>().unwrap(), None);
         if let Some(git) = git {
-            ui.dispatch(UiAction::Git(git));
+            ui.borrow_mut().dispatch(UiAction::Git(git));
         }
     }
 
     fn row(model: &str, git: Option<GitSnapshot>) -> String {
         let ui = Shared::new(UiStore::default());
-        set_footer(&ui, model, git);
-        let mut bar = StatusBar::new(Shared::new(AgentStore::detached()), ui, "startup".into());
+        let agent = agent();
+        set_footer(&agent, &ui, model, git);
+        let mut bar = StatusBar::new(agent.store.clone(), ui, "startup".into());
         drawn(&mut bar)
     }
 
@@ -156,12 +180,9 @@ mod tests {
     #[test]
     fn an_unchanged_frame_reuses_the_line_and_a_new_model_git_or_theme_rebuilds_it() {
         let ui = Shared::new(UiStore::default());
-        let mut bar = StatusBar::new(
-            Shared::new(AgentStore::detached()),
-            ui.clone(),
-            "startup".into(),
-        );
-        set_footer(&ui, "gpt-5", None);
+        let agent = agent();
+        let mut bar = StatusBar::new(agent.store.clone(), ui.clone(), "startup".into());
+        set_footer(&agent, &ui, "gpt-5", None);
         assert_eq!(drawn(&mut bar), "  Model: openai/gpt-5");
         let first = bar.current_line();
         assert_eq!(drawn(&mut bar), "  Model: openai/gpt-5");
@@ -170,7 +191,7 @@ mod tests {
             "an unchanged frame reuses the line"
         );
 
-        set_footer(&ui, "gpt-6", None);
+        set_footer(&agent, &ui, "gpt-6", None);
         assert_eq!(drawn(&mut bar), "  Model: openai/gpt-6");
         let after_model = bar.current_line();
         assert!(
@@ -178,7 +199,7 @@ mod tests {
             "a new model rebuilds the line"
         );
 
-        set_footer(&ui, "gpt-6", Some(branch(Some((3, 1)))));
+        set_footer(&agent, &ui, "gpt-6", Some(branch(Some((3, 1)))));
         assert_eq!(drawn(&mut bar), "  Model: openai/gpt-6   ⎇ main  (+3,-1)");
         let after_git = bar.current_line();
         assert!(

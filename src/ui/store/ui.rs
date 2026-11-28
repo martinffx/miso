@@ -1,12 +1,10 @@
 //! The UI Store: a concrete reducer for the UI facts the root layout and several Components
 //! share. It holds the terminal size, whether the Checklist is expanded, and the facts the footer,
-//! the Activity Row and the Model act on (the frame's phase, the submission awaiting an answer, the
-//! Git Snapshot, the Model ID picked, the Exit Confirmation, the active theme), each written by the
-//! event that changes it.
+//! the Activity Row and the Model act on (the frame's phase, the Git Snapshot, the Exit
+//! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
 use crate::agent::types::ItemId;
-use crate::config::ModelId;
-use crate::ui::realm::types::{AppliedPrompt, AwaitingSubmission, PromptQueue, WaitingSession};
+use crate::ui::realm::types::{AppliedPrompt, PromptQueue, WaitingSession};
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
@@ -50,14 +48,12 @@ pub(crate) struct UiState {
     /// The animation phase of the current frame, written once at the start of each frame; 0
     /// before the first.
     pub phase: usize,
-    /// A submission was sent and the Agent has not answered.
-    pub awaiting: Option<AwaitingSubmission>,
     /// The latest Git Snapshot, once a probe has returned one.
     pub git: Option<GitSnapshot>,
-    /// The Model ID picked and sent, shown until the Session carries it.
-    pub pending_model: Option<ModelId>,
     /// Whether the Exit Confirmation window is open.
     pub exit: ExitConfirmation,
+    /// The run loop ends: something asked Miso to quit.
+    pub quit: bool,
     /// The history-dependent state of the turn summary.
     pub turn: TurnState,
     /// The sessions with something waiting in first-waited order, and the decisions and replies
@@ -76,10 +72,9 @@ impl Default for UiState {
             size: FALLBACK_TERMINAL_SIZE,
             checklist_expanded: false,
             phase: 0,
-            awaiting: None,
             git: None,
-            pending_model: None,
             exit: ExitConfirmation::Disarmed,
+            quit: false,
             turn: TurnState::default(),
             prompts: PromptQueue::default(),
             applied_prompt: AppliedPrompt::default(),
@@ -114,14 +109,12 @@ pub(crate) enum UiAction {
     CollapseChecklist,
     /// A frame began in this animation phase.
     Phase(usize),
-    /// A submission is awaiting the Agent's answer, or none is.
-    Awaiting(Option<AwaitingSubmission>),
     /// A probe returned this Git Snapshot.
     Git(GitSnapshot),
-    /// This Model ID was picked and sent, or none is pending.
-    PendingModel(Option<ModelId>),
     /// The Exit Confirmation window opened at this time, or closed.
     Exit(Option<Instant>),
+    /// Miso is to quit, or not.
+    Quit(bool),
     /// The turn summary's history changed.
     Turn(TurnAction),
     /// The prompt queue changed.
@@ -146,15 +139,11 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             ..state
         },
         UiAction::Phase(phase) => UiState { phase, ..state },
-        UiAction::Awaiting(awaiting) => UiState { awaiting, ..state },
         UiAction::Git(snapshot) => UiState {
             git: Some(snapshot),
             ..state
         },
-        UiAction::PendingModel(pending_model) => UiState {
-            pending_model,
-            ..state
-        },
+        UiAction::Quit(quit) => UiState { quit, ..state },
         UiAction::Exit(now) => UiState {
             exit: now.map_or(ExitConfirmation::Disarmed, |now| {
                 let mut exit = ExitConfirmation::Disarmed;
@@ -196,6 +185,11 @@ pub(crate) fn terminal_size(state: &UiState) -> (u16, u16) {
 /// Selector: the animation phase of the current frame.
 pub(crate) fn phase(state: &UiState) -> usize {
     state.phase
+}
+
+/// Selector: whether Miso is to quit.
+pub(crate) fn quit(state: &UiState) -> bool {
+    state.quit
 }
 
 /// Selector: whether the Checklist is expanded.
@@ -266,7 +260,6 @@ mod tests {
         store.dispatch(UiAction::Resized(10, 10));
         assert_eq!(store.select(phase), 3);
         store.dispatch(UiAction::Git(GitSnapshot::NoBranch));
-        store.dispatch(UiAction::PendingModel(None));
         assert_eq!(
             store.select(|ui| ui.git.clone()),
             Some(GitSnapshot::NoBranch)
@@ -276,6 +269,19 @@ mod tests {
         assert!(store.select(|ui| ui.exit.is_armed(now)));
         store.dispatch(UiAction::Exit(None));
         assert!(!store.select(|ui| ui.exit.is_armed(now)));
+    }
+
+    #[test]
+    fn quit_is_off_until_asked_then_stays_on_until_withdrawn() {
+        let mut store = UiStore::default();
+        assert!(!store.select(quit));
+        store.dispatch(UiAction::Resized(10, 10));
+        assert!(!store.select(quit));
+        store.dispatch(UiAction::Quit(true));
+        store.dispatch(UiAction::Phase(1));
+        assert!(store.select(quit));
+        store.dispatch(UiAction::Quit(false));
+        assert!(!store.select(quit));
     }
 
     #[test]

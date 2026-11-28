@@ -10,50 +10,54 @@ use crate::skills::SkillCatalog;
 use crate::ui::realm::components::composer::Composer;
 use crate::ui::realm::composer_history::ComposerHistory;
 use crate::ui::realm::types::{AwaitingSubmission, SubmissionSource};
-use crate::ui::store::ui::UiAction;
-use crate::ui::store::{Shared, UiStore};
+use crate::ui::store::agent::{awaiting, is_awaiting};
+use crate::ui::store::{AgentStore, Shared};
 
 pub(super) struct Submission {
     composer: Shared<Composer>,
-    ui: Shared<UiStore>,
+    agent: Shared<AgentStore>,
     /// Accepted Composer submissions for this Miso run, across Sessions.
     history: ComposerHistory,
 }
 
 impl Submission {
-    pub(super) fn new(composer: Shared<Composer>, ui: Shared<UiStore>) -> Self {
+    pub(super) fn new(composer: Shared<Composer>, agent: Shared<AgentStore>) -> Self {
         Self {
             composer,
-            ui,
+            agent,
             history: ComposerHistory::new(),
         }
     }
 
     /// Whether any submission is awaiting the Agent's answer.
     pub(super) fn is_awaiting_any(&self) -> bool {
-        self.ui.borrow().select(|ui| ui.awaiting.is_some())
+        awaiting(self.agent.borrow().state()).is_some()
     }
 
     pub(super) fn is_awaiting(&self, submission_id: uuid::Uuid) -> bool {
-        self.ui.borrow().select(|ui| {
-            ui.awaiting
-                .as_ref()
-                .is_some_and(|awaiting| awaiting.id == submission_id)
-        })
+        is_awaiting(self.agent.borrow().state(), submission_id)
     }
 
-    /// Starts awaiting `id` and locks the Composer.
-    pub(super) fn begin(&mut self, id: uuid::Uuid, source: SubmissionSource) {
-        self.ui
-            .borrow_mut()
-            .dispatch(UiAction::Awaiting(Some(AwaitingSubmission { id, source })));
-        self.composer.borrow_mut().set_locked(true);
+    /// Sends `text` to the Agent through the Agent Store and, if it was sent, locks the Composer
+    /// until the answer arrives. False when the Agent is gone.
+    pub(super) fn begin(&mut self, text: String, source: SubmissionSource) -> bool {
+        let sent = self.agent.borrow_mut().submit(text, source).is_some();
+        if sent {
+            self.composer.borrow_mut().set_locked(true);
+        }
+        sent
     }
 
-    /// Ends the wait and unlocks the Composer.
+    /// Ends the wait for the outcome of `id` and unlocks the Composer.
+    pub(super) fn end_for(&mut self, id: uuid::Uuid) -> Option<AwaitingSubmission> {
+        let awaiting = self.agent.borrow_mut().settle(id)?;
+        self.composer.borrow_mut().set_locked(false);
+        Some(awaiting)
+    }
+
+    /// Ends the wait whatever the submission and unlocks the Composer.
     pub(super) fn end(&mut self) -> Option<AwaitingSubmission> {
-        let awaiting = self.ui.borrow().select(|ui| ui.awaiting.clone())?;
-        self.ui.borrow_mut().dispatch(UiAction::Awaiting(None));
+        let awaiting = self.agent.borrow_mut().abandon_awaiting()?;
         self.composer.borrow_mut().set_locked(false);
         Some(awaiting)
     }
@@ -114,19 +118,23 @@ mod tests {
 
     fn submission() -> (Submission, Shared<Composer>) {
         let composer = Shared::new(Composer::new());
-        (
-            Submission::new(composer.clone(), Shared::<UiStore>::default()),
-            composer,
-        )
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        // A dropped receiver would make the Agent gone, so it lives as long as the process.
+        std::mem::forget(rx);
+        let agent = Shared::new(AgentStore::detached().with_sink(tx));
+        (Submission::new(composer.clone(), agent), composer)
     }
 
-    fn sent(draft: &str) -> (uuid::Uuid, SubmissionSource) {
-        (
-            uuid::Uuid::new_v4(),
-            SubmissionSource::Composer {
-                draft: draft.into(),
-            },
-        )
+    /// Begins a submission and returns its id.
+    fn begin(submission: &mut Submission, text: &str, source: SubmissionSource) -> uuid::Uuid {
+        assert!(submission.begin(text.to_string(), source));
+        awaiting(submission.agent.borrow().state()).unwrap().id
+    }
+
+    fn from_draft(draft: &str) -> SubmissionSource {
+        SubmissionSource::Composer {
+            draft: draft.into(),
+        }
     }
 
     fn type_into(composer: &Shared<Composer>, text: &str) {
@@ -149,10 +157,9 @@ mod tests {
     #[test]
     fn the_composer_is_locked_exactly_while_a_submission_is_awaiting() {
         let (mut submission, composer) = submission();
-        let (id, source) = sent("hi");
         assert!(!locked(&composer));
 
-        submission.begin(id, source);
+        let id = begin(&mut submission, "hi", from_draft("hi"));
         assert!(submission.is_awaiting(id));
         assert!(submission.is_awaiting_any());
         assert!(locked(&composer));
@@ -165,11 +172,23 @@ mod tests {
     }
 
     #[test]
+    fn only_the_awaited_submission_ends_the_wait_for_its_id() {
+        let (mut submission, composer) = submission();
+        let id = begin(&mut submission, "hi", from_draft("hi"));
+
+        assert!(submission.end_for(uuid::Uuid::new_v4()).is_none());
+        assert!(submission.is_awaiting(id));
+        assert!(locked(&composer));
+
+        assert!(submission.end_for(id).is_some());
+        assert!(!locked(&composer));
+    }
+
+    #[test]
     fn an_accepted_draft_is_cleared_and_recalled_from_history() {
         let (mut submission, composer) = submission();
         type_into(&composer, "hello");
-        let (id, source) = sent("hello");
-        submission.begin(id, source);
+        begin(&mut submission, "hello", from_draft("hello"));
 
         let awaiting = submission.end().unwrap();
         assert!(submission.settle(&awaiting));
@@ -182,8 +201,7 @@ mod tests {
     fn an_edited_draft_is_recorded_but_not_cleared() {
         let (mut submission, composer) = submission();
         type_into(&composer, "hello");
-        let (id, source) = sent("hello");
-        submission.begin(id, source);
+        begin(&mut submission, "hello", from_draft("hello"));
         type_into(&composer, "hello again");
 
         let awaiting = submission.end().unwrap();
@@ -198,8 +216,7 @@ mod tests {
     fn a_submission_that_is_not_the_draft_leaves_history_and_the_draft_alone() {
         let (mut submission, composer) = submission();
         type_into(&composer, "draft");
-        let (id, _) = sent("");
-        submission.begin(id, SubmissionSource::Picker);
+        begin(&mut submission, "/new", SubmissionSource::Picker);
 
         let awaiting = submission.end().unwrap();
         assert!(!submission.settle(&awaiting));

@@ -31,7 +31,7 @@ fn process_realm_messages_updates_model_without_old_msg_channel() {
 
     model.process_realm_messages(vec![UiMsg::Tick, UiMsg::Quit]);
 
-    assert!(model.quit);
+    assert!(model.quit());
 }
 
 #[test]
