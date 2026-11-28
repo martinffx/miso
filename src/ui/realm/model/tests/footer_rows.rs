@@ -12,7 +12,10 @@ fn selecting_the_current_model_leaves_no_pending_model() {
         rx.try_recv().unwrap(),
         Command::SetModel("openai/gpt-6.1-sol".parse().unwrap())
     );
-    assert_eq!(model.pending_model(), None);
+    assert_eq!(
+        crate::ui::store::agent::pending_model(model.agent.borrow().state()).cloned(),
+        None
+    );
     assert_eq!(status_text(&model), "  Model: openai/gpt-6.1-sol");
 }
 
@@ -228,6 +231,9 @@ fn picking_the_current_model_after_an_in_flight_pick_shows_the_current_model() {
     assert_eq!(status_text(&model), "  Model: openai/gpt-6.1-sol");
 
     model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
-    assert_eq!(model.pending_model(), None);
+    assert_eq!(
+        crate::ui::store::agent::pending_model(model.agent.borrow().state()).cloned(),
+        None
+    );
     assert_eq!(status_text(&model), "  Model: openai/gpt-6.1-sol");
 }

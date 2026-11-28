@@ -1,8 +1,9 @@
 //! The Status Bar Component: the Model ID in force, the git branch and its diff.
 
+use crate::config::ModelId;
 use crate::ui::component::Memo;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::agent::pending_model;
+use crate::ui::store::agent::model_name;
 use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
@@ -28,15 +29,8 @@ pub(crate) fn status_bar_props(
     theme: &UiTheme,
 ) -> StatusBarProps {
     let git = ui.borrow().select(|ui| ui.git.clone());
-    let pending = pending_model(agent.borrow().state()).cloned();
-    let model = pending.map(|model| model.to_string()).unwrap_or_else(|| {
-        agent
-            .borrow()
-            .select(|session| session.settings().model.to_string())
-            .unwrap_or_else(|| startup_model.to_owned())
-    });
     StatusBarProps {
-        model,
+        model: model_name(&agent.borrow(), startup_model, ModelId::to_string),
         git,
         theme: theme.clone(),
     }

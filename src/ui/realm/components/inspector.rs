@@ -1,4 +1,3 @@
-use crate::agent::protocol::Command;
 use crate::ui::realm::agents::{InspectorMsg, InspectorState, inspector_props, sibling};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::{UiAction, inspected, phase, terminal_size, theme};
@@ -53,10 +52,7 @@ impl AgentInspector {
         match key.code {
             Key::Esc => self.ui.borrow_mut().dispatch(UiAction::Inspect(None)),
             Key::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.agent.borrow_mut().dispatch(Command::SessionCommand {
-                    session_id: viewed,
-                    command: Box::new(Command::Cancel),
-                });
+                self.agent.borrow_mut().cancel(Some(viewed));
             }
             Key::Left | Key::Right => {
                 let next = sibling(self.agent.borrow().state(), viewed, key.code == Key::Right);
@@ -147,6 +143,7 @@ impl AppComponent<UiMsg, NoUserEvent> for AgentInspector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::protocol::Command;
     use tuirealm::event::{KeyEvent, KeyModifiers};
 
     fn inspector() -> AgentInspector {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::protocol::Command;
 use crate::auth::CredentialStatus;
 use crate::config::EnvLock;
 use crate::ui::realm::components::prompt::{system_clock, test_support};

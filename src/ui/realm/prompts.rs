@@ -6,7 +6,6 @@
 
 use std::collections::HashSet;
 
-use crate::agent::protocol::Command;
 use crate::agent::types::{ItemId, Session};
 
 /// Which session a prompt belongs to.
@@ -145,7 +144,7 @@ pub(crate) enum Interrupt {
     /// The prompt took the key and there is nothing to send.
     Handled,
     /// The key cancels the turn of the prompt's own session.
-    Cancel(Command),
+    Cancel(uuid::Uuid),
     /// The key denies each of these waiting calls of a Subagent Run.
     Deny(Vec<ItemId>),
 }
@@ -172,10 +171,7 @@ pub(crate) fn interrupt(head: Option<&PromptHead>, drawn: bool) -> Interrupt {
         return Interrupt::NotMine;
     }
     match head.owner {
-        Owner::Root(session_id) => Interrupt::Cancel(Command::SessionCommand {
-            session_id,
-            command: Box::new(Command::Cancel),
-        }),
+        Owner::Root(session_id) => Interrupt::Cancel(session_id),
         // A child's prompt: deny every waiting call rather than cancelling the child.
         // Stopping a child remains available only from its own inspector (Ctrl-C there).
         Owner::Child(_) => Interrupt::Deny(
@@ -641,13 +637,7 @@ mod tests {
             Owner::Root(root),
             vec![(uuid::Uuid::new_v4(), ItemState::Open)],
         );
-        assert_eq!(
-            interrupt(Some(&head), true),
-            Interrupt::Cancel(Command::SessionCommand {
-                session_id: root,
-                command: Box::new(Command::Cancel),
-            })
-        );
+        assert_eq!(interrupt(Some(&head), true), Interrupt::Cancel(root));
 
         let (open, sent) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         let head = calls_head(

@@ -7,7 +7,7 @@ use super::steps::{self, ChecklistMove};
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
 use crate::agent::protocol::QuestionId;
-use crate::agent::protocol::{Command, Decision, DecisionRejection};
+use crate::agent::protocol::{Decision, DecisionRejection};
 use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::types::{PromptFailure, Session};
 use crate::config::{ModelId, ProviderKind};
@@ -35,7 +35,7 @@ use crate::ui::realm::slash::{
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, InterruptSource, RealmApp, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{
-    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone, pending_model, prompt_head,
+    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone, mode, model_name, prompt_head,
 };
 use crate::ui::store::screen::{
     Base, Keys, PromptKind, Screen, screen, shown_prompt, waiting_prompt,
@@ -1169,10 +1169,7 @@ impl<T: MisoTerminal> Model<T> {
         for (session_id, turn_ids) in taken.acknowledgements {
             self.agent
                 .borrow_mut()
-                .dispatch(Command::AcknowledgeRestoration {
-                    session_id,
-                    turn_ids,
-                });
+                .ack_restoration(session_id, turn_ids);
         }
     }
 
@@ -1356,7 +1353,7 @@ impl<T: MisoTerminal> Model<T> {
             PickerEffect::ChooseModels(provider) => {
                 // Another provider's current model is not in this catalog.
                 let current = if self.current_provider() == Some(provider) {
-                    self.current_model_name()
+                    self.picker_model_name()
                 } else {
                     String::new()
                 };
@@ -1384,7 +1381,7 @@ impl<T: MisoTerminal> Model<T> {
             }
             PickerEffect::SetModel(model) => self.set_model(model),
             PickerEffect::SetMode(mode) => {
-                if self.agent.borrow_mut().dispatch(Command::SetMode(mode)) {
+                if self.agent.borrow_mut().set_mode(mode) {
                     self.close_picker();
                 }
             }
@@ -1433,8 +1430,8 @@ impl<T: MisoTerminal> Model<T> {
         let (draft, provider, model, mode) = (
             self.composer_text(),
             self.current_provider(),
-            self.current_model_name(),
-            self.current_mode(),
+            self.picker_model_name(),
+            self.mode(),
         );
         let effect = self.pickers.open(
             kind,
@@ -1492,14 +1489,12 @@ impl<T: MisoTerminal> Model<T> {
             .selection_metadata
             .modes
             .iter()
-            .position(|mode| mode.id == self.current_mode());
+            .position(|mode| mode.id == self.mode());
         let next_index =
             current_index.map_or(0, |index| (index + 1) % self.selection_metadata.modes.len());
         let next_mode = self.selection_metadata.modes[next_index].id.clone();
 
-        self.agent
-            .borrow_mut()
-            .dispatch(Command::SetMode(next_mode));
+        self.agent.borrow_mut().set_mode(next_mode);
     }
 
     /// The mounted Component with this `id`, as its concrete type.
@@ -1539,27 +1534,18 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// The Model ID picked and sent, shown until the Session carries it.
-    fn pending_model(&self) -> Option<ModelId> {
-        pending_model(self.agent.borrow().state()).cloned()
-    }
-
     /// The mode in force: the Session's once published, the startup mode before that.
-    fn current_mode(&self) -> String {
-        self.root()
-            .map(|session| session.live().mode().to_owned())
-            .filter(|mode| !mode.is_empty())
-            .unwrap_or_else(|| self.selection_metadata.current_mode.clone())
+    fn mode(&self) -> String {
+        mode(&self.agent.borrow(), &self.selection_metadata.current_mode)
     }
 
-    fn current_model_name(&self) -> String {
-        if let Some(model) = self.pending_model() {
-            return StartupSelectionMetadata::picker_model_name(&model);
-        }
-
-        self.root()
-            .map(|session| StartupSelectionMetadata::picker_model_name(&session.settings().model))
-            .unwrap_or_else(|| self.selection_metadata.current_model.clone())
+    /// The Model ID in force as the picker catalog spells it.
+    fn picker_model_name(&self) -> String {
+        model_name(
+            &self.agent.borrow(),
+            &self.selection_metadata.current_model,
+            StartupSelectionMetadata::picker_model_name,
+        )
     }
 
     fn current_theme_name(&self) -> &'static str {
@@ -1590,8 +1576,8 @@ impl<T: MisoTerminal> Model<T> {
         match interrupt(head.as_ref(), drawn) {
             Interrupt::NotMine => {}
             Interrupt::Handled => return,
-            Interrupt::Cancel(command) => {
-                self.agent.borrow_mut().dispatch(command);
+            Interrupt::Cancel(session_id) => {
+                self.agent.borrow_mut().cancel(Some(session_id));
                 return;
             }
             Interrupt::Deny(ids) => {
@@ -1613,7 +1599,7 @@ impl<T: MisoTerminal> Model<T> {
                 TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
             );
         if has_active_work && !agent_gone(self.agent.borrow().state()) {
-            self.agent.borrow_mut().dispatch(Command::Cancel);
+            self.agent.borrow_mut().cancel(None);
             if agent_error(self.agent.borrow().state()).is_some() {
                 return;
             }

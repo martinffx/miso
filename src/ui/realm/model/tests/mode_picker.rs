@@ -58,11 +58,11 @@ fn mode_selection_sends_set_mode_and_waits_for_acknowledgement() {
         !frame_text(&mut model).contains("prompt mode"),
         "PickerSelect must close the mode picker"
     );
-    assert_eq!(model.current_mode(), "code");
+    assert_eq!(current_mode(&model), "code");
 
     model.update_published(|session| session.live_mut().set_mode("plan"));
 
-    assert_eq!(model.current_mode(), "plan");
+    assert_eq!(current_mode(&model), "plan");
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn cycle_mode_sends_next_mode_without_submitting_composer_text() {
 
     assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".to_string()));
     assert!(rx.try_recv().is_err());
-    assert_eq!(model.current_mode(), "code");
+    assert_eq!(current_mode(&model), "code");
 }
 
 #[test]
@@ -117,4 +117,11 @@ fn cycle_mode_is_ignored_while_picker_is_open() {
         before,
         "CycleMode must be a no-op while the mode picker is open"
     );
+}
+
+fn current_mode<T: MisoTerminal>(model: &Model<T>) -> String {
+    crate::ui::store::agent::mode(
+        &model.agent.borrow(),
+        &model.selection_metadata.current_mode,
+    )
 }

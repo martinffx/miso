@@ -195,16 +195,17 @@ fn model_dispatches_existing_agent_command_protocol() {
     )
     .unwrap();
 
-    model.agent.borrow_mut().dispatch(Command::SubmitComposer {
-        submission_id: uuid::Uuid::nil(),
-        text: "hello".into(),
-    });
-    model.agent.borrow_mut().dispatch(Command::Cancel);
+    let id = model
+        .agent
+        .borrow_mut()
+        .submit("hello".into(), SubmissionSource::Picker)
+        .unwrap();
+    model.agent.borrow_mut().cancel(None);
 
     assert_eq!(
         rx.try_recv().unwrap(),
         Command::SubmitComposer {
-            submission_id: uuid::Uuid::nil(),
+            submission_id: id,
             text: "hello".into(),
         }
     );
