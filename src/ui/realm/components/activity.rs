@@ -2,7 +2,7 @@
 
 use crate::ui::component::Memo;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::agent::{agent_error, agent_gone};
+use crate::ui::store::agent::{agent_error, agent_gone, awaiting};
 use crate::ui::store::turn::TurnSummary;
 use crate::ui::store::turn::{SessionTurnMemo, shown_turn};
 use crate::ui::store::{AgentStore, Shared, UiStore};
@@ -32,9 +32,8 @@ pub(crate) fn activity_props(
             state.turn.hold.is_some(),
         )
     });
-    let (awaiting, tick) = ui
-        .borrow()
-        .select(|state| (state.awaiting.is_some(), state.phase));
+    let tick = ui.borrow().select(|state| state.phase);
+    let awaiting = awaiting(agent.borrow().state()).is_some();
     // The Agent being gone is shown over the turn as a failure, unless the turn already failed.
     let gone = agent_gone(agent.borrow().state());
     let turn = match (agent_error(agent.borrow().state()), shown.summary) {
@@ -111,7 +110,7 @@ impl AppComponent<UiMsg, NoUserEvent> for ActivityRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::realm::types::{AwaitingSubmission, SubmissionSource};
+    use crate::ui::realm::types::SubmissionSource;
     use crate::ui::store::ui::UiAction;
 
     /// The row the Activity Row draws.
@@ -132,18 +131,19 @@ mod tests {
     #[test]
     fn an_unchanged_frame_reuses_the_text_and_a_spinner_tick_rebuilds_it() {
         let ui = Shared::new(UiStore::default());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let agent = Shared::new(AgentStore::detached().with_sink(tx));
         let mut row = ActivityRow::new(
-            Shared::new(AgentStore::detached()),
+            agent.clone(),
             ui.clone(),
             Shared::new(SessionTurnMemo::default()),
         );
         let awaiting = |tick| {
-            let mut ui = ui.borrow_mut();
-            ui.dispatch(UiAction::Awaiting(Some(AwaitingSubmission {
-                id: uuid::Uuid::nil(),
-                source: SubmissionSource::Picker,
-            })));
-            ui.dispatch(UiAction::Phase(tick));
+            agent.borrow_mut().abandon_awaiting();
+            agent
+                .borrow_mut()
+                .submit("hi".into(), SubmissionSource::Picker);
+            ui.borrow_mut().dispatch(UiAction::Phase(tick));
         };
         awaiting(0);
         assert_eq!(drawn(&mut row), "⠋ working...");

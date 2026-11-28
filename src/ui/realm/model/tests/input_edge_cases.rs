@@ -11,7 +11,7 @@ fn ctrl_c_under_an_approval_overlay_neither_arms_nor_quits() {
     model.update(ctrl_c());
     model.update(ctrl_c());
 
-    assert!(!model.quit, "a prompt on screen owns Ctrl-C");
+    assert!(!model.quit(), "a prompt on screen owns Ctrl-C");
     assert_eq!(
         mode_line_text(&model),
         "  ⏵⏵ code mode (shift+tab to cycle)"
@@ -47,7 +47,7 @@ fn quit_exits_locally_when_the_command_channel_is_closed() {
 
     model.update(UiMsg::SubmitComposer("/quit".to_string()));
 
-    assert!(model.quit);
+    assert!(model.quit());
 }
 
 fn model_with_live_agent() -> (
@@ -67,11 +67,11 @@ fn quit_exits_locally_once_the_agent_has_disconnected() {
     let (mut model, mut rx) = model_with_live_agent();
     paste_text(&mut model, "a draft the disconnect must not discard");
     model.disconnect_agent();
-    assert!(!model.quit, "a non-empty draft is kept");
+    assert!(!model.quit(), "a non-empty draft is kept");
 
     model.update(UiMsg::SubmitComposer("/quit".to_string()));
 
-    assert!(model.quit);
+    assert!(model.quit());
     assert!(rx.try_recv().is_err(), "there is no Agent to ask");
 }
 
@@ -82,7 +82,7 @@ fn a_disconnect_with_quit_still_in_the_composer_exits() {
 
     model.disconnect_agent();
 
-    assert!(model.quit);
+    assert!(model.quit());
 }
 
 #[test]

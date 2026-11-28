@@ -450,10 +450,10 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/exit");
     model.accept_published(id, AcceptedSubmission::Builtin(Builtin::Exit));
-    assert!(model.quit);
-    model.quit = false;
+    assert!(model.quit());
+    model.ui.borrow_mut().dispatch(UiAction::Quit(false));
     republish_unrelated(&mut model, 3);
-    assert!(!model.quit);
+    assert!(!model.quit());
 
     // /clear clears the draft once; what the user types afterwards stays.
     let (mut model, mut rx) = sink_model();

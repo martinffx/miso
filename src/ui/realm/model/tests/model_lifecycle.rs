@@ -90,7 +90,7 @@ fn update_handles_quit() {
             .unwrap();
 
     model.update(crate::ui::realm::types::UiMsg::Quit);
-    assert!(model.quit);
+    assert!(model.quit());
 }
 
 #[test]
@@ -251,7 +251,7 @@ fn disconnect_after_submission_failure_keeps_draft_available() {
     model.disconnect_agent();
     drop(command_rx);
     model.observe_agent();
-    assert!(!model.quit);
+    assert!(!model.quit());
     assert_eq!(model.composer_text(), "keep me");
     assert_eq!(activity_text(&model), "error: disk full");
     model
@@ -272,5 +272,5 @@ fn agent_closed_quits_when_the_agent_is_gone() {
 
     model.disconnect_agent();
 
-    assert!(model.quit);
+    assert!(model.quit());
 }

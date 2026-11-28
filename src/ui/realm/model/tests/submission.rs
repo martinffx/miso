@@ -198,7 +198,7 @@ fn submit_composer_preserves_input_and_surfaces_error_when_agent_channel_is_clos
 
     model.update(UiMsg::SubmitComposer("a".to_string()));
 
-    assert!(!model.quit);
+    assert!(!model.quit());
     assert_eq!(model.composer_text(), "a");
     assert_eq!(
         activity_text(&model),
@@ -286,11 +286,11 @@ fn interrupt_idle_empty_prompts_then_quits_on_second_press() {
     assert!(rx.try_recv().is_err());
     assert_eq!(model.turn_summary(), TurnSummary::Idle);
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
-    assert!(!model.quit);
+    assert!(!model.quit());
 
     model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
-    assert!(model.quit);
+    assert!(model.quit());
 }
 
 #[test]
@@ -316,11 +316,11 @@ fn a_ready_turn_retained_after_a_provider_failure_does_not_block_exit() {
 
     assert!(rx.try_recv().is_err());
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
-    assert!(!model.quit);
+    assert!(!model.quit());
 
     model.update(ctrl_c());
 
-    assert!(model.quit);
+    assert!(model.quit());
 }
 
 #[test]
@@ -339,5 +339,5 @@ fn interrupt_idle_non_empty_composer_clears_text() {
     model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     assert_eq!(model.composer_text(), "");
-    assert!(!model.quit);
+    assert!(!model.quit());
 }

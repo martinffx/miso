@@ -228,7 +228,7 @@ fn question_disconnect_keeps_the_question_without_success_or_quit() {
     question_key(&mut model, tuirealm::event::Key::Tab);
     question_key(&mut model, tuirealm::event::Key::Char('x'));
     model.disconnect_agent();
-    assert!(!model.quit);
+    assert!(!model.quit());
     assert_eq!(model.app.focus(), Some(&Id::Question));
     assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
     // The first Esc only leaves the note; the second declines, and with the agent gone that
@@ -242,7 +242,7 @@ fn question_disconnect_keeps_the_question_without_success_or_quit() {
     assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
     model.interrupt(InterruptSource::CtrlC);
     model.interrupt(InterruptSource::CtrlC);
-    assert!(model.quit);
+    assert!(model.quit());
 }
 
 #[test]

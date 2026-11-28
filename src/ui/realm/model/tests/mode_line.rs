@@ -64,7 +64,7 @@ fn a_second_press_inside_the_window_quits() {
     clock.advance(Duration::from_millis(1499));
     model.update(ctrl_c());
 
-    assert!(model.quit);
+    assert!(model.quit());
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn a_press_after_the_window_arms_again_instead_of_quitting() {
     clock.advance(Duration::from_millis(1500));
     model.update(ctrl_c());
 
-    assert!(!model.quit);
+    assert!(!model.quit());
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
 }
 
@@ -91,7 +91,7 @@ fn editing_the_composer_disarms_the_exit_prompt() {
         "  ⏵⏵ code mode (shift+tab to cycle)"
     );
     model.update(ctrl_c());
-    assert!(!model.quit, "the next press must arm again, not quit");
+    assert!(!model.quit(), "the next press must arm again, not quit");
 }
 
 #[test]
@@ -154,7 +154,7 @@ fn interrupt_with_a_non_empty_composer_does_not_arm_the_exit_prompt() {
     );
     model.update(ctrl_c());
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
-    assert!(!model.quit);
+    assert!(!model.quit());
 }
 
 #[test]
@@ -206,7 +206,7 @@ fn esc_on_an_idle_empty_composer_neither_arms_nor_quits() {
     model.update(esc());
     model.update(esc());
 
-    assert!(!model.quit);
+    assert!(!model.quit());
     assert_eq!(
         mode_line_text(&model),
         "  ⏵⏵ code mode (shift+tab to cycle)"
@@ -220,10 +220,10 @@ fn esc_inside_the_exit_window_does_not_confirm_the_exit() {
 
     model.update(esc());
 
-    assert!(!model.quit);
+    assert!(!model.quit());
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
     model.update(ctrl_c());
-    assert!(model.quit);
+    assert!(model.quit());
 }
 
 #[test]
@@ -253,5 +253,5 @@ fn esc_still_clears_a_draft() {
     model.update(esc());
 
     assert_eq!(model.composer_text(), "");
-    assert!(!model.quit);
+    assert!(!model.quit());
 }

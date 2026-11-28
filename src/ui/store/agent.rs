@@ -4,7 +4,12 @@
 use crate::agent::live_session::SessionView;
 use crate::agent::protocol::Command;
 use crate::agent::types::Session;
+use crate::config::ModelId;
+use crate::ui::realm::types::AwaitingSubmission;
 use tokio::sync::mpsc;
+
+mod submission;
+pub(crate) use submission::{awaiting, is_awaiting, pending_model};
 
 /// The Agent's command channel, as the UI holds it.
 pub type AgentCommandSink = mpsc::UnboundedSender<Command>;
@@ -24,12 +29,17 @@ pub(crate) enum AgentLink {
     Closed,
 }
 
-/// What the Agent Store holds: the pinned root Session, and the Agent Link.
+/// What the Agent Store holds: the pinned root Session, the Agent Link, the submission awaiting
+/// the Agent's answer and the Model ID picked and sent.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AgentState {
     /// The root Session pinned by the last `pin_root`; every selector reads it until the next pin.
     root: Option<Session>,
     link: AgentLink,
+    /// A submission was sent and the Agent has not answered.
+    awaiting: Option<AwaitingSubmission>,
+    /// The Model ID picked and sent, shown until the Session carries it.
+    pending_model: Option<ModelId>,
 }
 
 /// Selector: the Agent can no longer be reached.
