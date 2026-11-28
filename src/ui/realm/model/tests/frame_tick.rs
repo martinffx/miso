@@ -185,3 +185,16 @@ fn a_cleared_composer_keeps_a_hidden_cursor_hidden() {
 
     assert!(!cursor_shown(&mut harness.model));
 }
+
+#[test]
+fn a_polled_event_without_a_message_still_moves_focus_to_the_derived_screen() {
+    let mut harness = UiHarness::new();
+    harness.open_permissions();
+    // A decision the stores hold but that no message announced: the keys moved off the panel.
+    harness.model.app.active(&Id::Composer).unwrap();
+    assert_eq!(harness.focus(), Some(Id::Composer));
+
+    harness.model.frame_or_wake(vec![]).unwrap();
+
+    assert_eq!(harness.focus(), Some(Id::Permissions));
+}

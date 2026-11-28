@@ -1811,6 +1811,7 @@ impl<T: MisoTerminal> Model<T> {
     fn frame_or_wake(&mut self, messages: Vec<UiMsg>) -> io::Result<()> {
         let frame = messages.contains(&UiMsg::Tick) && self.tick_frame_due();
         self.process_realm_messages(messages);
+        self.sync_focus(false); // a no-message event may still have moved the Screen
         if frame {
             self.draw_frame()?;
             // Read after the draw, so the Ticks that queued while it ran are merged into it.
@@ -1819,8 +1820,7 @@ impl<T: MisoTerminal> Model<T> {
         Ok(())
     }
 
-    /// Whether a frame Tick draws: the first always does, later ones once a quarter frame
-    /// interval has passed since the last Tick's frame.
+    /// Whether a frame Tick draws: the first always, later ones a quarter interval after the last.
     fn tick_frame_due(&self) -> bool {
         self.last_tick_frame
             .is_none_or(|last| self.now().saturating_duration_since(last) >= FRAME_INTERVAL / 4)
