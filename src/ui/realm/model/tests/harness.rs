@@ -79,13 +79,23 @@ impl UiHarness {
     }
 
     pub(super) fn build(terminal: FakeTerminal, clock: Clock) -> Self {
+        Self::build_with(terminal, clock, |opts| opts)
+    }
+
+    /// As `build`, with `opts` adjusted before the Model is built: what the Model is mounted
+    /// with at startup is fixed then.
+    pub(super) fn build_with(
+        terminal: FakeTerminal,
+        clock: Clock,
+        adjust: impl FnOnce(ModelOpts<FakeTerminal>) -> ModelOpts<FakeTerminal>,
+    ) -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let model = Model::new_test(
+        let model = Model::new_test(adjust(
             ModelOpts::test(UiTheme::default())
                 .with_terminal(terminal)
                 .with_command_sink(tx)
                 .with_clock(clock),
-        )
+        ))
         .unwrap();
         Self {
             model,

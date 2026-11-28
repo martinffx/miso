@@ -59,7 +59,7 @@ pub(super) enum Interrupt {
 pub(super) struct Band {
     permission: Shared<PermissionPrompt>,
     question: Shared<QuestionPrompt>,
-    config: Option<Shared<ConfigPrompt>>,
+    config: Shared<ConfigPrompt>,
     held: Held,
     /// The prompt on screen and the rows it wants, so the layout need not wrap its body again.
     /// A change of kind forgets the rows.
@@ -67,11 +67,15 @@ pub(super) struct Band {
 }
 
 impl Band {
-    pub(super) fn new(permission: PermissionPrompt, question: QuestionPrompt) -> Self {
+    pub(super) fn new(
+        permission: PermissionPrompt,
+        question: QuestionPrompt,
+        config: ConfigPrompt,
+    ) -> Self {
         Self {
             permission: Shared::new(permission),
             question: Shared::new(question),
-            config: None,
+            config: Shared::new(config),
             held: Held::Nothing,
             band: None,
         }
@@ -79,6 +83,10 @@ impl Band {
 
     pub(super) fn permission_handle(&self) -> Shared<PermissionPrompt> {
         self.permission.clone()
+    }
+
+    pub(super) fn config_handle(&self) -> Shared<ConfigPrompt> {
+        self.config.clone()
     }
 
     pub(super) fn question_handle(&self) -> Shared<QuestionPrompt> {
@@ -194,35 +202,12 @@ impl Band {
         }
     }
 
-    /// Whether the Config Prompt is open.
-    pub(super) fn config_open(&self) -> bool {
-        self.config.is_some()
-    }
-
-    /// Hands the open Config Prompt fresh providers.
-    pub(super) fn set_config_providers(
-        &self,
-        providers: Vec<crate::agent::protocol::ProviderEntry>,
-    ) {
-        if let Some(config) = &self.config {
-            config.borrow_mut().set_providers(providers);
-        }
-    }
-
-    pub(super) fn open_config(&mut self, prompt: Shared<ConfigPrompt>) {
-        self.config = Some(prompt);
-    }
-
-    pub(super) fn close_config(&mut self) {
-        self.config = None;
-    }
-
     /// The kind on screen: a question over an approval over the Config Prompt.
     pub(super) fn kind(&self) -> Option<PromptKind> {
         match self.held {
             Held::Question(..) => Some(PromptKind::Question),
             Held::Calls(..) => Some(PromptKind::Approval),
-            Held::Nothing => self.config.as_ref().map(|_| PromptKind::Config),
+            Held::Nothing => self.config.borrow().is_open().then_some(PromptKind::Config),
         }
     }
 
@@ -251,9 +236,7 @@ impl Band {
         if self.band.is_none() {
             return;
         }
-        if let Some(config) = &self.config {
-            config.borrow_mut().sync();
-        }
+        self.config.borrow_mut().sync();
         let rows = self.measure(width);
         self.band = self.band.map(|band| PromptBand { rows, ..band });
     }
@@ -262,10 +245,7 @@ impl Band {
     pub(super) fn measure(&self, width: u16) -> u16 {
         match self.kind() {
             Some(PromptKind::Question) => self.question.borrow().desired_height(width),
-            Some(PromptKind::Config) => self
-                .config
-                .as_ref()
-                .map_or(0, |config| config.borrow().desired_height(width)),
+            Some(PromptKind::Config) => self.config.borrow().desired_height(width),
             Some(PromptKind::Approval) | None => self.permission.borrow().desired_height(width),
         }
     }
@@ -309,9 +289,7 @@ impl Band {
     pub(super) fn set_theme(&self, theme: UiTheme) {
         self.permission.borrow_mut().set_theme(theme.clone());
         self.question.borrow_mut().set_theme(theme.clone());
-        if let Some(config) = &self.config {
-            config.borrow_mut().set_theme(theme);
-        }
+        self.config.borrow_mut().set_theme(theme);
     }
 
     #[cfg(test)]
@@ -346,6 +324,13 @@ mod tests {
         Band::new(
             PermissionPrompt::new(default_theme(), system_clock()).without_dwell(),
             QuestionPrompt::new(default_theme(), system_clock()).without_dwell(),
+            ConfigPrompt::new(
+                Shared::new(crate::ui::store::AgentStore::detached()),
+                Shared::default(),
+                Vec::new(),
+                default_theme(),
+                system_clock(),
+            ),
         )
     }
 

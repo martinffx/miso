@@ -25,10 +25,7 @@ use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::components::question_prompt::{QuestionMount, QuestionPrompt};
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
-use crate::ui::realm::components::todos::{
-    CHECKLIST_CMD_PAGE_DOWN, CHECKLIST_CMD_PAGE_UP, CHECKLIST_CMD_RESET_SCROLL, Checklist,
-    checklist_props,
-};
+use crate::ui::realm::components::todos::{Checklist, checklist_props};
 use crate::ui::realm::components::{Composer, GlobalEvents};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
 use crate::ui::realm::prompts::{AppliedPrompt, ItemState, waiting_sessions};
@@ -46,7 +43,8 @@ use crate::ui::store::turn::{
 };
 use crate::ui::store::turn::{TurnState, TurnSummary};
 use crate::ui::store::ui::{
-    ActiveTheme, PromptAction, UiAction, inspected, phase, quit, terminal_size, theme,
+    ActiveTheme, PromptAction, UiAction, config_open, inspected, permissions_open, phase, quit,
+    terminal_size, theme,
 };
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, name_for};
@@ -65,7 +63,6 @@ use reported_failures::ReportedFailures;
 use restorations::Restorations;
 use submission::Submission;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
-use tuirealm::command::Cmd;
 use tuirealm::event::NoUserEvent;
 use tuirealm::listener::EventListenerCfg;
 use tuirealm::subscription::{EventClause, Sub, SubClause};
@@ -301,8 +298,20 @@ impl<T: MisoTerminal> Model<T> {
                 theme: opts.theme.clone(),
             })));
         let pickers = Pickers::new(parts.spawn_file_reference_search, background_tx.clone());
-        let composer = Shared::new(parts.composer.with_picker_route(pickers.route()));
         let agent = Shared::new(opts.agent);
+        let composer = Shared::new(
+            parts
+                .composer
+                .with_picker_route(pickers.route())
+                .with_checklist(agent.clone(), ui.clone()),
+        );
+        let config_prompt = ConfigPrompt::new(
+            agent.clone(),
+            ui.clone(),
+            opts.selection_metadata.modes.clone(),
+            opts.theme.clone(),
+            opts.clock.clone(),
+        );
         let submission = Submission::new(composer.clone(), agent.clone());
         let mut model = Self {
             app: Self::app_with_composer(composer.clone(), parts.listener_cfg)?,
@@ -312,7 +321,11 @@ impl<T: MisoTerminal> Model<T> {
             #[cfg(test)]
             publisher: parts.publisher,
             observed: None,
-            band: Band::new(parts.permission_prompt, parts.question_prompt),
+            band: Band::new(
+                parts.permission_prompt,
+                parts.question_prompt,
+                config_prompt,
+            ),
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             composer,
@@ -423,6 +436,20 @@ impl<T: MisoTerminal> Model<T> {
         self.app.mount(
             Id::Question,
             Box::new(QuestionMount(self.band.question_handle())),
+            Vec::new(),
+        )?;
+        self.app.mount(
+            Id::Config,
+            Box::new(ConfigMount(self.band.config_handle())),
+            Vec::new(),
+        )?;
+        self.app.mount(
+            Id::Permissions,
+            Box::new(PermissionsPanel::new(
+                self.agent.clone(),
+                self.permissions_sources(),
+                self.ui.clone(),
+            )),
             Vec::new(),
         )
     }
@@ -697,14 +724,11 @@ impl<T: MisoTerminal> Model<T> {
         had_children
     }
 
-    /// Collapses the checklist for a new Session or when the todos are cleared, and scrolls it
-    /// to the top when they are replaced. The todos compare by value, so a version that leaves
-    /// them as they were keeps the scroll.
+    /// Collapses the checklist for a new Session or when the todos are cleared. The Checklist
+    /// scrolls itself to the top when they are replaced.
     fn observe_todos(&mut self, previous: Option<&Session>, session: &Session) {
-        match steps::checklist(previous, session) {
-            ChecklistMove::Collapse => self.collapse_checklist(),
-            ChecklistMove::ResetScroll => self.checklist_command(CHECKLIST_CMD_RESET_SCROLL),
-            ChecklistMove::Keep => {}
+        if steps::checklist(previous, session) == ChecklistMove::Collapse {
+            self.collapse_checklist();
         }
     }
 
@@ -929,28 +953,6 @@ impl<T: MisoTerminal> Model<T> {
     fn handle(&mut self, msg: UiMsg) {
         match msg {
             UiMsg::InspectKey(key) => self.inspect_key(key),
-            UiMsg::ToggleTodos => {
-                if !self.band.prompt_active()
-                    && !self.pickers.is_open()
-                    && self
-                        .root()
-                        .is_some_and(|session| !session.todos().is_empty())
-                {
-                    self.ui.borrow_mut().dispatch(UiAction::ToggleChecklist);
-                    // A toggle starts at the top even if no draw comes between two toggles.
-                    self.checklist_command(CHECKLIST_CMD_RESET_SCROLL);
-                }
-            }
-            UiMsg::PageTodos(down) => {
-                // The Checklist pages only while expanded and once it has been drawn.
-                if !self.band.prompt_active() && !self.pickers.is_open() {
-                    self.checklist_command(if down {
-                        CHECKLIST_CMD_PAGE_DOWN
-                    } else {
-                        CHECKLIST_CMD_PAGE_UP
-                    });
-                }
-            }
             UiMsg::QuestionReply(response) => self.reply_to_question(response),
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::Decide(id, decision) => self.decide(id, decision),
@@ -1321,12 +1323,12 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// The panel is open while its component is mounted.
+    /// Whether the UI Store has the `/permissions` panel open.
     fn permissions_open(&self) -> bool {
-        self.app.mounted(&Id::Permissions)
+        self.ui.borrow().select(permissions_open)
     }
 
-    /// The startup Default and Config rules and paths, formatted once when the panel opens so the
+    /// The startup Default and Config rules and paths, formatted once when the panel is mounted so the
     /// per-frame selector only clones `Arc`s.
     fn permissions_sources(&self) -> Arc<PermissionsSources> {
         let overview = &self.selection_metadata.permissions;
@@ -1347,54 +1349,31 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         self.close_picker();
-        let panel = PermissionsPanel::new(
-            self.agent.clone(),
-            self.permissions_sources(),
-            self.ui.clone(),
-        );
-        if let Err(error) = self.app.mount(Id::Permissions, Box::new(panel), Vec::new()) {
-            self.write_turn(TurnSummary::Error(error.to_string()));
-            return;
-        }
+        self.ui.borrow_mut().dispatch(UiAction::OpenPermissions);
         self.sync_focus(true);
     }
 
     /// Opens the Config Prompt in the prompt band, or hands an open one the fresh providers.
     fn open_config(&mut self, providers: Vec<ProviderEntry>) {
-        if self.band.config_open() {
-            self.band.set_config_providers(providers);
-            return;
+        let was_open = self.ui.borrow().select(config_open);
+        if !was_open {
+            self.close_picker();
         }
-        self.close_picker();
-        let prompt = Shared::new(ConfigPrompt::new(
-            self.agent.clone(),
-            providers,
-            self.selection_metadata.modes.clone(),
-            self.theme(),
-            self.clock.clone(),
-        ));
-        if let Err(error) = self.app.mount(
-            Id::Config,
-            Box::new(ConfigMount(prompt.clone())),
-            Vec::new(),
-        ) {
-            self.write_turn(TurnSummary::Error(error.to_string()));
-            return;
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::OpenConfig(providers));
+        if !was_open {
+            self.sync_focus(true);
         }
-        self.band.open_config(prompt);
-        self.sync_focus(true);
     }
 
     fn close_config(&mut self) {
-        self.band.close_config();
-        let _ = self.app.umount(&Id::Config);
+        self.ui.borrow_mut().dispatch(UiAction::CloseConfig);
         self.sync_focus(true);
     }
 
     fn close_permissions(&mut self) {
-        if self.app.umount(&Id::Permissions).is_err() {
-            return;
-        }
+        self.ui.borrow_mut().dispatch(UiAction::ClosePermissions);
         self.sync_focus(true);
     }
 
@@ -1986,17 +1965,9 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// Sends the Checklist a command; it is mounted for the Model's whole life.
-    fn checklist_command(&mut self, cmd: &'static str) {
-        if let Some(checklist) = self.app.get_component_mut(&Id::Checklist) {
-            let _ = checklist.perform(Cmd::Custom(cmd));
-        }
-    }
-
     /// Back to the compact Checklist, at the top.
     fn collapse_checklist(&mut self) {
         self.ui.borrow_mut().dispatch(UiAction::CollapseChecklist);
-        self.checklist_command(CHECKLIST_CMD_RESET_SCROLL);
     }
 
     /// The frame's layout at `width` by `height`: this Model's stores read into plain values for

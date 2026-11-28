@@ -8,7 +8,7 @@
 //! `Same`, because a false "moved" there visibly loses scroll, selection or the dwell. The other
 //! slices compare with `Same`, where a false "moved" only repeats an idempotent step.
 
-use crate::agent::types::{Item, Session, ToolItemStatus, Turn};
+use crate::agent::types::Session;
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::ui::store::turn::TurnInputs;
 use std::sync::Arc;
@@ -18,10 +18,6 @@ type Children = imbl::Vector<(Uuid, Session)>;
 
 fn children_same(a: &Children, b: &Children) -> bool {
     same_vec_by(a, b, |(id, x), (other, y)| id == other && x.same(y))
-}
-
-fn turns_same(a: &Session, b: &Session) -> bool {
-    same_vec_by(a.turns(), b.turns(), Arc::ptr_eq)
 }
 
 /// Whether `slice` of `now` is not that of `previous`: another Session, or no previous root.
@@ -35,31 +31,13 @@ fn moved<T>(
         .is_some_and(|previous| previous.id() == now.id() && same(&slice(previous), &slice(now)))
 }
 
-/// What the checklist step does with a publish.
+/// What the checklist step does with a publish. The Checklist scrolls itself back to the top when
+/// the todos are replaced; the step only collapses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChecklistMove {
     /// Back to compact and the top: a new Session, or the todos were cleared.
     Collapse,
-    /// Back to the top: the todos were replaced (or a `todo` tool call settled).
-    ResetScroll,
     Keep,
-}
-
-/// How many `todo` tool calls have settled.
-fn settled_todo_calls(session: &Session) -> usize {
-    session
-        .turns()
-        .iter()
-        .filter_map(|turn| match &**turn {
-            Turn::Assistant(assistant) => Some(assistant.items()),
-            _ => None,
-        })
-        .flatten()
-        .filter(|item| {
-            matches!(&***item,
-                Item::Tool(tool) if tool.name() == "todo" && tool.status() == ToolItemStatus::Completed)
-        })
-        .count()
 }
 
 /// What the agents step has to do.
@@ -76,27 +54,16 @@ pub(super) fn new_session(previous: Option<&Session>, now: &Session) -> bool {
     previous.is_some_and(|previous| previous.id() != now.id())
 }
 
-/// Checklist step.
+/// Checklist step: collapse for another Session or cleared todos.
 pub(super) fn checklist(previous: Option<&Session>, now: &Session) -> ChecklistMove {
     match previous {
         None if now.todos().is_empty() => ChecklistMove::Collapse,
         None => ChecklistMove::Keep,
         Some(previous) if previous.id() != now.id() => ChecklistMove::Collapse,
-        Some(previous) => {
-            if previous.todos() != now.todos() {
-                if now.todos().is_empty() {
-                    ChecklistMove::Collapse
-                } else {
-                    ChecklistMove::ResetScroll
-                }
-            } else if !turns_same(previous, now)
-                && settled_todo_calls(previous) != settled_todo_calls(now)
-            {
-                ChecklistMove::ResetScroll
-            } else {
-                ChecklistMove::Keep
-            }
+        Some(previous) if previous.todos() != now.todos() && now.todos().is_empty() => {
+            ChecklistMove::Collapse
         }
+        Some(_) => ChecklistMove::Keep,
     }
 }
 
@@ -414,10 +381,11 @@ mod tests {
     }
 
     #[test]
-    fn replaced_todos_reset_the_checklist_but_a_first_session_and_a_model_change_do_not() {
+    fn replaced_todos_do_not_collapse_the_checklist_and_neither_do_a_first_session_or_a_model_change()
+     {
         let old = Session::default();
         let new = moved(&old, |s| s.todos_mut_for_test().push_back(todo("write")));
-        assert_eq!(checklist(Some(&old), &new), ChecklistMove::ResetScroll);
+        assert_eq!(checklist(Some(&old), &new), ChecklistMove::Keep);
         // The same list again, in a new version of the Session: nothing to reset.
         let other = moved(&new, |s| s.set_model("openai/other".parse().unwrap()));
         assert_eq!(checklist(Some(&new), &other), ChecklistMove::Keep);
@@ -443,13 +411,10 @@ mod tests {
         });
         assert!(!rebuilt.todos().ptr_eq(old.todos()));
         assert_eq!(checklist(Some(&old), &rebuilt), ChecklistMove::Keep);
-        // Cleared todos collapse; a different list resets.
+        // Cleared todos collapse; a different list does not.
         let cleared = moved(&rebuilt, |s| s.todos_mut_for_test().clear());
         assert_eq!(checklist(Some(&rebuilt), &cleared), ChecklistMove::Collapse);
         let again = moved(&cleared, |s| s.todos_mut_for_test().push_back(todo("c")));
-        assert_eq!(
-            checklist(Some(&cleared), &again),
-            ChecklistMove::ResetScroll
-        );
+        assert_eq!(checklist(Some(&cleared), &again), ChecklistMove::Keep);
     }
 }

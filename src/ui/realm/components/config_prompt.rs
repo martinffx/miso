@@ -24,7 +24,8 @@ use crate::config::{
 };
 use crate::ui::realm::slash::{ModeCatalogEntry, theme_catalog};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::{AgentStore, Shared};
+use crate::ui::store::ui::{config_open, config_opening};
+use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
@@ -163,6 +164,12 @@ enum View {
 pub(crate) struct ConfigPrompt {
     panel: PromptPanel<TabKey>,
     agent: Shared<AgentStore>,
+    /// Where it learns it was opened, and with which providers.
+    ui: Shared<UiStore>,
+    theme: UiTheme,
+    clock: Clock,
+    /// How many openings from closed it has started afresh for.
+    opens_seen: u64,
     providers: Vec<ProviderEntry>,
     modes: Vec<ModeCatalogEntry>,
     config: Option<Arc<ConfigState>>,
@@ -172,21 +179,22 @@ pub(crate) struct ConfigPrompt {
 }
 
 impl ConfigPrompt {
+    /// The prompt, closed: it is mounted once and starts afresh each time the UI Store opens it.
     pub(crate) fn new(
         agent: Shared<AgentStore>,
-        providers: Vec<ProviderEntry>,
+        ui: Shared<UiStore>,
         modes: Vec<ModeCatalogEntry>,
         theme: UiTheme,
         clock: Clock,
     ) -> Self {
-        let mut panel = PromptPanel::new(theme, clock)
-            .without_dwell()
-            .staying_on_commit();
-        panel.set_footer(FOOTER);
         let mut prompt = Self {
-            panel,
+            panel: Self::fresh_panel(theme.clone(), clock.clone()),
             agent,
-            providers,
+            ui,
+            theme,
+            clock,
+            opens_seen: 0,
+            providers: Vec::new(),
             modes,
             config: None,
             views: HashMap::new(),
@@ -197,13 +205,22 @@ impl ConfigPrompt {
         prompt
     }
 
-    pub(crate) fn set_providers(&mut self, providers: Vec<ProviderEntry>) {
-        self.providers = providers;
-        self.refresh();
+    /// Whether the UI Store has the prompt open.
+    pub(crate) fn is_open(&self) -> bool {
+        self.ui.borrow().select(config_open)
+    }
+
+    fn fresh_panel(theme: UiTheme, clock: Clock) -> PromptPanel<TabKey> {
+        let mut panel = PromptPanel::new(theme, clock)
+            .without_dwell()
+            .staying_on_commit();
+        panel.set_footer(FOOTER);
+        panel
     }
 
     pub(crate) fn set_theme(&mut self, theme: UiTheme) {
-        self.panel.set_theme(theme);
+        self.panel.set_theme(theme.clone());
+        self.theme = theme;
     }
 
     fn published_config(&self) -> Option<Arc<ConfigState>> {
@@ -213,8 +230,28 @@ impl ConfigPrompt {
             .flatten()
     }
 
-    /// Follows the published config: the tabs are rebuilt only when its slice moved.
+    /// Follows the UI Store and the published config. A new opening drops every draft and starts
+    /// on the first tab; an open prompt takes the providers the store lists now. The tabs are
+    /// rebuilt only when something they show moved.
     pub(crate) fn sync(&mut self) {
+        let (opens, providers) = self.ui.borrow().select(config_opening);
+        let mut rebuild = false;
+        if opens != self.opens_seen {
+            self.opens_seen = opens;
+            self.panel = Self::fresh_panel(self.theme.clone(), self.clock.clone());
+            self.views.clear();
+            self.config = self.published_config();
+            rebuild = true;
+        }
+        if let Some(providers) = providers
+            && providers != self.providers
+        {
+            self.providers = providers;
+            rebuild = true;
+        }
+        if rebuild {
+            self.refresh();
+        }
         let config = self.published_config();
         let same = match (&self.config, &config) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),

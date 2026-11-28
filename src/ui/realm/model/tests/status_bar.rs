@@ -383,7 +383,7 @@ fn toggling_the_checklist_between_a_publish_and_the_tick_draws_both_from_one_roo
             .unwrap();
     });
 
-    model.update(UiMsg::ToggleTodos);
+    toggle_todos(&mut model);
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
     let rows = rendered_todos(&mut model);

@@ -3,6 +3,7 @@ use crate::auth::CredentialStatus;
 use crate::config::EnvLock;
 use crate::ui::realm::components::prompt::{system_clock, test_support};
 use crate::ui::store::test_support::LiveFixture;
+use crate::ui::store::ui::UiAction;
 use crate::ui::theme::default_theme;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,6 +13,7 @@ use tuirealm::event::KeyModifiers;
 struct Rig {
     _fixture: LiveFixture,
     prompt: ConfigPrompt,
+    ui: Shared<UiStore>,
     rx: UnboundedReceiver<Command>,
 }
 
@@ -54,10 +56,12 @@ fn rig(config: Option<ConfigState>) -> Rig {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let mut store = AgentStore::new(fixture.view.clone(), tx);
     store.pin_root();
+    let ui = Shared::<UiStore>::default();
+    ui.borrow_mut().dispatch(UiAction::OpenConfig(providers()));
     let mut rig = Rig {
         prompt: ConfigPrompt::new(
             Shared::new(store),
-            providers(),
+            ui.clone(),
             vec![
                 ModeCatalogEntry::new("code", "Code"),
                 ModeCatalogEntry::new("plan", "Plan"),
@@ -66,6 +70,7 @@ fn rig(config: Option<ConfigState>) -> Rig {
             system_clock(),
         ),
         _fixture: fixture,
+        ui,
         rx,
     };
     rig.draw();
@@ -458,10 +463,48 @@ fn escape_steps_back_then_closes() {
 #[test]
 fn new_providers_replace_the_status_shown() {
     let mut rig = rig(Some(state(|_| {})));
-    rig.prompt.set_providers(vec![]);
+    rig.ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenConfig(Vec::new()));
     go_to(&mut rig, 1);
     rig.tap(Key::Enter);
     let screen = rig.draw();
     assert!(shows(&screen, "Current"));
     assert!(!shows(&screen, "signed in"));
+}
+
+#[test]
+fn reopened_config_shows_fresh_providers_and_no_stale_draft() {
+    let mut rig = rig(Some(state(|_| {})));
+    // Leave a draft: the Providers tab with its list open.
+    go_to(&mut rig, 1);
+    rig.tap(Key::Enter);
+    assert!(shows(&rig.draw(), "signed in"));
+
+    rig.ui.borrow_mut().dispatch(UiAction::CloseConfig);
+    rig.ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenConfig(providers()));
+    let screen = rig.draw();
+    assert!(
+        !shows(&screen, "signed in"),
+        "the list left open is gone: {screen:?}"
+    );
+
+    // The same providers are listed again once it is navigated to.
+    go_to(&mut rig, 1);
+    rig.tap(Key::Enter);
+    assert!(shows(&rig.draw(), "signed in"));
+}
+
+#[test]
+fn reopened_config_lists_the_providers_it_is_given_now() {
+    let mut rig = rig(Some(state(|_| {})));
+    rig.ui.borrow_mut().dispatch(UiAction::CloseConfig);
+    rig.ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenConfig(Vec::new()));
+    go_to(&mut rig, 1);
+    rig.tap(Key::Enter);
+    assert!(!shows(&rig.draw(), "signed in"));
 }

@@ -1,10 +1,13 @@
-use crate::agent::todo::TodoStatus;
+use crate::agent::todo::{TodoItem, TodoStatus};
+use crate::agent::types::{Item, Session, ToolItemStatus, Turn};
+use crate::identity::same_vec_by;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{checklist_expanded, theme};
+use crate::ui::store::ui::{ChecklistScroll, checklist_expanded, checklist_scroll, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{ChecklistProps, ChecklistView, lines_over};
 use ratatui::widgets::Paragraph;
+use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
@@ -13,6 +16,23 @@ use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
+
+/// How many `todo` tool calls have settled.
+fn settled_todo_calls(session: &Session) -> usize {
+    session
+        .turns()
+        .iter()
+        .filter_map(|turn| match &**turn {
+            Turn::Assistant(assistant) => Some(assistant.items()),
+            _ => None,
+        })
+        .flatten()
+        .filter(|item| {
+            matches!(&***item,
+                Item::Tool(tool) if tool.name() == "todo" && tool.status() == ToolItemStatus::Completed)
+        })
+        .count()
+}
 
 /// Selector: the Checklist's props from the Agent Store's Session and the UI Store's expansion.
 pub(crate) fn checklist_props(
@@ -81,21 +101,23 @@ impl ChecklistState {
     }
 }
 
-/// Moves the Checklist up one page. The Model sends it for PgUp while the Composer has the keyboard.
-pub const CHECKLIST_CMD_PAGE_UP: &str = "miso.checklist.page_up";
-/// Moves the Checklist down one page.
-pub const CHECKLIST_CMD_PAGE_DOWN: &str = "miso.checklist.page_down";
-/// The todos were replaced or a todo call settled: scroll back to the top.
-pub const CHECKLIST_CMD_RESET_SCROLL: &str = "miso.checklist.reset_scroll";
-
 /// The Checklist Component: the Session's todos, compact or expanded and scrolled. It selects the
 /// todos from the Agent Store and whether it is expanded from the UI Store, keeps its wrapped rows
-/// in a `Memo` and its scroll as local state; its draw clamps that scroll.
+/// in a `Memo` and its scroll as local state; its draw clamps that scroll. It sends its scroll
+/// back to the top when the todos, the settled `todo` call count or its expansion change, and
+/// answers the UI Store's paging requests in order.
 pub(crate) struct Checklist {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     rows: Shared<ChecklistView>,
     state: ChecklistState,
+    /// The UI Store's scroll requests as last applied.
+    applied: ChecklistScroll,
+    /// What the todos were at the last draw: the list and how many `todo` calls had settled.
+    todos_seen: Option<(imbl::Vector<TodoItem>, usize)>,
+    /// The turns the settled count was taken from, so the transcript is walked only when they
+    /// moved.
+    settled: Option<(imbl::Vector<Arc<Turn>>, usize)>,
 }
 
 impl Checklist {
@@ -110,7 +132,54 @@ impl Checklist {
             ui,
             rows,
             state: ChecklistState::default(),
+            applied: ChecklistScroll::default(),
+            todos_seen: None,
+            settled: None,
         }
+    }
+
+    /// How many `todo` calls have settled, counted again only when the turns moved.
+    fn settled_calls(&mut self) -> usize {
+        let turns = self
+            .agent
+            .borrow()
+            .select(|session| session.turns().clone())
+            .unwrap_or_default();
+        match &self.settled {
+            Some((seen, count)) if same_vec_by(seen, &turns, Arc::ptr_eq) => *count,
+            _ => {
+                let count = self.agent.borrow().select(settled_todo_calls).unwrap_or(0);
+                self.settled = Some((turns, count));
+                count
+            }
+        }
+    }
+
+    /// Scrolls for what changed since the last draw: back to the top when the todos or the settled
+    /// count moved, then the pages the UI Store asked for since the last draw. A page moves only an expanded checklist.
+    fn follow(&mut self, props: &ChecklistProps) {
+        let seen = (props.todos.clone(), self.settled_calls());
+        if self
+            .todos_seen
+            .as_ref()
+            .is_some_and(|before| *before != seen)
+        {
+            self.state.reset_scroll();
+        }
+        self.todos_seen = Some(seen);
+        let asked = self.ui.borrow().select(checklist_scroll);
+        let mut pages = asked.pages;
+        if asked.tops != self.applied.tops {
+            self.state.reset_scroll();
+        } else {
+            pages -= self.applied.pages;
+        }
+        if props.expanded {
+            for _ in 0..pages.unsigned_abs() {
+                self.state.page(pages > 0);
+            }
+        }
+        self.applied = asked;
     }
 }
 
@@ -120,6 +189,7 @@ impl Component for Checklist {
         if !props.expanded {
             self.state.reset_scroll();
         }
+        self.follow(&props);
         let mut rows = self.rows.borrow_mut();
         let content = rows.content(&props, area.width);
         let shown = (!content.is_empty() && area.height > 0).then(|| {
@@ -158,24 +228,12 @@ impl Component for Checklist {
     }
 
     fn perform(&mut self, cmd: Cmd) -> CmdResult {
-        match cmd {
-            Cmd::Custom(CHECKLIST_CMD_RESET_SCROLL) => {
-                self.state.reset_scroll();
-                CmdResult::NoChange
-            }
-            Cmd::Custom(CHECKLIST_CMD_PAGE_UP | CHECKLIST_CMD_PAGE_DOWN) => {
-                if self.ui.borrow().select(checklist_expanded) {
-                    self.state.page(cmd == Cmd::Custom(CHECKLIST_CMD_PAGE_DOWN));
-                }
-                CmdResult::NoChange
-            }
-            cmd => CmdResult::Invalid(cmd),
-        }
+        CmdResult::Invalid(cmd)
     }
 }
 
 impl AppComponent<UiMsg, NoUserEvent> for Checklist {
-    /// Its keys reach it as commands from the Model, which knows when a prompt or picker owns them.
+    /// Its keys are the Composer's: they reach it as requests in the UI Store.
     fn on(&mut self, _ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         None
     }
@@ -234,12 +292,9 @@ mod tests {
         }
 
         fn page(&mut self, down: bool) {
-            let cmd = if down {
-                CHECKLIST_CMD_PAGE_DOWN
-            } else {
-                CHECKLIST_CMD_PAGE_UP
-            };
-            self.checklist.perform(Cmd::Custom(cmd));
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::PageChecklist { down });
         }
 
         /// Draws into a `width` by `height` area and returns its rows.
@@ -405,5 +460,93 @@ mod tests {
         assert!(rows[1].contains("fresh"), "{rows:?}");
         fixture.set_todos(Vec::new());
         assert_eq!(fixture.rows(30, 3), ["", "", ""]);
+    }
+
+    #[test]
+    fn the_scroll_returns_to_the_top_when_the_todos_change_and_not_when_they_do_not() {
+        let many: Vec<_> = (0..6)
+            .map(|i| item(&format!("t{i}"), TodoStatus::Todo))
+            .collect();
+        let mut fixture = Fixture::new(many.clone());
+        fixture.toggle();
+        fixture.rows(30, 3);
+        fixture.page(true);
+        assert_eq!(fixture.rows(30, 3)[1], "○ t2");
+        // The same list again, rebuilt: nothing changed, so the scroll stays.
+        fixture.set_todos(many.clone());
+        assert_eq!(fixture.rows(30, 3)[1], "○ t2");
+        // A different list starts at the top, and stays expanded.
+        let mut replaced = many;
+        replaced[0] = item("changed", TodoStatus::Todo);
+        fixture.set_todos(replaced);
+        let rows = fixture.rows(30, 3);
+        assert_eq!(rows[1], "○ changed", "{rows:?}");
+        assert!(rows[0].contains("Full"), "{rows:?}");
+    }
+
+    /// Settles a `todo` call whose snapshot equals the current todos: an identical replacement.
+    fn settle_identical_replacement(fixture: &mut Fixture, settle: bool) {
+        fixture.live.live.update(|session| {
+            session.start_assistant_turn().unwrap();
+            let snapshot = serde_json::json!({"todos": session.todos()});
+            let id = session
+                .append_provider_tool_call("p", "c", "todo", snapshot.to_string())
+                .unwrap();
+            session
+                .prepare_provider_tool(
+                    id,
+                    crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
+                )
+                .unwrap();
+            session.start_provider_tool_item(id).unwrap();
+            if settle {
+                session
+                    .settle_provider_tool(
+                        id,
+                        crate::tool::ToolResult::from_execution(
+                            Ok(crate::tool::ToolOutput {
+                                text: "Checklist updated.".into(),
+                                data: Some(Box::new(snapshot)),
+                                ..Default::default()
+                            }),
+                            true,
+                        ),
+                    )
+                    .unwrap();
+            }
+        });
+    }
+
+    fn paged_fixture() -> Fixture {
+        let mut fixture = Fixture::new(
+            (0..6)
+                .map(|i| item(&format!("t{i}"), TodoStatus::Todo))
+                .collect(),
+        );
+        fixture.toggle();
+        fixture.rows(30, 3);
+        fixture.page(true);
+        assert_eq!(fixture.rows(30, 3)[1], "○ t2");
+        fixture
+    }
+
+    #[test]
+    fn a_todo_call_still_running_keeps_the_scroll() {
+        let mut fixture = paged_fixture();
+        settle_identical_replacement(&mut fixture, false);
+        assert_eq!(fixture.rows(30, 3)[1], "○ t2");
+    }
+
+    #[test]
+    fn a_settled_todo_call_returns_the_scroll_to_the_top_once_even_when_the_todos_are_equal() {
+        let mut fixture = paged_fixture();
+        settle_identical_replacement(&mut fixture, true);
+        assert_eq!(fixture.rows(30, 3)[1], "○ t0");
+        fixture.page(true);
+        assert_eq!(fixture.rows(30, 3)[1], "○ t2");
+        fixture.live.live.update(|session| {
+            session.append_response_text("continuation");
+        });
+        assert_eq!(fixture.rows(30, 3)[1], "○ t2");
     }
 }

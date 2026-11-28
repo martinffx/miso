@@ -3,6 +3,7 @@
 //! the Activity Row and the Model act on (the frame's phase, the Git Snapshot, the Exit
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
+use crate::agent::protocol::ProviderEntry;
 use crate::agent::types::ItemId;
 use crate::ui::realm::types::{AppliedPrompt, PromptQueue, WaitingSession};
 use crate::ui::store::turn::{TurnAction, TurnState};
@@ -38,6 +39,25 @@ impl Default for ActiveTheme {
     }
 }
 
+/// What was asked of the Checklist's scroll, as counts the Checklist compares with the ones it
+/// last applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ChecklistScroll {
+    /// How many times it was sent back to the top (toggled or collapsed).
+    pub tops: u64,
+    /// Pages down less pages up since the last top.
+    pub pages: i64,
+}
+
+impl ChecklistScroll {
+    fn to_top(self) -> Self {
+        Self {
+            tops: self.tops + 1,
+            pages: 0,
+        }
+    }
+}
+
 /// What the UI Store knows.
 #[derive(Debug, Clone)]
 pub(crate) struct UiState {
@@ -69,6 +89,18 @@ pub(crate) struct UiState {
     pub hidden_children: imbl::HashSet<Uuid>,
     /// The child the inspector is showing, if it is open.
     pub inspected: Option<Uuid>,
+    /// What was asked of the Checklist's scroll; the Checklist answers the difference from what it
+    /// last applied.
+    pub checklist_scroll: ChecklistScroll,
+    /// The Config Prompt is open and lists these providers.
+    pub config: Option<Vec<ProviderEntry>>,
+    /// How many times the Config Prompt was opened from closed: the prompt resets its drafts
+    /// when this moves.
+    pub config_opens: u64,
+    /// The `/permissions` panel is open.
+    pub permissions_open: bool,
+    /// How many times the panel was opened from closed.
+    pub permissions_opens: u64,
 }
 
 impl Default for UiState {
@@ -86,6 +118,11 @@ impl Default for UiState {
             theme: ActiveTheme::default(),
             hidden_children: imbl::HashSet::new(),
             inspected: None,
+            checklist_scroll: ChecklistScroll::default(),
+            config: None,
+            config_opens: 0,
+            permissions_open: false,
+            permissions_opens: 0,
         }
     }
 }
@@ -134,6 +171,16 @@ pub(crate) enum UiAction {
     Inspect(Option<Uuid>),
     /// A new Session has no children to hide and none to inspect.
     ForgetChildren,
+    /// PgUp or PgDn: the Checklist moves a page. Ignored unless it is expanded.
+    PageChecklist { down: bool },
+    /// `/config`: the Config Prompt opens listing these providers, or refreshes them if open.
+    OpenConfig(Vec<ProviderEntry>),
+    /// The Config Prompt closed.
+    CloseConfig,
+    /// `/permissions`: the panel opens.
+    OpenPermissions,
+    /// The panel closed.
+    ClosePermissions,
 }
 
 /// The pure reducer: `fn(state, action) -> state`.
@@ -143,12 +190,41 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             size: (width, height),
             ..state
         },
-        UiAction::ToggleChecklist => UiState {
-            checklist_expanded: !state.checklist_expanded,
+        UiAction::ToggleChecklist => {
+            let mut state = state;
+            state.checklist_expanded = !state.checklist_expanded;
+            state.checklist_scroll = state.checklist_scroll.to_top();
+            state
+        }
+        UiAction::CollapseChecklist => {
+            let mut state = state;
+            state.checklist_expanded = false;
+            state.checklist_scroll = state.checklist_scroll.to_top();
+            state
+        }
+        UiAction::PageChecklist { down } => {
+            let mut state = state;
+            if state.checklist_expanded {
+                state.checklist_scroll.pages += if down { 1 } else { -1 };
+            }
+            state
+        }
+        UiAction::OpenConfig(providers) => UiState {
+            config_opens: state.config_opens + u64::from(state.config.is_none()),
+            config: Some(providers),
             ..state
         },
-        UiAction::CollapseChecklist => UiState {
-            checklist_expanded: false,
+        UiAction::CloseConfig => UiState {
+            config: None,
+            ..state
+        },
+        UiAction::OpenPermissions => UiState {
+            permissions_opens: state.permissions_opens + u64::from(!state.permissions_open),
+            permissions_open: true,
+            ..state
+        },
+        UiAction::ClosePermissions => UiState {
+            permissions_open: false,
             ..state
         },
         UiAction::Phase(phase) => UiState { phase, ..state },
@@ -236,6 +312,31 @@ pub(crate) fn hidden_children(state: &UiState) -> imbl::HashSet<Uuid> {
 /// Selector: the child the inspector is showing, if it is open.
 pub(crate) fn inspected(state: &UiState) -> Option<Uuid> {
     state.inspected
+}
+
+/// Selector: what was asked of the Checklist's scroll.
+pub(crate) fn checklist_scroll(state: &UiState) -> ChecklistScroll {
+    state.checklist_scroll
+}
+
+/// Selector: how many times the Config Prompt was opened, and the providers it lists while open.
+pub(crate) fn config_opening(state: &UiState) -> (u64, Option<Vec<ProviderEntry>>) {
+    (state.config_opens, state.config.clone())
+}
+
+/// Selector: whether the Config Prompt is open.
+pub(crate) fn config_open(state: &UiState) -> bool {
+    state.config.is_some()
+}
+
+/// Selector: whether the `/permissions` panel is open.
+pub(crate) fn permissions_open(state: &UiState) -> bool {
+    state.permissions_open
+}
+
+/// Selector: how many times the panel was opened from closed.
+pub(crate) fn permissions_opens(state: &UiState) -> u64 {
+    state.permissions_opens
 }
 
 #[derive(Debug, Default)]
@@ -349,5 +450,54 @@ mod tests {
         store.dispatch(UiAction::ForgetChildren);
         assert!(store.select(hidden_children).is_empty());
         assert_eq!(store.select(inspected), None);
+    }
+
+    #[test]
+    fn a_top_zeroes_the_pages_before_it_and_a_page_needs_an_expanded_checklist() {
+        let mut store = UiStore::default();
+        store.dispatch(UiAction::PageChecklist { down: true });
+        assert_eq!(store.select(checklist_scroll), ChecklistScroll::default());
+        store.dispatch(UiAction::ToggleChecklist);
+        store.dispatch(UiAction::PageChecklist { down: true });
+        store.dispatch(UiAction::PageChecklist { down: true });
+        store.dispatch(UiAction::PageChecklist { down: false });
+        assert_eq!(
+            store.select(checklist_scroll),
+            ChecklistScroll { tops: 1, pages: 1 }
+        );
+        store.dispatch(UiAction::CollapseChecklist);
+        store.dispatch(UiAction::ToggleChecklist);
+        store.dispatch(UiAction::PageChecklist { down: true });
+        assert_eq!(
+            store.select(checklist_scroll),
+            ChecklistScroll { tops: 3, pages: 1 }
+        );
+    }
+
+    #[test]
+    fn config_counts_an_opening_from_closed_and_a_reopen_while_open_only_refreshes() {
+        let mut store = UiStore::default();
+        assert_eq!(store.select(config_opening), (0, None));
+        store.dispatch(UiAction::OpenConfig(Vec::new()));
+        store.dispatch(UiAction::OpenConfig(Vec::new()));
+        assert_eq!(store.select(config_opening), (1, Some(Vec::new())));
+        assert!(store.select(config_open));
+        store.dispatch(UiAction::CloseConfig);
+        assert!(!store.select(config_open));
+        store.dispatch(UiAction::OpenConfig(Vec::new()));
+        assert_eq!(store.select(config_opening).0, 2);
+    }
+
+    #[test]
+    fn permissions_counts_an_opening_from_closed() {
+        let mut store = UiStore::default();
+        store.dispatch(UiAction::OpenPermissions);
+        store.dispatch(UiAction::OpenPermissions);
+        assert!(store.select(permissions_open));
+        assert_eq!(store.select(permissions_opens), 1);
+        store.dispatch(UiAction::ClosePermissions);
+        assert!(!store.select(permissions_open));
+        store.dispatch(UiAction::OpenPermissions);
+        assert_eq!(store.select(permissions_opens), 2);
     }
 }

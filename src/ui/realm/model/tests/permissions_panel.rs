@@ -340,13 +340,24 @@ fn session_with_rules(rules: &[&str]) -> Session {
 }
 
 fn harness_with_startup_rules() -> UiHarness {
-    let mut harness = UiHarness::new();
-    harness.model.selection_metadata.permissions = PermissionsOverview {
-        defaults: vec![permission_rule("ls *"), permission_rule("pwd")],
-        config: vec![permission_rule("cargo test *")],
-        config_path: std::path::PathBuf::from("/home/u/.config/miso/miso.toml"),
-        read_roots: vec![std::path::PathBuf::from("/home/u/code/other-repo")],
-    };
+    let fake = FakeClock::new();
+    let mut harness = UiHarness::build_with(
+        FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        },
+        fake.clock(),
+        |mut opts| {
+            opts.selection_metadata.permissions = PermissionsOverview {
+                defaults: vec![permission_rule("ls *"), permission_rule("pwd")],
+                config: vec![permission_rule("cargo test *")],
+                config_path: std::path::PathBuf::from("/home/u/.config/miso/miso.toml"),
+                read_roots: vec![std::path::PathBuf::from("/home/u/code/other-repo")],
+            };
+            opts
+        },
+    );
+    harness.fake_clock = Some(fake);
     harness
 }
 
@@ -438,7 +449,10 @@ fn escape_closes_the_panel_and_returns_focus_to_the_composer() {
     harness.key(tuirealm::event::Key::Esc);
 
     assert!(!harness.model.permissions_open());
-    assert!(!harness.model.app.mounted(&Id::Permissions));
+    assert!(
+        harness.model.app.mounted(&Id::Permissions),
+        "the panel stays mounted"
+    );
     assert_eq!(harness.focus(), Some(Id::Composer));
     let frame = harness.frame();
     assert!(!frame.contains("Session rules (editable)"), "{frame}");
