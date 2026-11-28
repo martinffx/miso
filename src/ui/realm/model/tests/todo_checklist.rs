@@ -47,9 +47,9 @@ fn todo_identical_replacement_resets_scroll_once() {
     let mut model = todo_model();
     let mut session = todo_session(20);
     model.publish(session.clone());
-    model.update(UiMsg::ToggleTodos);
+    toggle_todos(&mut model);
     let top_of_full = rendered_todos(&mut model);
-    model.update(UiMsg::PageTodos(true));
+    page_todos(&mut model, true);
     let scrolled = rendered_todos(&mut model);
     assert_ne!(
         scrolled, top_of_full,
@@ -72,7 +72,7 @@ fn todo_identical_replacement_resets_scroll_once() {
         "settling the (even identical) todo replacement must reset scroll once, while staying expanded"
     );
 
-    model.update(UiMsg::PageTodos(true));
+    page_todos(&mut model, true);
     let scrolled_again = rendered_todos(&mut model);
     session.append_response_text("continuation");
     model.publish(session);
@@ -135,10 +135,10 @@ fn model_with_a_paged_checklist_in_a_taller_terminal()
 -> (Model<FakeTerminal>, Vec<String>, Vec<String>) {
     let mut model = todo_model();
     model.publish(todo_session(6));
-    model.update(UiMsg::ToggleTodos);
+    toggle_todos(&mut model);
     let top = rendered_todos(&mut model);
     for _ in 0..20 {
-        model.update(UiMsg::PageTodos(true));
+        page_todos(&mut model, true);
         model.draw();
     }
     let bottom = rendered_todos(&mut model);
@@ -213,7 +213,7 @@ fn one_draw_shows_a_resized_checklist_clamped_and_the_next_draw_changes_nothing(
 
     // Shrinking back after the grow does not drift to the old scroll: PgUp stays at the top.
     model.terminal.as_mut().unwrap().screen_height = Some(16);
-    model.update(UiMsg::PageTodos(false));
+    page_todos(&mut model, false);
     assert_eq!(rendered_todos(&mut model), top);
 }
 
@@ -222,9 +222,9 @@ fn replaced_todos_reset_the_scroll_once_at_the_publish_not_at_the_draw() {
     let mut model = todo_model();
     let mut session = todo_session(20);
     model.publish(session.clone());
-    model.update(UiMsg::ToggleTodos);
+    toggle_todos(&mut model);
     let top = rendered_todos(&mut model);
-    model.update(UiMsg::PageTodos(true));
+    page_todos(&mut model, true);
     let scrolled = rendered_todos(&mut model);
     assert_ne!(scrolled, top);
 
@@ -255,7 +255,7 @@ fn page_todos_moves_exactly_one_page_at_the_height_drawn_including_after_a_resiz
             })
             .collect(),
     ));
-    model.update(UiMsg::ToggleTodos);
+    toggle_todos(&mut model);
     // The scroll after a page, which moves the rows drawn less the header from the clamped row.
     let mut scroll = 0;
     for screen_height in [16, 12, 30, 11] {
@@ -269,7 +269,7 @@ fn page_todos_moves_exactly_one_page_at_the_height_drawn_including_after_a_resiz
         let page = rows - 1;
         let max = TODOS.saturating_sub(page);
         scroll = (scroll.min(max) + page).min(max);
-        model.update(UiMsg::PageTodos(true));
+        page_todos(&mut model, true);
         let shown = rendered_todos(&mut model);
         assert!(
             shown[1].contains(&format!("Task {scroll:02}")),
@@ -287,7 +287,7 @@ fn paging_does_nothing_while_the_expanded_checklist_has_no_rows() {
         ..Default::default()
     });
     harness.root(todo_session(20));
-    harness.send(UiMsg::ToggleTodos);
+    toggle_todos(&mut harness.model);
     let top = rendered_todos(&mut harness.model);
 
     // A terminal this short squeezes the checklist to zero rows.
@@ -316,12 +316,12 @@ fn a_child_only_publish_leaves_the_todo_rows_unchanged() {
     });
     let session = todo_session(20);
     let root = harness.root(session.clone());
-    harness.model.update(UiMsg::ToggleTodos);
+    toggle_todos(&mut harness.model);
     let top = rendered_todos(&mut harness.model);
-    harness.model.update(UiMsg::PageTodos(true));
+    page_todos(&mut harness.model, true);
     let before = rendered_todos(&mut harness.model);
     assert!(before[0].contains("Full"), "{before:?}");
-    assert_ne!(before, top, "PageTodos must move the rows");
+    assert_ne!(before, top, "PgDn must move the rows");
 
     let child = harness.child(root, viewport_child(&session, "Reviewer"));
     harness.update_child(child, |session| session.append_response_text("working"));
@@ -373,9 +373,9 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
     let mut model = todo_model();
     let mut session = todo_session(20);
     model.publish(session.clone());
-    model.update(UiMsg::ToggleTodos);
+    toggle_todos(&mut model);
     let top_of_full = rendered_todos(&mut model);
-    model.update(UiMsg::PageTodos(true));
+    page_todos(&mut model, true);
     let scrolled = rendered_todos(&mut model);
     assert_ne!(
         scrolled, top_of_full,
@@ -427,14 +427,14 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
 
     // Compact now: a toggle sent during an approval must be ignored.
     model.publish(waiting());
-    model.update(UiMsg::ToggleTodos);
+    toggle_todos_to_focus(&mut model);
     model.publish(cleared());
     assert!(
         !rendered_todos(&mut model)[0].contains("Full"),
-        "ToggleTodos must be ignored while approval is active"
+        "Ctrl-T must be ignored while approval is active"
     );
 
-    model.update(UiMsg::ToggleTodos);
+    toggle_todos(&mut model);
     session.todos_mut_for_test().clear();
     model.publish(session);
     assert!(
@@ -448,7 +448,7 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
         !fresh_session.is_empty() && !fresh_session[0].contains("Full"),
         "a new session must start with the todo view compact:\n{fresh_session:?}"
     );
-    model.update(UiMsg::ToggleTodos);
+    toggle_todos(&mut model);
     model.publish(todo_session(2));
     let another_new_session = rendered_todos(&mut model);
     assert!(
@@ -461,22 +461,22 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
 fn toggling_the_checklist_pages_from_the_top_even_with_no_draw_between_toggles() {
     let mut model = todo_model();
     model.publish(todo_session(20));
-    model.update(UiMsg::ToggleTodos);
+    toggle_todos(&mut model);
     let top = rendered_todos(&mut model);
-    model.update(UiMsg::PageTodos(true));
+    page_todos(&mut model, true);
     let paged = rendered_todos(&mut model);
     assert_ne!(paged, top);
 
     // Collapse and expand again with no draw between: the scroll starts over.
-    model.update(UiMsg::ToggleTodos);
-    model.update(UiMsg::ToggleTodos);
+    toggle_todos(&mut model);
+    toggle_todos(&mut model);
     assert_eq!(rendered_todos(&mut model), top);
 
     // PgDn straight after Ctrl-T pages from the top by one page.
-    model.update(UiMsg::PageTodos(true));
-    model.update(UiMsg::ToggleTodos);
-    model.update(UiMsg::ToggleTodos);
-    model.update(UiMsg::PageTodos(true));
+    page_todos(&mut model, true);
+    toggle_todos(&mut model);
+    toggle_todos(&mut model);
+    page_todos(&mut model, true);
     assert_eq!(rendered_todos(&mut model), paged);
 }
 
@@ -516,8 +516,8 @@ fn todo_picker_precedence_and_resize_preserve_usable_layout() {
     // width: comparing directly against `top_of_full` (rendered at the old,
     // narrower width) would fail on wrapping differences alone, regardless of
     // whether resize actually clamped scroll back to the top.
-    model.update(UiMsg::ToggleTodos);
-    model.update(UiMsg::ToggleTodos);
+    toggle_todos(&mut model);
+    toggle_todos(&mut model);
     assert_eq!(
         after_resize,
         rendered_todos(&mut model),

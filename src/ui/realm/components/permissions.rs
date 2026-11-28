@@ -10,7 +10,7 @@
 use crate::agent::protocol::Command;
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::theme;
+use crate::ui::store::ui::{permissions_opens, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::{PermissionsData, PermissionsProps, PermissionsSources, PermissionsView};
 use std::sync::Arc;
@@ -28,6 +28,8 @@ pub(crate) struct PermissionsPanel {
     /// The startup Default and Config rules and paths, formatted once when the panel opens.
     sources: Arc<PermissionsSources>,
     ui: Shared<UiStore>,
+    /// How many openings from closed it has started afresh for.
+    opens_seen: u64,
     /// Index into the Session rules; Config and Default rows are never selectable.
     selected: usize,
     /// The text being typed while adding a rule.
@@ -49,11 +51,25 @@ impl PermissionsPanel {
             agent,
             sources,
             ui,
+            opens_seen: 0,
             selected: 0,
             adding: None,
             error: None,
             scroll: 0,
             rows: PermissionsView::default(),
+        }
+    }
+
+    /// A new opening from closed drops the selection, the rule being typed, the error and the
+    /// scroll: the panel is mounted once and shows only while the UI Store has it open.
+    fn follow_opening(&mut self) {
+        let opens = self.ui.borrow().select(permissions_opens);
+        if opens != self.opens_seen {
+            self.opens_seen = opens;
+            self.selected = 0;
+            self.adding = None;
+            self.error = None;
+            self.scroll = 0;
         }
     }
 
@@ -85,6 +101,7 @@ impl PermissionsPanel {
     /// Handle a key given the Session rules now in force: adding and removing a rule send the
     /// Command straight to the Agent Store; closing is the only message left for the Model.
     pub(crate) fn on_key(&mut self, key: &KeyEvent, session: &ShellRules) -> Option<UiMsg> {
+        self.follow_opening();
         let last = session.iter().count().saturating_sub(1);
         self.selected = self.selected.min(last);
 
@@ -155,6 +172,7 @@ impl PermissionsPanel {
 
 impl Component for PermissionsPanel {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
+        self.follow_opening();
         let session = self.session_rules();
         let props = self.props(session);
         self.rows.draw(&props, &mut self.scroll, area, frame);
@@ -204,6 +222,7 @@ mod tests {
     struct Fixture {
         panel: PermissionsPanel,
         session: ShellRules,
+        ui: Shared<UiStore>,
         commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
     }
 
@@ -236,13 +255,15 @@ mod tests {
             read_roots: vec!["/home/u/code/other-repo".into()],
         });
         let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
+        let ui = Shared::<UiStore>::default();
         let mut fixture = Fixture {
             panel: PermissionsPanel::new(
                 Shared::new(AgentStore::detached().with_sink(tx)),
                 sources,
-                Shared::default(),
+                ui.clone(),
             ),
             session: ShellRules::default(),
+            ui,
             commands,
         };
         fixture.set_session(session);
@@ -411,5 +432,26 @@ mod tests {
         panel.set_session(&["a", "b", "c"]);
         let text = rendered(&mut panel);
         assert!(text.contains("> a") && !text.contains("> c"), "{text}");
+    }
+
+    #[test]
+    fn reopening_the_panel_drops_the_selection_and_the_rule_being_typed() {
+        use crate::ui::store::ui::UiAction;
+        let mut panel = panel(&["make *", "just build", "cargo *"]);
+        panel.ui.borrow_mut().dispatch(UiAction::OpenPermissions);
+        panel.on(&key(Key::Down));
+        panel.on(&key(Key::Down));
+        assert_eq!(panel.props().selected, 2);
+        panel.on(&key(Key::Char('a')));
+        type_text(&mut panel, "git");
+        assert_eq!(panel.props().adding.as_deref(), Some("git"));
+
+        panel.ui.borrow_mut().dispatch(UiAction::ClosePermissions);
+        panel.ui.borrow_mut().dispatch(UiAction::OpenPermissions);
+        panel.on(&key(Key::Down));
+        let props = panel.props();
+        assert_eq!(props.adding, None);
+        assert_eq!(props.error, None);
+        assert_eq!(props.selected, 1, "a fresh panel starts on the first rule");
     }
 }

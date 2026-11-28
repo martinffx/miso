@@ -2,7 +2,8 @@ use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
 use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::types::{InterruptSource, UiMsg};
-use crate::ui::store::Shared;
+use crate::ui::store::ui::UiAction;
+use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, default_theme, resolve};
 use crate::ui::views::text::sanitize_terminal_text;
 use std::time::{Duration, Instant};
@@ -196,6 +197,8 @@ pub struct Composer {
     line_count: usize,
     /// Reads the open picker's route from its owner.
     picker_route: Box<dyn Fn() -> PickerRoute>,
+    /// The stores its Checklist keys act on: the Session's todos and the UI Store's requests.
+    checklist: Option<(Shared<AgentStore>, Shared<UiStore>)>,
     cursor_column_hint: Option<usize>,
     cursor_index_hint: Option<usize>,
 }
@@ -264,6 +267,7 @@ impl Composer {
             theme,
             line_count: 1,
             picker_route: Box::new(|| PickerRoute::Closed),
+            checklist: None,
             cursor_column_hint: Some(0),
             cursor_index_hint: Some(0),
         }
@@ -470,6 +474,47 @@ impl Composer {
     pub(crate) fn with_picker_route(mut self, route: impl Fn() -> PickerRoute + 'static) -> Self {
         self.picker_route = Box::new(route);
         self
+    }
+
+    /// Sends Ctrl-T, PgUp and PgDn to the Checklist through the UI Store, which `ui` is.
+    pub(crate) fn with_checklist(mut self, agent: Shared<AgentStore>, ui: Shared<UiStore>) -> Self {
+        self.checklist = Some((agent, ui));
+        self
+    }
+
+    /// A Checklist key: Ctrl-T toggles it, but only when there are todos; a page is the UI
+    /// Store's to ignore while the Checklist is compact. Returns whether the key was one.
+    fn checklist_key(&self, key: &KeyEvent) -> bool {
+        let action = match key {
+            KeyEvent {
+                code: Key::Char('t' | 'T'),
+                modifiers: KeyModifiers::CONTROL,
+            } => None,
+            KeyEvent {
+                code: Key::PageUp,
+                modifiers,
+            } if modifiers.is_empty() => Some(UiAction::PageChecklist { down: false }),
+            KeyEvent {
+                code: Key::PageDown,
+                modifiers,
+            } if modifiers.is_empty() => Some(UiAction::PageChecklist { down: true }),
+            _ => return false,
+        };
+        if let Some((agent, ui)) = &self.checklist {
+            match action {
+                Some(page) => ui.borrow_mut().dispatch(page),
+                None => {
+                    if agent
+                        .borrow()
+                        .select(|session| !session.todos().is_empty())
+                        .unwrap_or(false)
+                    {
+                        ui.borrow_mut().dispatch(UiAction::ToggleChecklist);
+                    }
+                }
+            }
+        }
+        true
     }
 
     fn current_text(&self) -> String {
@@ -795,18 +840,8 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             return self.picker_msg(key);
         }
 
-        if !self.plain_text
-            && matches!(key.code, Key::Char('t' | 'T'))
-            && key.modifiers == KeyModifiers::CONTROL
-        {
-            return Some(UiMsg::ToggleTodos);
-        }
-        if !self.plain_text && key.modifiers.is_empty() {
-            match key.code {
-                Key::PageUp => return Some(UiMsg::PageTodos(false)),
-                Key::PageDown => return Some(UiMsg::PageTodos(true)),
-                _ => {}
-            }
+        if !self.plain_text && self.checklist_key(key) {
+            return None;
         }
 
         if !self.plain_text

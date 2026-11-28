@@ -28,7 +28,7 @@ The UI's one seam to the Agent: it holds the latest published Session, accepts C
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Session View (the unrendered read access it wraps), Agent handle.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid and the child the inspector shows. Each fact has one owner and is written by the event that changes it, never copied in from the Model. It changes only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. The Config Prompt and the panel are mounted once and start afresh each time they are opened. Each fact has one owner and is written by the event that changes it, never copied in from the Model. It changes only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:

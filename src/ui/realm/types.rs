@@ -51,8 +51,6 @@ pub enum InterruptSource {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiMsg {
-    ToggleTodos,
-    PageTodos(bool),
     SubmitComposer(String),
     QuestionReply(crate::agent::protocol::QuestionResponse),
     /// One decision for a waiting call, from the shared prompt panel; it takes effect at once.

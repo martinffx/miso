@@ -67,6 +67,43 @@ pub(super) fn model_with_cwd(cwd: &Path) -> Model<FakeTerminal> {
     .unwrap()
 }
 
+/// Ctrl-T through the Composer: expands or collapses the Checklist.
+pub(super) fn toggle_todos<T: MisoTerminal>(model: &mut Model<T>) {
+    send_key_with_modifiers(
+        model,
+        tuirealm::event::Key::Char('t'),
+        tuirealm::event::KeyModifiers::CONTROL,
+    );
+}
+
+/// PgDn (`down`) or PgUp through the Composer: pages the Checklist.
+pub(super) fn page_todos<T: MisoTerminal>(model: &mut Model<T>, down: bool) {
+    send_key(
+        model,
+        if down {
+            tuirealm::event::Key::PageDown
+        } else {
+            tuirealm::event::Key::PageUp
+        },
+    );
+}
+
+/// Ctrl-T to whichever component has the keyboard, as the input listener routes it.
+pub(super) fn toggle_todos_to_focus<T: MisoTerminal>(model: &mut Model<T>) {
+    let id = *model.app.focus().unwrap();
+    let msg = model
+        .app
+        .get_component_mut(&id)
+        .unwrap()
+        .on(&tuirealm::event::Event::Keyboard(
+            tuirealm::event::KeyEvent {
+                code: tuirealm::event::Key::Char('t'),
+                modifiers: tuirealm::event::KeyModifiers::CONTROL,
+            },
+        ));
+    model.process_realm_messages(msg.into_iter().collect());
+}
+
 pub(super) fn send_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event::Key) {
     let msg =
         model
