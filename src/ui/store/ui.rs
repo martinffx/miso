@@ -4,8 +4,6 @@
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
 use crate::agent::protocol::ProviderEntry;
-use crate::agent::types::ItemId;
-use crate::ui::realm::types::{AppliedPrompt, PromptQueue, WaitingSession};
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
@@ -77,12 +75,6 @@ pub(crate) struct UiState {
     pub quit: bool,
     /// The history-dependent state of the turn summary.
     pub turn: TurnState,
-    /// The sessions with something waiting in first-waited order, and the decisions and replies
-    /// already sent. Advanced once per new root: the order cannot be re-derived from a Session
-    /// that no longer says when each began to wait.
-    pub prompts: PromptQueue,
-    /// The prompt head last applied to the screen.
-    pub applied_prompt: AppliedPrompt,
     /// The active theme, written by `/theme`, the Themes picker and `/config`.
     pub theme: ActiveTheme,
     /// Running children the user hid from the agent blocks.
@@ -113,8 +105,6 @@ impl Default for UiState {
             exit: ExitConfirmation::Disarmed,
             quit: false,
             turn: TurnState::default(),
-            prompts: PromptQueue::default(),
-            applied_prompt: AppliedPrompt::default(),
             theme: ActiveTheme::default(),
             hidden_children: imbl::HashSet::new(),
             inspected: None,
@@ -125,21 +115,6 @@ impl Default for UiState {
             permissions_opens: 0,
         }
     }
-}
-
-/// What can happen to the prompt queue.
-#[derive(Debug, Clone)]
-pub(crate) enum PromptAction {
-    /// A new root lists these sessions as waiting.
-    Observed(Vec<WaitingSession>),
-    /// The decision or reply for this item was sent.
-    Sent(ItemId),
-    /// The Agent rejected the decision or reply for this item.
-    Rejected(ItemId),
-    /// This head is now on screen.
-    Applied(AppliedPrompt),
-    /// A new Session starts with nothing waiting.
-    Cleared,
 }
 
 /// Everything that changes the UI Store.
@@ -161,8 +136,6 @@ pub(crate) enum UiAction {
     Quit(bool),
     /// The turn summary's history changed.
     Turn(TurnAction),
-    /// The prompt queue changed.
-    Prompts(PromptAction),
     /// This theme is now active.
     Theme(Box<ActiveTheme>),
     /// Child `id` is hidden from the agent blocks if it was shown, shown if it was hidden.
@@ -262,20 +235,6 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             inspected: None,
             ..state
         },
-        UiAction::Prompts(action) => {
-            let mut state = state;
-            match action {
-                PromptAction::Observed(waiting) => state.prompts.observe(waiting),
-                PromptAction::Sent(id) => state.prompts.mark_sent(id),
-                PromptAction::Rejected(id) => state.prompts.reject(id),
-                PromptAction::Applied(applied) => state.applied_prompt = applied,
-                PromptAction::Cleared => {
-                    state.prompts = PromptQueue::default();
-                    state.applied_prompt = AppliedPrompt::default();
-                }
-            }
-            state
-        }
     }
 }
 

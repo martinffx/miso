@@ -5,7 +5,7 @@ mod file_reference;
 mod git_command;
 mod git_probe;
 mod model;
-mod prompts;
+pub(crate) mod prompts;
 mod slash;
 mod steps;
 mod terminal;

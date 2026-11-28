@@ -28,14 +28,14 @@ use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::components::todos::{Checklist, checklist_props};
 use crate::ui::realm::components::{Composer, GlobalEvents};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
-use crate::ui::realm::prompts::{AppliedPrompt, ItemState, waiting_sessions};
 use crate::ui::realm::slash::{
     ModeCatalogEntry, PickerItem, PickerKind, render_modal, render_picker_inline,
 };
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, InterruptSource, RealmApp, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{
-    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone, pending_model, session_label,
+    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, ReplyOutcome, agent_error, agent_gone, pending_model,
+    prompt_head, session_label, sessions_waiting,
 };
 use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, screen};
 use crate::ui::store::turn::{
@@ -43,8 +43,8 @@ use crate::ui::store::turn::{
 };
 use crate::ui::store::turn::{TurnState, TurnSummary};
 use crate::ui::store::ui::{
-    ActiveTheme, PromptAction, UiAction, config_open, inspected, permissions_open, phase, quit,
-    terminal_size, theme,
+    ActiveTheme, UiAction, config_open, inspected, permissions_open, phase, quit, terminal_size,
+    theme,
 };
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, name_for};
@@ -611,10 +611,6 @@ impl<T: MisoTerminal> Model<T> {
         self.sync_focus(true);
     }
 
-    fn send_agent_command(&self, command: Command) -> bool {
-        self.agent.borrow_mut().dispatch(command)
-    }
-
     /// The steps of a frame before its draw, in order: the terminal size, the background results,
     /// then `observe_agent` (the published Session, whether the Agent is gone, then focus).
     /// Nothing wakes the UI for these; the frame Tick reads them. Events handled between frames
@@ -718,7 +714,7 @@ impl<T: MisoTerminal> Model<T> {
         let had_children = self.agent.borrow_mut().clear_children();
         self.ui.borrow_mut().dispatch(UiAction::ForgetChildren);
         self.dispatch_turn(TurnAction::Hold(None));
-        self.dispatch_prompts(PromptAction::Cleared);
+        self.agent.borrow_mut().clear_prompts();
         self.show_prompt(None);
         self.sync_focus(true);
         had_children
@@ -781,11 +777,10 @@ impl<T: MisoTerminal> Model<T> {
         if !steps::prompt_failures(previous, session) {
             return;
         }
-        for (key, failure) in self.reported_failures.prompts(session) {
+        let fresh = self.agent.borrow_mut().take_prompt_failures();
+        for (key, failure) in fresh {
             match &*failure {
-                PromptFailure::Decision(reason) => {
-                    self.decision_rejected(key.tool_item_id, *reason)
-                }
+                PromptFailure::Decision(reason) => self.decision_rejected(*reason),
                 PromptFailure::Question(error) => self.fail_question(
                     QuestionId {
                         session_id: key.session_id,
@@ -1003,8 +998,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// A decision the agent did not apply leaves its call as it was. Only that call is offered
     /// again, and only if a snapshot still lists it as waiting; the user is told why either way.
-    fn decision_rejected(&mut self, id: crate::agent::types::ItemId, reason: DecisionRejection) {
-        self.dispatch_prompts(PromptAction::Rejected(id));
+    fn decision_rejected(&mut self, reason: DecisionRejection) {
         self.refresh_prompts();
         let message = match reason {
             DecisionRejection::AlreadyDecided => {
@@ -1048,43 +1042,27 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Offers question `id` again with `error`, keeping what the user answered.
     fn fail_question(&mut self, id: QuestionId, error: &str) {
-        self.dispatch_prompts(PromptAction::Rejected(id.tool_item_id));
+        self.agent.borrow_mut().fail_question(id, error);
         if !self.band.fail_question(id, error) {
             self.show_failure(format!("the answer was not applied: {error}"));
         }
         self.refresh_prompts();
     }
 
-    /// Hides the question without an answer going to the agent, when none ever can.
-    fn dismiss_question(&mut self) {
-        self.show_prompt(None);
-        let applied = self.applied_prompt_now();
-        self.dispatch_prompts(PromptAction::Applied(applied));
-    }
-
+    /// Sends the user's reply to the question on screen. The Agent Store takes only the open one.
     fn reply_to_question(&mut self, response: QuestionResponse) {
-        if !self.band.accepts_reply(response.id) {
-            return;
-        }
         let id = response.id;
-        let declined = matches!(
-            response.reply,
-            crate::agent::question::QuestionReply::Declined {}
-        );
-        if agent_gone(self.agent.borrow().state()) && declined {
-            self.dismiss_question();
-            return;
-        }
-        if self.send_agent_command(Command::QuestionResponse(response)) {
-            self.dispatch_prompts(PromptAction::Sent(id.tool_item_id));
-            self.refresh_prompts();
-        } else {
-            self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
-            if declined {
-                self.write_turn(TurnSummary::Error(
-                    AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
-                ));
-                self.dismiss_question();
+        let outcome = self.agent.borrow_mut().reply(response);
+        match outcome {
+            ReplyOutcome::Refused => {}
+            ReplyOutcome::Sent | ReplyOutcome::Dismissed => self.refresh_prompts(),
+            ReplyOutcome::Failed { declined } => {
+                self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
+                if declined {
+                    self.write_turn(TurnSummary::Error(
+                        AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
+                    ));
+                }
             }
         }
     }
@@ -1236,50 +1214,25 @@ impl<T: MisoTerminal> Model<T> {
     /// Derives what is waiting on the user from the latest root and child snapshots and shows
     /// the first prompt, unless it is the one already shown.
     fn refresh_prompts(&mut self) {
-        let waiting = self
-            .root()
-            .map(|root| {
-                waiting_sessions(&root, root.live().children().iter().map(|(_, child)| child))
-            })
-            .unwrap_or_default();
-        self.dispatch_prompts(PromptAction::Observed(waiting));
-        let applied = self.applied_prompt_now();
-        if self.ui.borrow().select(|ui| ui.applied_prompt == applied) {
+        if !self.agent.borrow_mut().sync_prompts() {
             return;
         }
-        let head = applied.head.clone();
-        self.dispatch_prompts(PromptAction::Applied(applied));
+        let head = prompt_head(self.agent.borrow().state());
 
         // A session shows its calls first, and a question only once none of its calls remain.
         let shown = head.and_then(|head| {
             if !head.calls.is_empty() {
                 return Some(Shown::Calls(head.owner, head.calls));
             }
-            let open = head
-                .questions
-                .iter()
-                .find(|(_, state)| *state == ItemState::Open);
-            let (question, state) = open.or(head.questions.first())?;
+            let (question, state) = head.shown_question()?;
             Some(Shown::Question(question.clone(), *state))
         });
         self.show_prompt(shown);
     }
 
-    fn dispatch_prompts(&mut self, action: PromptAction) {
-        self.ui.borrow_mut().dispatch(UiAction::Prompts(action));
-    }
-
-    /// The prompt head and the number of waiting sessions the chip counts, as the queue has them.
-    fn applied_prompt_now(&self) -> AppliedPrompt {
-        self.ui.borrow().select(|ui| AppliedPrompt {
-            head: ui.prompts.head(),
-            waiting: ui.prompts.sessions_waiting(),
-        })
-    }
-
     /// Shows the head's prompt, or hides whatever is shown when nothing waits.
     fn show_prompt(&mut self, next: Option<Shown>) {
-        let waiting = self.ui.borrow().select(|ui| ui.prompts.sessions_waiting());
+        let waiting = sessions_waiting(self.agent.borrow().state());
         let agent = self.agent.clone();
         let label = move |id| {
             session_label(agent.borrow().state(), id)
@@ -1314,11 +1267,7 @@ impl<T: MisoTerminal> Model<T> {
     /// Sends the user's decision for a call of the prompt on screen. The agent applies it at
     /// once, so the call is marked sent until a snapshot reflects it.
     fn decide(&mut self, id: crate::agent::types::ItemId, decision: Decision) {
-        let Some(command) = self.band.decide(id, decision) else {
-            return;
-        };
-        if self.agent.borrow_mut().dispatch(command) {
-            self.dispatch_prompts(PromptAction::Sent(id));
+        if self.agent.borrow_mut().decide(id, decision) {
             self.refresh_prompts();
         }
     }
@@ -1669,7 +1618,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn interrupt(&mut self, source: InterruptSource) {
-        let head = self.ui.borrow().select(|ui| ui.prompts.head());
+        let head = prompt_head(self.agent.borrow().state());
         match self.band.interrupt(head.as_ref()) {
             Interrupt::NotMine => {}
             Interrupt::Handled => return,

@@ -72,7 +72,7 @@ fn a_question_pre_empts_the_config_prompt_and_it_returns_with_its_state() {
     assert_eq!(harness.focus(), Some(Id::Question));
     assert!(harness.frame().contains("── Question "));
 
-    harness.model.dispatch_prompts(PromptAction::Cleared);
+    harness.model.agent.borrow_mut().clear_prompts();
     harness.model.show_prompt(None);
 
     assert_eq!(
