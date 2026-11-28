@@ -1,31 +1,27 @@
 //! The prompt band's owner: the three prompts that can sit above the composer (approval,
 //! question, Config Prompt), which one is on screen and the rows it wants.
 //!
-//! The Model tells it what to show, asks what to do about a decision, a reply or an interrupt,
-//! and acts on what comes back (closing the picker, collapsing the checklist, moving focus). The
-//! precedence between the prompts and the rule that a prompt must have been drawn before it can
-//! decide live here and nowhere else.
+//! The Model tells it which prompt to show and acts on what comes back (closing the picker,
+//! collapsing the checklist, moving focus). The prompts select their own payload from the stores;
+//! the precedence between them lives here.
 
-use crate::agent::protocol::{Command, QuestionId};
-use crate::agent::types::ItemId;
+use crate::agent::protocol::QuestionId;
 use crate::ui::realm::components::config_prompt::ConfigPrompt;
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::question_prompt::QuestionPrompt;
-use crate::ui::realm::prompts::{ApprovalCall, ItemState, Owner, PromptHead, WaitingQuestion};
 use crate::ui::store::Shared;
 use crate::ui::store::screen::{PromptBand, PromptKind};
-use crate::ui::theme::UiTheme;
 
 /// What the prompt above the composer is asked to show.
 pub(super) enum Shown {
-    Calls(Owner, Vec<(ApprovalCall, ItemState)>),
-    Question(WaitingQuestion, ItemState),
+    Approval,
+    Question(QuestionId),
 }
 
 /// What an approval or a question holds: never both, never half of each.
 enum Held {
     Nothing,
-    Calls(Owner, Vec<(ApprovalCall, ItemState)>),
+    Approval,
     Question(QuestionId),
 }
 
@@ -41,19 +37,6 @@ pub(super) enum BandChange {
         closes_picker: bool,
         collapses_checklist: bool,
     },
-}
-
-/// What an interrupt means for the band.
-#[derive(Debug, PartialEq)]
-pub(super) enum Interrupt {
-    /// The key is not the band's: it means what the composer's interrupt means.
-    NotMine,
-    /// The band took the key and there is nothing to send.
-    Handled,
-    /// The key cancels the turn of the prompt's own session.
-    Cancel(Command),
-    /// The key denies each of these waiting calls of a Subagent Run.
-    Deny(Vec<ItemId>),
 }
 
 pub(super) struct Band {
@@ -93,14 +76,9 @@ impl Band {
         self.question.clone()
     }
 
-    /// Shows `next`, or hides whatever is shown when it is `None`. `label` names a Subagent
-    /// Run's session for the chip; `waiting` is how many sessions wait.
-    pub(super) fn show(
-        &mut self,
-        next: Option<Shown>,
-        label: impl FnOnce(uuid::Uuid) -> String,
-        waiting: usize,
-    ) -> BandChange {
+    /// Shows `next`, or hides whatever is shown when it is `None`. The prompt takes its payload
+    /// from the Agent Store itself.
+    pub(super) fn show(&mut self, next: Option<Shown>) -> BandChange {
         let was_active = self.prompt_active();
         let was_approval = self.approval_active();
         match next {
@@ -110,23 +88,15 @@ impl Band {
                     refocus: was_active,
                 }
             }
-            Some(Shown::Calls(owner, calls)) => {
-                let label = match owner {
-                    Owner::Root(_) => None,
-                    Owner::Child(id) => Some(label(id)),
-                };
-                self.permission
-                    .borrow_mut()
-                    .set_calls(label.as_deref(), waiting, &calls);
-                self.held = Held::Calls(owner, calls);
+            Some(Shown::Approval) => {
+                self.held = Held::Approval;
                 BandChange::Shown {
                     closes_picker: !was_active,
                     collapses_checklist: !was_approval,
                 }
             }
-            Some(Shown::Question(question, state)) => {
-                self.question.borrow_mut().set_question(&question, state);
-                self.held = Held::Question(question.id);
+            Some(Shown::Question(id)) => {
+                self.held = Held::Question(id);
                 BandChange::Shown {
                     closes_picker: !was_active,
                     collapses_checklist: false,
@@ -135,53 +105,11 @@ impl Band {
         }
     }
 
-    /// Offers question `id` again with `error`, keeping what the user answered. Whether it is the
-    /// question on screen (when it is not, the Model tells the user why).
-    pub(super) fn fail_question(&mut self, id: QuestionId, error: &str) -> bool {
-        self.question.borrow_mut().fail(&id, error);
-        matches!(self.held, Held::Question(shown) if shown == id)
-    }
-
-    /// What an interrupt does while a prompt is on screen. A prompt that has the keyboard but
-    /// was never drawn did not get this key on purpose, so it is not the band's.
-    pub(super) fn interrupt(&self, head: Option<&PromptHead>) -> Interrupt {
-        if !(self.prompt_active() && self.drawn()) {
-            return Interrupt::NotMine;
-        }
-        // Every call of a child is already decided and its decisions are on their way: a
-        // repeated Esc must neither send them again nor fall through and cancel the root's turn.
-        if let Some(head) = head
-            && matches!(head.owner, Owner::Child(_))
-            && head.has_sent()
-            && !head
-                .calls
-                .iter()
-                .any(|(_, state)| *state == ItemState::Open)
-        {
-            return Interrupt::Handled;
-        }
-        let Held::Calls(owner, calls) = &self.held else {
-            return Interrupt::NotMine;
-        };
-        match owner {
-            Owner::Root(_) => Interrupt::Cancel(scoped_to(*owner, Command::Cancel)),
-            // A child's prompt: deny every waiting call rather than cancelling the child.
-            // Stopping a child remains available only from its own inspector (Ctrl-C there).
-            Owner::Child(_) => Interrupt::Deny(
-                calls
-                    .iter()
-                    .filter(|(_, state)| *state == ItemState::Open)
-                    .map(|(call, _)| call.tool_item_id)
-                    .collect(),
-            ),
-        }
-    }
-
     /// The kind on screen: a question over an approval over the Config Prompt.
     pub(super) fn kind(&self) -> Option<PromptKind> {
         match self.held {
             Held::Question(..) => Some(PromptKind::Question),
-            Held::Calls(..) => Some(PromptKind::Approval),
+            Held::Approval => Some(PromptKind::Approval),
             Held::Nothing => self.config.borrow().is_open().then_some(PromptKind::Config),
         }
     }
@@ -219,14 +147,14 @@ impl Band {
     /// Rows the prompt on screen wants at `width`.
     pub(super) fn measure(&self, width: u16) -> u16 {
         match self.kind() {
-            Some(PromptKind::Question) => self.question.borrow().desired_height(width),
+            Some(PromptKind::Question) => self.question.borrow_mut().desired_height(width),
             Some(PromptKind::Config) => self.config.borrow().desired_height(width),
-            Some(PromptKind::Approval) | None => self.permission.borrow().desired_height(width),
+            Some(PromptKind::Approval) | None => self.permission.borrow_mut().desired_height(width),
         }
     }
 
     pub(super) fn approval_active(&self) -> bool {
-        matches!(self.held, Held::Calls(..))
+        matches!(self.held, Held::Approval)
     }
 
     pub(super) fn question_active(&self) -> bool {
@@ -248,23 +176,12 @@ impl Band {
     }
 
     /// Whether a frame has drawn the prompt on screen since it took the keyboard.
-    fn drawn(&self) -> bool {
+    pub(super) fn drawn(&self) -> bool {
         if self.question_active() {
-            self.question.borrow().is_drawn()
+            self.question.borrow_mut().is_drawn()
         } else {
-            self.permission.borrow().is_drawn()
+            self.permission.borrow_mut().is_drawn()
         }
-    }
-
-    /// Forgets the answers to every question not asked in session `session_id`.
-    pub(super) fn forget_other_sessions(&self, session_id: uuid::Uuid) {
-        self.question.borrow_mut().forget_other_sessions(session_id);
-    }
-
-    pub(super) fn set_theme(&self, theme: UiTheme) {
-        self.permission.borrow_mut().set_theme(theme.clone());
-        self.question.borrow_mut().set_theme(theme.clone());
-        self.config.borrow_mut().set_theme(theme);
     }
 
     #[cfg(test)]
@@ -279,89 +196,32 @@ impl Band {
     }
 }
 
-/// Wraps `command` so it reaches the loop of the session that owns the prompt.
-fn scoped_to(owner: Owner, command: Command) -> Command {
-    let (Owner::Root(session_id) | Owner::Child(session_id)) = owner;
-    Command::SessionCommand {
-        session_id,
-        command: Box::new(command),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::question::{Question, QuestionOption, QuestionRequest};
-    use crate::ui::realm::components::prompt::{system_clock, test_support};
-    use crate::ui::theme::default_theme;
+    use crate::ui::realm::components::prompt::system_clock;
+    use crate::ui::store::AgentStore;
 
     fn band() -> Band {
+        let agent = Shared::new(AgentStore::detached());
+        let ui = Shared::default();
         Band::new(
-            PermissionPrompt::new(default_theme(), system_clock()).without_dwell(),
-            QuestionPrompt::new(default_theme(), system_clock()).without_dwell(),
+            PermissionPrompt::new(agent.clone(), ui.clone(), system_clock()).without_dwell(),
+            QuestionPrompt::new(agent.clone(), ui.clone(), system_clock()).without_dwell(),
             ConfigPrompt::new(
-                Shared::new(crate::ui::store::AgentStore::detached()),
-                Shared::default(),
+                agent,
+                ui,
                 Vec::new(),
-                default_theme(),
+                crate::ui::theme::default_theme(),
                 system_clock(),
             ),
         )
     }
 
-    fn call() -> ApprovalCall {
-        ApprovalCall {
+    fn question() -> QuestionId {
+        QuestionId {
+            session_id: uuid::Uuid::new_v4(),
             tool_item_id: uuid::Uuid::new_v4(),
-            request: crate::tool::ApprovalRequest {
-                shell: None,
-                title: "Run shell command".into(),
-                details: serde_json::json!({"command": "pwd"}),
-            },
-        }
-    }
-
-    fn question() -> WaitingQuestion {
-        let request = QuestionRequest {
-            questions: vec![Question {
-                id: "a".into(),
-                header: None,
-                question: "Choose".into(),
-                options: vec![QuestionOption {
-                    label: "First".into(),
-                    description: None,
-                }],
-            }],
-        }
-        .validated()
-        .unwrap();
-        WaitingQuestion {
-            id: QuestionId {
-                session_id: uuid::Uuid::new_v4(),
-                tool_item_id: uuid::Uuid::new_v4(),
-            },
-            request,
-        }
-    }
-
-    fn show(band: &mut Band, next: Option<Shown>) -> BandChange {
-        band.show(next, |_| "Child".into(), 1)
-    }
-
-    fn draw(band: &Band) {
-        test_support::rows(80, 24, |frame| {
-            if band.question_active() {
-                band.question.borrow_mut().view(frame, frame.area());
-            } else {
-                band.permission.borrow_mut().view(frame, frame.area());
-            }
-        });
-    }
-
-    fn head(owner: Owner, calls: Vec<(ApprovalCall, ItemState)>) -> PromptHead {
-        PromptHead {
-            owner,
-            calls,
-            questions: Vec::new(),
         }
     }
 
@@ -369,12 +229,8 @@ mod tests {
     fn showing_moves_between_calls_a_question_and_nothing() {
         let mut band = band();
         assert_eq!(band.kind(), None);
-        let owner = Owner::Root(uuid::Uuid::new_v4());
 
-        let change = show(
-            &mut band,
-            Some(Shown::Calls(owner, vec![(call(), ItemState::Open)])),
-        );
+        let change = band.show(Some(Shown::Approval));
         assert_eq!(
             change,
             BandChange::Shown {
@@ -385,9 +241,8 @@ mod tests {
         assert!(band.approval_active() && band.prompt_active() && !band.question_active());
 
         // A question replaces the calls, never joins them; nothing is already on screen to close.
-        let asked = question();
-        let id = asked.id;
-        let change = show(&mut band, Some(Shown::Question(asked, ItemState::Open)));
+        let id = question();
+        let change = band.show(Some(Shown::Question(id)));
         assert_eq!(
             change,
             BandChange::Shown {
@@ -398,23 +253,16 @@ mod tests {
         assert!(band.question_active() && !band.approval_active());
         assert_eq!(band.question_id(), Some(id));
 
-        assert_eq!(show(&mut band, None), BandChange::Hidden { refocus: true });
+        assert_eq!(band.show(None), BandChange::Hidden { refocus: true });
         assert!(!band.prompt_active());
-        assert_eq!(show(&mut band, None), BandChange::Hidden { refocus: false });
+        assert_eq!(band.show(None), BandChange::Hidden { refocus: false });
     }
 
     #[test]
     fn a_new_calls_prompt_collapses_the_checklist_only_when_none_was_showing() {
         let mut band = band();
-        let owner = Owner::Root(uuid::Uuid::new_v4());
-        show(
-            &mut band,
-            Some(Shown::Calls(owner, vec![(call(), ItemState::Open)])),
-        );
-        let change = show(
-            &mut band,
-            Some(Shown::Calls(owner, vec![(call(), ItemState::Open)])),
-        );
+        band.show(Some(Shown::Approval));
+        let change = band.show(Some(Shown::Approval));
         assert_eq!(
             change,
             BandChange::Shown {
@@ -429,110 +277,19 @@ mod tests {
         let mut band = band();
         band.sync();
         assert_eq!(band.band(), None);
-        let owner = Owner::Root(uuid::Uuid::new_v4());
-        show(
-            &mut band,
-            Some(Shown::Calls(owner, vec![(call(), ItemState::Open)])),
-        );
+        band.show(Some(Shown::Approval));
         band.sync();
-        band.publish_rows(80);
+        band.set_published_rows(7);
         assert_eq!(band.kind(), Some(PromptKind::Approval));
-        assert!(band.published_rows().is_some_and(|rows| rows > 0));
+        assert_eq!(band.published_rows(), Some(7));
 
-        show(
-            &mut band,
-            Some(Shown::Question(question(), ItemState::Open)),
-        );
+        band.show(Some(Shown::Question(question())));
         band.sync();
         assert_eq!(band.kind(), Some(PromptKind::Question));
         assert_eq!(band.published_rows(), Some(0));
 
-        show(&mut band, None);
+        band.show(None);
         band.sync();
         assert_eq!(band.band(), None);
-    }
-
-    #[test]
-    fn a_failed_question_is_offered_again_only_while_it_is_on_screen() {
-        let mut band = band();
-        let asked = question();
-        let id = asked.id;
-        show(&mut band, Some(Shown::Question(asked, ItemState::Open)));
-        assert!(band.fail_question(id, "refused"));
-        let other = QuestionId {
-            tool_item_id: uuid::Uuid::new_v4(),
-            ..id
-        };
-        assert!(!band.fail_question(other, "refused"));
-    }
-
-    #[test]
-    fn an_undrawn_prompt_leaves_the_interrupt_to_the_composer() {
-        let mut band = band();
-        let owner = Owner::Root(uuid::Uuid::new_v4());
-        let calls = vec![(call(), ItemState::Open)];
-        show(&mut band, Some(Shown::Calls(owner, calls.clone())));
-        assert_eq!(
-            band.interrupt(Some(&head(owner, calls))),
-            Interrupt::NotMine
-        );
-    }
-
-    #[test]
-    fn a_root_prompt_cancels_the_root_turn_and_a_child_prompt_denies_its_open_calls() {
-        let mut band = band();
-        let root = Owner::Root(uuid::Uuid::new_v4());
-        let calls = vec![(call(), ItemState::Open)];
-        show(&mut band, Some(Shown::Calls(root, calls.clone())));
-        draw(&band);
-        let Interrupt::Cancel(Command::SessionCommand {
-            session_id,
-            command,
-        }) = band.interrupt(Some(&head(root, calls)))
-        else {
-            panic!("a root prompt cancels");
-        };
-        let Owner::Root(root_id) = root else {
-            unreachable!()
-        };
-        assert_eq!(session_id, root_id);
-        assert!(matches!(*command, Command::Cancel));
-
-        let child = Owner::Child(uuid::Uuid::new_v4());
-        let (open, sent) = (call(), call());
-        let open_id = open.tool_item_id;
-        let calls = vec![(open, ItemState::Open), (sent, ItemState::Sent)];
-        show(&mut band, Some(Shown::Calls(child, calls.clone())));
-        draw(&band);
-        assert_eq!(
-            band.interrupt(Some(&head(child, calls))),
-            Interrupt::Deny(vec![open_id])
-        );
-    }
-
-    #[test]
-    fn a_child_whose_decisions_are_all_on_their_way_swallows_a_repeated_interrupt() {
-        let mut band = band();
-        let child = Owner::Child(uuid::Uuid::new_v4());
-        let calls = vec![(call(), ItemState::Sent)];
-        show(&mut band, Some(Shown::Calls(child, calls.clone())));
-        draw(&band);
-        assert_eq!(
-            band.interrupt(Some(&head(child, calls))),
-            Interrupt::Handled
-        );
-    }
-
-    #[test]
-    fn a_question_on_screen_is_not_interrupted_by_the_band() {
-        let mut band = band();
-        let asked = question();
-        let owner = Owner::Root(asked.id.session_id);
-        show(&mut band, Some(Shown::Question(asked, ItemState::Open)));
-        draw(&band);
-        assert_eq!(
-            band.interrupt(Some(&head(owner, Vec::new()))),
-            Interrupt::NotMine
-        );
     }
 }

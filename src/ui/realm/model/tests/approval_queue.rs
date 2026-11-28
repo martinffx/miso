@@ -12,7 +12,7 @@ fn attributed_approvals_queue_route_and_restore_focus() {
     let frame = harness.frame();
     assert!(frame.contains("Approve · Reviewing"), "{frame}");
 
-    harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
+    harness.decide(Decision::Approve { note: None });
     assert_eq!(
         harness.commands(),
         vec![Command::SessionCommand {
@@ -120,7 +120,7 @@ fn a_child_error_offers_the_rejected_decision_again() {
     let child = harness.waiting_child(vec![simple_call(item, "child call")]);
 
     // The decision is sent, so the call shows as sent until a snapshot reflects it.
-    harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
+    harness.decide(Decision::Approve { note: None });
     assert_eq!(harness.commands().len(), 1);
     assert!(harness.frame().contains("Sent; waiting for the agent"));
 
@@ -147,7 +147,7 @@ fn a_root_rejection_offers_the_call_again() {
     let root = harness.root(Session::default());
     let item = uuid::Uuid::new_v4();
     harness.waiting(root, vec![simple_call(item, "root call")]);
-    harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
+    harness.decide(Decision::Approve { note: None });
     assert_eq!(harness.commands().len(), 1);
     assert!(harness.frame().contains("Sent; waiting"));
 
@@ -164,13 +164,13 @@ fn a_rejected_decision_reopens_the_prompt_exactly_once_across_many_frames() {
     let root = harness.root(Session::default());
     let item = uuid::Uuid::new_v4();
     harness.waiting(root, vec![simple_call(item, "root call")]);
-    harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
+    harness.decide(Decision::Approve { note: None });
     harness.commands();
     harness.reject(root, item, DecisionRejection::NotWaiting);
     assert!(!harness.frame().contains("Sent; waiting"));
 
     // The user decides again; the old entry is still published, but it is not applied again.
-    harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
+    harness.decide(Decision::Approve { note: None });
     assert_eq!(harness.commands().len(), 1);
     for _ in 0..5 {
         publish_unrelated_change(&mut harness.model);
@@ -189,7 +189,7 @@ fn a_childs_refused_decision_reopens_its_prompt() {
     harness.root(Session::default());
     let item = uuid::Uuid::new_v4();
     let child = harness.waiting_child(vec![simple_call(item, "child call")]);
-    harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
+    harness.decide(Decision::Approve { note: None });
     harness.commands();
     assert!(harness.frame().contains("Sent; waiting for the agent"));
 
@@ -228,7 +228,7 @@ fn root_approval_queues_behind_a_displayed_child_without_misrouting() {
     assert!(still_displaying_child.contains("child call"));
     assert!(!still_displaying_child.contains("root call"));
 
-    harness.send(UiMsg::Decide(child_item, Decision::Approve { note: None }));
+    harness.decide(Decision::Approve { note: None });
     assert_eq!(
         harness.commands(),
         vec![Command::SessionCommand {

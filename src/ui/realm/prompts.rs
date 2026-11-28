@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 
+use crate::agent::protocol::Command;
 use crate::agent::types::{ItemId, Session};
 
 /// Which session a prompt belongs to.
@@ -133,6 +134,57 @@ impl PromptHead {
                 .questions
                 .iter()
                 .any(|(_, state)| *state == ItemState::Sent)
+    }
+}
+
+/// What an interrupt means for the prompt on screen.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Interrupt {
+    /// The key is not the prompt's: it means what the composer's interrupt means.
+    NotMine,
+    /// The prompt took the key and there is nothing to send.
+    Handled,
+    /// The key cancels the turn of the prompt's own session.
+    Cancel(Command),
+    /// The key denies each of these waiting calls of a Subagent Run.
+    Deny(Vec<ItemId>),
+}
+
+/// What an interrupt does while the approval or question of `head` is on screen. A prompt that
+/// has the keyboard but was never `drawn` did not get this key on purpose, so it is not the
+/// prompt's. A question is never interrupted: its own Esc declines it.
+pub(crate) fn interrupt(head: Option<&PromptHead>, drawn: bool) -> Interrupt {
+    let Some(head) = head.filter(|_| drawn) else {
+        return Interrupt::NotMine;
+    };
+    // Every call of a child is already decided and its decisions are on their way: a repeated
+    // Esc must neither send them again nor fall through and cancel the root's turn.
+    if matches!(head.owner, Owner::Child(_))
+        && head.has_sent()
+        && !head
+            .calls
+            .iter()
+            .any(|(_, state)| *state == ItemState::Open)
+    {
+        return Interrupt::Handled;
+    }
+    if head.calls.is_empty() {
+        return Interrupt::NotMine;
+    }
+    match head.owner {
+        Owner::Root(session_id) => Interrupt::Cancel(Command::SessionCommand {
+            session_id,
+            command: Box::new(Command::Cancel),
+        }),
+        // A child's prompt: deny every waiting call rather than cancelling the child.
+        // Stopping a child remains available only from its own inspector (Ctrl-C there).
+        Owner::Child(_) => Interrupt::Deny(
+            head.calls
+                .iter()
+                .filter(|(_, state)| *state == ItemState::Open)
+                .map(|(call, _)| call.tool_item_id)
+                .collect(),
+        ),
     }
 }
 
@@ -556,5 +608,75 @@ mod tests {
         let mut queue = PromptQueue::default();
         observe(&mut queue, &Session::default(), &[]);
         assert_eq!(queue.head(), None);
+    }
+
+    fn call(id: ItemId) -> ApprovalCall {
+        ApprovalCall {
+            tool_item_id: id,
+            request: crate::tool::ApprovalRequest {
+                shell: None,
+                title: "Run shell command".into(),
+                details: serde_json::json!({"command": "pwd"}),
+            },
+        }
+    }
+
+    fn calls_head(owner: Owner, calls: Vec<(ItemId, ItemState)>) -> PromptHead {
+        PromptHead {
+            owner,
+            calls: calls
+                .into_iter()
+                .map(|(id, state)| (call(id), state))
+                .collect(),
+            questions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_undrawn_prompt_leaves_the_interrupt_to_the_composer() {
+        let head = calls_head(
+            Owner::Root(uuid::Uuid::new_v4()),
+            vec![(uuid::Uuid::new_v4(), ItemState::Open)],
+        );
+        assert_eq!(interrupt(Some(&head), false), Interrupt::NotMine);
+        assert_eq!(interrupt(None, true), Interrupt::NotMine);
+    }
+
+    #[test]
+    fn a_root_prompt_cancels_the_root_turn_and_a_child_prompt_denies_its_open_calls() {
+        let root = uuid::Uuid::new_v4();
+        let head = calls_head(
+            Owner::Root(root),
+            vec![(uuid::Uuid::new_v4(), ItemState::Open)],
+        );
+        assert_eq!(
+            interrupt(Some(&head), true),
+            Interrupt::Cancel(Command::SessionCommand {
+                session_id: root,
+                command: Box::new(Command::Cancel),
+            })
+        );
+
+        let (open, sent) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let head = calls_head(
+            Owner::Child(uuid::Uuid::new_v4()),
+            vec![(open, ItemState::Open), (sent, ItemState::Sent)],
+        );
+        assert_eq!(interrupt(Some(&head), true), Interrupt::Deny(vec![open]));
+    }
+
+    #[test]
+    fn a_child_whose_decisions_are_all_on_their_way_swallows_a_repeated_interrupt() {
+        let head = calls_head(
+            Owner::Child(uuid::Uuid::new_v4()),
+            vec![(uuid::Uuid::new_v4(), ItemState::Sent)],
+        );
+        assert_eq!(interrupt(Some(&head), true), Interrupt::Handled);
+    }
+
+    #[test]
+    fn a_question_on_screen_is_not_interrupted() {
+        let head = calls_head(Owner::Root(uuid::Uuid::new_v4()), Vec::new());
+        assert_eq!(interrupt(Some(&head), true), Interrupt::NotMine);
     }
 }

@@ -51,7 +51,6 @@ pub(crate) fn sessions_waiting(state: &AgentState) -> usize {
     state.prompts.queue.sessions_waiting()
 }
 
-#[allow(dead_code)] // the Question prompt selects it once prompts read their payload from the store
 /// Selector: why the Agent did not apply the reply to question `id`, until it is sent again.
 pub(crate) fn question_failure(state: &AgentState, id: ItemId) -> Option<&str> {
     state.prompts.failures.get(&id).map(String::as_str)

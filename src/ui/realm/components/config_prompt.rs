@@ -24,7 +24,7 @@ use crate::config::{
 };
 use crate::ui::realm::slash::{ModeCatalogEntry, theme_catalog};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{config_open, config_opening};
+use crate::ui::store::ui::{config_open, config_opening, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use ratatui::{Frame, layout::Rect};
@@ -218,9 +218,13 @@ impl ConfigPrompt {
         panel
     }
 
-    pub(crate) fn set_theme(&mut self, theme: UiTheme) {
-        self.panel.set_theme(theme.clone());
-        self.theme = theme;
+    /// Follows the UI Store's theme, and gives a prompt opened later the one in force.
+    fn follow_theme(&mut self) {
+        let active = self.ui.borrow().select(theme);
+        if active != self.theme {
+            self.panel.set_theme(active.clone());
+            self.theme = active;
+        }
     }
 
     fn published_config(&self) -> Option<Arc<ConfigState>> {
@@ -234,6 +238,7 @@ impl ConfigPrompt {
     /// on the first tab; an open prompt takes the providers the store lists now. The tabs are
     /// rebuilt only when something they show moved.
     pub(crate) fn sync(&mut self) {
+        self.follow_theme();
         let (opens, providers) = self.ui.borrow().select(config_opening);
         let mut rebuild = false;
         if opens != self.opens_seen {

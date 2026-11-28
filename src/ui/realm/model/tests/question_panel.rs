@@ -194,7 +194,7 @@ fn question_submission_is_correlated_locked_and_retained_on_failure() {
         })
     );
     // A second reply while the first is in flight is dropped.
-    model.update(UiMsg::QuestionReply(response.clone()));
+    question_key(&mut model, tuirealm::event::Key::Enter);
     assert!(rx.try_recv().is_err());
     // A snapshot that still shows the question keeps its prompt.
     let current = model.agent.borrow().select(Session::clone).unwrap();
@@ -420,6 +420,7 @@ fn question_replacement_session_rejects_obsolete_events() {
 
 #[test]
 fn question_command_disconnect_and_dismissal_never_send_cancel() {
+    use crate::agent::protocol::QuestionResponse;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut model = Model::new_test(
         ModelOpts::test(crate::ui::theme::default_theme())

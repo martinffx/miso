@@ -36,7 +36,7 @@ fn a_rejection_reopens_only_its_own_session_and_call() {
     let first = harness.waiting_child(vec![simple_call(first_item, "first child call")]);
     let second = harness.waiting_child(vec![simple_call(second_item, "second child call")]);
 
-    harness.send(UiMsg::Decide(first_item, Decision::Approve { note: None }));
+    harness.decide(Decision::Approve { note: None });
     harness.commands();
     assert!(harness.frame().contains("Sent; waiting"));
 
@@ -60,7 +60,7 @@ fn a_plain_error_leaves_a_sent_decision_sent() {
     let root = harness.root(Session::default());
     let item = uuid::Uuid::new_v4();
     harness.waiting(root, vec![simple_call(item, "root call")]);
-    harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
+    harness.decide(Decision::Approve { note: None });
     harness.commands();
 
     harness.model.update_published(|session| {
@@ -121,7 +121,7 @@ fn a_new_session_forgets_sent_decisions_and_the_queue_order() {
     let root = harness.root(Session::default());
     let item = uuid::Uuid::new_v4();
     harness.waiting(root, vec![simple_call(item, "old call")]);
-    harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
+    harness.decide(Decision::Approve { note: None });
     harness.commands();
 
     // /clear: a different root session. The same call id waiting there is not hidden by the
