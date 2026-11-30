@@ -2,39 +2,33 @@ use super::*;
 
 #[test]
 fn control_a_and_e_move_to_line_boundaries() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     composer.on(&key(Key::Char('h')));
     composer.on(&key(Key::Char('i')));
 
-    assert_eq!(
-        composer.on(&ctrl_key(Key::Char('a'))),
-        Some(UiMsg::ComposerChanged)
-    );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer.on(&ctrl_key(Key::Char('a'))), None);
+    assert_in_step(&composer);
+    assert_eq!(composer_lines(&composer).len(), 1);
     composer.on(&key(Key::Char('X')));
     assert_eq!(composer_text(&composer), "Xhi");
 
-    assert_eq!(
-        composer.on(&ctrl_key(Key::Char('e'))),
-        Some(UiMsg::ComposerChanged)
-    );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer.on(&ctrl_key(Key::Char('e'))), None);
+    assert_in_step(&composer);
+    assert_eq!(composer_lines(&composer).len(), 1);
     composer.on(&key(Key::Char('!')));
     assert_eq!(composer_text(&composer), "Xhi!");
 }
 
 #[test]
 fn control_u_and_k_delete_to_line_boundaries() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     for ch in "hello world".chars() {
         composer.on(&key(Key::Char(ch)));
     }
 
-    assert_eq!(
-        composer.on(&ctrl_key(Key::Char('u'))),
-        Some(UiMsg::ComposerChanged)
-    );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer.on(&ctrl_key(Key::Char('u'))), None);
+    assert_in_step(&composer);
+    assert_eq!(composer_lines(&composer).len(), 1);
     assert!(composer_text(&composer).is_empty());
 
     for ch in "hello world".chars() {
@@ -42,17 +36,15 @@ fn control_u_and_k_delete_to_line_boundaries() {
     }
     composer.on(&ctrl_key(Key::Char('a')));
 
-    assert_eq!(
-        composer.on(&ctrl_key(Key::Char('k'))),
-        Some(UiMsg::ComposerChanged)
-    );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer.on(&ctrl_key(Key::Char('k'))), None);
+    assert_in_step(&composer);
+    assert_eq!(composer_lines(&composer).len(), 1);
     assert!(composer_text(&composer).is_empty());
 }
 
 #[test]
 fn control_y_yank_is_intentionally_not_supported() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     for ch in "hello".chars() {
         composer.on(&key(Key::Char(ch)));
     }
@@ -64,36 +56,33 @@ fn control_y_yank_is_intentionally_not_supported() {
 
 #[test]
 fn alt_word_bindings_move_and_delete_words() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     for ch in "hello world".chars() {
         composer.on(&key(Key::Char(ch)));
     }
 
-    assert_eq!(
-        composer.on(&alt_key(Key::Char('b'))),
-        Some(UiMsg::ComposerChanged)
-    );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer.on(&alt_key(Key::Char('b'))), None);
+    assert_in_step(&composer);
+    assert_eq!(composer_lines(&composer).len(), 1);
     composer.on(&key(Key::Char('X')));
     assert_eq!(composer_text(&composer), "hello Xworld");
 
-    assert_eq!(
-        composer.on(&alt_key(Key::Char('d'))),
-        Some(UiMsg::ComposerChanged)
-    );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer.on(&alt_key(Key::Char('d'))), None);
+    assert_in_step(&composer);
+    assert_eq!(composer_lines(&composer).len(), 1);
     assert_eq!(composer_text(&composer), "hello X");
 }
 
 #[test]
 fn paste_strips_terminal_control_sequences() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
 
     assert_eq!(
         composer.on(&Event::Paste("hi\u{1b}[31m!".to_string())),
-        Some(UiMsg::ComposerChanged)
+        None
     );
-    assert_eq!(composer.line_count(), 1);
+    assert_in_step(&composer);
+    assert_eq!(composer_lines(&composer).len(), 1);
 
     assert_eq!(composer_text(&composer), "hi!");
 }

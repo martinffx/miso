@@ -20,6 +20,7 @@ pub(super) fn mode_line_of<T: MisoTerminal>(model: &Model<T>) -> ModeLine {
     ModeLine::new(
         model.agent.clone(),
         model.ui.clone(),
+        model.composer_store.clone(),
         model.selection_metadata.current_mode.clone(),
         model.clock.clone(),
     )

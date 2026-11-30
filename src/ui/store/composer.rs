@@ -33,13 +33,6 @@ impl CursorPlacement {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no Component or step reads it until the Composer is controlled"
-    )
-)]
 #[derive(Debug)]
 pub struct ComposerStore {
     /// Replaced, never mutated, so a holder can tell by pointer that another writer changed it.
@@ -51,13 +44,6 @@ pub struct ComposerStore {
     skills: Arc<SkillCatalog>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no Component or step reads it until the Composer is controlled"
-    )
-)]
 impl ComposerStore {
     pub fn new(skills: Arc<SkillCatalog>) -> Self {
         Self {

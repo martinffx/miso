@@ -246,7 +246,7 @@ fn file_picker_append_after_a_newline_keeps_the_draft_height_and_ranks_the_query
     );
     type_text(&mut model, "t");
 
-    assert_eq!(model.composer.borrow().line_count(), 2);
+    assert_eq!(model.composer_store.borrow().line_count(), 2);
     assert_eq!(
         model.measure_layout(80, 24, 0).composer_height,
         one_line_height + 1
@@ -277,10 +277,10 @@ fn file_picker_backspace_keeps_the_draft_height_and_reranks_the_query() {
         tuirealm::event::Key::Enter,
         tuirealm::event::KeyModifiers::SHIFT,
     );
-    assert_eq!(model.composer.borrow().line_count(), 2);
+    assert_eq!(model.composer_store.borrow().line_count(), 2);
     send_key(&mut model, tuirealm::event::Key::Backspace);
 
-    assert_eq!(model.composer.borrow().line_count(), 1);
+    assert_eq!(model.composer_store.borrow().line_count(), 1);
     assert_eq!(
         model.measure_layout(80, 24, 0).composer_height,
         one_line_height

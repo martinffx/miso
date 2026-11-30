@@ -15,7 +15,7 @@ use crate::identity::Same;
 use crate::ui::realm::agents::{picker_items, toggle_hidden};
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
-use crate::ui::realm::components::composer::ComposerMount;
+use crate::ui::realm::components::composer::{ComposerMount, send_submission};
 use crate::ui::realm::components::config_prompt::{ConfigMount, ConfigPrompt};
 use crate::ui::realm::components::inspector::AgentInspector;
 use crate::ui::realm::components::mode_line::ModeLine;
@@ -46,18 +46,17 @@ use crate::ui::store::turn::{
 };
 use crate::ui::store::turn::{TurnState, TurnSummary};
 use crate::ui::store::ui::{
-    ActiveTheme, UiAction, config_open, inspected, permissions_open, phase, quit, terminal_size,
-    theme,
+    ActiveTheme, UiAction, config_open, exit_armed, inspected, permissions_open, phase, quit,
+    terminal_size, theme,
 };
-use crate::ui::store::{AgentStore, Shared, UiStore};
+use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, name_for};
 use crate::ui::views::agent_header::{SessionTurns, TickReprojectionMemo};
 use crate::ui::views::banner;
 use crate::ui::views::footer::GitSnapshot;
 use crate::ui::views::projection::render_session_lines_with_style_and_tick;
 use crate::ui::views::{
-    Activity, ActivityProps, AgentBlocksView, ChecklistView, PermissionsSources, StreamSection,
-    SyncInputs,
+    ActivityProps, AgentBlocksView, ChecklistView, PermissionsSources, StreamSection, SyncInputs,
 };
 use layout::{Layout, LayoutInputs};
 use pickers::{OpenSources, PickerEffect, PickerInput, Pickers};
@@ -164,10 +163,13 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     checklist_rows: Shared<ChecklistView>,
     /// The agent blocks' view, shared with their Component; the layout reads its height.
     agent_blocks: Shared<AgentBlocksView>,
-    /// The Composer, shared with its mounted component: the Model drives it through typed
-    /// methods and reads its text and line count from it.
+    /// The Composer, shared with its mounted component: the Model asks it to insert a File
+    /// Reference and to show its cursor.
     composer: Shared<Composer>,
-    /// The submission lifecycle and Composer History over the Composer.
+    /// The draft, its cursor and Composer History; the Composer edits it and the Model writes it
+    /// for the pickers and restorations.
+    composer_store: Shared<ComposerStore>,
+    /// The submission lifecycle over the Agent Store.
     submission: Submission,
     restorations: Restorations,
     reported_failures: ReportedFailures,
@@ -199,7 +201,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
 
 /// What differs between the runtime Model and a test Model.
 struct ModelParts {
-    composer: Composer,
     listener_cfg: EventListenerCfg<NoUserEvent>,
     #[cfg(test)]
     publisher: Option<crate::ui::store::test_support::LiveFixture>,
@@ -254,7 +255,6 @@ impl<T: MisoTerminal> Model<T> {
 
     fn new(opts: ModelOpts<T>) -> io::Result<Self> {
         let parts = ModelParts {
-            composer: Composer::with_theme(opts.theme.clone()).with_clock(opts.clock.clone()),
             listener_cfg: Self::event_listener_config(),
             #[cfg(test)]
             publisher: None,
@@ -277,11 +277,12 @@ impl<T: MisoTerminal> Model<T> {
             })));
         let pickers = Pickers::new(parts.spawn_file_reference_search, background_tx.clone());
         let agent = Shared::new(opts.agent);
+        let composer_store =
+            Shared::new(ComposerStore::new(opts.selection_metadata.skills.clone()));
         let composer = Shared::new(
-            parts
-                .composer
-                .with_picker_route(pickers.route())
-                .with_checklist(agent.clone(), ui.clone()),
+            Composer::new(agent.clone(), ui.clone(), composer_store.clone())
+                .with_clock(opts.clock.clone())
+                .with_picker_route(pickers.route()),
         );
         let config_prompt = ConfigPrompt::new(
             agent.clone(),
@@ -293,7 +294,7 @@ impl<T: MisoTerminal> Model<T> {
         let permission_prompt =
             PermissionPrompt::new(agent.clone(), ui.clone(), opts.clock.clone());
         let question_prompt = QuestionPrompt::new(agent.clone(), ui.clone(), opts.clock.clone());
-        let submission = Submission::new(composer.clone(), agent.clone());
+        let submission = Submission::new(composer_store.clone(), agent.clone());
         let mut model = Self {
             app: Self::app_with_composer(composer.clone(), parts.listener_cfg)?,
             terminal: opts.terminal,
@@ -309,6 +310,7 @@ impl<T: MisoTerminal> Model<T> {
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
             composer,
+            composer_store,
             submission,
             restorations: Restorations::default(),
             reported_failures: ReportedFailures::default(),
@@ -331,7 +333,6 @@ impl<T: MisoTerminal> Model<T> {
         model.mount_inspector()?;
         model.mount_footer()?;
         model.mount_prompts()?;
-        model.restyle_composer();
         model.read_terminal_size();
         Ok(model)
     }
@@ -398,6 +399,7 @@ impl<T: MisoTerminal> Model<T> {
             Box::new(ModeLine::new(
                 self.agent.clone(),
                 self.ui.clone(),
+                self.composer_store.clone(),
                 self.selection_metadata.current_mode.clone(),
                 self.clock.clone(),
             )),
@@ -564,7 +566,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn disarm_exit(&mut self) {
-        self.ui.borrow_mut().dispatch(UiAction::Exit(None));
+        self.ui.borrow_mut().dispatch(UiAction::DisarmExit);
     }
 
     /// The Activity Row's props as the Row selects them.
@@ -572,23 +574,14 @@ impl<T: MisoTerminal> Model<T> {
         activity_props(&self.agent, &self.ui, &self.session_turn)
     }
 
-    fn activity(&self) -> Activity {
-        self.activity_row_props().activity()
-    }
-
     /// The root Session the Agent Store pinned this frame; none before the first frame.
     fn root(&self) -> Option<Session> {
         self.agent.borrow().root().cloned()
     }
 
+    /// The draft the user is writing.
     fn composer_text(&self) -> String {
-        self.composer.borrow().text()
-    }
-
-    fn clear_composer(&mut self) {
-        self.submission.clear();
-        self.disarm_exit();
-        self.sync_focus(true);
+        self.composer_store.borrow().draft().to_string()
     }
 
     /// The steps of a frame before its draw, in order: the terminal size, the background results,
@@ -927,22 +920,16 @@ impl<T: MisoTerminal> Model<T> {
 
     fn handle(&mut self, msg: UiMsg) {
         match msg {
-            UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::ApplyTheme(name) => self.apply_theme(&name),
             UiMsg::Tick => {}
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
-            UiMsg::ComposerChanged => self.composer_changed(),
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
-            UiMsg::HistoryOlder => self.history_older(),
-            UiMsg::HistoryNewer { agents_shortcut } => self.history_newer(agents_shortcut),
             UiMsg::PickerAppend(ch) => self.picker_input(PickerInput::Append(ch)),
             UiMsg::PickerBackspace => self.picker_input(PickerInput::Backspace),
             UiMsg::FilePickerAppend { ch, .. } => {
-                self.composer_changed();
                 self.picker_input(PickerInput::Append(ch));
             }
             UiMsg::FilePickerPaste { text, .. } => {
-                self.composer_changed();
                 self.picker_input(PickerInput::Paste(text));
             }
             UiMsg::FilePickerBackspace {
@@ -950,7 +937,6 @@ impl<T: MisoTerminal> Model<T> {
                 query_changed,
                 ..
             } => {
-                self.composer_changed();
                 if trigger_removed {
                     self.close_picker();
                 } else if query_changed {
@@ -1058,8 +1044,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// Runs the shown-prompt step, derives who has the keys and gives them the keyboard if they
-    /// do not have it already. The one place the keyboard moves. `reassert` gives it again even then: rewriting the
-    /// Composer's text rebuilds its input and drops its focus, and the caller just did that.
+    /// do not have it already. The one place the keyboard moves. `reassert` gives it again even then.
     fn sync_focus(&mut self, reassert: bool) {
         let reassert = self.observe_shown_prompt() || reassert;
         let target = match self.screen().keys {
@@ -1135,13 +1120,10 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         let taken = self.restorations.take();
-        let mut text = taken.text;
-        if !text.is_empty() {
-            let draft = self.composer_text();
-            if !draft.is_empty() {
-                text.push(draft);
-            }
-            self.replace_composer(&text.join("\n\n"), CursorPlacement::End);
+        if !taken.text.is_empty() {
+            self.composer_store
+                .borrow_mut()
+                .restore(&taken.text.join("\n\n"));
         }
         for (session_id, turn_ids) in taken.acknowledgements {
             self.agent
@@ -1150,78 +1132,12 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// History keys only apply to a free Composer: not while a submission is
-    /// awaited, an approval or question owns the keys, or a picker is open.
-    fn history_keys_enabled(&self) -> bool {
-        !self.submission.is_awaiting_any() && !self.prompt_active() && !self.pickers.is_open()
-    }
-
-    fn history_older(&mut self) {
-        if !self.history_keys_enabled() {
-            return;
-        }
-        if let Some(entry) = self.submission.older() {
-            self.show_history_text(&entry);
-        }
-    }
-
-    fn history_newer(&mut self, agents_shortcut: bool) {
-        if !self.history_keys_enabled() {
-            return;
-        }
-        match self.submission.newer() {
-            Some(text) => self.show_history_text(&text),
-            None if agents_shortcut && self.composer_text().is_empty() => {
-                self.open_picker(PickerKind::Agents);
-            }
-            None => {}
-        }
-    }
-
-    /// Puts a recalled entry or the restored draft in the Composer, cursor at the end.
-    fn show_history_text(&mut self, text: &str) {
-        self.replace_composer(text, CursorPlacement::End);
-    }
-
-    fn submit_composer(&mut self, text: String) {
-        let source = SubmissionSource::Composer {
-            draft: text.clone(),
-        };
-        self.submit(text, source);
-    }
-
-    /// Sends `text` to the Agent unchanged and locks the Composer until the
-    /// matching result arrives.
+    /// Sends `text` to the Agent unchanged for a picker's built-in, and closes the picker once
+    /// it is sent. The Composer sends its own draft the same way.
     fn submit(&mut self, text: String, source: SubmissionSource) {
-        if self.submission.is_awaiting_any() {
-            return;
+        if send_submission(&self.agent, &self.ui, &self.session_turn, text, source) {
+            self.close_picker();
         }
-
-        if self.prompt_active() {
-            return;
-        }
-        self.disarm_exit();
-        // A new submission supersedes an earlier interruption or error.
-        if matches!(self.activity(), Activity::Interrupted | Activity::Error) {
-            self.dispatch_turn(TurnAction::Hold(None));
-            self.write_turn(TurnSummary::Idle);
-        }
-        // Without an Agent to answer, `/quit` is the one built-in the UI can honour.
-        if agent_gone(self.agent.borrow().state()) && crate::command::registry::is_quit(&text) {
-            self.request_quit();
-            return;
-        }
-        // The Agent owns what the text means and whether it is acceptable
-        // (blank, oversized, blocked Skill); the UI sends it unchanged.
-        let is_quit = crate::command::registry::is_quit(&text);
-        if !self.submission.begin(text, source) {
-            if is_quit {
-                self.request_quit();
-            }
-            return;
-        }
-        self.close_picker();
-        self.dispatch_turn(TurnAction::Notice(None));
     }
 
     /// Whether the UI Store has the `/permissions` panel open.
@@ -1297,19 +1213,12 @@ impl<T: MisoTerminal> Model<T> {
         self.pickers.refresh_agents(|| agent_rows(agent, ui));
     }
 
-    /// Writes the Composer text and cursor on the user's behalf. Callers that are not
-    /// previewing go through `replace_composer`.
-    fn write_composer(&mut self, text: &str, placement: CursorPlacement) {
-        self.composer
+    /// Replaces the draft with `text` as if the user had typed it, so the hint and Composer
+    /// History follow it.
+    fn edit_draft(&mut self, text: &str, placement: CursorPlacement) {
+        self.composer_store
             .borrow_mut()
-            .write(text, placement.offset(text));
-    }
-
-    /// Replaces the Composer text and keeps everything derived from it (argument hint,
-    /// Composer History, exit prompt, layout) in step. The only writer outside previews.
-    fn replace_composer(&mut self, text: &str, placement: CursorPlacement) {
-        self.write_composer(text, placement);
-        self.composer_changed();
+            .edit(text, placement.offset(text));
     }
 
     /// Carries out what a picker input asked for.
@@ -1326,23 +1235,25 @@ impl<T: MisoTerminal> Model<T> {
                 self.pickers.open_models(provider, &current);
             }
             PickerEffect::Preview(preview) => {
-                self.write_composer(&preview.text, CursorPlacement::AfterToken(preview.cursor));
+                self.composer_store
+                    .borrow_mut()
+                    .write(&preview.text, CursorPlacement::AfterToken(preview.cursor));
             }
             PickerEffect::Close { restore } => {
                 if let Some(draft) = restore {
-                    self.replace_composer(&draft, CursorPlacement::Start);
+                    self.edit_draft(&draft, CursorPlacement::Start);
                 }
                 self.finish_close_picker();
             }
             PickerEffect::Insert { text, cursor } => {
                 self.finish_close_picker();
-                self.replace_composer(&text, CursorPlacement::AfterToken(cursor));
+                self.edit_draft(&text, CursorPlacement::AfterToken(cursor));
             }
             PickerEffect::RunBuiltin { text, draft } => {
                 // The user's own draft stays in the Composer; only the
                 // built-in goes to the Agent.
                 self.finish_close_picker();
-                self.replace_composer(&draft, CursorPlacement::Start);
+                self.edit_draft(&draft, CursorPlacement::Start);
                 self.submit(text, SubmissionSource::Picker);
             }
             PickerEffect::SetModel(model) => self.set_model(model),
@@ -1471,21 +1382,12 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// Makes `theme_name` the active theme. The UI Store carries it to every Component that
-    /// selects it; the Composer restyles from it here.
+    /// selects it.
     fn apply_theme(&mut self, theme_name: &str) {
         let active = ActiveTheme::named(theme_name);
         self.ui
             .borrow_mut()
             .dispatch(UiAction::Theme(Box::new(active)));
-        self.restyle_composer();
-    }
-
-    /// The Composer owns its editor and keeps its theme; this is the one place it is told it
-    /// moved.
-    fn restyle_composer(&mut self) {
-        self.composer
-            .borrow_mut()
-            .set_theme_named(self.current_theme_name());
     }
 
     fn theme(&self) -> UiTheme {
@@ -1530,12 +1432,6 @@ impl<T: MisoTerminal> Model<T> {
         (elapsed.as_millis() / PHASE_PERIOD.as_millis()) as usize
     }
 
-    /// The draft changed: bring what is derived from it in step.
-    fn composer_changed(&mut self) {
-        self.submission.edited(&self.selection_metadata.skills);
-        self.disarm_exit();
-    }
-
     fn interrupt(&mut self, source: InterruptSource) {
         let head = prompt_head(self.agent.borrow().state());
         let drawn = self.prompt_drawn();
@@ -1576,17 +1472,20 @@ impl<T: MisoTerminal> Model<T> {
             ))));
             self.write_turn(TurnSummary::Interrupted);
             self.disarm_exit();
-        } else if !self.composer_text().is_empty() {
-            self.clear_composer();
+        } else if !self.composer_store.borrow().draft().is_empty() {
+            self.composer_store.borrow_mut().clear();
             self.disarm_exit();
         } else if source == InterruptSource::CtrlC && !self.prompt_active() {
             // While a prompt is on screen Ctrl-C belongs to the prompt or the composer
             // (see the early returns above), so the exit confirmation is not armed here.
             let now = self.now();
-            if self.ui.borrow().select(|ui| ui.exit.is_armed(now)) {
+            let draft = self.composer_store.borrow().draft().clone();
+            if self.ui.borrow().select(|ui| exit_armed(ui, now, &draft)) {
                 self.request_quit();
             } else {
-                self.ui.borrow_mut().dispatch(UiAction::Exit(Some(now)));
+                self.ui
+                    .borrow_mut()
+                    .dispatch(UiAction::ArmExit { at: now, draft });
             }
         }
     }
@@ -1869,7 +1768,7 @@ impl<T: MisoTerminal> Model<T> {
         let picker = self.pickers.shown().map(|shown| shown.footer());
         let inputs = LayoutInputs {
             terminal_height: height,
-            composer_lines: self.composer.borrow().line_count(),
+            composer_lines: self.composer_store.borrow().line_count(),
             stream_lines: stream_line_count,
             activity_visible: self.activity_visible(),
             picker,

@@ -1,12 +1,16 @@
 use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
+use crate::ui::realm::components::activity::activity_props;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
 use crate::ui::realm::slash::PickerKind;
-use crate::ui::realm::types::{InterruptSource, UiMsg};
-use crate::ui::store::ui::UiAction;
-use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::theme::{UiTheme, default_theme, resolve};
-use crate::ui::views::text::sanitize_terminal_text;
+use crate::ui::realm::types::{InterruptSource, SubmissionSource, UiMsg};
+use crate::ui::store::agent::{agent_gone, awaiting, prompt_head};
+use crate::ui::store::screen::waiting_prompt;
+use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnInputs, TurnOverride, TurnSummary};
+use crate::ui::store::ui::{ActiveTheme, UiAction};
+use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
+use crate::ui::views::Activity;
+use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult, Direction};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::NoUserEvent;
@@ -77,18 +81,34 @@ impl PickerRoute {
     }
 }
 
-pub struct Composer {
-    editor: TextEditor,
-    locked: bool,
-    argument_hint: String,
-    /// Reads the open picker's route from its owner.
-    picker_route: Box<dyn Fn() -> PickerRoute>,
-    /// The stores its Checklist keys act on: the Session's todos and the UI Store's requests.
-    checklist: Option<(Shared<AgentStore>, Shared<UiStore>)>,
+/// A recall of Composer History: an Up or Down that would leave the draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryStep {
+    Older,
+    /// Only plain Down carries the Agents shortcut; Ctrl+N does not.
+    Newer {
+        agents_shortcut: bool,
+    },
 }
 
-/// Replaces the draft, as a restored one is, which has no typed handle.
-pub const COMPOSER_TEXT_ATTR: &str = "miso.composer.text";
+/// A controlled input over the Composer Store: each keystroke edits the editor and dispatches
+/// `edit`; when the store's draft is not the `Arc` the editor last matched, another writer
+/// changed it and the editor is reset to the store's text and cursor, before a key is handled as
+/// well as when drawing, so a key never edits stale text.
+pub struct Composer {
+    editor: TextEditor,
+    agent: Shared<AgentStore>,
+    ui: Shared<UiStore>,
+    store: Shared<ComposerStore>,
+    /// The draft the editor last matched.
+    synced: Arc<str>,
+    /// The theme the editor is styled in, by its canonical name.
+    theme_name: &'static str,
+    /// The turn scan a submission reads to tell whether an interruption or error is on show.
+    turn: Shared<SessionTurnMemo>,
+    /// Reads the open picker's route from its owner.
+    picker_route: Box<dyn Fn() -> PickerRoute>,
+}
 
 /// The mounted component: the Composer on screen. The Model keeps the other end of the shared
 /// handle and drives the Composer through its typed methods; the application only draws it and
@@ -126,30 +146,146 @@ impl AppComponent<UiMsg, NoUserEvent> for ComposerMount {
     }
 }
 
-impl Default for Composer {
-    fn default() -> Self {
-        Self::new()
+/// Sends `text` to the Agent unchanged and records the submission as awaiting its answer. The
+/// Agent owns what the text means and whether it is acceptable (blank, oversized, blocked
+/// Skill). A submission already awaiting, or an approval or question on screen, sends nothing;
+/// a new one supersedes an earlier interruption or error and the notice; with the Agent gone,
+/// `/quit` is the one built-in the UI can honour. True when it was sent.
+pub(crate) fn send_submission(
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    turn: &Shared<SessionTurnMemo>,
+    text: String,
+    source: SubmissionSource,
+) -> bool {
+    if awaiting(agent.borrow().state()).is_some()
+        || waiting_prompt(prompt_head(agent.borrow().state()).as_ref()).is_some()
+    {
+        return false;
     }
+    ui.borrow_mut().dispatch(UiAction::DisarmExit);
+    if matches!(
+        activity_props(agent, ui, turn).activity(),
+        Activity::Interrupted | Activity::Error
+    ) {
+        let inputs = agent.borrow().select(TurnInputs::of);
+        let mut ui = ui.borrow_mut();
+        ui.dispatch(UiAction::Turn(TurnAction::Hold(None)));
+        ui.dispatch(UiAction::Turn(TurnAction::Override(TurnOverride {
+            summary: TurnSummary::Idle,
+            inputs,
+        })));
+    }
+    let is_quit = crate::command::registry::is_quit(&text);
+    let gone = agent_gone(agent.borrow().state());
+    if (gone && is_quit) || agent.borrow_mut().submit(text, source).is_none() {
+        if is_quit {
+            ui.borrow_mut().dispatch(UiAction::Quit(true));
+        }
+        return false;
+    }
+    ui.borrow_mut()
+        .dispatch(UiAction::Turn(TurnAction::Notice(None)));
+    true
 }
 
 impl Composer {
-    pub fn new() -> Self {
-        Self::with_theme(default_theme())
-    }
-
-    pub fn with_theme(theme: UiTheme) -> Self {
+    /// A Composer over the stores it selects from and dispatches to.
+    pub fn new(
+        agent: Shared<AgentStore>,
+        ui: Shared<UiStore>,
+        store: Shared<ComposerStore>,
+    ) -> Self {
+        let ActiveTheme { name, theme } = ui.borrow().select(|ui| ui.theme.clone());
         Self {
             editor: TextEditor::new(theme),
-            locked: false,
-            argument_hint: String::new(),
+            agent,
+            ui,
+            store,
+            // Never the store's draft, so the first key or draw loads it.
+            synced: Arc::from(""),
+            theme_name: name,
+            turn: Shared::default(),
             picker_route: Box::new(|| PickerRoute::Closed),
-            checklist: None,
         }
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.argument_hint.clear();
-        self.editor.clear();
+    /// A Composer over stores with no Agent behind them, for tests.
+    #[cfg(test)]
+    pub(crate) fn detached() -> Self {
+        Self::new(
+            Shared::new(AgentStore::detached()),
+            Shared::default(),
+            Shared::new(ComposerStore::new(Arc::default())),
+        )
+    }
+
+    /// Reads time from `clock` instead of the wall clock.
+    pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
+        self.editor = self.editor.with_clock(clock);
+        self
+    }
+
+    /// Reads whether a picker is open, and which, from `route` instead of assuming none is.
+    pub(crate) fn with_picker_route(mut self, route: impl Fn() -> PickerRoute + 'static) -> Self {
+        self.picker_route = Box::new(route);
+        self
+    }
+
+    /// Whether the Composer is locked: a submission awaits the Agent's answer, so it drops every
+    /// key but an interrupt and refuses a File Reference.
+    fn locked(&self) -> bool {
+        awaiting(self.agent.borrow().state()).is_some()
+    }
+
+    /// Resets the editor to the store's text and cursor when another writer changed the draft
+    /// since the editor last matched it. The editor keeps whether it has the keyboard: rebuilding
+    /// it would drop that.
+    fn resync(&mut self) {
+        let (draft, cursor) = {
+            let store = self.store.borrow();
+            (store.draft().clone(), store.cursor())
+        };
+        if Arc::ptr_eq(&draft, &self.synced) {
+            return;
+        }
+        let focused =
+            self.editor
+                .query(Attribute::Focus)
+                .and_then(|found| match found.into_attr() {
+                    AttrValue::Flag(focused) => Some(focused),
+                    _ => None,
+                });
+        self.editor.set_text_with_cursor(&draft, cursor);
+        if let Some(focused) = focused {
+            self.editor.set_focused(focused);
+        }
+        self.synced = draft;
+    }
+
+    /// Tells the store the editor's text and cursor, as after a keystroke.
+    fn dispatch_edit(&mut self) {
+        let text = self.editor.text();
+        let cursor = self.editor.cursor().unwrap_or_else(|| text.chars().count());
+        let mut store = self.store.borrow_mut();
+        store.edit(&text, cursor);
+        self.synced = store.draft().clone();
+    }
+
+    /// Dispatches the edit a command result stands for; any other result changes nothing.
+    fn edited(&mut self, result: CmdResult) {
+        if matches!(result, CmdResult::Changed(_) | CmdResult::Visual) {
+            self.dispatch_edit();
+        }
+    }
+
+    /// Takes the editor's theme from the UI Store's active one.
+    fn restyle(&mut self) {
+        let active = self.ui.borrow().select(|ui| ui.theme.clone());
+        if active.name != self.theme_name {
+            self.theme_name = active.name;
+            self.editor.set_theme(active.theme);
+        }
     }
 
     /// Replaces the `@` token before the cursor with a reference to `path`.
@@ -168,6 +304,7 @@ impl Composer {
         };
         let replacement = format!("{} ", Self::format_file_reference_token(path));
         self.editor.replace_range(token_start..cursor, &replacement);
+        self.dispatch_edit();
     }
 
     fn format_file_reference_token(path: &str) -> String {
@@ -180,24 +317,6 @@ impl Composer {
         } else {
             format!("@{path}")
         }
-    }
-
-    /// Reads time from `clock` instead of the wall clock.
-    pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
-        self.editor = self.editor.with_clock(clock);
-        self
-    }
-
-    /// Reads whether a picker is open, and which, from `route` instead of assuming none is.
-    pub(crate) fn with_picker_route(mut self, route: impl Fn() -> PickerRoute + 'static) -> Self {
-        self.picker_route = Box::new(route);
-        self
-    }
-
-    /// Sends Ctrl-T, PgUp and PgDn to the Checklist through the UI Store, which `ui` is.
-    pub(crate) fn with_checklist(mut self, agent: Shared<AgentStore>, ui: Shared<UiStore>) -> Self {
-        self.checklist = Some((agent, ui));
-        self
     }
 
     /// A Checklist key: Ctrl-T toggles it, but only when there are todos; a page is the UI
@@ -218,57 +337,26 @@ impl Composer {
             } if modifiers.is_empty() => Some(UiAction::PageChecklist { down: true }),
             _ => return false,
         };
-        if let Some((agent, ui)) = &self.checklist {
-            match action {
-                Some(page) => ui.borrow_mut().dispatch(page),
-                None => {
-                    if agent
-                        .borrow()
-                        .select(|session| !session.todos().is_empty())
-                        .unwrap_or(false)
-                    {
-                        ui.borrow_mut().dispatch(UiAction::ToggleChecklist);
-                    }
+        match action {
+            Some(page) => self.ui.borrow_mut().dispatch(page),
+            None => {
+                if self
+                    .agent
+                    .borrow()
+                    .select(|session| !session.todos().is_empty())
+                    .unwrap_or(false)
+                {
+                    self.ui.borrow_mut().dispatch(UiAction::ToggleChecklist);
                 }
             }
         }
         true
     }
 
-    /// Lines in the draft, never fewer than one.
-    pub(crate) fn line_count(&self) -> usize {
-        self.editor.line_count()
-    }
-
-    /// The draft.
-    pub(crate) fn text(&self) -> String {
-        self.editor.text()
-    }
-
-    /// Locks the Composer: it drops every key but an interrupt, and refuses a File Reference.
-    pub(crate) fn set_locked(&mut self, locked: bool) {
-        self.locked = locked;
-    }
-
-    /// Shows the hint for a Skill's arguments in the footer rule; empty hides it.
-    pub(crate) fn set_argument_hint(&mut self, hint: &str) {
-        self.argument_hint = sanitize_terminal_text(hint).replace(['\n', '\r'], " ");
-    }
-
-    /// Replaces the draft and puts the cursor at char offset `cursor`.
-    pub(crate) fn write(&mut self, text: &str, cursor: usize) {
-        self.argument_hint.clear();
-        self.editor.set_text_with_cursor(text, cursor);
-    }
-
-    /// Switches to the named theme.
-    pub(crate) fn set_theme_named(&mut self, name: &str) {
-        self.editor.set_theme(resolve(name));
-    }
-
     /// Replaces the `@` token at the cursor with `path`; a locked Composer ignores it.
     pub(crate) fn insert_file_reference(&mut self, path: &str) {
-        if !self.locked {
+        if !self.locked() {
+            self.resync();
             self.replace_active_file_reference_token(path);
         }
     }
@@ -278,6 +366,8 @@ impl Composer {
         self.editor.reset_cursor();
     }
 
+    /// Sends the draft to the Agent. It stays until the Agent accepts it, unless it was blank or
+    /// over the input limit, which the Composer refuses itself.
     fn submit(&mut self) -> Option<UiMsg> {
         let text = self.editor.text();
         if text.trim().is_empty() {
@@ -287,13 +377,56 @@ impl Composer {
             self.editor.set_limit_error(true);
             return None;
         }
-        // Clearing is owned by the model after accepting the submit.
-        Some(UiMsg::SubmitComposer(text))
+        let source = SubmissionSource::Composer {
+            draft: text.clone(),
+        };
+        send_submission(&self.agent, &self.ui, &self.turn, text, source);
+        None
     }
 
-    fn changed_msg(result: CmdResult) -> Option<UiMsg> {
-        match result {
-            CmdResult::Changed(_) | CmdResult::Visual => Some(UiMsg::ComposerChanged),
+    /// Recalls Composer History, but only while the Composer is free: no submission awaits, and
+    /// no approval or question owns the keys. Down with nothing to recall on an empty draft opens
+    /// the Agents picker.
+    fn recall(&mut self, step: HistoryStep) -> Option<UiMsg> {
+        if self.locked()
+            || waiting_prompt(prompt_head(self.agent.borrow().state()).as_ref()).is_some()
+        {
+            return None;
+        }
+        let opens_agents = match step {
+            HistoryStep::Older => {
+                self.store.borrow_mut().older();
+                false
+            }
+            HistoryStep::Newer { agents_shortcut } => {
+                let shown = self.store.borrow_mut().newer();
+                !shown && agents_shortcut && self.store.borrow().draft().is_empty()
+            }
+        };
+        self.resync();
+        opens_agents.then_some(UiMsg::OpenPicker(PickerKind::Agents))
+    }
+
+    /// The history step for an Up or Down that would leave the draft.
+    fn history_step(&self, key: &KeyEvent) -> Option<HistoryStep> {
+        let bare_arrow = matches!(key.code, Key::Up | Key::Down) && key.modifiers.is_empty();
+        let ctrl_letter =
+            matches!(key.code, Key::Char(_)) && key.modifiers == KeyModifiers::CONTROL;
+        if !bare_arrow && !ctrl_letter {
+            return None;
+        }
+        match EditAction::from_key(key)? {
+            EditAction::Move(Direction::Up) => self
+                .editor
+                .is_at_vertical_edge(-1)
+                .then_some(HistoryStep::Older),
+            EditAction::Move(Direction::Down) => {
+                self.editor
+                    .is_at_vertical_edge(1)
+                    .then_some(HistoryStep::Newer {
+                        agents_shortcut: key.code == Key::Down && key.modifiers.is_empty(),
+                    })
+            }
             _ => None,
         }
     }
@@ -342,8 +475,11 @@ impl Component for Composer {
         if area.height == 0 || area.width == 0 {
             return;
         }
+        self.resync();
+        self.restyle();
         self.editor.blink();
         let theme = self.editor.theme().clone();
+        let argument_hint = self.store.borrow().argument_hint().to_string();
 
         let separator = "─".repeat(usize::from(area.width));
         frame.render_widget(
@@ -355,10 +491,10 @@ impl Component for Composer {
             frame.render_widget(
                 Paragraph::new(if self.editor.limit_error() {
                     INPUT_LIMIT_ERROR.to_string()
-                } else if self.argument_hint.is_empty() {
+                } else if argument_hint.is_empty() {
                     separator
                 } else {
-                    format!("─ {} ", self.argument_hint)
+                    format!("─ {argument_hint} ")
                 })
                 .style(theme.secondary),
                 Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
@@ -397,13 +533,6 @@ impl Component for Composer {
     }
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
-        if attr == Attribute::Custom(COMPOSER_TEXT_ATTR) {
-            if let AttrValue::String(text) = value {
-                self.argument_hint.clear();
-                self.editor.restore(&text);
-            }
-            return;
-        }
         self.editor.attr(attr, value);
     }
 
@@ -418,8 +547,9 @@ impl Component for Composer {
 
 impl AppComponent<UiMsg, NoUserEvent> for Composer {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
+        self.resync();
         let picker = (self.picker_route)();
-        if self.locked {
+        if self.locked() {
             return ev
                 .as_keyboard()
                 .and_then(key_to_action)
@@ -436,17 +566,18 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                 return None;
             }
             let sanitized = self.editor.paste(text)?;
+            self.dispatch_edit();
             if picker.is_file() {
                 return Some(UiMsg::FilePickerPaste { text: sanitized });
             }
-            return Some(UiMsg::ComposerChanged);
+            return None;
         }
 
         let key = ev.as_keyboard()?;
         if !picker.is_open()
-            && let Some(intent) = self.history_intent(key)
+            && let Some(step) = self.history_step(key)
         {
-            return Some(intent);
+            return self.recall(step);
         }
         let action = key_to_action(key);
         if let Some(ComposerAction::Edit(edit)) = &action
@@ -464,7 +595,8 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             }
             if is_modified_enter {
                 let result = self.editor.edit(&EditAction::Newline);
-                return Self::changed_msg(result);
+                self.edited(result);
+                return None;
             }
 
             if picker.is_file() {
@@ -475,6 +607,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                     } => {
                         let deleted_char = self.editor.char_before_cursor();
                         let _ = self.editor.edit(&EditAction::Delete);
+                        self.dispatch_edit();
                         return Some(UiMsg::FilePickerBackspace {
                             trigger_removed: deleted_char == Some('@'),
                             query_changed: deleted_char
@@ -486,6 +619,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                         ..
                     } if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
                         let _ = self.editor.edit(&EditAction::Type(*ch));
+                        self.dispatch_edit();
                         return Some(UiMsg::FilePickerAppend { ch: *ch });
                     }
                     _ => {}
@@ -518,6 +652,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             && self.editor.is_at_word_start()
         {
             let _ = self.editor.edit(&EditAction::Type('@'));
+            self.dispatch_edit();
             return Some(UiMsg::OpenPicker(PickerKind::Files));
         }
 
@@ -525,34 +660,11 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             ComposerAction::Submit => self.submit(),
             ComposerAction::Interrupt(source) => Some(UiMsg::Interrupt(source)),
             ComposerAction::CycleMode => Some(UiMsg::CycleMode),
-            ComposerAction::Edit(edit) => Self::changed_msg(self.editor.edit(&edit)),
-        }
-    }
-}
-
-impl Composer {
-    /// The history intent for an Up or Down that would leave the draft.
-    /// Only plain Down carries the Agents shortcut; Ctrl+N does not.
-    pub(super) fn history_intent(&self, key: &KeyEvent) -> Option<UiMsg> {
-        let bare_arrow = matches!(key.code, Key::Up | Key::Down) && key.modifiers.is_empty();
-        let ctrl_letter =
-            matches!(key.code, Key::Char(_)) && key.modifiers == KeyModifiers::CONTROL;
-        if !bare_arrow && !ctrl_letter {
-            return None;
-        }
-        match EditAction::from_key(key)? {
-            EditAction::Move(Direction::Up) => self
-                .editor
-                .is_at_vertical_edge(-1)
-                .then_some(UiMsg::HistoryOlder),
-            EditAction::Move(Direction::Down) => {
-                self.editor
-                    .is_at_vertical_edge(1)
-                    .then_some(UiMsg::HistoryNewer {
-                        agents_shortcut: key.code == Key::Down && key.modifiers.is_empty(),
-                    })
+            ComposerAction::Edit(edit) => {
+                let result = self.editor.edit(&edit);
+                self.edited(result);
+                None
             }
-            _ => None,
         }
     }
 }

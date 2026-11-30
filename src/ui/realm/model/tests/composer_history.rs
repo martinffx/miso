@@ -245,10 +245,8 @@ fn history_intents_are_ignored_while_the_composer_is_not_free() {
         setup(&mut model, &mut rx);
         let before = model.composer_text();
 
-        model.update(UiMsg::HistoryOlder);
-        model.update(UiMsg::HistoryNewer {
-            agents_shortcut: true,
-        });
+        send_key(&mut model, tuirealm::event::Key::Up);
+        send_key(&mut model, tuirealm::event::Key::Down);
 
         assert_eq!(model.composer_text(), before);
     };
@@ -259,9 +257,6 @@ fn history_intents_are_ignored_while_the_composer_is_not_free() {
     ignored(&|model, _| {
         present_question(model);
     });
-    ignored(&|model, _| {
-        model.update(UiMsg::OpenPicker(PickerKind::Commands));
-    });
 }
 
 #[test]
@@ -271,7 +266,7 @@ fn history_intents_are_ignored_while_an_approval_is_active() {
     submit_and_accept(&mut harness.model, &mut harness.commands_rx, "earlier");
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "call")]);
 
-    harness.send(UiMsg::HistoryOlder);
+    send_key(&mut harness.model, tuirealm::event::Key::Up);
 
     assert_eq!(harness.model.composer_text(), "");
 }

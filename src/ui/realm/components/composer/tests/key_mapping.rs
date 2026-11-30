@@ -2,9 +2,13 @@ use super::*;
 
 #[test]
 fn locked_composer_preserves_text_and_only_allows_interrupt() {
-    let mut composer = Composer::new();
+    let (mut composer, _rx) = sending_composer();
     composer.on(&Event::Paste("submitted".into()));
-    composer.set_locked(true);
+    composer
+        .agent
+        .borrow_mut()
+        .submit("submitted".into(), SubmissionSource::Picker)
+        .unwrap();
     assert_eq!(composer.on(&Event::Paste("more".into())), None);
     assert_eq!(
         composer.on(&Event::Keyboard(KeyEvent {
@@ -28,7 +32,8 @@ fn locked_composer_preserves_text_and_only_allows_interrupt() {
         Some(UiMsg::Interrupt(InterruptSource::CtrlC))
     );
     composer.insert_file_reference("changed");
-    assert_eq!(composer.text(), "submitted");
+    assert_eq!(composer_text(&composer), "submitted");
+    assert_eq!(draft(&composer), "submitted");
 }
 
 #[test]

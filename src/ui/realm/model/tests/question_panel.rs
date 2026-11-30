@@ -135,7 +135,7 @@ fn question_focus_survives_delayed_composer_acknowledgment() {
         ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
     .unwrap();
-    model.update(UiMsg::SubmitComposer("sent".into()));
+    model.submit_composer("sent".into());
     let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer")
     };

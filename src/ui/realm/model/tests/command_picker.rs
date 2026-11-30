@@ -220,7 +220,7 @@ fn unknown_slash_submission_is_sent_raw() {
     )
     .unwrap();
 
-    model.update(UiMsg::SubmitComposer("/unknown".to_string()));
+    model.submit_composer("/unknown".to_string());
 
     assert!(matches!(
         rx.try_recv().unwrap(),

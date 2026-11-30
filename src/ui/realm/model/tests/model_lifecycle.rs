@@ -99,7 +99,7 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.update(UiMsg::SubmitComposer("hello".to_string()));
+    model.submit_composer("hello".to_string());
     assert_eq!(activity_text(&model), "⠋ working...");
     assert_no_exception_in_status_bar(&model);
 
@@ -159,7 +159,7 @@ fn activity_row_hides_after_the_next_submit() {
     });
     assert_eq!(activity_text(&model), "error: boom");
 
-    model.update(UiMsg::SubmitComposer("again".to_string()));
+    model.submit_composer("again".to_string());
 
     assert_eq!(activity_text(&model), "⠋ working...");
     assert!(!activity_text(&model).contains("error"));
@@ -172,7 +172,7 @@ fn activity_text_spins_while_streaming() {
         ModelOpts::test(crate::ui::theme::default_theme()).with_clock(clock.clock()),
     )
     .unwrap();
-    model.update(UiMsg::SubmitComposer("hello".to_string()));
+    model.submit_composer("hello".to_string());
     let first = activity_text(&model);
 
     clock.advance(Duration::from_millis(249));
@@ -241,7 +241,7 @@ fn disconnect_after_submission_failure_keeps_draft_available() {
         .get_component_mut(&Id::Composer)
         .unwrap()
         .on(&tuirealm::event::Event::Paste("keep me".into()));
-    model.update(UiMsg::SubmitComposer("keep me".into()));
+    model.submit_composer("keep me".into());
     let Command::SubmitComposer { submission_id, .. } = command_rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer");
     };

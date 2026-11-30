@@ -1,85 +1,103 @@
 use super::*;
 
 #[test]
-fn typing_changes_composer_state() {
-    let mut composer = Composer::new();
+fn a_keystroke_updates_the_store_draft() {
+    let mut composer = Composer::detached();
 
-    assert_eq!(
-        composer.on(&key(Key::Char('h'))),
-        Some(UiMsg::ComposerChanged)
-    );
-    assert_eq!(composer.line_count(), 1);
-    assert_eq!(
-        composer.on(&key(Key::Char('i'))),
-        Some(UiMsg::ComposerChanged)
-    );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer.on(&key(Key::Char('h'))), None);
+    assert_eq!(draft(&composer), "h");
+    assert_eq!(composer.on(&key(Key::Char('i'))), None);
+    assert_eq!(draft(&composer), "hi");
 
     assert_eq!(composer_lines(&composer), vec!["hi".to_string()]);
 }
 
 #[test]
-fn plain_tab_inserts_indentation_text() {
-    let mut composer = Composer::new();
+fn a_keystroke_moves_the_store_cursor() {
+    let mut composer = Composer::detached();
+    composer.on(&key(Key::Char('h')));
+    composer.on(&key(Key::Char('i')));
 
-    assert_eq!(composer.on(&key(Key::Tab)), Some(UiMsg::ComposerChanged));
-    assert_eq!(composer.line_count(), 1);
-    assert_eq!(composer_text(&composer), "    ");
+    composer.on(&ctrl_key(Key::Char('a')));
+
+    assert_eq!(composer.store.borrow().cursor(), 0);
+}
+
+#[test]
+fn plain_tab_inserts_indentation_text() {
+    let mut composer = Composer::detached();
+
+    assert_eq!(composer.on(&key(Key::Tab)), None);
+    assert_eq!(draft(&composer), "    ");
 }
 
 #[test]
 fn backtab_cycles_mode_when_picker_is_inactive() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
 
     assert_eq!(composer.on(&key(Key::BackTab)), Some(UiMsg::CycleMode));
-    assert!(composer_text(&composer).is_empty());
+    assert!(draft(&composer).is_empty());
 }
 
 #[test]
 fn modified_enter_inserts_newline_for_multiline_text() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
 
     composer.on(&key(Key::Char('h')));
     assert_eq!(
         composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
-        Some(UiMsg::ComposerChanged)
+        None
     );
-    assert_eq!(composer.line_count(), 2);
+    assert_eq!(draft(&composer), "h\n");
     composer.on(&key(Key::Char('i')));
 
     assert_eq!(
         composer_lines(&composer),
         vec!["h".to_string(), "i".to_string()]
     );
+    assert_eq!(draft(&composer), "h\ni");
 }
 
 #[test]
-fn plain_enter_submits_and_preserves_text_for_model_clear() {
-    let mut composer = Composer::new();
+fn plain_enter_sends_the_draft_to_the_agent_and_keeps_it_until_it_is_accepted() {
+    let (mut composer, mut rx) = sending_composer();
 
     composer.on(&key(Key::Char('h')));
     composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
     composer.on(&key(Key::Char('i')));
 
+    assert_eq!(composer.on(&key(Key::Enter)), None);
+
+    let Ok(Command::SubmitComposer {
+        submission_id,
+        text,
+    }) = rx.try_recv()
+    else {
+        panic!("one submission was sent");
+    };
+    assert_eq!(text, "h\ni");
+    assert!(rx.try_recv().is_err());
+    assert!(is_awaiting(composer.agent.borrow().state(), submission_id));
     assert_eq!(
-        composer.on(&key(Key::Enter)),
-        Some(UiMsg::SubmitComposer("h\ni".to_string()))
+        draft(&composer),
+        "h\ni",
+        "clearing waits for the acceptance"
     );
-    // Clearing is now owned by the model, not the component.
-    assert_eq!(composer_text(&composer), "h\ni");
 }
 
 #[test]
 fn plain_enter_ignores_empty_text() {
-    let mut composer = Composer::new();
+    let (mut composer, mut rx) = sending_composer();
 
     assert_eq!(composer.on(&key(Key::Enter)), None);
-    assert!(composer_text(&composer).is_empty());
+
+    assert!(rx.try_recv().is_err());
+    assert!(draft(&composer).is_empty());
 }
 
 #[test]
 fn escape_uses_interrupt_semantics() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
 
     assert_eq!(
         composer.on(&key(Key::Esc)),
@@ -89,7 +107,7 @@ fn escape_uses_interrupt_semantics() {
 
 #[test]
 fn control_c_requests_interrupt() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
 
     assert_eq!(
         composer.on(&key_with_modifiers(
@@ -98,4 +116,87 @@ fn control_c_requests_interrupt() {
         )),
         Some(UiMsg::Interrupt(InterruptSource::CtrlC))
     );
+}
+
+#[test]
+fn an_outside_write_replaces_the_editor_text_before_the_next_key() {
+    let mut composer = Composer::detached();
+    composer.on(&key(Key::Char('a')));
+
+    write_outside(&composer, "outside", CursorPlacement::End);
+    composer.on(&key(Key::Char('!')));
+
+    assert_eq!(draft(&composer), "outside!");
+    assert_eq!(composer_text(&composer), "outside!");
+}
+
+#[test]
+fn an_outside_write_places_the_cursor_where_the_store_says() {
+    let mut composer = Composer::detached();
+
+    write_outside(&composer, "/help foo", CursorPlacement::AfterToken(6));
+    composer.on(&key(Key::Char('X')));
+
+    assert_eq!(draft(&composer), "/help Xfoo");
+}
+
+#[test]
+fn an_outside_write_is_shown_when_drawing_without_a_key() {
+    let mut composer = Composer::detached();
+
+    write_outside(&composer, "previewed", CursorPlacement::End);
+    let buffer = render_composer_buffer(&mut composer, 20, 3);
+
+    assert!(buffer_row_string(&buffer, 1).contains("previewed"));
+}
+
+#[test]
+fn an_outside_write_keeps_the_keyboard() {
+    let mut composer = Composer::detached();
+    composer.attr(Attribute::Focus, AttrValue::Flag(true));
+
+    write_outside(&composer, "outside", CursorPlacement::End);
+    composer.on(&key(Key::Char('!')));
+
+    assert!(matches!(
+        composer
+            .query(Attribute::Focus)
+            .map(|found| found.into_attr()),
+        Some(AttrValue::Flag(true))
+    ));
+}
+
+#[test]
+fn a_composer_without_the_keyboard_stays_without_it_after_an_outside_write() {
+    let mut composer = Composer::detached();
+    composer.attr(Attribute::Focus, AttrValue::Flag(false));
+
+    write_outside(&composer, "outside", CursorPlacement::End);
+    render_composer_buffer(&mut composer, 20, 3);
+
+    assert!(matches!(
+        composer
+            .query(Attribute::Focus)
+            .map(|found| found.into_attr()),
+        Some(AttrValue::Flag(false))
+    ));
+}
+
+#[test]
+fn the_composer_is_locked_exactly_while_a_submission_is_awaiting() {
+    let (mut composer, _rx) = sending_composer();
+    composer.on(&key(Key::Char('a')));
+    assert_eq!(draft(&composer), "a");
+
+    let id = composer
+        .agent
+        .borrow_mut()
+        .submit("a".into(), SubmissionSource::Picker)
+        .unwrap();
+    composer.on(&key(Key::Char('b')));
+    assert_eq!(draft(&composer), "a", "locked while awaiting");
+
+    composer.agent.borrow_mut().settle(id).unwrap();
+    composer.on(&key(Key::Char('b')));
+    assert_eq!(draft(&composer), "ab", "unlocked once settled");
 }

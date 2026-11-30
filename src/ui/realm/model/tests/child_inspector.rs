@@ -57,7 +57,10 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     for ch in "draft stays".chars() {
         harness.key(Key::Char(ch));
     }
-    harness.send(UiMsg::SubmitComposer("/agents".into()));
+    // The built-in a picker runs: the draft stays.
+    harness
+        .model
+        .submit("/agents".into(), SubmissionSource::Picker);
     let Command::SubmitComposer {
         submission_id: id, ..
     } = harness.commands_rx.try_recv().unwrap()

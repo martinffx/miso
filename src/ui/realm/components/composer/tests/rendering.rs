@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn textarea_has_no_status_bar() {
-    let composer = Composer::new();
+    let composer = Composer::detached();
 
     assert!(
         composer
@@ -13,8 +13,8 @@ fn textarea_has_no_status_bar() {
 
 #[test]
 fn input_limit_error_takes_priority_over_skill_hint_and_clear_resets_both() {
-    let mut composer = Composer::new();
-    composer.set_argument_hint("<path>");
+    let mut composer = skill_composer();
+    load(&mut composer, "/review ");
     composer.editor.set_limit_error(true);
     let buffer = render_composer_buffer(&mut composer, 60, 3);
     assert!(buffer_row_string(&buffer, 2).contains(INPUT_LIMIT_ERROR));
@@ -23,29 +23,27 @@ fn input_limit_error_takes_priority_over_skill_hint_and_clear_resets_both() {
     let buffer = render_composer_buffer(&mut composer, 60, 3);
     assert!(buffer_row_string(&buffer, 2).contains("<path>"));
     composer.editor.set_limit_error(true);
-    composer.clear();
+    composer.store.borrow_mut().clear();
+    composer.resync();
     assert!(!composer.editor.limit_error());
-    assert!(composer.argument_hint.is_empty());
+    assert!(composer.store.borrow().argument_hint().is_empty());
 }
 
 #[test]
 fn argument_hint_renders_sanitized_without_changing_submission() {
-    let mut composer = Composer::new();
-    composer.attr(
-        Attribute::Custom(COMPOSER_TEXT_ATTR),
-        AttrValue::String("/review ".into()),
-    );
-    composer.set_argument_hint("<path>\u{1b}[31m\nfocus");
+    let mut composer = skill_composer();
+    load(&mut composer, "/focus ");
     let buffer = render_composer_buffer(&mut composer, 30, 3);
     assert!(buffer_row_string(&buffer, 2).contains("<path> focus"));
-    assert_eq!(composer.text(), "/review ");
-    composer.clear();
-    assert!(composer.argument_hint.is_empty());
+    assert_eq!(composer_text(&composer), "/focus ");
+    composer.store.borrow_mut().clear();
+    composer.resync();
+    assert!(composer.store.borrow().argument_hint().is_empty());
 }
 
 #[test]
 fn composer_renders_separator_chrome() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
 
     let buffer = render_composer_buffer(&mut composer, 12, 3);
 
@@ -56,8 +54,11 @@ fn composer_renders_separator_chrome() {
 
 #[test]
 fn theme_change_preserves_borderless_separator_chrome() {
-    let mut composer = Composer::new();
-    composer.set_theme_named("catppuccin");
+    let mut composer = Composer::detached();
+    composer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("catppuccin"))));
 
     let buffer = render_composer_buffer(&mut composer, 12, 3);
 
@@ -68,7 +69,7 @@ fn theme_change_preserves_borderless_separator_chrome() {
 
 #[test]
 fn composer_inner_rows_use_plain_terminal_background() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
 
     let buffer = render_composer_buffer(&mut composer, 12, 3);
 
@@ -78,14 +79,14 @@ fn composer_inner_rows_use_plain_terminal_background() {
 
 #[test]
 fn textarea_has_no_title() {
-    let composer = Composer::new();
+    let composer = Composer::detached();
 
     assert!(composer.query(Attribute::Title).is_none());
 }
 
 #[test]
 fn multiline_composer_renders_first_line_prompt_and_indented_continuations() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     for event in [
         key(Key::Char('a')),
         key(Key::Char('s')),

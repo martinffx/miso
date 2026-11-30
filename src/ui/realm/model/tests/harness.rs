@@ -249,7 +249,7 @@ impl UiHarness {
     /// Types `/permissions` and delivers the Agent's acceptance, the round trip that opens the
     /// panel. The submission itself is the only command sent.
     pub(super) fn open_permissions(&mut self) {
-        self.send(UiMsg::SubmitComposer("/permissions".into()));
+        self.model.submit_composer("/permissions".into());
         let sent = self.commands();
         let [
             Command::SubmitComposer {
@@ -273,7 +273,7 @@ impl UiHarness {
     /// Types `/config` and delivers the Agent's acceptance with two providers, the round trip
     /// that opens the Config Prompt.
     pub(super) fn open_config(&mut self) {
-        self.send(UiMsg::SubmitComposer("/config".into()));
+        self.model.submit_composer("/config".into());
         let sent = self.commands();
         let [
             Command::SubmitComposer {
@@ -374,7 +374,6 @@ impl<T> ModelOpts<T> {
 impl<T: MisoTerminal> Model<T> {
     pub(super) fn new_test(opts: ModelOpts<T>) -> ApplicationResult<Self> {
         let parts = ModelParts {
-            composer: Composer::new().with_clock(opts.clock.clone()),
             listener_cfg: EventListenerCfg::default(),
             // The view is attached by the first `publish`, so a Model that never publishes
             // sees no Session.
@@ -410,6 +409,14 @@ impl<T: MisoTerminal> Model<T> {
         self.process_realm_messages(msg.into_iter().collect());
     }
 
+    /// Submits `text` as the user does: it is the draft, and Enter is pressed in the Composer.
+    pub(super) fn submit_composer(&mut self, text: String) {
+        self.composer_store
+            .borrow_mut()
+            .edit(&text, text.chars().count());
+        send_key(self, tuirealm::event::Key::Enter);
+    }
+
     /// Gives both prompts a real dwell; a test Model starts with none.
     pub(super) fn set_prompt_dwell(&mut self, dwell: std::time::Duration) {
         self.permission_prompt.borrow_mut().set_dwell(dwell);
@@ -417,7 +424,10 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub(super) fn validation_app() -> ApplicationResult<RealmApp> {
-        Self::app_with_composer(Shared::new(Composer::new()), EventListenerCfg::default())
+        Self::app_with_composer(
+            Shared::new(Composer::detached()),
+            EventListenerCfg::default(),
+        )
     }
 
     pub(super) fn with_git_probe(mut self, probe: GitProbeFn) -> Self {

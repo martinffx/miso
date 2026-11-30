@@ -12,7 +12,7 @@ fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
         .get_component_mut(&Id::Composer)
         .unwrap()
         .on(&tuirealm::event::Event::Paste("submitted".into()));
-    model.update(UiMsg::SubmitComposer("submitted".into()));
+    model.submit_composer("submitted".into());
     let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer");
     };
@@ -63,7 +63,7 @@ fn failed_submission_preserves_draft_before_buffered_restoration() {
         .get_component_mut(&Id::Composer)
         .unwrap()
         .on(&tuirealm::event::Event::Paste("new draft".into()));
-    model.update(UiMsg::SubmitComposer("new draft".into()));
+    model.submit_composer("new draft".into());
     let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer");
     };
@@ -131,7 +131,7 @@ fn submission_waits_for_matching_acceptance() {
         .get_component_mut(&Id::Composer)
         .unwrap()
         .on(&tuirealm::event::Event::Paste("hello".into()));
-    model.update(UiMsg::SubmitComposer("hello".into()));
+    model.submit_composer("hello".into());
     let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer");
     };
@@ -149,7 +149,7 @@ fn submission_waits_for_matching_acceptance() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("ignored".into()));
     assert_eq!(model.composer_text(), "hello");
-    model.update(UiMsg::SubmitComposer("duplicate".into()));
+    send_key(&mut model, tuirealm::event::Key::Enter);
     assert!(rx.try_recv().is_err());
     model.accept_published(
         uuid::Uuid::new_v4(),
@@ -171,7 +171,7 @@ fn submit_composer_sends_raw_text() {
     )
     .unwrap();
 
-    model.update(UiMsg::SubmitComposer("hello".to_string()));
+    model.submit_composer("hello".to_string());
 
     assert!(matches!(
         rx.try_recv().unwrap(),
@@ -196,7 +196,7 @@ fn submit_composer_preserves_input_and_surfaces_error_when_agent_channel_is_clos
         },
     ));
 
-    model.update(UiMsg::SubmitComposer("a".to_string()));
+    model.submit_composer("a".to_string());
 
     assert!(!model.quit());
     assert_eq!(model.composer_text(), "a");
@@ -221,7 +221,7 @@ fn accepted_submit_clears_and_refocuses_composer() {
         },
     ));
 
-    model.update(UiMsg::SubmitComposer("a".to_string()));
+    model.submit_composer("a".to_string());
     let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer")
     };

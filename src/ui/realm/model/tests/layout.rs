@@ -14,7 +14,7 @@ fn validation_model_can_hold_command_sink_and_agent_view_together() {
     .unwrap();
     model.publish_unsynced(session);
 
-    model.update(UiMsg::SubmitComposer("hello".to_string()));
+    model.submit_composer("hello".to_string());
     assert!(matches!(
         command_rx.try_recv().unwrap(),
         Command::SubmitComposer { text, .. } if text == "hello"
@@ -51,7 +51,7 @@ fn composer_height_tracks_text_line_count() {
             .unwrap();
 
     assert_eq!(
-        measured(24, model.composer.borrow().line_count(), false, None).composer_height,
+        measured(24, model.composer_store.borrow().line_count(), false, None).composer_height,
         3
     );
     let msg =
@@ -80,7 +80,7 @@ fn composer_height_tracks_text_line_count() {
     model.process_realm_messages(msg.into_iter().collect());
 
     assert_eq!(
-        measured(24, model.composer.borrow().line_count(), false, None).composer_height,
+        measured(24, model.composer_store.borrow().line_count(), false, None).composer_height,
         4
     );
 }

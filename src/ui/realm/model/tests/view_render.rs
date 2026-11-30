@@ -84,7 +84,7 @@ fn render_smoke_test_exercises_view_path() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
 
-    model.update(UiMsg::SubmitComposer("hello".to_string()));
+    model.submit_composer("hello".to_string());
     model.draw();
 
     // The terminal backend should have rendered something; we verify by
@@ -137,7 +137,7 @@ fn render_includes_stream_status_and_composer_areas() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
 
-    model.update(UiMsg::SubmitComposer("hello".to_string()));
+    model.submit_composer("hello".to_string());
     model.draw();
 
     let terminal = model.terminal.as_ref().unwrap();

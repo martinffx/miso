@@ -84,7 +84,8 @@ fn editing_the_composer_disarms_the_exit_prompt() {
     let mut model = idle_model();
     model.update(ctrl_c());
 
-    model.update(UiMsg::ComposerChanged);
+    send_key(&mut model, tuirealm::event::Key::Char('x'));
+    send_key(&mut model, tuirealm::event::Key::Backspace);
 
     assert_eq!(
         mode_line_text(&model),
@@ -99,7 +100,7 @@ fn submitting_disarms_the_exit_prompt() {
     let mut model = idle_model();
     model.update(ctrl_c());
 
-    model.update(UiMsg::SubmitComposer("hello".to_string()));
+    model.submit_composer("hello".to_string());
 
     assert_eq!(
         mode_line_text(&model),
@@ -177,9 +178,12 @@ fn input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick() {
     )
     .unwrap();
 
-    model.update(UiMsg::SubmitComposer(
+    // The Composer refuses over-long text itself; the Agent owns what it is sent otherwise, and
+    // a built-in run from a picker reaches it unchanged.
+    model.submit(
         "x".repeat(crate::input_limits::MAX_USER_INPUT_CHARS + 1),
-    ));
+        SubmissionSource::Picker,
+    );
     let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("submission");
     };

@@ -7,6 +7,7 @@ use crate::agent::protocol::ProviderEntry;
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
+use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -71,6 +72,8 @@ pub(crate) struct UiState {
     pub git: Option<GitSnapshot>,
     /// Whether the Exit Confirmation window is open.
     pub exit: ExitConfirmation,
+    /// The draft the Exit Confirmation was armed on: any other draft cancels it.
+    pub exit_draft: Option<Arc<str>>,
     /// The run loop ends: something asked Miso to quit.
     pub quit: bool,
     /// The history-dependent state of the turn summary.
@@ -103,6 +106,7 @@ impl Default for UiState {
             phase: 0,
             git: None,
             exit: ExitConfirmation::Disarmed,
+            exit_draft: None,
             quit: false,
             turn: TurnState::default(),
             theme: ActiveTheme::default(),
@@ -130,8 +134,10 @@ pub(crate) enum UiAction {
     Phase(usize),
     /// A probe returned this Git Snapshot.
     Git(GitSnapshot),
-    /// The Exit Confirmation window opened at this time, or closed.
-    Exit(Option<Instant>),
+    /// The Exit Confirmation window opened at `at`, on this draft.
+    ArmExit { at: Instant, draft: Arc<str> },
+    /// The Exit Confirmation window closed.
+    DisarmExit,
     /// Miso is to quit, or not.
     Quit(bool),
     /// The turn summary's history changed.
@@ -206,12 +212,18 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             ..state
         },
         UiAction::Quit(quit) => UiState { quit, ..state },
-        UiAction::Exit(now) => UiState {
-            exit: now.map_or(ExitConfirmation::Disarmed, |now| {
+        UiAction::ArmExit { at, draft } => UiState {
+            exit: {
                 let mut exit = ExitConfirmation::Disarmed;
-                exit.arm(now);
+                exit.arm(at);
                 exit
-            }),
+            },
+            exit_draft: Some(draft),
+            ..state
+        },
+        UiAction::DisarmExit => UiState {
+            exit: ExitConfirmation::Disarmed,
+            exit_draft: None,
             ..state
         },
         UiAction::Turn(action) => UiState {
@@ -261,6 +273,16 @@ pub(crate) fn checklist_expanded(state: &UiState) -> bool {
 /// Selector: the resolved theme.
 pub(crate) fn theme(state: &UiState) -> UiTheme {
     state.theme.theme.clone()
+}
+
+/// Selector: the Exit Confirmation is open at `now` and `draft` is the draft it was armed on, so
+/// any edit of the draft cancels it.
+pub(crate) fn exit_armed(state: &UiState, now: Instant, draft: &Arc<str>) -> bool {
+    state.exit.is_armed(now)
+        && state
+            .exit_draft
+            .as_ref()
+            .is_some_and(|armed_on| Arc::ptr_eq(armed_on, draft))
 }
 
 /// Selector: the running children the user hid.
@@ -349,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn phase_git_and_exit_replace_what_was_there() {
+    fn phase_and_git_replace_what_was_there() {
         let mut store = UiStore::default();
         assert_eq!(store.select(phase), 0);
         store.dispatch(UiAction::Phase(3));
@@ -360,11 +382,39 @@ mod tests {
             store.select(|ui| ui.git.clone()),
             Some(GitSnapshot::NoBranch)
         );
+    }
+
+    #[test]
+    fn exit_is_armed_until_disarmed_while_the_draft_is_the_one_it_was_armed_on() {
+        let mut store = UiStore::default();
         let now = Instant::now();
-        store.dispatch(UiAction::Exit(Some(now)));
-        assert!(store.select(|ui| ui.exit.is_armed(now)));
-        store.dispatch(UiAction::Exit(None));
-        assert!(!store.select(|ui| ui.exit.is_armed(now)));
+        let draft: Arc<str> = Arc::from("");
+        assert!(!store.select(|ui| exit_armed(ui, now, &draft)));
+        store.dispatch(UiAction::ArmExit {
+            at: now,
+            draft: draft.clone(),
+        });
+        assert!(store.select(|ui| exit_armed(ui, now, &draft)));
+        store.dispatch(UiAction::DisarmExit);
+        assert!(!store.select(|ui| exit_armed(ui, now, &draft)));
+    }
+
+    #[test]
+    fn exit_is_disarmed_after_any_draft_change() {
+        let mut store = UiStore::default();
+        let now = Instant::now();
+        let armed_on: Arc<str> = Arc::from("");
+        store.dispatch(UiAction::ArmExit {
+            at: now,
+            draft: armed_on.clone(),
+        });
+
+        let same_text_replaced: Arc<str> = Arc::from("");
+        assert!(store.select(|ui| exit_armed(ui, now, &armed_on)));
+        assert!(
+            !store.select(|ui| exit_armed(ui, now, &same_text_replaced)),
+            "a replaced draft is a changed draft, even with equal text"
+        );
     }
 
     #[test]
