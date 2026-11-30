@@ -32,15 +32,6 @@ fn moved<T>(
         .is_some_and(|previous| previous.id() == now.id() && same(&slice(previous), &slice(now)))
 }
 
-/// What the checklist step does with a publish. The Checklist scrolls itself back to the top when
-/// the todos are replaced; the step only collapses it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ChecklistMove {
-    /// Back to compact and the top: a new Session, or the todos were cleared.
-    Collapse,
-    Keep,
-}
-
 /// What the agents step has to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct AgentsMoved {
@@ -82,16 +73,13 @@ pub(super) fn new_session(previous: Option<&Session>, now: &Session) -> bool {
     previous.is_some_and(|previous| previous.id() != now.id())
 }
 
-/// Checklist step: collapse for another Session or cleared todos.
-pub(super) fn checklist(previous: Option<&Session>, now: &Session) -> ChecklistMove {
+/// Checklist step: whether the Checklist collapses back to compact and the top, for another
+/// Session or cleared todos. The Checklist scrolls itself to the top when the todos are replaced.
+pub(super) fn checklist_collapses(previous: Option<&Session>, now: &Session) -> bool {
     match previous {
-        None if now.todos().is_empty() => ChecklistMove::Collapse,
-        None => ChecklistMove::Keep,
-        Some(previous) if previous.id() != now.id() => ChecklistMove::Collapse,
-        Some(previous) if previous.todos() != now.todos() && now.todos().is_empty() => {
-            ChecklistMove::Collapse
-        }
-        Some(_) => ChecklistMove::Keep,
+        None => now.todos().is_empty(),
+        Some(previous) if previous.id() != now.id() => true,
+        Some(previous) => previous.todos() != now.todos() && now.todos().is_empty(),
     }
 }
 
@@ -258,7 +246,7 @@ mod tests {
     fn between(previous: Option<&Session>, now: &Session) -> Moved {
         Moved {
             replaced: new_session(previous, now),
-            checklist: checklist(previous, now),
+            checklist: checklist_collapses(previous, now),
             agents: agents(previous, now),
             prompts: prompts(previous, now),
             submission: submission(previous, now),
@@ -273,7 +261,7 @@ mod tests {
     #[derive(Debug)]
     struct Moved {
         replaced: bool,
-        checklist: ChecklistMove,
+        checklist: bool,
         agents: AgentsMoved,
         prompts: bool,
         submission: bool,
@@ -287,7 +275,7 @@ mod tests {
     impl Moved {
         fn nothing(&self) -> bool {
             !self.replaced
-                && self.checklist == ChecklistMove::Keep
+                && !self.checklist
                 && !self.agents.children
                 && !self.agents.delivery
                 && !self.prompts
@@ -324,12 +312,12 @@ mod tests {
                 && moved.hold_inputs
         };
         assert!(every_slice(&moved));
-        assert_eq!(moved.checklist, ChecklistMove::Collapse);
+        assert!(moved.checklist);
 
         let replaced = between(Some(&first), &Session::default());
         assert!(replaced.replaced);
         assert!(every_slice(&replaced));
-        assert_eq!(replaced.checklist, ChecklistMove::Collapse);
+        assert!(replaced.checklist);
     }
 
     #[test]
@@ -453,17 +441,14 @@ mod tests {
      {
         let old = Session::default();
         let new = moved(&old, |s| s.todos_mut_for_test().push_back(todo("write")));
-        assert_eq!(checklist(Some(&old), &new), ChecklistMove::Keep);
+        assert!(!checklist_collapses(Some(&old), &new));
         // The same list again, in a new version of the Session: nothing to reset.
         let other = moved(&new, |s| s.set_model("openai/other".parse().unwrap()));
-        assert_eq!(checklist(Some(&new), &other), ChecklistMove::Keep);
+        assert!(!checklist_collapses(Some(&new), &other));
         // A first Session with todos replaces nothing.
-        assert_eq!(checklist(None, &new), ChecklistMove::Keep);
+        assert!(!checklist_collapses(None, &new));
         // Another Session collapses.
-        assert_eq!(
-            checklist(Some(&other), &Session::default()),
-            ChecklistMove::Collapse
-        );
+        assert!(checklist_collapses(Some(&other), &Session::default()));
     }
 
     #[test]
@@ -478,11 +463,11 @@ mod tests {
             *s.todos_mut_for_test() = items.into_iter().collect();
         });
         assert!(!rebuilt.todos().ptr_eq(old.todos()));
-        assert_eq!(checklist(Some(&old), &rebuilt), ChecklistMove::Keep);
+        assert!(!checklist_collapses(Some(&old), &rebuilt));
         // Cleared todos collapse; a different list does not.
         let cleared = moved(&rebuilt, |s| s.todos_mut_for_test().clear());
-        assert_eq!(checklist(Some(&rebuilt), &cleared), ChecklistMove::Collapse);
+        assert!(checklist_collapses(Some(&rebuilt), &cleared));
         let again = moved(&cleared, |s| s.todos_mut_for_test().push_back(todo("c")));
-        assert_eq!(checklist(Some(&cleared), &again), ChecklistMove::Keep);
+        assert!(!checklist_collapses(Some(&cleared), &again));
     }
 }
