@@ -275,10 +275,16 @@ impl<T: MisoTerminal> Model<T> {
         let agent = Shared::new(opts.agent);
         let composer_store =
             Shared::new(ComposerStore::new(opts.selection_metadata.skills.clone()));
+        let session_turn = Shared::default();
         let composer = Shared::new(
-            Composer::new(agent.clone(), ui.clone(), composer_store.clone())
-                .with_clock(opts.clock.clone())
-                .with_picker_route(pickers.route()),
+            Composer::new(
+                agent.clone(),
+                ui.clone(),
+                composer_store.clone(),
+                session_turn.clone(),
+            )
+            .with_clock(opts.clock.clone())
+            .with_picker_route(pickers.route()),
         );
         let config_prompt = ConfigPrompt::new(
             agent.clone(),
@@ -309,7 +315,7 @@ impl<T: MisoTerminal> Model<T> {
             reported_failures: ReportedFailures::default(),
             stream: Shared::default(),
             root_needs_tick: TickReprojectionMemo::default(),
-            session_turn: Shared::default(),
+            session_turn,
             animation_start: (opts.clock)(),
             git_probe: parts.git_probe,
             git_schedule: ProbeSchedule::Idle,
@@ -611,7 +617,7 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         self.agent.borrow_mut().abandon_awaiting();
-        self.restore_step(None);
+        self.flush_restorations();
         // Unlocks the shown question: a reply sent but never answered would stay locked.
         if let Some(id) = self.shown_question_id() {
             let error = AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
@@ -622,12 +628,10 @@ impl<T: MisoTerminal> Model<T> {
             && self.waiting_prompt() != Some(PromptKind::Question)
         {
             self.request_quit();
-        } else {
-            if !matches!(self.turn_summary(), TurnSummary::Error(_)) {
-                self.write_turn(TurnSummary::Error(
-                    AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
-                ));
-            }
+        } else if !matches!(self.turn_summary(), TurnSummary::Error(_)) {
+            self.write_turn(TurnSummary::Error(
+                AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
+            ));
         }
     }
 
@@ -663,7 +667,7 @@ impl<T: MisoTerminal> Model<T> {
 
         let settled = self.settle_submission(previous, &session);
         if steps::restore(previous, &session, settled) {
-            self.restore_step(Some(&session));
+            self.restore_step(&session);
         }
         self.apply_prompt_failure_step(previous, &session);
         self.observe_error(previous, &session);
@@ -725,16 +729,13 @@ impl<T: MisoTerminal> Model<T> {
         steps::submission(previous, session) && self.apply_submission(session)
     }
 
-    /// Puts the restored user turns in the Composer, then acknowledges them to the Agent. It
-    /// runs after settlement, because the Agent Store holds them while a submission is awaited.
-    /// Each turn is inserted once (`AgentStore::take_restorations`). `session` is the one whose
-    /// pending restorations are offered first.
-    fn restore_step(&mut self, session: Option<&Session>) {
-        if let Some(session) = session {
-            self.agent
-                .borrow_mut()
-                .offer_restorations(session.id(), session.pending_restorations());
-        }
+    /// Puts the restored user turns in the Composer and acknowledges them, after settlement: the
+    /// Agent Store holds them while a submission awaits. Older batches go in before `session`'s.
+    fn restore_step(&mut self, session: &Session) {
+        self.flush_restorations();
+        self.agent
+            .borrow_mut()
+            .offer_restorations(session.id(), session.pending_restorations());
         self.flush_restorations();
     }
 
@@ -1119,10 +1120,9 @@ impl<T: MisoTerminal> Model<T> {
                 .borrow_mut()
                 .restore(&taken.text.join("\n\n"));
         }
+        let mut agent = self.agent.borrow_mut();
         for (session_id, turn_ids) in taken.acknowledgements {
-            self.agent
-                .borrow_mut()
-                .ack_restoration(session_id, turn_ids);
+            agent.ack_restoration(session_id, turn_ids);
         }
     }
 

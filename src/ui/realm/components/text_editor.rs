@@ -116,6 +116,8 @@ pub(crate) struct TextEditor {
     blink_origin: Instant,
     cursor_visible: bool,
     limit_error: bool,
+    /// Whether the editor has the keyboard; kept here because rebuilding the `TextArea` drops it.
+    focused: bool,
     component: TextArea<'static>,
     theme: UiTheme,
     line_count: usize,
@@ -131,7 +133,8 @@ impl TextEditor {
             clock,
             cursor_visible: true,
             limit_error: false,
-            component: Self::textarea(theme.clone(), true),
+            focused: false,
+            component: Self::textarea(theme.clone(), true, false),
             theme,
             line_count: 1,
             cursor_column_hint: Some(0),
@@ -154,14 +157,16 @@ impl TextEditor {
         }
     }
 
-    fn textarea(theme: UiTheme, cursor_visible: bool) -> TextArea<'static> {
-        TextArea::default()
+    fn textarea(theme: UiTheme, cursor_visible: bool, focused: bool) -> TextArea<'static> {
+        let mut textarea = TextArea::default()
             .borders(Borders::default().sides(BorderSides::NONE))
             .layout_margin(0)
             .style(theme.primary_bold)
             .cursor_style(Self::cursor_style(&theme, cursor_visible))
             .cursor_line_style(theme.secondary)
-            .tab_length(4)
+            .tab_length(4);
+        textarea.attr(Attribute::Focus, AttrValue::Flag(focused));
+        textarea
     }
 
     pub(crate) fn theme(&self) -> &UiTheme {
@@ -212,7 +217,7 @@ impl TextEditor {
     /// Empties the text and puts the cursor at the start.
     pub(crate) fn clear(&mut self) {
         self.limit_error = false;
-        self.component = Self::textarea(self.theme.clone(), self.cursor_visible);
+        self.component = Self::textarea(self.theme.clone(), self.cursor_visible, self.focused);
         self.line_count = 1;
         self.cursor_column_hint = Some(0);
         self.cursor_index_hint = Some(0);
@@ -322,7 +327,7 @@ impl TextEditor {
         }
         self.limit_error = !input_fits(&next_text);
 
-        self.component = Self::textarea(self.theme.clone(), self.cursor_visible);
+        self.component = Self::textarea(self.theme.clone(), self.cursor_visible, self.focused);
         self.component.paste(&next_text);
         for _ in 0..suffix_len {
             let _ = self.component.perform(Cmd::Move(Direction::Left));
@@ -359,6 +364,7 @@ impl TextEditor {
 
     /// Whether the editor has the keyboard; an editor without it draws no cursor.
     pub(crate) fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
         self.component
             .attr(Attribute::Focus, AttrValue::Flag(focused));
     }
@@ -417,6 +423,9 @@ impl Component for TextEditor {
     }
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
+        if let (Attribute::Focus, AttrValue::Flag(focused)) = (&attr, &value) {
+            self.focused = *focused;
+        }
         self.component.attr(attr, value);
     }
 

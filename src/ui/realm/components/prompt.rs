@@ -388,7 +388,6 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             .map(|draft| draft.note().to_owned())
             .unwrap_or_default();
         self.editor.restore(&note);
-        self.editor.set_focused(self.editing);
     }
 
     fn set_editing(&mut self, editing: bool) {
