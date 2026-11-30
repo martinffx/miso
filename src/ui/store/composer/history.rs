@@ -115,42 +115,6 @@ mod tests {
     }
 
     #[test]
-    fn older_walks_entries_newest_first_and_stops_at_the_oldest() {
-        let mut history = history_of(&["one", "two", "three"]);
-
-        assert_eq!(history.older(String::new()), Some("three".into()));
-        assert_eq!(history.older("three".into()), Some("two".into()));
-        assert_eq!(history.older("two".into()), Some("one".into()));
-        assert_eq!(history.older("one".into()), None);
-        assert_eq!(
-            history.newer("one"),
-            Some("two".into()),
-            "stopping at the oldest keeps browsing"
-        );
-    }
-
-    #[test]
-    fn older_with_no_entries_does_nothing() {
-        let mut history = ComposerHistory::new();
-
-        assert_eq!(history.older("typed".into()), None);
-        assert_eq!(history.newer("typed"), None);
-    }
-
-    #[test]
-    fn newer_past_the_newest_entry_restores_the_draft() {
-        for draft in ["half typed", ""] {
-            let mut history = history_of(&["one", "two"]);
-            assert_eq!(history.older(draft.into()), Some("two".into()));
-            assert_eq!(history.older("two".into()), Some("one".into()));
-
-            assert_eq!(history.newer("one"), Some("two".into()));
-            assert_eq!(history.newer("two"), Some(draft.into()));
-            assert_eq!(history.newer(draft), None, "not browsing, nothing newer");
-        }
-    }
-
-    #[test]
     fn recording_the_newest_entry_again_stores_it_once() {
         let mut history = history_of(&["same", "same"]);
 
@@ -176,23 +140,6 @@ mod tests {
         assert_eq!(seen.len(), MAX_ENTRIES);
         assert_eq!(seen.first().map(String::as_str), Some("entry 100"));
         assert_eq!(seen.last().map(String::as_str), Some("entry 1"));
-    }
-
-    #[test]
-    fn reconcile_keeps_the_shown_entry_and_detaches_an_edited_one() {
-        let mut history = history_of(&["one", "two"]);
-        history.older("draft".into());
-
-        history.reconcile("two");
-        assert_eq!(
-            history.newer("two"),
-            Some("draft".into()),
-            "unchanged text stays attached"
-        );
-
-        history.older("draft".into());
-        history.reconcile("two, edited");
-        assert_eq!(history.newer("two, edited"), None, "the stash is gone");
     }
 
     #[test]

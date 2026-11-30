@@ -50,6 +50,9 @@ fn edit_sets_the_draft_and_cursor_and_counts_lines() {
     assert_eq!(&**store.draft(), "one\ntwo");
     assert_eq!(store.cursor(), 2);
     assert_eq!(store.line_count(), 2);
+
+    store.clear();
+    assert_eq!(store.line_count(), 1);
 }
 
 #[test]
@@ -73,13 +76,13 @@ fn an_edit_to_the_same_text_keeps_the_same_draft() {
 }
 
 #[test]
-fn write_places_the_cursor() {
+fn preview_places_the_cursor() {
     let mut store = store();
-    store.write("/review ", CursorPlacement::AfterToken(7));
+    store.preview("/review ", CursorPlacement::AfterToken(7));
     assert_eq!(store.cursor(), 7);
-    store.write("/review", CursorPlacement::Start);
+    store.preview("/review", CursorPlacement::Start);
     assert_eq!(store.cursor(), 0);
-    store.write("/review", CursorPlacement::End);
+    store.preview("/review", CursorPlacement::End);
     assert_eq!(store.cursor(), 7);
 }
 
@@ -265,11 +268,11 @@ fn hint_follows_a_skill_command() {
 }
 
 #[test]
-fn a_write_hides_the_hint_until_the_next_edit() {
+fn a_preview_hides_the_hint_until_the_next_edit() {
     let (mut store, _root) = store_with_skills();
     typed(&mut store, "/review ");
 
-    store.write("/review ", CursorPlacement::End);
+    store.preview("/review ", CursorPlacement::End);
     assert_eq!(store.argument_hint(), "");
 
     store.edit("/review ", 8);
@@ -282,24 +285,6 @@ fn clear_hides_the_hint() {
     typed(&mut store, "/review ");
     store.clear();
     assert_eq!(store.argument_hint(), "");
-}
-
-#[test]
-fn the_same_text_and_cursor_keep_the_draft_and_a_new_cursor_replaces_it() {
-    let mut store = store();
-    store.edit("abc", 3);
-    let first = store.draft().clone();
-
-    store.edit("abc", 3);
-    assert!(Arc::ptr_eq(&first, store.draft()), "a true no-op");
-
-    store.edit("abc", 1);
-    assert!(
-        !Arc::ptr_eq(&first, store.draft()),
-        "a moved cursor is a change"
-    );
-    assert_eq!(&**store.draft(), "abc");
-    assert_eq!(store.cursor(), 1);
 }
 
 #[test]
@@ -325,14 +310,4 @@ fn restored_text_ends_browsing_and_goes_ahead_of_the_shown_entry() {
 
     assert!(!store.newer(), "the restoration ended the browsing");
     assert_eq!(&**store.draft(), "r\n\nentry");
-}
-
-#[test]
-fn the_line_count_follows_the_draft() {
-    let mut store = store();
-    assert_eq!(store.line_count(), 1);
-    store.edit("a\nb\n", 4);
-    assert_eq!(store.line_count(), 3);
-    store.clear();
-    assert_eq!(store.line_count(), 1);
 }

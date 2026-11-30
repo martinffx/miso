@@ -112,11 +112,12 @@ fn word_move_hint(text: &str, cursor: usize, forward: bool) -> Option<usize> {
 }
 
 impl TextEditor {
-    /// Replaces the text for edits the model makes on the user's behalf (slash-command
-    /// preview and restore, and history recall). Single-line text puts the cursor at
-    /// char offset `cursor`; multi-line text always ends with it at the end, because
-    /// the widget can only be walked along one line.
-    pub(crate) fn set_text_with_cursor(&mut self, text: &str, cursor: usize) {
+    /// Replaces the text for a writer other than the user's keys (the Composer following its
+    /// store, a prompt loading a note). Single-line text puts the cursor at char offset
+    /// `cursor`; multi-line text always ends with it at the end, because the widget can only
+    /// be walked along one line. Text over the input limit is kept but flagged: it can shrink,
+    /// not grow.
+    pub(crate) fn set_text(&mut self, text: &str, cursor: usize) {
         let end = text.chars().count();
         let cursor = cursor.min(end);
         let multiline = text.contains('\n');

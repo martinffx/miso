@@ -247,7 +247,7 @@ impl Composer {
         if Arc::ptr_eq(&draft, &self.synced) {
             return;
         }
-        self.editor.set_text_with_cursor(&draft, cursor);
+        self.editor.set_text(&draft, cursor);
         self.synced = draft;
     }
 
