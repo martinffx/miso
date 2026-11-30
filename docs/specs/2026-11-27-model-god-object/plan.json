@@ -3,7 +3,7 @@
   "spec": "docs/specs/2026-11-27-model-god-object/design.md",
   "goal": "Delete the root Model: components own their state, leaf stores hold shared state, and a Runtime, App view and step functions replace it, with no visible behaviour change.",
   "preserved_behavior": [
-    "Prompt precedence: question over approval over Config",
+    "Prompt precedence: the head's approvals, then its question, then Config",
     "A prompt appearing where none was closes the picker (stays closed); an approval replacing a non-approval collapses the Checklist",
     "Accepted submit clears an unchanged draft and records history; restorations merge ahead of the draft after settle or failure, once, and are acknowledged",
     "Interrupt order: prompt, active work, draft, exit; a prompt not yet drawn acts like the Composer",
@@ -327,7 +327,7 @@
             "src/ui/realm/model/layout.rs",
             "src/ui/realm/model.rs (show_prompt, refresh_prompts)"
           ],
-          "description": "The Screen derives the shown prompt: waiting head (question over approval), else Config if open. Prompt rows come from each prompt's desired_height at view time. A gated step closes the picker when a prompt appears where none was and collapses the Checklist when an approval replaces a non-approval. Delete Band, AppliedPrompt and UiMsg Decide, QuestionReply, ConfigClose, PermissionsClose and InspectKey.",
+          "description": "The Screen derives the shown prompt: waiting head (its approvals, then its question), else Config if open. Prompt rows come from each prompt's desired_height at view time. A gated step closes the picker when a prompt appears where none was and collapses the Checklist when an approval replaces a non-approval. Delete Band, AppliedPrompt and UiMsg Decide, QuestionReply, ConfigClose, PermissionsClose and InspectKey.",
           "files": {
             "reuse": [],
             "create": [],

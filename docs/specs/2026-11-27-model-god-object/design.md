@@ -39,7 +39,7 @@ Follows the P3 refactor (bd `miso-7zfa.7`, merged to main), which extracted `Ban
   - No store holds a handle to another store. Components and steps fan out to several stores.
   - ADR-0014 is amended in PR 1.
 - **US-4 (must) No visible behaviour change.** As a user, I see no difference. These stay covered:
-  - Prompt precedence: a waiting question beats an approval, and either beats Config.
+  - Prompt precedence: the head Waiting Session's approvals come before its question, and either beats Config.
   - A prompt appearing where none was shown closes an open picker (it stays closed). An approval replacing anything that was not an approval collapses the Checklist; a question never does.
   - A question declined while the Agent is gone stays hidden, so Ctrl-C can reach exit.
   - Prompt tabs, scroll and arming survive republishes; question drafts drop on a new Session.
@@ -73,7 +73,7 @@ Follows the P3 refactor (bd `miso-7zfa.7`, merged to main), which extracted `Ban
 | Restorations | `Model.restorations`, `insert_`/`flush_restorations` | modify → a step calls Composer Store `restore` then Agent Store `ack_restoration` | Upward flow pulled in a step |
 | Submission in flight, settle | `UiState.awaiting`, `Submission`, `apply_submission`, `finish_accepted_submission` | modify → Agent Store (awaiting, settle match); Composer Store `settle`; built-in outcomes in a step | Agent client owns in-flight state |
 | Prompt queue, sent set | `UiState.prompts` (`PromptQueue`, `prompts.rs:142`), `Model::decide`/`reply_to_question` | modify → Agent Store | Order is history the Session does not state |
-| Shown prompt, rows | `Band.held`, `Band.band`, `publish_rows` | delete → derived (head of waiting prompts, question over approval, else Config if open); rows via `Measure` | Screen, layout, gates |
+| Shown prompt, rows | `Band.held`, `Band.band`, `publish_rows` | delete → derived (the head's approvals, then its question, else Config if open); rows via `Measure` | Screen, layout, gates |
 | Prompt payloads | pushed by `Band` into the prompt components | modify → prompts select from the Agent Store | Remove pushes |
 | Config / Permissions open | mount state plus `Band.config` | modify → UI Store flags | Screen input; one source of truth |
 | Pickers | `model/pickers.rs`, drawn by `render_picker_*` in `Model::view`; keys forwarded by the Composer through `PickerRoute` | modify → Picker component with focus; UI Store picker slice | A picker is a component |
