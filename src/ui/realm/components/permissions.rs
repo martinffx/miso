@@ -98,7 +98,7 @@ impl PermissionsPanel {
     }
 
     /// Handle a key given the Session rules now in force: adding and removing a rule send the
-    /// Command straight to the Agent Store; closing is the only message left for the Model.
+    /// Command straight to the Agent Store; Esc dispatches `UiAction::ClosePermissions` to the UI Store.
     pub(crate) fn on_key(&mut self, key: &KeyEvent, session: &ShellRules) -> Option<UiMsg> {
         self.follow_opening();
         let last = session.iter().count().saturating_sub(1);

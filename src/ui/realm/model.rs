@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::steps::{self, ChecklistMove};
+use super::steps;
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
 use crate::agent::protocol::QuestionId;
@@ -355,7 +355,7 @@ impl<T: MisoTerminal> Model<T> {
         model.mount_inspector()?;
         model.mount_footer()?;
         model.mount_prompts()?;
-        model.restyle_prompts_and_composer();
+        model.restyle_composer();
         model.read_terminal_size();
         Ok(model)
     }
@@ -726,7 +726,7 @@ impl<T: MisoTerminal> Model<T> {
     /// Collapses the checklist for a new Session or when the todos are cleared. The Checklist
     /// scrolls itself to the top when they are replaced.
     fn observe_todos(&mut self, previous: Option<&Session>, session: &Session) {
-        if steps::checklist(previous, session) == ChecklistMove::Collapse {
+        if steps::checklist_collapses(previous, session) {
             self.collapse_checklist();
         }
     }
@@ -1070,6 +1070,7 @@ impl<T: MisoTerminal> Model<T> {
         let Some(moved) = steps::prompt_moved(self.observed_prompt, now) else {
             return false;
         };
+        // Write `observed_prompt` before `close_picker`: it re-enters `sync_focus`.
         self.observed_prompt = now;
         if moved.closes_picker {
             self.close_picker();
@@ -1247,12 +1248,6 @@ impl<T: MisoTerminal> Model<T> {
         self.dispatch_turn(TurnAction::Notice(None));
     }
 
-    /// Denies a call of the prompt on screen for an interrupt. The agent applies it at once, so
-    /// the call is marked sent until a snapshot reflects it.
-    fn decide(&mut self, id: crate::agent::types::ItemId, decision: Decision) {
-        self.agent.borrow_mut().decide(id, decision);
-    }
-
     /// Whether the UI Store has the `/permissions` panel open.
     fn permissions_open(&self) -> bool {
         self.ui.borrow().select(permissions_open)
@@ -1319,11 +1314,6 @@ impl<T: MisoTerminal> Model<T> {
                 app.view(&prompt_id, frame, at);
             }
         })
-    }
-
-    /// The `/agents` picker's rows: the Agent Store's children shown with the UI Store's hidden set.
-    fn agent_picker_rows(&self) -> Vec<PickerItem> {
-        agent_rows(&self.agent, &self.ui)
     }
 
     fn refresh_agent_picker(&mut self) {
@@ -1436,7 +1426,7 @@ impl<T: MisoTerminal> Model<T> {
         let effect = self.pickers.open(
             kind,
             OpenSources {
-                agents: self.agent_picker_rows(),
+                agents: agent_rows(&self.agent, &self.ui),
                 metadata: &self.selection_metadata,
                 provider,
                 model,
@@ -1511,12 +1501,12 @@ impl<T: MisoTerminal> Model<T> {
         self.ui
             .borrow_mut()
             .dispatch(UiAction::Theme(Box::new(active)));
-        self.restyle_prompts_and_composer();
+        self.restyle_composer();
     }
 
     /// The Composer owns its editor and keeps its theme; this is the one place it is told it
     /// moved.
-    fn restyle_prompts_and_composer(&mut self) {
+    fn restyle_composer(&mut self) {
         self.composer
             .borrow_mut()
             .set_theme_named(self.current_theme_name());
@@ -1582,7 +1572,9 @@ impl<T: MisoTerminal> Model<T> {
             }
             Interrupt::Deny(ids) => {
                 for id in ids {
-                    self.decide(id, Decision::Deny { note: None });
+                    self.agent
+                        .borrow_mut()
+                        .decide(id, Decision::Deny { note: None });
                 }
                 return;
             }
