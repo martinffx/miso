@@ -15,16 +15,16 @@ fn textarea_has_no_status_bar() {
 fn input_limit_error_takes_priority_over_skill_hint_and_clear_resets_both() {
     let mut composer = Composer::new();
     composer.set_argument_hint("<path>");
-    composer.limit_error = true;
+    composer.editor.set_limit_error(true);
     let buffer = render_composer_buffer(&mut composer, 60, 3);
     assert!(buffer_row_string(&buffer, 2).contains(INPUT_LIMIT_ERROR));
     assert!(!buffer_row_string(&buffer, 2).contains("<path>"));
-    composer.limit_error = false;
+    composer.editor.set_limit_error(false);
     let buffer = render_composer_buffer(&mut composer, 60, 3);
     assert!(buffer_row_string(&buffer, 2).contains("<path>"));
-    composer.limit_error = true;
+    composer.editor.set_limit_error(true);
     composer.clear();
-    assert!(!composer.limit_error);
+    assert!(!composer.editor.limit_error());
     assert!(composer.argument_hint.is_empty());
 }
 
@@ -38,7 +38,7 @@ fn argument_hint_renders_sanitized_without_changing_submission() {
     composer.set_argument_hint("<path>\u{1b}[31m\nfocus");
     let buffer = render_composer_buffer(&mut composer, 30, 3);
     assert!(buffer_row_string(&buffer, 2).contains("<path> focus"));
-    assert_eq!(composer.current_text(), "/review ");
+    assert_eq!(composer.text(), "/review ");
     composer.clear();
     assert!(composer.argument_hint.is_empty());
 }

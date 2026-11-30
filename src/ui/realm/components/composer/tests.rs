@@ -1,6 +1,6 @@
-use super::cursor::move_cursor_by_word;
 use super::*;
 
+use tuirealm::command::Position;
 use tuirealm::component::AppComponent;
 use tuirealm::event::NoUserEvent;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};

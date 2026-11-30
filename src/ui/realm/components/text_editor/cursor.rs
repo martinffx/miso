@@ -1,18 +1,17 @@
-//! Cursor-position math and cursor-hint bookkeeping for the composer.
+//! Cursor-position math and cursor-hint bookkeeping for the text editor.
 //!
 //! This module holds the pure text-buffer editing mechanics that
-//! `Composer` layers on top of the underlying `TextArea` widget: computing
+//! `TextEditor` layers on top of the underlying `TextArea` widget: computing
 //! where the cursor lands after a vertical move, a word-boundary jump, or an
 //! arbitrary text change, plus the `cursor_column_hint`/`cursor_index_hint`
-//! bookkeeping the composer needs because the widget itself doesn't expose a
-//! stable cursor offset. Picker state and key dispatch (including the history
-//! intents built on `is_at_vertical_edge`) stay in the parent `composer` module.
+//! bookkeeping the editor needs because the widget itself doesn't expose a
+//! stable cursor offset.
 
-use super::{Composer, ComposerAction, input_fits};
+use super::{EditAction, TextEditor, input_fits};
 use tuirealm::command::{Cmd, Direction, Position};
 use tuirealm::component::Component;
 
-pub(super) fn changed_text_cursor(previous: &str, current: &str) -> Option<usize> {
+fn changed_text_cursor(previous: &str, current: &str) -> Option<usize> {
     let prefix = previous
         .chars()
         .zip(current.chars())
@@ -21,7 +20,7 @@ pub(super) fn changed_text_cursor(previous: &str, current: &str) -> Option<usize
     (previous != current).then_some(prefix)
 }
 
-pub(super) fn move_cursor_vertically(text: &str, cursor: usize, direction: isize) -> Option<usize> {
+fn move_cursor_vertically(text: &str, cursor: usize, direction: isize) -> Option<usize> {
     let lines = text.split('\n').collect::<Vec<_>>();
     let mut remaining = cursor;
     let (row, column) = lines.iter().enumerate().find_map(|(row, line)| {
@@ -112,12 +111,12 @@ fn word_move_hint(text: &str, cursor: usize, forward: bool) -> Option<usize> {
     (!crosses_newline).then_some(target)
 }
 
-impl Composer {
+impl TextEditor {
     /// Replaces the text for edits the model makes on the user's behalf (slash-command
     /// preview and restore, and history recall). Single-line text puts the cursor at
     /// char offset `cursor`; multi-line text always ends with it at the end, because
     /// the widget can only be walked along one line.
-    pub(super) fn set_text_with_cursor(&mut self, text: &str, cursor: usize) {
+    pub(crate) fn set_text_with_cursor(&mut self, text: &str, cursor: usize) {
         let end = text.chars().count();
         let cursor = cursor.min(end);
         let multiline = text.contains('\n');
@@ -139,15 +138,15 @@ impl Composer {
         }
         self.cursor_index_hint = Some(if multiline { end } else { cursor });
         self.cursor_column_hint = (!multiline).then_some(cursor);
-        self.line_count = Self::line_count_from_state(self.state()).unwrap_or(1);
+        self.recount_lines();
         self.limit_error = !input_fits(text);
     }
 
     /// Whether an Up (`direction` -1) or Down (+1) would leave the draft. A
     /// single-line draft is on both edges; a multi-line draft needs a known
     /// cursor, since the widget does not expose one.
-    pub(super) fn is_at_vertical_edge(&self, direction: isize) -> bool {
-        let text = self.current_text();
+    pub(crate) fn is_at_vertical_edge(&self, direction: isize) -> bool {
+        let text = self.text();
         if !text.contains('\n') {
             return true;
         }
@@ -155,12 +154,12 @@ impl Composer {
             .is_some_and(|cursor| move_cursor_vertically(&text, cursor, direction).is_none())
     }
 
-    pub(super) fn is_at_start_position(&self) -> bool {
-        matches!(self.cursor_column_hint, Some(0)) && !self.current_text().contains('\n')
+    pub(crate) fn is_at_start(&self) -> bool {
+        matches!(self.cursor_column_hint, Some(0)) && !self.text().contains('\n')
     }
 
-    pub(super) fn is_at_file_reference_trigger_position(&self) -> bool {
-        let text = self.current_text();
+    pub(crate) fn is_at_word_start(&self) -> bool {
+        let text = self.text();
         if text.is_empty() {
             return true;
         }
@@ -176,8 +175,8 @@ impl Composer {
                 .is_some_and(|ch| ch.is_whitespace())
     }
 
-    pub(super) fn char_before_cursor(&self) -> Option<char> {
-        let text = self.current_text();
+    pub(crate) fn char_before_cursor(&self) -> Option<char> {
+        let text = self.text();
         let chars = text.chars().collect::<Vec<_>>();
         let cursor_hint = self.cursor_index_hint.or(self.cursor_column_hint)?;
         let cursor = cursor_hint.min(chars.len());
@@ -192,7 +191,7 @@ impl Composer {
         previous_text: &str,
         inserted_text: &str,
     ) {
-        let current_text = self.current_text();
+        let current_text = self.text();
         self.cursor_index_hint = self.cursor_index_hint.map(|cursor| {
             cursor
                 .saturating_add(inserted_text.chars().count())
@@ -214,12 +213,12 @@ impl Composer {
         });
     }
 
-    pub(super) fn update_cursor_hint(&mut self, action: &ComposerAction, previous_text: &str) {
-        let current_text = self.current_text();
+    pub(super) fn update_cursor_hint(&mut self, action: &EditAction, previous_text: &str) {
+        let current_text = self.text();
         let current_len = current_text.chars().count();
         let previous_cursor = self.cursor_index_hint;
         self.cursor_index_hint = match action {
-            ComposerAction::GoTo(Position::Begin) => previous_cursor.map(|cursor| {
+            EditAction::GoTo(Position::Begin) => previous_cursor.map(|cursor| {
                 previous_text
                     .chars()
                     .take(cursor)
@@ -228,7 +227,7 @@ impl Composer {
                     .last()
                     .unwrap_or(0)
             }),
-            ComposerAction::GoTo(Position::End) => previous_cursor.map(|cursor| {
+            EditAction::GoTo(Position::End) => previous_cursor.map(|cursor| {
                 cursor
                     + previous_text
                         .chars()
@@ -236,53 +235,46 @@ impl Composer {
                         .take_while(|ch| *ch != '\n')
                         .count()
             }),
-            ComposerAction::GoTo(Position::At(_)) => None,
-            ComposerAction::Type(_) | ComposerAction::Newline => {
-                self.cursor_index_hint.map(|cursor| {
-                    cursor
-                        .saturating_add(current_len.saturating_sub(previous_text.chars().count()))
-                        .min(current_len)
-                })
-            }
-            ComposerAction::Move(Direction::Left) => self
+            EditAction::GoTo(Position::At(_)) => None,
+            EditAction::Type(_) | EditAction::Newline => self.cursor_index_hint.map(|cursor| {
+                cursor
+                    .saturating_add(current_len.saturating_sub(previous_text.chars().count()))
+                    .min(current_len)
+            }),
+            EditAction::Move(Direction::Left) => self
                 .cursor_index_hint
                 .map(|cursor| cursor.saturating_sub(1)),
-            ComposerAction::Move(Direction::Right) => self
+            EditAction::Move(Direction::Right) => self
                 .cursor_index_hint
                 .map(|cursor| cursor.saturating_add(1).min(current_len)),
-            ComposerAction::Delete => self
+            EditAction::Delete => self
                 .cursor_index_hint
                 .map(|cursor| cursor.saturating_sub(1).min(current_len)),
-            ComposerAction::Cancel | ComposerAction::DelLineByEnd => {
+            EditAction::Cancel | EditAction::DelLineByEnd => {
                 self.cursor_index_hint.map(|cursor| cursor.min(current_len))
             }
-            ComposerAction::DelLineByHead => previous_cursor.map(|cursor| {
+            EditAction::DelLineByHead => previous_cursor.map(|cursor| {
                 cursor.saturating_sub(previous_text.chars().count().saturating_sub(current_len))
             }),
-            ComposerAction::Move(Direction::Up) => previous_cursor.and_then(|cursor| {
+            EditAction::Move(Direction::Up) => previous_cursor.and_then(|cursor| {
                 move_cursor_vertically(previous_text, cursor, -1).or(Some(cursor))
             }),
-            ComposerAction::Move(Direction::Down) => previous_cursor.and_then(|cursor| {
+            EditAction::Move(Direction::Down) => previous_cursor.and_then(|cursor| {
                 move_cursor_vertically(previous_text, cursor, 1).or(Some(cursor))
             }),
             // A deleted newline moves lines in ways the estimate cannot follow.
-            ComposerAction::DelWord
-                if newline_count(previous_text) != newline_count(&current_text) =>
-            {
+            EditAction::DelWord if newline_count(previous_text) != newline_count(&current_text) => {
                 None
             }
-            ComposerAction::DelWord => {
+            EditAction::DelWord => {
                 changed_text_cursor(previous_text, &current_text).or(previous_cursor)
             }
-            ComposerAction::DelNextWord => previous_cursor.map(|cursor| cursor.min(current_len)),
-            ComposerAction::MoveWordBack => {
+            EditAction::DelNextWord => previous_cursor.map(|cursor| cursor.min(current_len)),
+            EditAction::MoveWordBack => {
                 previous_cursor.and_then(|cursor| word_move_hint(previous_text, cursor, false))
             }
-            ComposerAction::MoveWordForward => {
+            EditAction::MoveWordForward => {
                 previous_cursor.and_then(|cursor| word_move_hint(previous_text, cursor, true))
-            }
-            ComposerAction::Submit | ComposerAction::Interrupt(_) | ComposerAction::CycleMode => {
-                self.cursor_index_hint
             }
         };
 
@@ -292,35 +284,32 @@ impl Composer {
         }
 
         self.cursor_column_hint = match action {
-            ComposerAction::GoTo(Position::Begin) => Some(0),
-            ComposerAction::GoTo(Position::End) => Some(current_len),
-            ComposerAction::GoTo(Position::At(_)) => None,
-            ComposerAction::Type(_) => self
+            EditAction::GoTo(Position::Begin) => Some(0),
+            EditAction::GoTo(Position::End) => Some(current_len),
+            EditAction::GoTo(Position::At(_)) => None,
+            EditAction::Type(_) => self
                 .cursor_column_hint
                 .map(|cursor| cursor.saturating_add(1).min(current_len)),
-            ComposerAction::Move(Direction::Left) => self
+            EditAction::Move(Direction::Left) => self
                 .cursor_column_hint
                 .map(|cursor| cursor.saturating_sub(1)),
-            ComposerAction::Move(Direction::Right) => self
+            EditAction::Move(Direction::Right) => self
                 .cursor_column_hint
                 .map(|cursor| cursor.saturating_add(1).min(current_len)),
-            ComposerAction::Delete => self
+            EditAction::Delete => self
                 .cursor_column_hint
                 .map(|cursor| cursor.saturating_sub(1).min(current_len)),
-            ComposerAction::Cancel | ComposerAction::DelLineByEnd => self
+            EditAction::Cancel | EditAction::DelLineByEnd => self
                 .cursor_column_hint
                 .map(|cursor| cursor.min(current_len)),
-            ComposerAction::DelLineByHead => Some(0),
-            ComposerAction::Newline => None,
-            ComposerAction::Move(Direction::Up)
-            | ComposerAction::Move(Direction::Down)
-            | ComposerAction::DelWord
-            | ComposerAction::DelNextWord
-            | ComposerAction::MoveWordBack
-            | ComposerAction::MoveWordForward => self.cursor_index_hint,
-            ComposerAction::Submit | ComposerAction::Interrupt(_) | ComposerAction::CycleMode => {
-                self.cursor_column_hint
-            }
+            EditAction::DelLineByHead => Some(0),
+            EditAction::Newline => None,
+            EditAction::Move(Direction::Up)
+            | EditAction::Move(Direction::Down)
+            | EditAction::DelWord
+            | EditAction::DelNextWord
+            | EditAction::MoveWordBack
+            | EditAction::MoveWordForward => self.cursor_index_hint,
         };
     }
 }

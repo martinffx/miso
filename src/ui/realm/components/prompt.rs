@@ -9,13 +9,10 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tuirealm::event::NoUserEvent;
 
-use super::composer::{COMPOSER_TEXT_ATTR, Composer};
+use super::text_editor::TextEditor;
 use crate::ui::theme::UiTheme;
-use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
-use tuirealm::props::{AttrValue, Attribute};
+use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
 mod render;
 mod wrap;
@@ -166,7 +163,7 @@ pub(crate) struct PromptPanel<K> {
     tabs: Vec<PromptTab<K>>,
     selected: Option<K>,
     drafts: HashMap<K, Draft>,
-    editor: Composer,
+    editor: TextEditor,
     editing: bool,
     arming: Arming,
     /// The tab the last frame drew, so keys that arrive before a tab was ever drawn can be told
@@ -194,7 +191,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             tabs: Vec::new(),
             selected: None,
             drafts: HashMap::new(),
-            editor: Composer::note_editor(theme),
+            editor: TextEditor::new(theme),
             editing: false,
             arming: Arming::Disarmed,
             drawn: None,
@@ -263,7 +260,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     /// Restyles the panel and its note editor. Drafts are kept.
     pub(crate) fn set_theme(&mut self, theme: UiTheme) {
         self.theme = theme.clone();
-        self.editor = Composer::note_editor(theme);
+        self.editor = TextEditor::new(theme);
         self.load_note();
         self.body_list.invalidate();
         self.option_list.invalidate();
@@ -390,12 +387,8 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             .and_then(|key| self.drafts.get(&key))
             .map(|draft| draft.note().to_owned())
             .unwrap_or_default();
-        self.editor.attr(
-            Attribute::Custom(COMPOSER_TEXT_ATTR),
-            AttrValue::String(note),
-        );
-        self.editor
-            .attr(Attribute::Focus, AttrValue::Flag(self.editing));
+        self.editor.restore(&note);
+        self.editor.set_focused(self.editing);
     }
 
     fn set_editing(&mut self, editing: bool) {
@@ -405,7 +398,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             self.load_note();
         }
         self.option_list.invalidate();
-        self.editor.attr(Attribute::Focus, AttrValue::Flag(editing));
+        self.editor.set_focused(editing);
     }
 
     fn select_tab(&mut self, index: usize) {
@@ -522,8 +515,8 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     }
 
     fn edit_note(&mut self, key: &KeyEvent) {
-        self.editor.on(&Event::<NoUserEvent>::Keyboard(*key));
-        let note = Composer::text_from_state(self.editor.state()).unwrap_or_default();
+        self.editor.on_key(key);
+        let note = self.editor.text();
         if let Some(draft) = self.draft_mut()
             && draft.note() != note
         {
