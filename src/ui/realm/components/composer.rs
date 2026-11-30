@@ -1,28 +1,23 @@
-use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
-use crate::ui::realm::components::prompt::{Clock, system_clock};
+use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
+use crate::ui::realm::components::prompt::Clock;
+use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::types::{InterruptSource, UiMsg};
 use crate::ui::store::ui::UiAction;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, default_theme, resolve};
 use crate::ui::views::text::sanitize_terminal_text;
-use std::time::{Duration, Instant};
-use tui_realm_textarea::{
-    TEXTAREA_CMD_DEL_LINE_BY_END, TEXTAREA_CMD_DEL_LINE_BY_HEAD, TEXTAREA_CMD_DEL_NEXT_WORD,
-    TEXTAREA_CMD_DEL_WORD, TEXTAREA_CMD_MOVE_WORD_BACK, TEXTAREA_CMD_MOVE_WORD_FORWARD,
-    TEXTAREA_CMD_NEWLINE, TEXTAREA_CURSOR_LINE_STYLE, TEXTAREA_CURSOR_STYLE, TextArea,
-};
-use tuirealm::command::{Cmd, CmdResult, Direction, Position};
+use tuirealm::command::{Cmd, CmdResult, Direction};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::NoUserEvent;
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
-use tuirealm::props::{AttrValue, Attribute, BorderSides, Borders, QueryResult};
+use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::ratatui::style::Style;
 use tuirealm::ratatui::text::{Line, Text};
 use tuirealm::ratatui::widgets::Paragraph;
-use tuirealm::state::{State, StateValue};
+use tuirealm::state::State;
 
 /// Actions the composer can perform in response to input events.
 ///
@@ -33,24 +28,11 @@ use tuirealm::state::{State, StateValue};
 enum ComposerAction {
     Submit,
     Interrupt(InterruptSource),
-    Type(char),
-    Move(Direction),
-    GoTo(Position),
-    Delete,
-    Cancel,
-    Newline,
-    DelLineByEnd,
-    DelLineByHead,
-    DelWord,
-    DelNextWord,
-    MoveWordBack,
-    MoveWordForward,
     CycleMode,
+    Edit(EditAction),
 }
 
 fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
-    let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    let is_alt = key.modifiers.contains(KeyModifiers::ALT);
     let is_modified_enter = key
         .modifiers
         .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
@@ -58,103 +40,18 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
     match key {
         KeyEvent {
             code: Key::Enter, ..
-        } if is_modified_enter => Some(ComposerAction::Newline),
-        KeyEvent {
-            code: Key::Enter, ..
-        } => Some(ComposerAction::Submit),
+        } if !is_modified_enter => Some(ComposerAction::Submit),
         KeyEvent {
             code: Key::Char('c' | 'C'),
-            ..
-        } if is_ctrl => Some(ComposerAction::Interrupt(InterruptSource::CtrlC)),
-        KeyEvent {
-            code: Key::Char('b' | 'B'),
-            ..
-        } if is_ctrl => Some(ComposerAction::Move(Direction::Left)),
-        KeyEvent {
-            code: Key::Char('f' | 'F'),
-            ..
-        } if is_ctrl => Some(ComposerAction::Move(Direction::Right)),
-        KeyEvent {
-            code: Key::Char('p' | 'P'),
-            ..
-        } if is_ctrl => Some(ComposerAction::Move(Direction::Up)),
-        KeyEvent {
-            code: Key::Char('n' | 'N'),
-            ..
-        } if is_ctrl => Some(ComposerAction::Move(Direction::Down)),
-        KeyEvent {
-            code: Key::Char('a' | 'A'),
-            ..
-        } if is_ctrl => Some(ComposerAction::GoTo(Position::Begin)),
-        KeyEvent {
-            code: Key::Char('e' | 'E'),
-            ..
-        } if is_ctrl => Some(ComposerAction::GoTo(Position::End)),
-        KeyEvent {
-            code: Key::Char('d' | 'D'),
-            ..
-        } if is_ctrl => Some(ComposerAction::Cancel),
-        KeyEvent {
-            code: Key::Char('k' | 'K'),
-            ..
-        } if is_ctrl => Some(ComposerAction::DelLineByEnd),
-        KeyEvent {
-            code: Key::Char('u' | 'U'),
-            ..
-        } if is_ctrl => Some(ComposerAction::DelLineByHead),
-        KeyEvent {
-            code: Key::Char('w' | 'W'),
-            ..
-        } if is_ctrl => Some(ComposerAction::DelWord),
-        KeyEvent {
-            code: Key::Backspace,
-            ..
-        } if is_alt => Some(ComposerAction::DelWord),
-        KeyEvent {
-            code: Key::Char('b' | 'B'),
-            ..
-        } if is_alt => Some(ComposerAction::MoveWordBack),
-        KeyEvent {
-            code: Key::Char('f' | 'F'),
-            ..
-        } if is_alt => Some(ComposerAction::MoveWordForward),
-        KeyEvent {
-            code: Key::Char('d' | 'D'),
-            ..
-        } if is_alt => Some(ComposerAction::DelNextWord),
+            modifiers,
+        } if modifiers.contains(KeyModifiers::CONTROL) => {
+            Some(ComposerAction::Interrupt(InterruptSource::CtrlC))
+        }
         KeyEvent { code: Key::Esc, .. } => Some(ComposerAction::Interrupt(InterruptSource::Esc)),
-        KeyEvent {
-            code: Key::Backspace,
-            ..
-        } => Some(ComposerAction::Delete),
-        KeyEvent {
-            code: Key::Delete, ..
-        } => Some(ComposerAction::Cancel),
-        KeyEvent {
-            code: Key::Left, ..
-        } => Some(ComposerAction::Move(Direction::Left)),
-        KeyEvent {
-            code: Key::Right, ..
-        } => Some(ComposerAction::Move(Direction::Right)),
-        KeyEvent { code: Key::Up, .. } => Some(ComposerAction::Move(Direction::Up)),
-        KeyEvent {
-            code: Key::Down, ..
-        } => Some(ComposerAction::Move(Direction::Down)),
-        KeyEvent {
-            code: Key::Home, ..
-        } => Some(ComposerAction::GoTo(Position::Begin)),
-        KeyEvent { code: Key::End, .. } => Some(ComposerAction::GoTo(Position::End)),
-        KeyEvent { code: Key::Tab, .. } => Some(ComposerAction::Type('\t')),
         KeyEvent {
             code: Key::BackTab, ..
         } => Some(ComposerAction::CycleMode),
-        KeyEvent {
-            code: Key::Char(ch),
-            ..
-        } if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
-            Some(ComposerAction::Type(*ch))
-        }
-        _ => None,
+        _ => EditAction::from_key(key).map(ComposerAction::Edit),
     }
 }
 
@@ -180,30 +77,17 @@ impl PickerRoute {
     }
 }
 
-/// The cursor flips this often, counted on the clock from when it was last shown steady.
-const BLINK_PERIOD: Duration = Duration::from_millis(500);
-
 pub struct Composer {
-    clock: Clock,
-    /// When the cursor was last shown steady; it is shown for the first period and flips each one.
-    blink_origin: Instant,
-    cursor_visible: bool,
-    limit_error: bool,
-    plain_text: bool,
+    editor: TextEditor,
     locked: bool,
     argument_hint: String,
-    component: TextArea<'static>,
-    theme: UiTheme,
-    line_count: usize,
     /// Reads the open picker's route from its owner.
     picker_route: Box<dyn Fn() -> PickerRoute>,
     /// The stores its Checklist keys act on: the Session's todos and the UI Store's requests.
     checklist: Option<(Shared<AgentStore>, Shared<UiStore>)>,
-    cursor_column_hint: Option<usize>,
-    cursor_index_hint: Option<usize>,
 }
 
-/// Replaces the text of a plain-text note editor (the Prompt Panel's), which has no typed handle.
+/// Replaces the draft, as a restored one is, which has no typed handle.
 pub const COMPOSER_TEXT_ATTR: &str = "miso.composer.text";
 
 /// The mounted component: the Composer on screen. The Model keeps the other end of the shared
@@ -254,122 +138,24 @@ impl Composer {
     }
 
     pub fn with_theme(theme: UiTheme) -> Self {
-        let clock = system_clock();
         Self {
-            blink_origin: clock(),
-            clock,
-            cursor_visible: true,
-            limit_error: false,
-            plain_text: false,
+            editor: TextEditor::new(theme),
             locked: false,
             argument_hint: String::new(),
-            component: Self::textarea(theme.clone(), true),
-            theme,
-            line_count: 1,
             picker_route: Box::new(|| PickerRoute::Closed),
             checklist: None,
-            cursor_column_hint: Some(0),
-            cursor_index_hint: Some(0),
         }
-    }
-
-    pub(super) fn note_editor(theme: UiTheme) -> Self {
-        let mut editor = Self::with_theme(theme);
-        editor.plain_text = true;
-        editor
-    }
-
-    fn allow_insertion(&mut self, added: usize) -> bool {
-        let fits =
-            self.current_text().chars().count().saturating_add(added) <= MAX_USER_INPUT_CHARS;
-        self.limit_error = !fits;
-        fits
-    }
-
-    fn command_added_chars(&self, cmd: &Cmd) -> Option<usize> {
-        match cmd {
-            Cmd::Type('\t') => {
-                let text = self.current_text();
-                let column = text
-                    .chars()
-                    .take(
-                        self.cursor_index_hint
-                            .unwrap_or_else(|| text.chars().count()),
-                    )
-                    .fold(0, |column, ch| {
-                        if ch == '\n' {
-                            0
-                        } else {
-                            column + unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)
-                        }
-                    });
-                Some(4 - column % 4)
-            }
-            Cmd::Type(_) | Cmd::Custom(TEXTAREA_CMD_NEWLINE) => Some(1),
-            _ => None,
-        }
-    }
-
-    fn cursor_style(theme: &UiTheme, visible: bool) -> Style {
-        if visible {
-            theme.accent_bold.reversed()
-        } else {
-            Style::default()
-        }
-    }
-
-    fn textarea(theme: UiTheme, cursor_visible: bool) -> TextArea<'static> {
-        TextArea::default()
-            .borders(Borders::default().sides(BorderSides::NONE))
-            .layout_margin(0)
-            .style(theme.primary_bold)
-            .cursor_style(Self::cursor_style(&theme, cursor_visible))
-            .cursor_line_style(theme.secondary)
-            .tab_length(4)
-    }
-
-    pub fn text_from_state(state: State) -> Option<String> {
-        let State::Vec(lines) = state else {
-            return None;
-        };
-
-        Some(
-            lines
-                .into_iter()
-                .map(|line| match line {
-                    StateValue::String(line) => line,
-                    _ => String::new(),
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-    }
-
-    pub fn line_count_from_state(state: State) -> Option<usize> {
-        let State::Vec(lines) = state else {
-            return None;
-        };
-
-        Some(lines.len())
     }
 
     pub(crate) fn clear(&mut self) {
         self.argument_hint.clear();
-        self.limit_error = false;
-        self.component = Self::textarea(self.theme.clone(), self.cursor_visible);
-        self.line_count = 1;
-        self.cursor_column_hint = Some(0);
-        self.cursor_index_hint = Some(0);
+        self.editor.clear();
     }
 
+    /// Replaces the `@` token before the cursor with a reference to `path`.
     fn replace_active_file_reference_token(&mut self, path: &str) {
-        let text = self.current_text();
-        let chars = text.chars().collect::<Vec<_>>();
-        let cursor = self
-            .cursor_index_hint
-            .or(self.cursor_column_hint)
-            .unwrap_or(chars.len())
-            .min(chars.len());
+        let chars = self.editor.text().chars().collect::<Vec<_>>();
+        let cursor = self.editor.cursor().unwrap_or(chars.len()).min(chars.len());
         let Some(token_start) = chars[..cursor]
             .iter()
             .enumerate()
@@ -380,36 +166,8 @@ impl Composer {
         else {
             return;
         };
-
-        if chars.get(token_start) != Some(&'@') {
-            return;
-        }
-
-        let replacement = Self::format_file_reference_token(path);
-        let suffix_len = chars.len().saturating_sub(cursor);
-        let prefix = chars[..token_start].iter().collect::<String>();
-        let suffix = chars[cursor..].iter().collect::<String>();
-        let next_text = format!("{prefix}{replacement} {suffix}");
-        if !input_fits(&next_text) && next_text.chars().count() >= chars.len() {
-            self.limit_error = true;
-            return;
-        }
-        self.limit_error = !input_fits(&next_text);
-
-        self.component = Self::textarea(self.theme.clone(), self.cursor_visible);
-        self.component.paste(&next_text);
-        for _ in 0..suffix_len {
-            let _ = self.component.perform(Cmd::Move(Direction::Left));
-        }
-        self.line_count = Self::line_count_from_state(self.state()).unwrap_or(self.line_count());
-
-        let next_cursor = token_start + replacement.chars().count() + 1;
-        self.cursor_index_hint = Some(next_cursor);
-        if next_text.contains('\n') {
-            self.cursor_column_hint = None;
-        } else {
-            self.cursor_column_hint = Some(next_cursor);
-        }
+        let replacement = format!("{} ", Self::format_file_reference_token(path));
+        self.editor.replace_range(token_start..cursor, &replacement);
     }
 
     fn format_file_reference_token(path: &str) -> String {
@@ -424,49 +182,9 @@ impl Composer {
         }
     }
 
-    fn apply_theme(&mut self, theme: UiTheme) {
-        self.theme = theme.clone();
-        self.component.attr(
-            Attribute::Borders,
-            AttrValue::Borders(
-                Borders::default()
-                    .sides(BorderSides::NONE)
-                    .color(theme.accent),
-            ),
-        );
-        self.component
-            .attr(Attribute::Style, AttrValue::Style(theme.primary_bold));
-        self.component.attr(
-            Attribute::Custom(TEXTAREA_CURSOR_STYLE),
-            AttrValue::Style(Self::cursor_style(&theme, self.cursor_visible)),
-        );
-        self.component.attr(
-            Attribute::Custom(TEXTAREA_CURSOR_LINE_STYLE),
-            AttrValue::Style(theme.secondary),
-        );
-    }
-
-    fn set_cursor_visible(&mut self, visible: bool) {
-        self.cursor_visible = visible;
-        self.component.attr(
-            Attribute::Custom(TEXTAREA_CURSOR_STYLE),
-            AttrValue::Style(Self::cursor_style(&self.theme, visible)),
-        );
-    }
-
-    /// The blink is a pure function of clock time, so drawing more often does not change it.
-    fn blink(&mut self) {
-        let elapsed = (self.clock)().saturating_duration_since(self.blink_origin);
-        let visible = (elapsed.as_millis() / BLINK_PERIOD.as_millis()).is_multiple_of(2);
-        if visible != self.cursor_visible {
-            self.set_cursor_visible(visible);
-        }
-    }
-
     /// Reads time from `clock` instead of the wall clock.
     pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
-        self.blink_origin = clock();
-        self.clock = clock;
+        self.editor = self.editor.with_clock(clock);
         self
     }
 
@@ -517,18 +235,14 @@ impl Composer {
         true
     }
 
-    fn current_text(&self) -> String {
-        Self::text_from_state(self.state()).unwrap_or_default()
-    }
-
     /// Lines in the draft, never fewer than one.
     pub(crate) fn line_count(&self) -> usize {
-        self.line_count.max(1)
+        self.editor.line_count()
     }
 
     /// The draft.
     pub(crate) fn text(&self) -> String {
-        self.current_text()
+        self.editor.text()
     }
 
     /// Locks the Composer: it drops every key but an interrupt, and refuses a File Reference.
@@ -543,12 +257,13 @@ impl Composer {
 
     /// Replaces the draft and puts the cursor at char offset `cursor`.
     pub(crate) fn write(&mut self, text: &str, cursor: usize) {
-        self.set_text_with_cursor(text, cursor);
+        self.argument_hint.clear();
+        self.editor.set_text_with_cursor(text, cursor);
     }
 
     /// Switches to the named theme.
     pub(crate) fn set_theme_named(&mut self, name: &str) {
-        self.apply_theme(resolve(name));
+        self.editor.set_theme(resolve(name));
     }
 
     /// Replaces the `@` token at the cursor with `path`; a locked Composer ignores it.
@@ -560,33 +275,25 @@ impl Composer {
 
     /// Shows the cursor and restarts its blink, as after a picker selection.
     pub(crate) fn reset_cursor(&mut self) {
-        self.blink_origin = (self.clock)();
-        self.set_cursor_visible(true);
+        self.editor.reset_cursor();
     }
 
     fn submit(&mut self) -> Option<UiMsg> {
-        let text = match self.perform(Cmd::Submit) {
-            CmdResult::Submit(state) => Self::text_from_state(state).unwrap_or_default(),
-            _ => return None,
-        };
+        let text = self.editor.text();
         if text.trim().is_empty() {
             return None;
         }
         if !input_fits(&text) {
-            self.limit_error = true;
+            self.editor.set_limit_error(true);
             return None;
         }
         // Clearing is owned by the model after accepting the submit.
         Some(UiMsg::SubmitComposer(text))
     }
 
-    fn changed_msg(&mut self, result: CmdResult) -> Option<UiMsg> {
+    fn changed_msg(result: CmdResult) -> Option<UiMsg> {
         match result {
-            CmdResult::Changed(state) => {
-                self.line_count = Self::line_count_from_state(state).unwrap_or(self.line_count());
-                Some(UiMsg::ComposerChanged)
-            }
-            CmdResult::Visual => Some(UiMsg::ComposerChanged),
+            CmdResult::Changed(_) | CmdResult::Visual => Some(UiMsg::ComposerChanged),
             _ => None,
         }
     }
@@ -635,39 +342,25 @@ impl Component for Composer {
         if area.height == 0 || area.width == 0 {
             return;
         }
-        self.blink();
-
-        if self.plain_text {
-            let mut editor_area = area;
-            if self.limit_error {
-                editor_area.height = editor_area.height.saturating_sub(1);
-                frame.render_widget(
-                    Paragraph::new(INPUT_LIMIT_ERROR).style(self.theme.secondary),
-                    Rect::new(area.x, area.bottom() - 1, area.width, 1),
-                );
-            }
-            if editor_area.height > 0 {
-                self.component.view(frame, editor_area);
-            }
-            return;
-        }
+        self.editor.blink();
+        let theme = self.editor.theme().clone();
 
         let separator = "─".repeat(usize::from(area.width));
         frame.render_widget(
-            Paragraph::new(separator.as_str()).style(self.theme.secondary),
+            Paragraph::new(separator.as_str()).style(theme.secondary),
             Rect::new(area.x, area.y, area.width, 1),
         );
 
         if area.height > 1 {
             frame.render_widget(
-                Paragraph::new(if self.limit_error {
+                Paragraph::new(if self.editor.limit_error() {
                     INPUT_LIMIT_ERROR.to_string()
                 } else if self.argument_hint.is_empty() {
                     separator
                 } else {
                     format!("─ {} ", self.argument_hint)
                 })
-                .style(self.theme.secondary),
+                .style(theme.secondary),
                 Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
             );
         }
@@ -677,7 +370,7 @@ impl Component for Composer {
             return;
         }
 
-        let gutter_lines = std::iter::once(Line::styled("> ", self.theme.accent_bold))
+        let gutter_lines = std::iter::once(Line::styled("> ", theme.accent_bold))
             .chain(std::iter::repeat_n(
                 Line::styled("  ", Style::default()),
                 usize::from(content_height.saturating_sub(1)),
@@ -688,7 +381,7 @@ impl Component for Composer {
             Rect::new(area.x, area.y + 1, area.width.min(2), content_height),
         );
 
-        self.component.view(
+        self.editor.draw(
             frame,
             Rect::new(
                 area.x.saturating_add(2),
@@ -700,40 +393,26 @@ impl Component for Composer {
     }
 
     fn query<'a>(&'a self, attr: Attribute) -> Option<QueryResult<'a>> {
-        self.component.query(attr)
+        self.editor.query(attr)
     }
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
         if attr == Attribute::Custom(COMPOSER_TEXT_ATTR) {
             if let AttrValue::String(text) = value {
-                self.clear();
-                self.component.paste(&text);
-                self.line_count = Self::line_count_from_state(self.state()).unwrap_or(1);
-                self.cursor_index_hint = Some(text.chars().count());
-                self.cursor_column_hint =
-                    Some(text.rsplit('\n').next().unwrap_or_default().chars().count());
-                self.limit_error = !input_fits(&text);
+                self.argument_hint.clear();
+                self.editor.restore(&text);
             }
             return;
         }
-        self.component.attr(attr, value);
+        self.editor.attr(attr, value);
     }
 
     fn state(&self) -> State {
-        self.component.state()
+        self.editor.state()
     }
 
     fn perform(&mut self, cmd: Cmd) -> CmdResult {
-        if let Some(added) = self.command_added_chars(&cmd)
-            && !self.allow_insertion(added)
-        {
-            return CmdResult::NoChange;
-        }
-        let result = self.component.perform(cmd);
-        if matches!(result, CmdResult::Changed(_)) {
-            self.limit_error = !input_fits(&self.current_text());
-        }
-        result
+        self.editor.perform(cmd)
     }
 }
 
@@ -756,15 +435,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             if picker.is_open() && !picker.is_file() {
                 return None;
             }
-            let sanitized = sanitize_terminal_text(text);
-            if !self.allow_insertion(sanitized.chars().count()) {
-                return None;
-            }
-            let previous_text = self.current_text();
-            self.component.paste(&sanitized);
-            self.update_cursor_hint_after_paste(&previous_text, &sanitized);
-            self.line_count =
-                Self::line_count_from_state(self.state()).unwrap_or(self.line_count());
+            let sanitized = self.editor.paste(text)?;
             if picker.is_file() {
                 return Some(UiMsg::FilePickerPaste { text: sanitized });
             }
@@ -773,18 +444,13 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
 
         let key = ev.as_keyboard()?;
         if !picker.is_open()
-            && !self.plain_text
             && let Some(intent) = self.history_intent(key)
         {
             return Some(intent);
         }
-        let added = match key_to_action(key) {
-            Some(ComposerAction::Type(ch)) => self.command_added_chars(&Cmd::Type(ch)),
-            Some(ComposerAction::Newline) => Some(1),
-            _ => None,
-        };
-        if let Some(added) = added
-            && !self.allow_insertion(added)
+        let action = key_to_action(key);
+        if let Some(ComposerAction::Edit(edit)) = &action
+            && !self.editor.admits(edit)
         {
             return None;
         }
@@ -797,11 +463,8 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                 return None;
             }
             if is_modified_enter {
-                let previous_text = self.current_text();
-                let action = ComposerAction::Newline;
-                let result = self.perform(Cmd::Custom(TEXTAREA_CMD_NEWLINE));
-                self.update_cursor_hint(&action, &previous_text);
-                return self.changed_msg(result);
+                let result = self.editor.edit(&EditAction::Newline);
+                return Self::changed_msg(result);
             }
 
             if picker.is_file() {
@@ -810,12 +473,8 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                         code: Key::Backspace,
                         ..
                     } => {
-                        let deleted_char = self.char_before_cursor();
-                        let previous_text = self.current_text();
-                        let action = ComposerAction::Delete;
-                        let result = self.perform(Cmd::Delete);
-                        let _ = self.changed_msg(result);
-                        self.update_cursor_hint(&action, &previous_text);
+                        let deleted_char = self.editor.char_before_cursor();
+                        let _ = self.editor.edit(&EditAction::Delete);
                         return Some(UiMsg::FilePickerBackspace {
                             trigger_removed: deleted_char == Some('@'),
                             query_changed: deleted_char
@@ -826,11 +485,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                         code: Key::Char(ch),
                         ..
                     } if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
-                        let action = ComposerAction::Type(*ch);
-                        let previous_text = self.current_text();
-                        let result = self.perform(Cmd::Type(*ch));
-                        let _ = self.changed_msg(result);
-                        self.update_cursor_hint(&action, &previous_text);
+                        let _ = self.editor.edit(&EditAction::Type(*ch));
                         return Some(UiMsg::FilePickerAppend { ch: *ch });
                     }
                     _ => {}
@@ -840,67 +495,38 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             return self.picker_msg(key);
         }
 
-        if !self.plain_text && self.checklist_key(key) {
+        if self.checklist_key(key) {
             return None;
         }
 
-        if !self.plain_text
-            && matches!(key.code, Key::Char('/'))
+        if matches!(key.code, Key::Char('/'))
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-            && (self.current_text().is_empty() || self.is_at_start_position())
+            && (self.editor.text().is_empty() || self.editor.is_at_start())
         {
             return Some(UiMsg::OpenPicker(PickerKind::Commands));
         }
 
-        if !self.plain_text
-            && matches!(key.code, Key::Char('?'))
+        if matches!(key.code, Key::Char('?'))
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-            && self.current_text().is_empty()
+            && self.editor.text().is_empty()
         {
             return Some(UiMsg::OpenPicker(PickerKind::Help));
         }
 
-        if !self.plain_text
-            && matches!(key.code, Key::Char('@'))
+        if matches!(key.code, Key::Char('@'))
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-            && self.is_at_file_reference_trigger_position()
+            && self.editor.is_at_word_start()
         {
-            let action = ComposerAction::Type('@');
-            let previous_text = self.current_text();
-            let result = self.perform(Cmd::Type('@'));
-            let _ = self.changed_msg(result);
-            self.update_cursor_hint(&action, &previous_text);
+            let _ = self.editor.edit(&EditAction::Type('@'));
             return Some(UiMsg::OpenPicker(PickerKind::Files));
         }
 
-        let action = key_to_action(key)?;
-        let previous_text = self.current_text();
-
-        let result = match action {
-            ComposerAction::Submit => return self.submit(),
-            ComposerAction::Interrupt(source) => return Some(UiMsg::Interrupt(source)),
-            ComposerAction::Type(ch) => self.perform(Cmd::Type(ch)),
-            ComposerAction::Move(dir) => self.perform(Cmd::Move(dir)),
-            ComposerAction::GoTo(pos) => self.perform(Cmd::GoTo(pos)),
-            ComposerAction::Delete => self.perform(Cmd::Delete),
-            ComposerAction::Cancel => self.perform(Cmd::Cancel),
-            ComposerAction::Newline => self.perform(Cmd::Custom(TEXTAREA_CMD_NEWLINE)),
-            ComposerAction::DelLineByEnd => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_LINE_BY_END)),
-            ComposerAction::DelLineByHead => {
-                self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_LINE_BY_HEAD))
-            }
-            ComposerAction::DelWord => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_WORD)),
-            ComposerAction::DelNextWord => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_NEXT_WORD)),
-            ComposerAction::MoveWordBack => self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_BACK)),
-            ComposerAction::MoveWordForward => {
-                self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_FORWARD))
-            }
-            ComposerAction::CycleMode => return Some(UiMsg::CycleMode),
-        };
-
-        self.update_cursor_hint(&action, &previous_text);
-
-        self.changed_msg(result)
+        match action? {
+            ComposerAction::Submit => self.submit(),
+            ComposerAction::Interrupt(source) => Some(UiMsg::Interrupt(source)),
+            ComposerAction::CycleMode => Some(UiMsg::CycleMode),
+            ComposerAction::Edit(edit) => Self::changed_msg(self.editor.edit(&edit)),
+        }
     }
 }
 
@@ -914,21 +540,22 @@ impl Composer {
         if !bare_arrow && !ctrl_letter {
             return None;
         }
-        match key_to_action(key)? {
-            ComposerAction::Move(Direction::Up) => {
-                self.is_at_vertical_edge(-1).then_some(UiMsg::HistoryOlder)
-            }
-            ComposerAction::Move(Direction::Down) => {
-                self.is_at_vertical_edge(1).then_some(UiMsg::HistoryNewer {
-                    agents_shortcut: key.code == Key::Down && key.modifiers.is_empty(),
-                })
+        match EditAction::from_key(key)? {
+            EditAction::Move(Direction::Up) => self
+                .editor
+                .is_at_vertical_edge(-1)
+                .then_some(UiMsg::HistoryOlder),
+            EditAction::Move(Direction::Down) => {
+                self.editor
+                    .is_at_vertical_edge(1)
+                    .then_some(UiMsg::HistoryNewer {
+                        agents_shortcut: key.code == Key::Down && key.modifiers.is_empty(),
+                    })
             }
             _ => None,
         }
     }
 }
-
-mod cursor;
 
 #[cfg(test)]
 mod tests;

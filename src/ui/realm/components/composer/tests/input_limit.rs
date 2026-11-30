@@ -2,22 +2,21 @@ use super::*;
 
 #[test]
 fn shared_composer_limit_rejects_edits_atomically() {
-    for mut composer in [Composer::new(), Composer::note_editor(default_theme())] {
-        composer.on(&Event::Paste("é".repeat(32_000)));
-        let before = composer.current_text();
-        let cursor = composer.cursor_index_hint;
-        composer.on(&key(Key::Char('x')));
-        assert_eq!(composer.current_text(), before);
-        assert_eq!(composer.cursor_index_hint, cursor);
-        composer.on(&Event::Paste("overflow".into()));
-        assert_eq!(composer.current_text(), before);
-        composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::ALT));
-        assert_eq!(composer.current_text(), before);
-        composer.on(&key(Key::Backspace));
-        composer.on(&key(Key::Char('x')));
-        assert!(composer.current_text().ends_with('x'));
-        assert_eq!(composer.current_text().chars().count(), 32_000);
-    }
+    let mut composer = Composer::new();
+    composer.on(&Event::Paste("é".repeat(32_000)));
+    let before = composer.text();
+    let cursor = composer.editor.cursor();
+    composer.on(&key(Key::Char('x')));
+    assert_eq!(composer.text(), before);
+    assert_eq!(composer.editor.cursor(), cursor);
+    composer.on(&Event::Paste("overflow".into()));
+    assert_eq!(composer.text(), before);
+    composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::ALT));
+    assert_eq!(composer.text(), before);
+    composer.on(&key(Key::Backspace));
+    composer.on(&key(Key::Char('x')));
+    assert!(composer.text().ends_with('x'));
+    assert_eq!(composer.text().chars().count(), 32_000);
 }
 
 #[test]
@@ -29,9 +28,9 @@ fn oversized_restored_composer_can_shrink_but_not_submit_or_grow() {
     );
     assert!(composer.submit().is_none());
     composer.on(&key(Key::Char('x')));
-    assert_eq!(composer.current_text().len(), 32_002);
+    assert_eq!(composer.text().len(), 32_002);
     composer.on(&key(Key::Backspace));
-    assert_eq!(composer.current_text().len(), 32_001);
+    assert_eq!(composer.text().len(), 32_001);
     composer.on(&key(Key::Backspace));
     assert!(matches!(composer.submit(), Some(UiMsg::SubmitComposer(_))));
 }
@@ -41,31 +40,31 @@ fn composer_limit_covers_sanitized_paste_tabs_and_file_replacements() {
     let mut composer = Composer::new();
     composer.on(&Event::Paste(format!("\u{1b}[31m{}", "x".repeat(31_999))));
     composer.on(&key(Key::Tab));
-    assert_eq!(composer.current_text().chars().count(), 32_000);
+    assert_eq!(composer.text().chars().count(), 32_000);
     composer.on(&key(Key::Tab));
-    assert_eq!(composer.current_text().chars().count(), 32_000);
-    assert!(composer.limit_error);
+    assert_eq!(composer.text().chars().count(), 32_000);
+    assert!(composer.editor.limit_error());
 
     let text = format!("{} @a", "x".repeat(31_997));
     composer.attr(
         Attribute::Custom(COMPOSER_TEXT_ATTR),
         AttrValue::String(text.clone()),
     );
-    let cursor = composer.cursor_index_hint;
+    let cursor = composer.editor.cursor();
     composer.insert_file_reference("longer.rs");
-    assert!(composer.current_text() == text);
-    assert_eq!(composer.cursor_index_hint, cursor);
-    assert!(composer.limit_error);
+    assert!(composer.text() == text);
+    assert_eq!(composer.editor.cursor(), cursor);
+    assert!(composer.editor.limit_error());
     composer.on(&key(Key::Backspace));
-    assert!(!composer.limit_error);
+    assert!(!composer.editor.limit_error());
     let wide_text = format!("{}界", "x".repeat(31_998));
     composer.attr(
         Attribute::Custom(COMPOSER_TEXT_ATTR),
         AttrValue::String(wide_text.clone()),
     );
     composer.on(&key(Key::Tab));
-    assert!(composer.current_text() == wide_text);
-    assert!(composer.limit_error);
+    assert!(composer.text() == wide_text);
+    assert!(composer.editor.limit_error());
     composer.attr(
         Attribute::Custom(COMPOSER_TEXT_ATTR),
         AttrValue::String(format!("{}\n界x", "a".repeat(31_995))),
@@ -73,7 +72,7 @@ fn composer_limit_covers_sanitized_paste_tabs_and_file_replacements() {
     composer.on(&ctrl_key(Key::Char('a')));
     composer.on(&key(Key::Right));
     composer.on(&key(Key::Tab));
-    assert_eq!(composer.current_text().chars().count(), 32_000);
-    assert!(composer.current_text().ends_with("界  x"));
-    assert_eq!(composer.cursor_index_hint, Some(31_999));
+    assert_eq!(composer.text().chars().count(), 32_000);
+    assert!(composer.text().ends_with("界  x"));
+    assert_eq!(composer.editor.cursor(), Some(31_999));
 }

@@ -153,11 +153,6 @@ fn rejected_vertical_move_preserves_file_reference_trigger_position() {
 }
 
 #[test]
-fn backward_word_hint_skips_trailing_whitespace() {
-    assert_eq!(move_cursor_by_word("one two ", 8, false), 4);
-}
-
-#[test]
 fn typing_at_inside_token_remains_normal_input() {
     let mut composer = Composer::new();
     composer.on(&key(Key::Char('a')));

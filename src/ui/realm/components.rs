@@ -7,6 +7,7 @@ pub mod inspector;
 pub mod mode_line;
 pub mod status_bar;
 pub mod stream_section;
+pub(crate) mod text_editor;
 pub mod todos;
 
 pub use composer::Composer;

@@ -145,15 +145,7 @@ fn only_plain_down_carries_the_agents_shortcut() {
 }
 
 #[test]
-fn history_intents_are_not_sent_by_the_note_editor_or_a_locked_composer() {
-    let mut notes = Composer::note_editor(default_theme());
-    notes.on(&key(Key::Char('x')));
-    assert_ne!(notes.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
-    assert!(!matches!(
-        notes.on(&key(Key::Down)),
-        Some(UiMsg::HistoryNewer { .. })
-    ));
-
+fn history_intents_are_not_sent_by_a_locked_composer() {
     let mut locked = Composer::new();
     locked.set_locked(true);
     assert_eq!(locked.on(&key(Key::Up)), None);

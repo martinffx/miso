@@ -1,4 +1,3 @@
-use super::super::composer::Composer;
 use super::wrap::{wrap_to_width, wrapped_lines};
 use super::{Arming, DETAIL_INDENT, PromptPanel, TabState, Tone};
 use crate::ui::views::text::sanitize_terminal_text;
@@ -216,7 +215,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         if !self.editing {
             return 0;
         }
-        let lines = Composer::line_count_from_state(self.editor.state()).unwrap_or(1);
+        let lines = self.editor.line_count();
         u16::try_from(lines.clamp(1, usize::from(MAX_NOTE_ROWS))).unwrap_or(MAX_NOTE_ROWS)
     }
 
