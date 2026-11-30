@@ -258,7 +258,7 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
         frame_text(&mut model).contains("working..."),
         "the Activity Row shows the pending submission"
     );
-    assert!(model.submission.is_awaiting_any());
+    assert!(model.awaiting_any());
     // The Agent drops its Live Session; no event announces it.
     let publisher = model.publisher.take().unwrap();
     drop(publisher.live);
@@ -270,7 +270,7 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
         model.agent.borrow().state()
     ));
     assert!(
-        !model.submission.is_awaiting_any(),
+        !model.awaiting_any(),
         "the submission is failed and the Composer unlocked"
     );
     assert!(!model.quit(), "a draft is left to send, so Miso stays");
@@ -279,6 +279,26 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
     // Further frames do nothing more.
     spaced_tick(&mut model, &clock);
     assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
+}
+
+#[test]
+fn restorations_buffered_while_awaiting_land_ahead_of_the_draft_when_the_agent_closes() {
+    let (mut model, mut rx, clock) = sink_model_with_clock();
+    model.publish(Session::default());
+    submit_pasted(&mut model, &mut rx, "keep me");
+    let mut restored = Session::default();
+    let turn_id = restored
+        .create_pending_user_turn(UserMessage::new("old"))
+        .unwrap();
+    restored.reject_user_turn(turn_id).unwrap();
+    model.publish(restored);
+    assert_eq!(model.composer_text(), "keep me", "held while awaiting");
+    let publisher = model.publisher.take().unwrap();
+    drop(publisher.live);
+
+    spaced_tick(&mut model, &clock);
+
+    assert_eq!(model.composer_text(), "old\n\nkeep me");
 }
 
 #[test]

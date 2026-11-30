@@ -35,7 +35,8 @@ use crate::ui::realm::slash::{
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, InterruptSource, RealmApp, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{
-    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone, mode, model_name, prompt_head,
+    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone, awaiting, is_awaiting, mode,
+    model_name, prompt_head,
 };
 use crate::ui::store::composer::CursorPlacement;
 use crate::ui::store::screen::{
@@ -62,8 +63,6 @@ use layout::{Layout, LayoutInputs};
 use pickers::{OpenSources, PickerEffect, PickerInput, Pickers};
 use ratatui::layout::Rect;
 use reported_failures::ReportedFailures;
-use restorations::Restorations;
-use submission::Submission;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::event::NoUserEvent;
 use tuirealm::listener::EventListenerCfg;
@@ -169,9 +168,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// The draft, its cursor and Composer History; the Composer edits it and the Model writes it
     /// for the pickers and restorations.
     composer_store: Shared<ComposerStore>,
-    /// The submission lifecycle over the Agent Store.
-    submission: Submission,
-    restorations: Restorations,
     reported_failures: ReportedFailures,
     /// The Stream Section: the Model plans it and commits its stable lines to scrollback; its
     /// Component draws the live tail.
@@ -294,7 +290,6 @@ impl<T: MisoTerminal> Model<T> {
         let permission_prompt =
             PermissionPrompt::new(agent.clone(), ui.clone(), opts.clock.clone());
         let question_prompt = QuestionPrompt::new(agent.clone(), ui.clone(), opts.clock.clone());
-        let submission = Submission::new(composer_store.clone(), agent.clone());
         let mut model = Self {
             app: Self::app_with_composer(composer.clone(), parts.listener_cfg)?,
             terminal: opts.terminal,
@@ -311,8 +306,6 @@ impl<T: MisoTerminal> Model<T> {
             agent_blocks: Shared::default(),
             composer,
             composer_store,
-            submission,
-            restorations: Restorations::default(),
             reported_failures: ReportedFailures::default(),
             stream: Shared::default(),
             root_needs_tick: TickReprojectionMemo::default(),
@@ -617,7 +610,8 @@ impl<T: MisoTerminal> Model<T> {
         if !self.agent.borrow().is_closed() || !self.agent.borrow_mut().mark_closed() {
             return;
         }
-        self.finish_failed_submission();
+        self.agent.borrow_mut().abandon_awaiting();
+        self.restore_step(None);
         // Unlocks the shown question: a reply sent but never answered would stay locked.
         if let Some(id) = self.shown_question_id() {
             let error = AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
@@ -667,8 +661,10 @@ impl<T: MisoTerminal> Model<T> {
             self.refresh_agent_picker();
         }
 
-        self.settle_submission(previous, &session);
-        self.insert_restorations(previous, &session);
+        let settled = self.settle_submission(previous, &session);
+        if steps::restore(previous, &session, settled) {
+            self.restore_step(Some(&session));
+        }
         self.apply_prompt_failure_step(previous, &session);
         self.observe_error(previous, &session);
         self.release_hold(previous, &session);
@@ -723,24 +719,23 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// Settles the awaited submission once its outcome is published. Consuming
-    /// `awaiting` is the cursor, so a frame that sees the outcome again does nothing.
-    fn settle_submission(&mut self, previous: Option<&Session>, session: &Session) {
-        if steps::submission(previous, session) {
-            self.apply_submission(session);
-        }
+    /// `awaiting` is the cursor, so a frame that sees the outcome again does nothing. Returns
+    /// whether a submission settled or failed.
+    fn settle_submission(&mut self, previous: Option<&Session>, session: &Session) -> bool {
+        steps::submission(previous, session) && self.apply_submission(session)
     }
 
-    /// Puts the restored user turns in the Composer. It runs after settlement, because
-    /// `flush_restorations` waits while a submission is awaited. Each turn is inserted once
-    /// (`Restorations`).
-    fn insert_restorations(&mut self, previous: Option<&Session>, session: &Session) {
-        if steps::restorations(previous, session)
-            && self
-                .restorations
-                .offer(session.id(), session.pending_restorations())
-        {
-            self.flush_restorations();
+    /// Puts the restored user turns in the Composer, then acknowledges them to the Agent. It
+    /// runs after settlement, because the Agent Store holds them while a submission is awaited.
+    /// Each turn is inserted once (`AgentStore::take_restorations`). `session` is the one whose
+    /// pending restorations are offered first.
+    fn restore_step(&mut self, session: Option<&Session>) {
+        if let Some(session) = session {
+            self.agent
+                .borrow_mut()
+                .offer_restorations(session.id(), session.pending_restorations());
         }
+        self.flush_restorations();
     }
 
     /// Offers a prompt again for each decision or reply the Agent did not apply. The
@@ -830,19 +825,23 @@ impl<T: MisoTerminal> Model<T> {
         reported
     }
 
-    /// Settles the submission the UI is waiting on once its outcome is published.
-    fn apply_submission(&mut self, session: &Session) {
-        if let Some(outcome) = session.live().submission()
-            && self.submission.is_awaiting(outcome.id)
-        {
-            match &outcome.result {
-                Ok(accepted) => self.finish_accepted_submission(outcome.id, accepted.clone()),
-                Err(error) => {
-                    self.finish_failed_submission();
-                    self.show_failure(error.to_string());
-                }
+    /// Settles the submission the UI is waiting on once its outcome is published. Returns
+    /// whether one settled or failed.
+    fn apply_submission(&mut self, session: &Session) -> bool {
+        let Some(outcome) = session.live().submission() else {
+            return false;
+        };
+        if !is_awaiting(self.agent.borrow().state(), outcome.id) {
+            return false;
+        }
+        match &outcome.result {
+            Ok(accepted) => return self.finish_accepted_submission(outcome.id, accepted.clone()),
+            Err(error) => {
+                self.agent.borrow_mut().abandon_awaiting();
+                self.show_failure(error.to_string());
             }
         }
+        true
     }
 
     /// Shows a failure message and keeps it on show across Session versions until the next submit.
@@ -1068,16 +1067,15 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    fn finish_failed_submission(&mut self) {
-        self.submission.end();
-        self.flush_restorations();
-    }
-
-    fn finish_accepted_submission(&mut self, id: uuid::Uuid, accepted: AcceptedSubmission) {
-        let Some(awaiting) = self.submission.end_for(id) else {
-            return;
+    /// Ends the wait for `id`, records an accepted draft in Composer History and clears it
+    /// unless the user has edited it since. Returns whether the submission settled.
+    fn finish_accepted_submission(&mut self, id: uuid::Uuid, accepted: AcceptedSubmission) -> bool {
+        let Some(awaiting) = self.agent.borrow_mut().settle(id) else {
+            return false;
         };
-        if self.submission.settle(&awaiting) {
+        if let SubmissionSource::Composer { draft } = &awaiting.source
+            && self.composer_store.borrow_mut().settle(draft)
+        {
             self.disarm_exit();
             self.sync_focus(true);
         }
@@ -1111,15 +1109,12 @@ impl<T: MisoTerminal> Model<T> {
             AcceptedSubmission::Builtin(Builtin::ChooseProvider) => {}
             AcceptedSubmission::Builtin(Builtin::Exit) => self.request_quit(),
         }
-        self.flush_restorations();
+        true
     }
 
     // review-decision: restorations that arrive while Composer History is browsing are joined to the shown entry and the stashed draft is dropped — this only happens on Esc during a stream with queued steering turns. Reconsider if restorations can arrive outside that path.
     fn flush_restorations(&mut self) {
-        if self.submission.is_awaiting_any() {
-            return;
-        }
-        let taken = self.restorations.take();
+        let taken = self.agent.borrow_mut().take_restorations();
         if !taken.text.is_empty() {
             self.composer_store
                 .borrow_mut()
@@ -1138,6 +1133,11 @@ impl<T: MisoTerminal> Model<T> {
         if send_submission(&self.agent, &self.ui, &self.session_turn, text, source) {
             self.close_picker();
         }
+    }
+
+    /// Whether any submission is awaiting the Agent's answer.
+    fn awaiting_any(&self) -> bool {
+        awaiting(self.agent.borrow().state()).is_some()
     }
 
     /// Whether the UI Store has the `/permissions` panel open.
@@ -1162,7 +1162,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn open_permissions(&mut self) {
-        if self.permissions_open() || self.submission.is_awaiting_any() {
+        if self.permissions_open() || self.awaiting_any() {
             return;
         }
         self.close_picker();
@@ -1295,7 +1295,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Opens `kind`. The Provider Picker needs the Agent's entries; `open_providers` opens it.
     fn open_picker(&mut self, kind: PickerKind) {
-        if self.submission.is_awaiting_any() {
+        if self.awaiting_any() {
             return;
         }
         // Keys queued in the same frame behind the one that showed the prompt can still reach
@@ -1337,7 +1337,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn picker_select(&mut self) {
-        if self.submission.is_awaiting_any() {
+        if self.awaiting_any() {
             return;
         }
         self.picker_input(PickerInput::Select);
@@ -1451,7 +1451,7 @@ impl<T: MisoTerminal> Model<T> {
                 return;
             }
         }
-        let has_active_work = self.submission.is_awaiting_any()
+        let has_active_work = self.awaiting_any()
             || self.root().is_some_and(|session| {
                 matches!(
                     SessionTurn::of(&session).summary,
@@ -1792,8 +1792,6 @@ impl<T: MisoTerminal> Model<T> {
 mod layout;
 mod pickers;
 mod reported_failures;
-mod restorations;
-mod submission;
 #[cfg(test)]
 mod tests;
 

@@ -5,9 +5,10 @@ use crate::agent::live_session::SessionView;
 use crate::agent::protocol::Command;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Session;
-use crate::agent::types::TurnId;
+use crate::agent::types::{RestoredUserTurn, TurnId};
 use crate::config::{ModelId, Setting};
 use crate::ui::realm::types::AwaitingSubmission;
+use std::collections::HashSet;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -51,6 +52,27 @@ pub(crate) struct AgentState {
     children: children::Children,
     /// What waits on the user: the Waiting Sessions in order, the sent set and the dismissals.
     prompts: prompts::Prompts,
+    /// Restored user turns on their way back to the Composer.
+    restorations: Restorations,
+}
+
+/// Restored user turns offered by the published Sessions: buffered until no submission is
+/// awaiting, then taken once. Turns are keyed by Session and turn id, so a skipped or repeated
+/// version neither loses nor duplicates them.
+#[derive(Debug, Clone, Default)]
+struct Restorations {
+    buffered: Vec<(Uuid, Vec<RestoredUserTurn>)>,
+    inserted: HashSet<(Uuid, TurnId)>,
+}
+
+/// What `take_restorations` handed out: the text to put in the Composer and the turn ids to
+/// acknowledge to the Agent.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct TakenRestorations {
+    /// The restored text, in order.
+    pub(crate) text: Vec<String>,
+    /// The turn ids to acknowledge, by Session.
+    pub(crate) acknowledgements: Vec<(Uuid, Vec<TurnId>)>,
 }
 
 /// Selector: the Agent can no longer be reached.
@@ -187,6 +209,60 @@ impl AgentStore {
         })
     }
 
+    /// Buffers the restored turns of `session_id` that are neither buffered nor inserted yet.
+    /// Returns whether any were new.
+    pub(crate) fn offer_restorations<'a>(
+        &mut self,
+        session_id: Uuid,
+        turns: impl IntoIterator<Item = &'a RestoredUserTurn>,
+    ) -> bool {
+        let restorations = &mut self.state.restorations;
+        let fresh: Vec<RestoredUserTurn> = turns
+            .into_iter()
+            .filter(|turn| {
+                !restorations.inserted.contains(&(session_id, turn.turn_id))
+                    && !restorations.buffered.iter().any(|(id, buffered)| {
+                        *id == session_id
+                            && buffered.iter().any(|other| other.turn_id == turn.turn_id)
+                    })
+            })
+            .cloned()
+            .collect();
+        let any = !fresh.is_empty();
+        if any {
+            restorations.buffered.push((session_id, fresh));
+        }
+        any
+    }
+
+    /// Empties the buffer, marking each turn inserted once. Nothing is taken while a submission
+    /// is awaiting: the buffered turns land after its settle.
+    pub(crate) fn take_restorations(&mut self) -> TakenRestorations {
+        if awaiting(&self.state).is_some() {
+            return TakenRestorations::default();
+        }
+        let restorations = &mut self.state.restorations;
+        let batches = std::mem::take(&mut restorations.buffered);
+        let mut text = Vec::new();
+        for (session_id, turns) in &batches {
+            for turn in turns {
+                if restorations.inserted.insert((*session_id, turn.turn_id)) {
+                    text.extend(turn.items.iter().cloned());
+                }
+            }
+        }
+        let acknowledgements = batches
+            .into_iter()
+            .map(|(session_id, turns)| {
+                (session_id, turns.iter().map(|turn| turn.turn_id).collect())
+            })
+            .collect();
+        TakenRestorations {
+            text,
+            acknowledgements,
+        }
+    }
+
     /// Adds `rule` to the root Session's shell Permission Rules.
     pub(crate) fn add_shell_rule(&mut self, rule: PermissionRule) -> bool {
         self.dispatch(Command::AddSessionShellRules(vec![rule]))
@@ -220,7 +296,51 @@ impl AgentStore {
 mod tests {
     use super::*;
     use crate::identity::Same;
+    use crate::ui::realm::types::SubmissionSource as AwaitingSource;
     use crate::ui::store::test_support::LiveFixture;
+
+    fn restored(text: &str) -> RestoredUserTurn {
+        RestoredUserTurn {
+            turn_id: TurnId::new_v4(),
+            items: vec![text.to_string()],
+        }
+    }
+
+    #[test]
+    fn a_restoration_is_inserted_once() {
+        let mut store = AgentStore::detached();
+        let (session, a) = (Uuid::new_v4(), restored("a"));
+        assert!(store.offer_restorations(session, std::slice::from_ref(&a)));
+        assert!(!store.offer_restorations(session, std::slice::from_ref(&a)));
+        let taken = store.take_restorations();
+        assert_eq!(taken.text, ["a"]);
+        assert_eq!(taken.acknowledgements, [(session, vec![a.turn_id])]);
+        assert!(!store.offer_restorations(session, std::slice::from_ref(&a)));
+        assert_eq!(store.take_restorations(), TakenRestorations::default());
+    }
+
+    #[test]
+    fn the_same_turn_id_in_another_session_is_new() {
+        let mut store = AgentStore::detached();
+        let a = restored("a");
+        assert!(store.offer_restorations(Uuid::new_v4(), std::slice::from_ref(&a)));
+        assert!(store.offer_restorations(Uuid::new_v4(), std::slice::from_ref(&a)));
+    }
+
+    #[test]
+    fn restorations_are_held_while_a_submission_awaits_and_taken_after() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut store = AgentStore::detached().with_sink(tx);
+        let (session, a) = (Uuid::new_v4(), restored("a"));
+        let id = store
+            .submit("hi".into(), AwaitingSource::Picker)
+            .expect("the Agent is there");
+        assert!(store.offer_restorations(session, std::slice::from_ref(&a)));
+
+        assert_eq!(store.take_restorations(), TakenRestorations::default());
+        store.settle(id);
+        assert_eq!(store.take_restorations().text, ["a"]);
+    }
 
     #[test]
     fn dispatch_reaches_the_sink() {
