@@ -96,6 +96,39 @@ fn editing_the_composer_disarms_the_exit_prompt() {
 }
 
 #[test]
+fn running_a_built_in_from_the_command_picker_disarms_the_exit_prompt() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    model.update(ctrl_c());
+    assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
+
+    send_key(&mut model, tuirealm::event::Key::Char('/'));
+    send_key(&mut model, tuirealm::event::Key::Enter);
+
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
+}
+
+#[test]
+fn clearing_the_draft_with_ctrl_c_leaves_no_exit_prompt() {
+    let mut model = idle_model();
+    send_key(&mut model, tuirealm::event::Key::Char('x'));
+
+    model.update(ctrl_c());
+
+    assert_eq!(model.composer_text(), "");
+    assert_eq!(
+        mode_line_text(&model),
+        "  ⏵⏵ code mode (shift+tab to cycle)"
+    );
+}
+
+#[test]
 fn submitting_disarms_the_exit_prompt() {
     let mut model = idle_model();
     model.update(ctrl_c());

@@ -72,8 +72,6 @@ pub(crate) struct UiState {
     pub git: Option<GitSnapshot>,
     /// Whether the Exit Confirmation window is open.
     pub exit: ExitConfirmation,
-    /// The draft the Exit Confirmation was armed on: any other draft cancels it.
-    pub exit_draft: Option<Arc<str>>,
     /// The run loop ends: something asked Miso to quit.
     pub quit: bool,
     /// The history-dependent state of the turn summary.
@@ -106,7 +104,6 @@ impl Default for UiState {
             phase: 0,
             git: None,
             exit: ExitConfirmation::Disarmed,
-            exit_draft: None,
             quit: false,
             turn: TurnState::default(),
             theme: ActiveTheme::default(),
@@ -215,15 +212,13 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
         UiAction::ArmExit { at, draft } => UiState {
             exit: {
                 let mut exit = ExitConfirmation::Disarmed;
-                exit.arm(at);
+                exit.arm(at, draft);
                 exit
             },
-            exit_draft: Some(draft),
             ..state
         },
         UiAction::DisarmExit => UiState {
             exit: ExitConfirmation::Disarmed,
-            exit_draft: None,
             ..state
         },
         UiAction::Turn(action) => UiState {
@@ -278,11 +273,7 @@ pub(crate) fn theme(state: &UiState) -> UiTheme {
 /// Selector: the Exit Confirmation is open at `now` and `draft` is the draft it was armed on, so
 /// any edit of the draft cancels it.
 pub(crate) fn exit_armed(state: &UiState, now: Instant, draft: &Arc<str>) -> bool {
-    state.exit.is_armed(now)
-        && state
-            .exit_draft
-            .as_ref()
-            .is_some_and(|armed_on| Arc::ptr_eq(armed_on, draft))
+    state.exit.is_armed_on(now, draft)
 }
 
 /// Selector: the running children the user hid.

@@ -13,6 +13,19 @@ fn a_keystroke_updates_the_store_draft() {
 }
 
 #[test]
+fn a_write_of_the_same_text_with_a_new_cursor_moves_the_next_key() {
+    let mut composer = Composer::detached();
+    for ch in "abcdef".chars() {
+        composer.on(&key(Key::Char(ch)));
+    }
+
+    write_outside(&composer, "abcdef", CursorPlacement::AfterToken(2));
+    composer.on(&key(Key::Char('X')));
+
+    assert_eq!(draft(&composer), "abXcdef");
+}
+
+#[test]
 fn a_keystroke_moves_the_store_cursor() {
     let mut composer = Composer::detached();
     composer.on(&key(Key::Char('h')));

@@ -24,7 +24,7 @@ _Avoid_: Model, global state.
 Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or because the Session it publishes closed. It never returns to connected.
 
 **Agent Store**:
-The UI's agent client: what the UI knows about the Agent. It holds the latest published Session and the Agent Link, sends the Agent every Command, and keeps what the Session does not state: the submission awaiting the Agent's answer, the Model ID picked, the child agents' launch order and delivered results, and the Waiting Sessions with what the user already answered.
+The UI's agent client: what the UI knows about the Agent. It holds the latest published Session and the Agent Link, sends the Agent every Command, and keeps what the Session does not state: the submission awaiting the Agent's answer, the Model ID picked, the child agents' launch order and delivered results, the Waiting Sessions with what the user already answered, and the restored text on its way back to the Composer.
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Session View (the unrendered read access it wraps), Agent handle.
 
 **Composer Store**:

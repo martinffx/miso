@@ -260,6 +260,7 @@ fn typing_question_mark_in_ordinary_text_remains_normal_input() {
 #[test]
 fn active_picker_consumes_filter_and_navigation_keys() {
     let (mut composer, route) = composer_with_route();
+    remember(&composer, "earlier");
     route.set(PickerRoute::Open);
 
     assert_eq!(
@@ -268,6 +269,11 @@ fn active_picker_consumes_filter_and_navigation_keys() {
     );
     assert_eq!(composer.on(&key(Key::Down)), Some(UiMsg::PickerMoveNext));
     assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::PickerMovePrevious));
+    assert_eq!(
+        draft(&composer),
+        "",
+        "history is not recalled behind a picker"
+    );
     assert_eq!(
         composer.on(&key(Key::Backspace)),
         Some(UiMsg::PickerBackspace)
