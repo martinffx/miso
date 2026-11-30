@@ -7,7 +7,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | Piece | Path |
 | --- | --- |
 | `Memo`, `ScrollList` (miso-free kit) | `src/ui/component/memo.rs`, `src/ui/component/scroll_list.rs` |
-| `AgentStore` (pinned root, `dispatch(Command)`, Agent-gone error) | `src/ui/store/agent.rs` |
+| `AgentStore` (pinned root, named actions that send each `Command`, Agent-gone error; slices: `prompts.rs`, `children.rs`, `submission.rs`) | `src/ui/store/agent.rs`, `src/ui/store/agent/` |
 | `UiStore` (reducer: `UiState`, `UiAction`, selectors) | `src/ui/store/ui.rs` |
 | `Shared<S>` handle | `src/ui/store.rs` |
 | `Screen { base, prompt, keys }` | `src/ui/store/screen.rs` |
@@ -16,11 +16,11 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | Props and row-building over the Session, and the pure helpers they use (`projection/`, `text.rs`, `footer.rs`, `agent_header.rs`, `thinking_indicator.rs`); `views` imports nothing from `realm` | `src/ui/views/` (`checklist.rs` has the `Memo` example) |
 | Components and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_blocks_props`) | `src/ui/realm/components/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_blocks.rs`, `inspector.rs`, `config_prompt.rs`, `permissions.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`) |
 | Model: frame loop, steps, layout | `src/ui/realm/model.rs` (`begin_frame`, `observe_agent`, `observe_session`, `prepare_frame`, `sync_focus`, `view`) |
-| Model-held modules: prompt band (`Band`), pickers (`Pickers`, `PickerEffect`), submission (`Submission`), root layout (`layout::measure`), reported failures, restorations | `src/ui/realm/model/` (`prompt_band.rs`, `pickers.rs`, `submission.rs`, `layout.rs`, `reported_failures.rs`, `restorations.rs`) |
+| Model-held modules: pickers (`Pickers`, `PickerEffect`), submission (`Submission`), root layout (`layout::measure`), reported failures, restorations | `src/ui/realm/model/` (`pickers.rs`, `submission.rs`, `layout.rs`, `reported_failures.rs`, `restorations.rs`) |
 | `UiMsg`, `Id`, `RealmApp` (`NoUserEvent`: no custom user event) | `src/ui/realm/types.rs` |
-| Prompt queue and ownership | `src/ui/realm/prompts.rs` |
-| Child sessions and the inspector's state | `src/ui/realm/agents.rs` (`AgentViews`, Model-held behind a `Shared` handle that the agent blocks select from) |
-| Theme | `src/ui/theme.rs`; the active theme is a UI Store fact (`ActiveTheme`) that components read in their draw; the prompts and the Composer are the exception: `Model::restyle_prompts_and_composer` restyles them when the theme moves |
+| Prompt queue and ownership types (held by the Agent Store's prompts slice) | `src/ui/realm/prompts.rs` |
+| Child sessions and the inspector's state | the children are the Agent Store's (`src/ui/store/agent/children.rs`); the hidden and inspected children are UI Store facts; `src/ui/realm/agents.rs` holds the pure picker rows and inspector props |
+| Theme | `src/ui/theme.rs`; the active theme is a UI Store fact (`ActiveTheme`) that components read in their draw; the Composer is the exception: `Model::restyle_composer` restyles it when the theme moves |
 
 ## The Model is frozen
 
@@ -50,7 +50,7 @@ only.
 
 1. The component whose Screen `keys` match handles the key in its `on`: it changes its own state or dispatches to the store it holds. Do not add a `UiMsg` variant or a `Model::update` arm; existing ones are being removed.
 2. If the effect needs state another component owns, lift that state into a store both can reach instead of routing through the Model.
-3. If the Agent must act, call `AgentStore::dispatch(Command)`; read the returned state's error where a draft must be kept. Never touch the Session.
+3. If the Agent must act, call the named Agent Store action (`submit`, `decide`, `set_setting`, ...); read the returned state's error where a draft must be kept. Never touch the Session.
 4. Test through `UiHarness::key` and assert on commands sent and frames.
 
 ## Checklist: add or change a prompt

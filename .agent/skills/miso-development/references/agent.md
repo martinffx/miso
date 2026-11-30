@@ -36,5 +36,5 @@ Model: `AddSessionShellRules` and `RemoveSessionShellRule`, commit `df7e75d` (pr
 2. Handle it in the `Command` match of `dispatch_command` (`agent_loop.rs`), refusing it in the phases where it cannot apply; the compiler forces this. Decide whether `child_command_allowed` lets a child receive it.
 3. Mutate only through `LiveSession::update`; a no-op must return before changing anything so nothing publishes. Report failure with `send_error`, leaving the Session as it was.
 4. Test through the loop with the harness (`src/agent/agent_loop/harness.rs`) and an end-to-end case in `tests/agent_loop/`. See `testing.md`.
-5. If the UI sends it, use `AgentStore::dispatch` (`src/ui/store/agent.rs`); see `ui-components.md`.
+5. If the UI sends it, add a named Agent Store action that sends it (`src/ui/store/agent.rs`); see `ui-components.md`.
 6. Add any new term to `src/agent/CONTEXT.md` in the same change.
