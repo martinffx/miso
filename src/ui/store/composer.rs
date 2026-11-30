@@ -1,0 +1,188 @@
+//! The Composer Store: the draft the user is writing, where its cursor is, the hint for a
+//! Skill's arguments and Composer History. Every writer of the draft goes through it, so the
+//! history rules and "clear only if unchanged" live here.
+
+use std::sync::Arc;
+
+use crate::command::registry::{SkillLookup, skill_named_by};
+use crate::skills::SkillCatalog;
+use crate::ui::realm::composer_history::ComposerHistory;
+use crate::ui::views::text::sanitize_terminal_text;
+
+/// Where the cursor goes when the draft's text is replaced. `Start` and `AfterToken` are only
+/// honoured for single-line text; multi-line text always ends with the cursor at the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CursorPlacement {
+    Start,
+    End,
+    /// Just after the first `n` characters, e.g. a slash command and its separator.
+    AfterToken(usize),
+}
+
+impl CursorPlacement {
+    pub(crate) fn offset(self, text: &str) -> usize {
+        debug_assert!(
+            self == Self::End || !text.contains('\n'),
+            "{self:?} is only honoured for single-line text"
+        );
+        match self {
+            Self::Start => 0,
+            Self::End => text.chars().count(),
+            Self::AfterToken(n) => n,
+        }
+    }
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no Component or step reads it until the Composer is controlled"
+    )
+)]
+#[derive(Debug)]
+pub struct ComposerStore {
+    /// Replaced, never mutated, so a holder can tell by pointer that another writer changed it.
+    draft: Arc<str>,
+    /// Char offset of the cursor in the draft.
+    cursor: usize,
+    argument_hint: String,
+    history: ComposerHistory,
+    skills: Arc<SkillCatalog>,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no Component or step reads it until the Composer is controlled"
+    )
+)]
+impl ComposerStore {
+    pub fn new(skills: Arc<SkillCatalog>) -> Self {
+        Self {
+            draft: Arc::from(""),
+            cursor: 0,
+            argument_hint: String::new(),
+            history: ComposerHistory::new(),
+            skills,
+        }
+    }
+
+    /// Selector: the draft.
+    pub(crate) fn draft(&self) -> &Arc<str> {
+        &self.draft
+    }
+
+    /// Selector: the cursor's char offset in the draft.
+    pub(crate) fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// Selector: the hint for the arguments of the Skill the draft names; empty when none.
+    pub(crate) fn argument_hint(&self) -> &str {
+        &self.argument_hint
+    }
+
+    /// Selector: lines in the draft, never fewer than one.
+    pub(crate) fn line_count(&self) -> usize {
+        self.draft.split('\n').count()
+    }
+
+    /// The user edited the draft: takes its text and cursor, brings the hint in step and leaves
+    /// history browsing if the text is no longer the entry shown.
+    pub(crate) fn edit(&mut self, text: &str, cursor: usize) {
+        self.set(text, cursor);
+        self.argument_hint = self.hint_for(text);
+        self.history.reconcile(text);
+    }
+
+    /// Replaces the draft on another writer's behalf, such as a picker's preview. The hint is
+    /// hidden and history is left alone until the next `edit`.
+    pub(crate) fn write(&mut self, text: &str, placement: CursorPlacement) {
+        self.set(text, placement.offset(text));
+        self.argument_hint.clear();
+    }
+
+    /// Empties the draft and takes it out of history browsing. History itself is kept.
+    pub(crate) fn clear(&mut self) {
+        self.set("", 0);
+        self.argument_hint.clear();
+        self.history.reconcile("");
+    }
+
+    /// The Agent accepted `submitted`, the draft that was sent: records it in history and clears
+    /// the draft unless the user has edited it since. True when it was cleared.
+    pub(crate) fn settle(&mut self, submitted: &str) -> bool {
+        self.history.record(submitted);
+        let unchanged = *self.draft == *submitted;
+        if unchanged {
+            self.clear();
+        }
+        unchanged
+    }
+
+    /// Puts restored `text` ahead of the draft, cursor at the end. Nothing restored changes
+    /// nothing.
+    pub(crate) fn restore(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let merged = if self.draft.is_empty() {
+            text.to_string()
+        } else {
+            format!("{text}\n\n{}", self.draft)
+        };
+        self.show(&merged);
+    }
+
+    /// Shows the next older history entry. False when there is none.
+    pub(crate) fn older(&mut self) -> bool {
+        let entry = self.history.older(self.draft.to_string());
+        self.show_entry(entry)
+    }
+
+    /// Shows the next newer history entry, or the draft put aside. False when not browsing.
+    pub(crate) fn newer(&mut self) -> bool {
+        let entry = self.history.newer(&self.draft);
+        self.show_entry(entry)
+    }
+
+    fn show_entry(&mut self, entry: Option<String>) -> bool {
+        match entry {
+            Some(text) => {
+                self.show(&text);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Replaces the draft with the cursor at its end and keeps what derives from it in step.
+    fn show(&mut self, text: &str) {
+        self.edit(text, CursorPlacement::End.offset(text));
+    }
+
+    /// Replaces the draft `Arc` only when the text differs.
+    fn set(&mut self, text: &str, cursor: usize) {
+        if *self.draft != *text {
+            self.draft = Arc::from(text);
+        }
+        self.cursor = cursor;
+    }
+
+    fn hint_for(&self, text: &str) -> String {
+        match skill_named_by(text, &self.skills) {
+            SkillLookup::Invocable { name, .. } => self
+                .skills
+                .get(name)
+                .and_then(|skill| skill.metadata().argument_hint.clone())
+                .map(|hint| sanitize_terminal_text(&hint).replace(['\n', '\r'], " "))
+                .unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

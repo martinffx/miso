@@ -1,6 +1,7 @@
 //! Stores: shared, typed state the UI's Components read through Selectors.
 
 pub mod agent;
+pub mod composer;
 pub mod screen;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -8,6 +9,7 @@ pub mod turn;
 pub mod ui;
 
 pub use agent::AgentStore;
+pub use composer::ComposerStore;
 pub use ui::UiStore;
 
 use std::cell::{Ref, RefCell, RefMut};

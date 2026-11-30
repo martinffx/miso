@@ -15,13 +15,13 @@ enum HistoryPosition {
 
 /// Accepted Composer submissions, oldest to newest.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ComposerHistory {
+pub(crate) struct ComposerHistory {
     entries: VecDeque<String>,
     position: HistoryPosition,
 }
 
 impl ComposerHistory {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             entries: VecDeque::new(),
             position: HistoryPosition::Draft,
@@ -29,7 +29,7 @@ impl ComposerHistory {
     }
 
     /// Stores an accepted submission and leaves browsing.
-    pub(super) fn record(&mut self, text: &str) {
+    pub(crate) fn record(&mut self, text: &str) {
         self.position = HistoryPosition::Draft;
         if self.entries.back().is_some_and(|newest| newest == text) {
             return;
@@ -43,7 +43,7 @@ impl ComposerHistory {
     /// The next older entry. The first call stashes `current`, the text in the
     /// Composer, so `newer` can give it back. `current` also detaches a
     /// position whose entry is no longer what the Composer shows.
-    pub(super) fn older(&mut self, current: String) -> Option<String> {
+    pub(crate) fn older(&mut self, current: String) -> Option<String> {
         self.reconcile(&current);
         let index = match &mut self.position {
             HistoryPosition::Draft => {
@@ -66,7 +66,7 @@ impl ComposerHistory {
     /// before browsing once past the newest one. When
     /// `current` is not the entry being shown the position is detached first,
     /// so there is nothing newer.
-    pub(super) fn newer(&mut self, current: &str) -> Option<String> {
+    pub(crate) fn newer(&mut self, current: &str) -> Option<String> {
         self.reconcile(current);
         let HistoryPosition::Browsing { index, .. } = &mut self.position else {
             return None;
@@ -83,7 +83,7 @@ impl ComposerHistory {
 
     /// Leaves browsing when `text` is no longer the entry being shown, so an
     /// edited entry is an ordinary draft.
-    pub(super) fn reconcile(&mut self, text: &str) {
+    pub(crate) fn reconcile(&mut self, text: &str) {
         if let HistoryPosition::Browsing { index, .. } = &self.position
             && self.entries.get(*index).is_none_or(|shown| shown != text)
         {

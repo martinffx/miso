@@ -17,7 +17,7 @@ The typed value a Selector produces for a Component. Two Props that are the same
 _Avoid_: Session slice, attrs.
 
 **Store**:
-Shared, typed state that Components read through Selectors. The UI has an Agent Store and a UI Store.
+Shared, typed state that Components read through Selectors. The UI has an Agent Store, a Composer Store and a UI Store.
 _Avoid_: Model, global state.
 
 **Agent Link**:
@@ -26,6 +26,10 @@ Whether the UI can still reach the Agent: connected, or gone because a Command c
 **Agent Store**:
 The UI's agent client: what the UI knows about the Agent. It holds the latest published Session and the Agent Link, sends the Agent every Command, and keeps what the Session does not state: the submission awaiting the Agent's answer, the Model ID picked, the child agents' launch order and delivered results, and the Waiting Sessions with what the user already answered.
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Session View (the unrendered read access it wraps), Agent handle.
+
+**Composer Store**:
+The Store of the draft the user is writing: its text and cursor, the hint for a Skill's arguments, and Composer History. Every writer of the draft goes through it, and it decides when an accepted submission clears the draft and when restored text goes ahead of it.
+_Avoid_: Composer state, input buffer.
 
 **UI Store**:
 The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. Each fact has one owner and is written by the event that changes it, never copied in from the Model. It changes only by dispatching an action.

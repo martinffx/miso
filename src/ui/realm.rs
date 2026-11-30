@@ -1,6 +1,6 @@
 mod agents;
 mod components;
-mod composer_history;
+pub(crate) mod composer_history;
 mod file_reference;
 mod git_command;
 mod git_probe;
