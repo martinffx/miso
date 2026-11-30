@@ -10,13 +10,6 @@ fn type_two_lines(composer: &mut Composer) {
     }
 }
 
-/// Records `text` in Composer History as an accepted submission, leaving the draft empty.
-fn remember(composer: &Composer, text: &str) {
-    let mut store = composer.store.borrow_mut();
-    store.edit(text, text.chars().count());
-    assert!(store.settle(text));
-}
-
 #[test]
 fn up_on_a_single_line_draft_recalls_the_older_entry() {
     let mut composer = Composer::detached();
@@ -101,6 +94,32 @@ fn down_in_a_multi_line_draft_moves_before_recalling_a_newer_entry() {
     assert_in_step(&composer);
     composer.on(&key(Key::Char('X')));
     assert_eq!(draft(&composer), "top\nworXd", "Down moved to line two");
+}
+
+#[test]
+fn down_on_the_last_line_of_a_recalled_entry_recalls_the_newer_one() {
+    let mut composer = Composer::detached();
+    remember(&composer, "one");
+    remember(&composer, "x\ny");
+    composer.on(&key(Key::Char('z')));
+    composer.on(&key(Key::Up));
+    assert_eq!(
+        draft(&composer),
+        "x\ny",
+        "browsing, cursor on the last line"
+    );
+
+    composer.on(&key(Key::Up));
+    assert_eq!(draft(&composer), "x\ny", "Up moved to line one");
+    composer.on(&key(Key::Down));
+    assert_eq!(draft(&composer), "x\ny", "Down moved to line two");
+    assert_eq!(composer.on(&key(Key::Down)), None);
+
+    assert_eq!(
+        draft(&composer),
+        "z",
+        "the last line recalls the draft put aside"
+    );
 }
 
 #[test]

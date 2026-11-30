@@ -1,6 +1,7 @@
 //! Pure footer domain types and line builders: the Status Bar, the Mode Line
 //! and the Exit Confirmation window. Nothing here does IO or reads the clock.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ratatui::text::{Line, Span};
@@ -63,25 +64,34 @@ impl GitSnapshot {
 }
 
 /// The window after a first Ctrl-C on an idle, empty Composer in which a
-/// second Ctrl-C quits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// second Ctrl-C quits. It is armed on one draft: any other draft cancels it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ExitConfirmation {
     #[default]
     Disarmed,
     Armed {
         until: Instant,
+        draft: Arc<str>,
     },
 }
 
 impl ExitConfirmation {
-    pub fn arm(&mut self, now: Instant) {
+    pub fn arm(&mut self, now: Instant, draft: Arc<str>) {
         *self = Self::Armed {
             until: now + EXIT_CONFIRMATION_WINDOW,
+            draft,
         };
     }
 
+    #[cfg(test)]
     pub fn is_armed(&self, now: Instant) -> bool {
-        matches!(self, Self::Armed { until } if now < *until)
+        matches!(self, Self::Armed { until, .. } if now < *until)
+    }
+
+    /// Armed at `now` and `draft` is the very draft it was armed on.
+    pub fn is_armed_on(&self, now: Instant, draft: &Arc<str>) -> bool {
+        matches!(self, Self::Armed { until, draft: armed_on }
+            if now < *until && Arc::ptr_eq(armed_on, draft))
     }
 }
 
@@ -182,7 +192,7 @@ mod tests {
     fn armed_inside_window() {
         let now = Instant::now();
         let mut exit = ExitConfirmation::default();
-        exit.arm(now);
+        exit.arm(now, Arc::from(""));
         assert!(exit.is_armed(now));
         assert!(exit.is_armed(now + EXIT_CONFIRMATION_WINDOW - Duration::from_millis(1)));
     }
@@ -191,7 +201,7 @@ mod tests {
     fn not_armed_after_window() {
         let now = Instant::now();
         let mut exit = ExitConfirmation::default();
-        exit.arm(now);
+        exit.arm(now, Arc::from(""));
         assert!(!exit.is_armed(now + EXIT_CONFIRMATION_WINDOW));
     }
 
@@ -275,7 +285,7 @@ mod tests {
     fn mode_line_shows_exit_prompt_while_armed() {
         let now = Instant::now();
         let mut exit = ExitConfirmation::default();
-        exit.arm(now);
+        exit.arm(now, Arc::from(""));
         let theme = UiTheme::default();
         let line = mode_line("code", &exit, now, &theme);
         assert_eq!(text(&line), "  Press Ctrl-C again to exit");
@@ -286,7 +296,7 @@ mod tests {
     fn mode_line_returns_to_the_mode_once_the_window_passes() {
         let now = Instant::now();
         let mut exit = ExitConfirmation::default();
-        exit.arm(now);
+        exit.arm(now, Arc::from(""));
         let line = mode_line(
             "code",
             &exit,

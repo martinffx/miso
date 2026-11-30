@@ -80,6 +80,13 @@ fn load(composer: &mut Composer, text: &str) {
     composer.resync();
 }
 
+/// Records `text` in Composer History as an accepted submission, leaving the draft empty.
+fn remember(composer: &Composer, text: &str) {
+    let mut store = composer.store.borrow_mut();
+    store.edit(text, text.chars().count());
+    assert!(store.settle(text));
+}
+
 /// Every keystroke so far reached the store: it holds the text the editor shows.
 fn assert_in_step(composer: &Composer) {
     assert_eq!(draft(composer), composer_text(composer));

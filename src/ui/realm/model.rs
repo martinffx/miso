@@ -1076,7 +1076,6 @@ impl<T: MisoTerminal> Model<T> {
         if let SubmissionSource::Composer { draft } = &awaiting.source
             && self.composer_store.borrow_mut().settle(draft)
         {
-            self.disarm_exit();
             self.sync_focus(true);
         }
         match accepted {
@@ -1474,7 +1473,6 @@ impl<T: MisoTerminal> Model<T> {
             self.disarm_exit();
         } else if !self.composer_store.borrow().draft().is_empty() {
             self.composer_store.borrow_mut().clear();
-            self.disarm_exit();
         } else if source == InterruptSource::CtrlC && !self.prompt_active() {
             // While a prompt is on screen Ctrl-C belongs to the prompt or the composer
             // (see the early returns above), so the exit confirmation is not armed here.

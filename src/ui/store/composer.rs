@@ -39,6 +39,8 @@ pub struct ComposerStore {
     draft: Arc<str>,
     /// Char offset of the cursor in the draft.
     cursor: usize,
+    /// Lines in the draft, counted when it is set.
+    lines: usize,
     argument_hint: String,
     history: ComposerHistory,
     skills: Arc<SkillCatalog>,
@@ -49,6 +51,7 @@ impl ComposerStore {
         Self {
             draft: Arc::from(""),
             cursor: 0,
+            lines: 1,
             argument_hint: String::new(),
             history: ComposerHistory::new(),
             skills,
@@ -72,7 +75,7 @@ impl ComposerStore {
 
     /// Selector: lines in the draft, never fewer than one.
     pub(crate) fn line_count(&self) -> usize {
-        self.draft.split('\n').count()
+        self.lines
     }
 
     /// The user edited the draft: takes its text and cursor, brings the hint in step and leaves
@@ -149,9 +152,13 @@ impl ComposerStore {
         self.edit(text, CursorPlacement::End.offset(text));
     }
 
-    /// Replaces the draft `Arc` only when the text differs.
+    /// Replaces the draft `Arc` when the text or the cursor differs, so a holder that compares
+    /// by pointer sees any change; the same text and cursor keep the `Arc`.
     fn set(&mut self, text: &str, cursor: usize) {
-        if *self.draft != *text {
+        if *self.draft != *text || self.cursor != cursor {
+            if *self.draft != *text {
+                self.lines = text.split('\n').count();
+            }
             self.draft = Arc::from(text);
         }
         self.cursor = cursor;

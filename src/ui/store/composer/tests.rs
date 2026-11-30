@@ -58,11 +58,16 @@ fn an_edit_to_the_same_text_keeps_the_same_draft() {
     store.edit("same", 4);
     let before = store.draft().clone();
 
-    store.edit("same", 1);
-
+    store.edit("same", 4);
     assert!(
         Arc::ptr_eq(&before, store.draft()),
         "no-op republishes nothing"
+    );
+
+    store.edit("same", 1);
+    assert!(
+        !Arc::ptr_eq(&before, store.draft()),
+        "a moved cursor is published, so the editor follows it"
     );
     assert_eq!(store.cursor(), 1);
 }
@@ -277,4 +282,57 @@ fn clear_hides_the_hint() {
     typed(&mut store, "/review ");
     store.clear();
     assert_eq!(store.argument_hint(), "");
+}
+
+#[test]
+fn the_same_text_and_cursor_keep_the_draft_and_a_new_cursor_replaces_it() {
+    let mut store = store();
+    store.edit("abc", 3);
+    let first = store.draft().clone();
+
+    store.edit("abc", 3);
+    assert!(Arc::ptr_eq(&first, store.draft()), "a true no-op");
+
+    store.edit("abc", 1);
+    assert!(
+        !Arc::ptr_eq(&first, store.draft()),
+        "a moved cursor is a change"
+    );
+    assert_eq!(&**store.draft(), "abc");
+    assert_eq!(store.cursor(), 1);
+}
+
+#[test]
+fn recalling_an_entry_equal_to_the_draft_still_moves_the_cursor_to_the_end() {
+    let mut store = store();
+    accept(&mut store, "same");
+    store.edit("same", 1);
+    let before = store.draft().clone();
+
+    assert!(store.older());
+
+    assert_eq!(store.cursor(), 4);
+    assert!(!Arc::ptr_eq(&before, store.draft()));
+}
+
+#[test]
+fn restored_text_ends_browsing_and_goes_ahead_of_the_shown_entry() {
+    let mut store = store();
+    accept(&mut store, "entry");
+    assert!(store.older());
+
+    store.restore("r");
+
+    assert!(!store.newer(), "the restoration ended the browsing");
+    assert_eq!(&**store.draft(), "r\n\nentry");
+}
+
+#[test]
+fn the_line_count_follows_the_draft() {
+    let mut store = store();
+    assert_eq!(store.line_count(), 1);
+    store.edit("a\nb\n", 4);
+    assert_eq!(store.line_count(), 3);
+    store.clear();
+    assert_eq!(store.line_count(), 1);
 }
