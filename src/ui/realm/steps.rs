@@ -128,6 +128,12 @@ pub(super) fn restorations(previous: Option<&Session>, now: &Session) -> bool {
     )
 }
 
+/// Restore step: the pending restorations moved, or a submission settled or failed this frame.
+/// (The Agent closing runs it too, from the close handler.)
+pub(super) fn restore(previous: Option<&Session>, now: &Session, settled: bool) -> bool {
+    settled || restorations(previous, now)
+}
+
 /// Prompt failures step: the root's prompt failures or the children moved.
 pub(super) fn prompt_failures(previous: Option<&Session>, now: &Session) -> bool {
     moved(
@@ -394,6 +400,18 @@ mod tests {
         assert!(moved.restorations);
         assert!(!moved.agents.children);
         assert!(!moved.preparation);
+    }
+
+    #[test]
+    fn the_restore_step_runs_when_restorations_moved_or_a_submission_settled() {
+        let old = Session::default();
+        let new = moved(&old, |s| {
+            let id = s.create_pending_user_turn(UserMessage::new("hi")).unwrap();
+            s.reject_user_turn(id).unwrap();
+        });
+        assert!(restore(Some(&old), &new, false));
+        assert!(restore(Some(&old), &old, true));
+        assert!(!restore(Some(&old), &old, false));
     }
 
     #[test]
