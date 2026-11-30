@@ -141,10 +141,7 @@ fn a_streaming_run_draws_at_most_once_per_frame() {
     for frame in 0..20 {
         // Events queued before the frame Tick are handled without drawing.
         for _ in 0..5 {
-            harness
-                .model
-                .frame_or_wake(vec![UiMsg::ComposerChanged])
-                .unwrap();
+            harness.model.frame_or_wake(vec![UiMsg::CycleMode]).unwrap();
             harness.model.update_published_unsynced(|session| {
                 session
                     .turns_mut_for_test()
@@ -178,10 +175,11 @@ fn the_cursor_does_not_flicker_when_frames_come_faster_than_the_blink() {
 #[test]
 fn a_cleared_composer_keeps_a_hidden_cursor_hidden() {
     let mut harness = UiHarness::new();
+    harness.key(tuirealm::event::Key::Char('x'));
     harness.advance(Duration::from_millis(500));
     assert!(!cursor_shown(&mut harness.model));
 
-    harness.model.clear_composer();
+    harness.model.composer_store.borrow_mut().clear();
 
     assert!(!cursor_shown(&mut harness.model));
 }

@@ -125,6 +125,11 @@ fn theme_selection_updates_live_component_styles() {
     model.update(UiMsg::PickerMoveNext);
     model.update(UiMsg::PickerSelect);
 
+    // The Composer takes the active theme in its draw.
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 3)).unwrap();
+    terminal
+        .draw(|frame| model.app.view(&Id::Composer, frame, frame.area()))
+        .unwrap();
     let composer_borders = model
         .app
         .query(&Id::Composer, Attribute::Borders)

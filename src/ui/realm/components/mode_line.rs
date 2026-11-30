@@ -4,8 +4,8 @@ use crate::ui::component::Memo;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::mode;
-use crate::ui::store::ui::theme;
-use crate::ui::store::{AgentStore, Shared, UiStore};
+use crate::ui::store::ui::{exit_armed, theme};
+use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::ModeLineProps;
 use ratatui::text::Line;
@@ -23,17 +23,21 @@ use tuirealm::state::State;
 
 /// Selector: the Mode Line's props. The mode is the Session's once published (a blank mode
 /// changes nothing), the startup mode before that. The Exit Confirmation is armed while `now` is
-/// inside its window.
+/// inside its window and the draft is the one it was armed on.
 pub(crate) fn mode_line_props(
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
+    composer: &Shared<ComposerStore>,
     startup_mode: &str,
     now: Instant,
     theme: &UiTheme,
 ) -> ModeLineProps {
     ModeLineProps {
         mode: mode(&agent.borrow(), startup_mode),
-        exit_armed: ui.borrow().select(|ui| ui.exit.is_armed(now)),
+        exit_armed: {
+            let draft = composer.borrow().draft().clone();
+            ui.borrow().select(|ui| exit_armed(ui, now, &draft))
+        },
         theme: theme.clone(),
     }
 }
@@ -43,6 +47,7 @@ pub(crate) fn mode_line_props(
 pub(crate) struct ModeLine {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
+    composer: Shared<ComposerStore>,
     startup_mode: String,
     clock: Clock,
     line: Memo<ModeLineProps, Arc<Line<'static>>>,
@@ -52,12 +57,14 @@ impl ModeLine {
     pub fn new(
         agent: Shared<AgentStore>,
         ui: Shared<UiStore>,
+        composer: Shared<ComposerStore>,
         startup_mode: String,
         clock: Clock,
     ) -> Self {
         Self {
             agent,
             ui,
+            composer,
             startup_mode,
             clock,
             line: Memo::new(),
@@ -70,6 +77,7 @@ impl ModeLine {
         let props = mode_line_props(
             &self.agent,
             &self.ui,
+            &self.composer,
             &self.startup_mode,
             (self.clock)(),
             &self.ui.borrow().select(theme),
@@ -112,15 +120,28 @@ mod tests {
     use crate::ui::realm::components::prompt::system_clock;
     use crate::ui::store::ui::{ActiveTheme, UiAction};
 
+    fn composer() -> Shared<ComposerStore> {
+        Shared::new(ComposerStore::new(Arc::default()))
+    }
+
+    fn arm_exit(ui: &Shared<UiStore>, composer: &Shared<ComposerStore>) {
+        let draft = composer.borrow().draft().clone();
+        ui.borrow_mut().dispatch(UiAction::ArmExit {
+            at: Instant::now(),
+            draft,
+        });
+    }
+
     fn row(mode: &str, exit_armed: bool) -> String {
         let ui = Shared::new(UiStore::default());
+        let composer = composer();
         if exit_armed {
-            ui.borrow_mut()
-                .dispatch(UiAction::Exit(Some(Instant::now())));
+            arm_exit(&ui, &composer);
         }
         let mut line = ModeLine::new(
             Shared::new(AgentStore::detached()),
             ui,
+            composer,
             mode.into(),
             system_clock(),
         );
@@ -145,9 +166,11 @@ mod tests {
     #[test]
     fn an_unchanged_frame_reuses_the_line_and_an_armed_exit_or_new_theme_rebuilds_it() {
         let ui = Shared::new(UiStore::default());
+        let composer = composer();
         let mut line = ModeLine::new(
             Shared::new(AgentStore::detached()),
             ui.clone(),
+            composer.clone(),
             "code".into(),
             system_clock(),
         );
@@ -159,8 +182,7 @@ mod tests {
             "an unchanged frame reuses the line"
         );
 
-        ui.borrow_mut()
-            .dispatch(UiAction::Exit(Some(Instant::now())));
+        arm_exit(&ui, &composer);
         assert_eq!(drawn(&mut line), "  Press Ctrl-C again to exit");
         let armed = line.current_line();
         assert!(
@@ -175,6 +197,25 @@ mod tests {
             !Arc::ptr_eq(&line.current_line(), &armed),
             "a new theme rebuilds the line"
         );
+    }
+
+    #[test]
+    fn an_edit_of_the_draft_takes_the_exit_prompt_away() {
+        let ui = Shared::new(UiStore::default());
+        let composer = composer();
+        let mut line = ModeLine::new(
+            Shared::new(AgentStore::detached()),
+            ui.clone(),
+            composer.clone(),
+            "code".into(),
+            system_clock(),
+        );
+        arm_exit(&ui, &composer);
+        assert_eq!(drawn(&mut line), "  Press Ctrl-C again to exit");
+
+        composer.borrow_mut().edit("x", 1);
+
+        assert_eq!(drawn(&mut line), "  ⏵⏵ code mode (shift+tab to cycle)");
     }
 
     #[test]

@@ -49,18 +49,9 @@ pub enum InterruptSource {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiMsg {
-    SubmitComposer(String),
     /// A theme chosen in the Config Prompt: show it now. The prompt saves it itself.
     ApplyTheme(String),
-    ComposerChanged,
     OpenPicker(PickerKind),
-    /// Up at the first line of the draft.
-    HistoryOlder,
-    /// Down at the last line of the draft. `agents_shortcut` is set only for
-    /// plain Down, which opens the Agents picker from an empty Composer.
-    HistoryNewer {
-        agents_shortcut: bool,
-    },
     PickerAppend(char),
     PickerBackspace,
     FilePickerAppend {

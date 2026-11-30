@@ -45,7 +45,7 @@ fn quit_exits_locally_when_the_command_channel_is_closed() {
     .unwrap();
     drop(rx);
 
-    model.update(UiMsg::SubmitComposer("/quit".to_string()));
+    model.submit_composer("/quit".to_string());
 
     assert!(model.quit());
 }
@@ -69,7 +69,7 @@ fn quit_exits_locally_once_the_agent_has_disconnected() {
     model.disconnect_agent();
     assert!(!model.quit(), "a non-empty draft is kept");
 
-    model.update(UiMsg::SubmitComposer("/quit".to_string()));
+    model.submit_composer("/quit".to_string());
 
     assert!(model.quit());
     assert!(rx.try_recv().is_err(), "there is no Agent to ask");

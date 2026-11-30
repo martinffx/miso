@@ -33,7 +33,7 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
     .unwrap();
 
     model.publish(session.clone());
-    model.update(UiMsg::SubmitComposer("must not enqueue".to_string()));
+    model.submit_composer("must not enqueue".to_string());
     model.decide_by_key(Decision::Approve { note: None });
 
     assert_eq!(model.app.focus(), Some(&Id::Approval));

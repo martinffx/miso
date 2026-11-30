@@ -10,40 +10,70 @@ fn type_two_lines(composer: &mut Composer) {
     }
 }
 
+/// Records `text` in Composer History as an accepted submission, leaving the draft empty.
+fn remember(composer: &Composer, text: &str) {
+    let mut store = composer.store.borrow_mut();
+    store.edit(text, text.chars().count());
+    assert!(store.settle(text));
+}
+
 #[test]
-fn up_on_a_single_line_draft_asks_for_an_older_entry() {
-    let mut composer = Composer::new();
+fn up_on_a_single_line_draft_recalls_the_older_entry() {
+    let mut composer = Composer::detached();
+    remember(&composer, "earlier");
     for ch in "hello".chars() {
         composer.on(&key(Key::Char(ch)));
     }
 
-    assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
-    assert_eq!(composer_text(&composer), "hello");
-    assert_eq!(
-        composer.on(&ctrl_key(Key::Char('p'))),
-        Some(UiMsg::HistoryOlder)
-    );
+    assert_eq!(composer.on(&key(Key::Up)), None);
+
+    assert_eq!(draft(&composer), "earlier");
+    assert_eq!(composer_text(&composer), "earlier", "the editor shows it");
 }
 
 #[test]
-fn up_in_a_multi_line_draft_moves_before_asking_for_an_older_entry() {
-    let mut composer = Composer::new();
+fn ctrl_p_recalls_the_older_entry_like_up() {
+    let mut composer = Composer::detached();
+    remember(&composer, "earlier");
+
+    assert_eq!(composer.on(&ctrl_key(Key::Char('p'))), None);
+
+    assert_eq!(draft(&composer), "earlier");
+}
+
+#[test]
+fn down_walks_back_to_the_draft_put_aside() {
+    let mut composer = Composer::detached();
+    remember(&composer, "earlier");
+    composer.on(&key(Key::Char('h')));
+    composer.on(&key(Key::Up));
+    assert_eq!(draft(&composer), "earlier");
+
+    assert_eq!(composer.on(&key(Key::Down)), None);
+
+    assert_eq!(draft(&composer), "h");
+    assert_eq!(composer_text(&composer), "h");
+}
+
+#[test]
+fn up_in_a_multi_line_draft_moves_before_recalling_an_older_entry() {
+    let mut composer = Composer::detached();
+    remember(&composer, "earlier");
     type_two_lines(&mut composer);
 
-    assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::ComposerChanged));
-    assert_eq!(composer.line_count(), 2);
+    assert_eq!(composer.on(&key(Key::Up)), None);
+    assert_in_step(&composer);
+    assert_eq!(draft(&composer), "top\nword", "Up moved the cursor");
     composer.on(&key(Key::Char('X')));
-    assert_eq!(
-        composer_text(&composer),
-        "topX\nword",
-        "Up moved to line one"
-    );
-    assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
+    assert_eq!(draft(&composer), "topX\nword", "Up moved to line one");
+    composer.on(&key(Key::Up));
+    assert_eq!(draft(&composer), "earlier");
 }
 
 #[test]
 fn a_word_jump_across_a_blank_line_leaves_the_cursor_unknown_so_up_never_recalls() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
+    remember(&composer, "earlier");
     for text in ["abc", "", "def"] {
         for ch in text.chars() {
             composer.on(&key(Key::Char(ch)));
@@ -55,35 +85,22 @@ fn a_word_jump_across_a_blank_line_leaves_the_cursor_unknown_so_up_never_recalls
     composer.on(&alt_key(Key::Char('b')));
     composer.on(&alt_key(Key::Char('b')));
 
-    assert_ne!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
-    assert_ne!(
-        composer.on(&key(Key::Down)),
-        Some(UiMsg::HistoryNewer {
-            agents_shortcut: true
-        })
-    );
+    composer.on(&key(Key::Up));
+    assert_eq!(draft(&composer), "abc\n\ndef");
+    composer.on(&key(Key::Down));
+    assert_eq!(draft(&composer), "abc\n\ndef");
 }
 
 #[test]
-fn down_in_a_multi_line_draft_moves_before_asking_for_a_newer_entry() {
-    let mut composer = Composer::new();
+fn down_in_a_multi_line_draft_moves_before_recalling_a_newer_entry() {
+    let mut composer = Composer::detached();
     type_two_lines(&mut composer);
     composer.on(&key(Key::Up));
 
-    assert_eq!(composer.on(&key(Key::Down)), Some(UiMsg::ComposerChanged));
-    assert_eq!(composer.line_count(), 2);
+    assert_eq!(composer.on(&key(Key::Down)), None);
+    assert_in_step(&composer);
     composer.on(&key(Key::Char('X')));
-    assert_eq!(
-        composer_text(&composer),
-        "top\nworXd",
-        "Down moved to line two"
-    );
-    assert_eq!(
-        composer.on(&key(Key::Down)),
-        Some(UiMsg::HistoryNewer {
-            agents_shortcut: true
-        })
-    );
+    assert_eq!(draft(&composer), "top\nworXd", "Down moved to line two");
 }
 
 #[test]
@@ -92,21 +109,24 @@ fn history_still_works_after_a_delete_word_that_deleted_nothing() {
         ctrl_key(Key::Char('w')),
         key_with_modifiers(Key::Backspace, KeyModifiers::ALT),
     ] {
-        let mut composer = Composer::new();
+        let mut composer = Composer::detached();
+        remember(&composer, "earlier");
         type_two_lines(&mut composer);
         composer.on(&key(Key::Up));
         composer.on(&ctrl_key(Key::Char('a')));
 
         composer.on(&delete_word);
 
-        assert_eq!(composer_text(&composer), "top\nword", "nothing to delete");
-        assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
+        assert_eq!(draft(&composer), "top\nword", "nothing to delete");
+        composer.on(&key(Key::Up));
+        assert_eq!(draft(&composer), "earlier");
     }
 }
 
 #[test]
-fn modified_arrows_do_not_ask_for_history() {
-    let mut composer = Composer::new();
+fn modified_arrows_do_not_recall_history() {
+    let mut composer = Composer::detached();
+    remember(&composer, "earlier");
 
     for modifiers in [
         KeyModifiers::SHIFT,
@@ -114,40 +134,43 @@ fn modified_arrows_do_not_ask_for_history() {
         KeyModifiers::CONTROL,
     ] {
         for code in [Key::Up, Key::Down] {
-            assert_ne!(
-                composer.on(&key_with_modifiers(code, modifiers)),
-                Some(UiMsg::HistoryOlder)
-            );
-            assert!(!matches!(
-                composer.on(&key_with_modifiers(code, modifiers)),
-                Some(UiMsg::HistoryNewer { .. })
-            ));
+            assert_eq!(composer.on(&key_with_modifiers(code, modifiers)), None);
+            assert_eq!(draft(&composer), "");
         }
     }
 }
 
 #[test]
-fn only_plain_down_carries_the_agents_shortcut() {
-    let mut composer = Composer::new();
+fn only_plain_down_on_an_empty_draft_opens_the_agents_picker() {
+    let mut composer = Composer::detached();
 
     assert_eq!(
         composer.on(&key(Key::Down)),
-        Some(UiMsg::HistoryNewer {
-            agents_shortcut: true
-        })
+        Some(UiMsg::OpenPicker(PickerKind::Agents))
     );
-    assert_eq!(
-        composer.on(&ctrl_key(Key::Char('n'))),
-        Some(UiMsg::HistoryNewer {
-            agents_shortcut: false
-        })
-    );
+    assert_eq!(composer.on(&ctrl_key(Key::Char('n'))), None);
 }
 
 #[test]
-fn history_intents_are_not_sent_by_a_locked_composer() {
-    let mut locked = Composer::new();
-    locked.set_locked(true);
-    assert_eq!(locked.on(&key(Key::Up)), None);
-    assert_eq!(locked.on(&key(Key::Down)), None);
+fn down_on_a_non_empty_draft_outside_history_does_nothing() {
+    let mut composer = Composer::detached();
+    composer.on(&key(Key::Char('a')));
+
+    assert_eq!(composer.on(&key(Key::Down)), None);
+    assert_eq!(draft(&composer), "a");
+}
+
+#[test]
+fn history_is_not_recalled_by_a_locked_composer() {
+    let (mut composer, _rx) = sending_composer();
+    remember(&composer, "earlier");
+    composer
+        .agent
+        .borrow_mut()
+        .submit("pending".into(), SubmissionSource::Picker)
+        .unwrap();
+
+    assert_eq!(composer.on(&key(Key::Up)), None);
+    assert_eq!(composer.on(&key(Key::Down)), None);
+    assert_eq!(draft(&composer), "");
 }

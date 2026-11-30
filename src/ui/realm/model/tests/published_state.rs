@@ -99,7 +99,7 @@ fn submit_draft(
         .get_component_mut(&Id::Composer)
         .unwrap()
         .on(&tuirealm::event::Event::Paste(draft.into()));
-    model.update(UiMsg::SubmitComposer(draft.into()));
+    model.submit_composer(draft.into());
     let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer");
     };

@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn typing_slash_from_empty_opens_command_picker() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
 
     assert_eq!(
         composer.on(&key(Key::Char('/'))),
@@ -13,20 +13,18 @@ fn typing_slash_from_empty_opens_command_picker() {
 
 #[test]
 fn typing_slash_inside_text_remains_normal_input() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     composer.on(&key(Key::Char('a')));
 
-    assert_eq!(
-        composer.on(&key(Key::Char('/'))),
-        Some(UiMsg::ComposerChanged)
-    );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer.on(&key(Key::Char('/'))), None);
+    assert_in_step(&composer);
+    assert_eq!(composer_lines(&composer).len(), 1);
     assert_eq!(composer_text(&composer), "a/");
 }
 
 #[test]
 fn typing_at_from_empty_opens_file_picker_and_inserts_at() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
 
     assert_eq!(
         composer.on(&key(Key::Char('@'))),
@@ -37,7 +35,7 @@ fn typing_at_from_empty_opens_file_picker_and_inserts_at() {
 
 #[test]
 fn typing_at_after_space_opens_file_picker_and_inserts_at() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     for ch in "hello ".chars() {
         composer.on(&key(Key::Char(ch)));
     }
@@ -51,7 +49,7 @@ fn typing_at_after_space_opens_file_picker_and_inserts_at() {
 
 #[test]
 fn typing_at_after_newline_opens_file_picker_and_inserts_at() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     composer.on(&key(Key::Char('h')));
     composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
 
@@ -64,7 +62,7 @@ fn typing_at_after_newline_opens_file_picker_and_inserts_at() {
 
 #[test]
 fn typing_at_after_multiline_space_opens_file_picker_and_inserts_at() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     composer.on(&key(Key::Char('h')));
     composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
     composer.on(&key(Key::Char(' ')));
@@ -78,7 +76,7 @@ fn typing_at_after_multiline_space_opens_file_picker_and_inserts_at() {
 
 #[test]
 fn typing_at_after_word_deletion_opens_file_picker() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     for ch in "hello world".chars() {
         composer.on(&key(Key::Char(ch)));
     }
@@ -93,7 +91,7 @@ fn typing_at_after_word_deletion_opens_file_picker() {
 
 #[test]
 fn typing_at_after_word_forward_navigation_opens_file_picker() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     for ch in "hello world".chars() {
         composer.on(&key(Key::Char(ch)));
     }
@@ -109,7 +107,7 @@ fn typing_at_after_word_forward_navigation_opens_file_picker() {
 
 #[test]
 fn typing_at_after_vertical_navigation_opens_file_picker() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     for ch in "top ".chars() {
         composer.on(&key(Key::Char(ch)));
     }
@@ -149,34 +147,30 @@ fn rejected_vertical_move_preserves_file_reference_trigger_position() {
             query_changed: false,
         })
     );
-    assert_eq!(composer.line_count(), 2);
+    assert_eq!(composer_lines(&composer).len(), 2);
 }
 
 #[test]
 fn typing_at_inside_token_remains_normal_input() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     composer.on(&key(Key::Char('a')));
 
-    assert_eq!(
-        composer.on(&key(Key::Char('@'))),
-        Some(UiMsg::ComposerChanged)
-    );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer.on(&key(Key::Char('@'))), None);
+    assert_in_step(&composer);
+    assert_eq!(composer_lines(&composer).len(), 1);
     assert_eq!(composer_text(&composer), "a@");
 }
 
 #[test]
 fn typing_email_address_does_not_open_file_picker() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     for ch in "name".chars() {
         composer.on(&key(Key::Char(ch)));
     }
 
-    assert_eq!(
-        composer.on(&key(Key::Char('@'))),
-        Some(UiMsg::ComposerChanged)
-    );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer.on(&key(Key::Char('@'))), None);
+    assert_in_step(&composer);
+    assert_eq!(composer_lines(&composer).len(), 1);
     for ch in "example.com".chars() {
         composer.on(&key(Key::Char(ch)));
     }
@@ -192,15 +186,16 @@ fn modified_enter_still_inserts_newline_instead_of_selecting_file() {
 
     assert_eq!(
         composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
-        Some(UiMsg::ComposerChanged)
+        None
     );
-    assert_eq!(composer.line_count(), 2);
+    assert_in_step(&composer);
+    assert_eq!(composer_lines(&composer).len(), 2);
     assert_eq!(composer_text(&composer), "@\n");
 }
 
 #[test]
 fn typing_slash_at_start_position_opens_command_picker() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     composer.on(&key(Key::Char('a')));
     composer.on(&ctrl_key(Key::Char('a')));
 
@@ -213,7 +208,7 @@ fn typing_slash_at_start_position_opens_command_picker() {
 
 #[test]
 fn typing_slash_after_left_arrow_to_column_zero_opens_command_picker() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     composer.on(&key(Key::Char('a')));
     composer.on(&key(Key::Left));
 
@@ -226,7 +221,7 @@ fn typing_slash_after_left_arrow_to_column_zero_opens_command_picker() {
 
 #[test]
 fn typing_slash_after_home_then_delete_still_opens_command_picker() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     for ch in "ab".chars() {
         composer.on(&key(Key::Char(ch)));
     }
@@ -242,7 +237,7 @@ fn typing_slash_after_home_then_delete_still_opens_command_picker() {
 
 #[test]
 fn typing_question_mark_from_empty_opens_help() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
 
     assert_eq!(
         composer.on(&key(Key::Char('?'))),
@@ -253,14 +248,12 @@ fn typing_question_mark_from_empty_opens_help() {
 
 #[test]
 fn typing_question_mark_in_ordinary_text_remains_normal_input() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     composer.on(&key(Key::Char('a')));
 
-    assert_eq!(
-        composer.on(&key(Key::Char('?'))),
-        Some(UiMsg::ComposerChanged)
-    );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer.on(&key(Key::Char('?'))), None);
+    assert_in_step(&composer);
+    assert_eq!(composer_lines(&composer).len(), 1);
     assert_eq!(composer_text(&composer), "a?");
 }
 
@@ -295,12 +288,12 @@ fn active_file_picker_keeps_query_characters_in_composer_text() {
         composer.on(&key(Key::Char('s'))),
         Some(UiMsg::FilePickerAppend { ch: 's' })
     );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer_lines(&composer).len(), 1);
     assert_eq!(
         composer.on(&key(Key::Char('r'))),
         Some(UiMsg::FilePickerAppend { ch: 'r' })
     );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer_lines(&composer).len(), 1);
 
     assert_eq!(composer_text(&composer), "@sr");
 }
@@ -317,13 +310,13 @@ fn active_file_picker_paste_keeps_sanitized_query_in_composer_text() {
             text: "tests main".to_string()
         })
     );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer_lines(&composer).len(), 1);
     assert_eq!(composer_text(&composer), "@tests main");
 }
 
 #[test]
 fn file_reference_replacement_spans_multi_word_query() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     for ch in "@tests main".chars() {
         composer.on(&key(Key::Char(ch)));
     }
@@ -335,7 +328,7 @@ fn file_reference_replacement_spans_multi_word_query() {
 
 #[test]
 fn file_reference_replacement_quotes_unquoted_path_terminators() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     composer.on(&key(Key::Char('@')));
 
     composer.insert_file_reference("report,final.rs");
@@ -357,7 +350,7 @@ fn active_file_picker_backspace_updates_composer_text() {
             query_changed: true,
         })
     );
-    assert_eq!(composer.line_count(), 1);
+    assert_eq!(composer_lines(&composer).len(), 1);
 
     assert_eq!(composer_text(&composer), "@");
 }
@@ -375,11 +368,15 @@ fn active_picker_treats_ctrl_c_as_close_only() {
 
 #[test]
 fn theme_change_preserves_slash_picker_start_detection() {
-    let mut composer = Composer::new();
+    let mut composer = Composer::detached();
     composer.on(&key(Key::Char('a')));
     composer.on(&ctrl_key(Key::Char('a')));
 
-    composer.set_theme_named("catppuccin");
+    composer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("catppuccin"))));
+    render_composer_buffer(&mut composer, 20, 3);
 
     assert_eq!(
         composer.on(&key(Key::Char('/'))),

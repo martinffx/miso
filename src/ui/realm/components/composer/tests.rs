@@ -7,17 +7,82 @@ use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use tuirealm::props::Attribute;
 use tuirealm::state::StateValue;
 
+use crate::agent::protocol::Command;
+use crate::ui::store::agent::is_awaiting;
+use crate::ui::store::composer::CursorPlacement;
+use crate::ui::store::ui::{ActiveTheme, UiAction};
 use std::cell::Cell;
 use std::rc::Rc;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 /// A composer that reads its picker route from the returned cell, as it reads the Model's.
 fn composer_with_route() -> (Composer, Rc<Cell<PickerRoute>>) {
     let route = Rc::new(Cell::new(PickerRoute::Closed));
     let reader = route.clone();
     (
-        Composer::new().with_picker_route(move || reader.get()),
+        Composer::detached().with_picker_route(move || reader.get()),
         route,
     )
+}
+
+/// A Composer whose Agent takes the Commands it sends, which the test reads from the receiver.
+fn sending_composer() -> (Composer, UnboundedReceiver<Command>) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let composer = Composer::new(
+        Shared::new(AgentStore::detached().with_sink(tx)),
+        Shared::default(),
+        Shared::new(ComposerStore::new(Arc::default())),
+    );
+    (composer, rx)
+}
+
+/// A Composer whose Skills are `review`, with the hint `<path>`, and `focus`, whose hint carries
+/// a terminal escape and a line break.
+fn skill_composer() -> Composer {
+    let root = tempfile::tempdir().unwrap();
+    for (name, hint) in [("review", "<path>"), ("focus", "<path>\\e[31m\\nfocus")] {
+        let package = root.path().join(".agents/skills").join(name);
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("SKILL.md"),
+            format!(
+                "---\nname: {name}\ndescription: Review code\nargument-hint: \"{hint}\"\n---\nBody"
+            ),
+        )
+        .unwrap();
+    }
+    let skills = crate::skills::SkillCatalog::discover(
+        None,
+        root.path(),
+        None,
+        &crate::config::ToolLimits::default(),
+    );
+    Composer::new(
+        Shared::new(AgentStore::detached()),
+        Shared::default(),
+        Shared::new(ComposerStore::new(Arc::new(skills))),
+    )
+}
+
+/// The draft the Composer Store holds.
+fn draft(composer: &Composer) -> String {
+    composer.store.borrow().draft().to_string()
+}
+
+/// What an outside writer, such as a picker's preview, does to the draft.
+fn write_outside(composer: &Composer, text: &str, placement: CursorPlacement) {
+    composer.store.borrow_mut().write(text, placement);
+}
+
+/// Loads `text` as the draft, as a restoration does, and shows it in the editor.
+fn load(composer: &mut Composer, text: &str) {
+    composer.store.borrow_mut().edit(text, text.chars().count());
+    composer.resync();
+}
+
+/// Every keystroke so far reached the store: it holds the text the editor shows.
+fn assert_in_step(composer: &Composer) {
+    assert_eq!(draft(composer), composer_text(composer));
 }
 
 fn key(code: Key) -> Event<NoUserEvent> {
