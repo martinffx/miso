@@ -7,7 +7,7 @@ Rules (ADR-0003): test at the edges, test behaviour, fake only external dependen
 | Layer | How | Where |
 | --- | --- | --- |
 | Component | Inject stores (`AgentStore::detached`, `Shared<UiStore>`) and a frozen clock, draw into a ratatui test buffer, assert on text; keys in, store state and commands out | Inline tests in `src/ui/realm/components/*.rs` and `src/ui/views/*.rs` |
-| Store, Memo | `dispatch` reaches or fails to reach the sink; `pin_root` and `select`; `Memo` recomputes on changed deps only | `src/ui/store/agent.rs`, `src/ui/component/memo.rs` |
+| Store, Memo | its actions reach or fail to reach the sink; `pin_root` and `select`; `Memo` recomputes on changed deps only | `src/ui/store/agent.rs`, `src/ui/component/memo.rs` |
 | Frame step, key, prompt | `UiHarness` (`new`, `with_terminal`, `with_clock`, `send`, `key`, `key_with_modifiers`, `root`, `frame`); publish a Session with `Model::update_published`, assert on `FakeTerminal.inserted` (lines committed to scrollback), the Composer, focus and commands sent | `src/ui/realm/model/tests/harness.rs` (topics in `src/ui/realm/model/tests/`) |
 | Agent loop (in crate) | `LoopHarness` with scripted providers and tools | `src/agent/agent_loop/harness.rs`; `*_tests.rs` beside `agent_loop.rs` |
 | Agent loop (integration) | Scripted-provider harness: `ScriptedProvider` fed a `StreamScript` queue, `agent_task`, `wait_for_published`, `flush_store` | `tests/agent_loop.rs` and `tests/agent_loop/` (`common.rs` holds helpers; one file per behaviour such as `approvals.rs`, `steering.rs`, `persistence.rs`) |

@@ -15,7 +15,7 @@ Flow and diagram: `docs/ui-architecture.md` section 1. Decisions: ADR-0011 (Sess
 1. Add a predicate to `src/ui/realm/steps.rs` over `(previous, now)`. Read the slice together with the session id (`moved`). A first root has no previous and moves every slice.
 2. Reset keys (the session id, the todo list) compare with `PartialEq`, never `Same`: a false "moved" there loses scroll, selection or the dwell. Other slices compare with `Same`.
 3. Call it from `observe_session` in order; it must be idempotent. An unguarded step reruns every frame and is a bug.
-4. If it calls the world, dispatch a `Command` through `AgentStore::dispatch`; never write the Session.
+4. If it calls the world, send a `Command` through a named Agent Store action; never write the Session.
 5. Add a `UiHarness` test: publish, assert the step ran, then publish an unrelated change and assert it did not run again.
 
 ## Derived, not stored

@@ -24,11 +24,11 @@ _Avoid_: Model, global state.
 Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or because the Session it publishes closed. It never returns to connected.
 
 **Agent Store**:
-The UI's one seam to the Agent: it holds the latest published Session, sends the Agent every Command through its actions (submit, cancel, decide, reply, set mode, set model, acknowledge a restoration, edit the shell Permission Rules, save a setting) and nothing else builds one, and records the Agent Link, the submission awaiting the Agent's answer, the Model ID picked and sent until the Session carries it, and the child agents with the history the Session no longer states: their launch order and the results the root delivered; and the Waiting Sessions in the order each first had something waiting, with the decisions and replies already sent, the questions declined with no Agent to hear it, and why the Agent did not apply a reply.
+The UI's agent client: what the UI knows about the Agent. It holds the latest published Session and the Agent Link, sends the Agent every Command, and keeps what the Session does not state: the submission awaiting the Agent's answer, the Model ID picked, the child agents' launch order and delivered results, and the Waiting Sessions with what the user already answered.
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Session View (the unrendered read access it wraps), Agent handle.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. The Config Prompt and the panel are mounted once and start afresh each time they are opened. Each fact has one owner and is written by the event that changes it, never copied in from the Model. It changes only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. Each fact has one owner and is written by the event that changes it, never copied in from the Model. It changes only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
