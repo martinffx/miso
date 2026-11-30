@@ -37,6 +37,7 @@ use crate::ui::realm::types::{Id, InterruptSource, RealmApp, SubmissionSource, U
 use crate::ui::store::agent::{
     AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone, mode, model_name, prompt_head,
 };
+use crate::ui::store::composer::CursorPlacement;
 use crate::ui::store::screen::{
     Base, Keys, PromptKind, Screen, screen, shown_prompt, waiting_prompt,
 };
@@ -135,31 +136,6 @@ impl Default for StartupSelectionMetadata {
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
             permissions: PermissionsOverview::default(),
-        }
-    }
-}
-
-/// Where the Composer cursor goes when the model replaces its text. `Start` and
-/// `AfterToken` are only honoured for single-line text; multi-line text always
-/// ends with the cursor at the end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CursorPlacement {
-    Start,
-    End,
-    /// Just after the first `n` characters, e.g. a slash command and its separator.
-    AfterToken(usize),
-}
-
-impl CursorPlacement {
-    fn offset(self, text: &str) -> usize {
-        debug_assert!(
-            self == Self::End || !text.contains('\n'),
-            "{self:?} is only honoured for single-line text"
-        );
-        match self {
-            Self::Start => 0,
-            Self::End => text.chars().count(),
-            Self::AfterToken(n) => n,
         }
     }
 }
