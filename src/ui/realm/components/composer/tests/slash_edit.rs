@@ -1,7 +1,7 @@
 use super::*;
 
 fn slash_edit(composer: &mut Composer, text: &str, cursor: usize) {
-    write_outside(composer, text, CursorPlacement::AfterToken(cursor));
+    preview_outside(composer, text, CursorPlacement::AfterToken(cursor));
     composer.resync();
 }
 

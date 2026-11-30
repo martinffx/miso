@@ -19,7 +19,7 @@ fn a_write_of_the_same_text_with_a_new_cursor_moves_the_next_key() {
         composer.on(&key(Key::Char(ch)));
     }
 
-    write_outside(&composer, "abcdef", CursorPlacement::AfterToken(2));
+    preview_outside(&composer, "abcdef", CursorPlacement::AfterToken(2));
     composer.on(&key(Key::Char('X')));
 
     assert_eq!(draft(&composer), "abXcdef");
@@ -136,7 +136,7 @@ fn an_outside_write_replaces_the_editor_text_before_the_next_key() {
     let mut composer = Composer::detached();
     composer.on(&key(Key::Char('a')));
 
-    write_outside(&composer, "outside", CursorPlacement::End);
+    preview_outside(&composer, "outside", CursorPlacement::End);
     composer.on(&key(Key::Char('!')));
 
     assert_eq!(draft(&composer), "outside!");
@@ -147,7 +147,7 @@ fn an_outside_write_replaces_the_editor_text_before_the_next_key() {
 fn an_outside_write_places_the_cursor_where_the_store_says() {
     let mut composer = Composer::detached();
 
-    write_outside(&composer, "/help foo", CursorPlacement::AfterToken(6));
+    preview_outside(&composer, "/help foo", CursorPlacement::AfterToken(6));
     composer.on(&key(Key::Char('X')));
 
     assert_eq!(draft(&composer), "/help Xfoo");
@@ -157,7 +157,7 @@ fn an_outside_write_places_the_cursor_where_the_store_says() {
 fn an_outside_write_is_shown_when_drawing_without_a_key() {
     let mut composer = Composer::detached();
 
-    write_outside(&composer, "previewed", CursorPlacement::End);
+    preview_outside(&composer, "previewed", CursorPlacement::End);
     let buffer = render_composer_buffer(&mut composer, 20, 3);
 
     assert!(buffer_row_string(&buffer, 1).contains("previewed"));
@@ -168,7 +168,7 @@ fn an_outside_write_keeps_the_keyboard() {
     let mut composer = Composer::detached();
     composer.attr(Attribute::Focus, AttrValue::Flag(true));
 
-    write_outside(&composer, "outside", CursorPlacement::End);
+    preview_outside(&composer, "outside", CursorPlacement::End);
     composer.on(&key(Key::Char('!')));
 
     assert!(matches!(
@@ -184,7 +184,7 @@ fn a_composer_without_the_keyboard_stays_without_it_after_an_outside_write() {
     let mut composer = Composer::detached();
     composer.attr(Attribute::Focus, AttrValue::Flag(false));
 
-    write_outside(&composer, "outside", CursorPlacement::End);
+    preview_outside(&composer, "outside", CursorPlacement::End);
     render_composer_buffer(&mut composer, 20, 3);
 
     assert!(matches!(

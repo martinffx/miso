@@ -96,16 +96,16 @@ fn replace_range_puts_the_cursor_after_the_replacement() {
 fn replace_range_over_the_limit_is_refused() {
     let mut editor = editor();
     let text = format!("{} @a", "x".repeat(31_997));
-    editor.restore(&text);
+    editor.set_text(&text, text.chars().count());
     editor.replace_range(32_000 - 2..32_000, "@longer.rs ");
     assert_eq!(editor.text(), text);
     assert!(editor.limit_error());
 }
 
 #[test]
-fn restored_text_over_the_limit_can_shrink_but_not_grow() {
+fn set_text_over_the_limit_can_shrink_but_not_grow() {
     let mut editor = editor();
-    editor.restore(&"x".repeat(32_002));
+    editor.set_text(&"x".repeat(32_002), 32_002);
     assert!(editor.limit_error());
     editor.on_key(&key(Key::Char('x')));
     assert_eq!(editor.text().len(), 32_002);

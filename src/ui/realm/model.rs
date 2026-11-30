@@ -1236,7 +1236,7 @@ impl<T: MisoTerminal> Model<T> {
             PickerEffect::Preview(preview) => {
                 self.composer_store
                     .borrow_mut()
-                    .write(&preview.text, CursorPlacement::AfterToken(preview.cursor));
+                    .preview(&preview.text, CursorPlacement::AfterToken(preview.cursor));
             }
             PickerEffect::Close { restore } => {
                 if let Some(draft) = restore {

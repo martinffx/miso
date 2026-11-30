@@ -223,19 +223,6 @@ impl TextEditor {
         self.cursor_index_hint = Some(0);
     }
 
-    /// Replaces the text and puts the cursor at its end, as when a draft is loaded. Text over the
-    /// input limit is kept but flagged: it can shrink, not grow.
-    pub(crate) fn restore(&mut self, text: &str) {
-        self.clear();
-        self.component.paste(text);
-        self.recount_lines();
-        self.line_count = self.line_count.max(1);
-        self.cursor_index_hint = Some(text.chars().count());
-        self.cursor_column_hint =
-            Some(text.rsplit('\n').next().unwrap_or_default().chars().count());
-        self.limit_error = !input_fits(text);
-    }
-
     /// Whether `action` may run: an insertion that would pass the input limit is refused, and
     /// the refusal is flagged.
     pub(crate) fn admits(&mut self, action: &EditAction) -> bool {

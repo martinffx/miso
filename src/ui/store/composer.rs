@@ -90,7 +90,7 @@ impl ComposerStore {
 
     /// Replaces the draft on another writer's behalf, such as a picker's preview. The hint is
     /// hidden and history is left alone until the next `edit`.
-    pub(crate) fn write(&mut self, text: &str, placement: CursorPlacement) {
+    pub(crate) fn preview(&mut self, text: &str, placement: CursorPlacement) {
         self.set(text, placement.offset(text));
         self.argument_hint.clear();
     }

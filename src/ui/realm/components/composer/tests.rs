@@ -72,8 +72,8 @@ fn draft(composer: &Composer) -> String {
 }
 
 /// What an outside writer, such as a picker's preview, does to the draft.
-fn write_outside(composer: &Composer, text: &str, placement: CursorPlacement) {
-    composer.store.borrow_mut().write(text, placement);
+fn preview_outside(composer: &Composer, text: &str, placement: CursorPlacement) {
+    composer.store.borrow_mut().preview(text, placement);
 }
 
 /// Loads `text` as the draft, as a restoration does, and shows it in the editor.

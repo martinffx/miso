@@ -63,7 +63,7 @@ The Screen (`src/ui/store/screen.rs`) is `Screen { base, prompt, keys }`, derive
 | `useEffect` | None. Work that reacts to the Session is a named step in `observe_session` with a predicate over the previous and the new root in `steps.rs`. |
 | `useRef`, measure-then-render | Local state clamped in the draw (the Checklist's scroll); a component's `desired_height` that the layout asks for. |
 | Controlled input | A store owns the value; the component renders it and dispatches each edit. Never the Model. |
-| Uncontrolled input | The Composer, which keeps its own input state. |
+| Uncontrolled input | A prompt note, which keeps its own input state in a `TextEditor`. The Composer is controlled: it renders the Composer Store's draft and dispatches each edit. |
 | `onClick` | A component's `on(event)`: changes its own state or dispatches to a store. |
 | Data fetching | A named Agent Store action (`submit`, `decide`, ...) out, the pinned root in. |
 | Reconciliation | None. `Memo` and `Same` skip derived work; ratatui diffs the buffer. |
