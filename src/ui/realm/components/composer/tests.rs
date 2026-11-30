@@ -32,6 +32,7 @@ fn sending_composer() -> (Composer, UnboundedReceiver<Command>) {
         Shared::new(AgentStore::detached().with_sink(tx)),
         Shared::default(),
         Shared::new(ComposerStore::new(Arc::default())),
+        Shared::default(),
     );
     (composer, rx)
 }
@@ -61,6 +62,7 @@ fn skill_composer() -> Composer {
         Shared::new(AgentStore::detached()),
         Shared::default(),
         Shared::new(ComposerStore::new(Arc::new(skills))),
+        Shared::default(),
     )
 }
 

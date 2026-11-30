@@ -83,11 +83,6 @@ impl ExitConfirmation {
         };
     }
 
-    #[cfg(test)]
-    pub fn is_armed(&self, now: Instant) -> bool {
-        matches!(self, Self::Armed { until, .. } if now < *until)
-    }
-
     /// Armed at `now` and `draft` is the very draft it was armed on.
     pub fn is_armed_on(&self, now: Instant, draft: &Arc<str>) -> bool {
         matches!(self, Self::Armed { until, draft: armed_on }
@@ -126,16 +121,6 @@ fn safe(text: &str) -> String {
     SafeText::from_raw(text).into_string()
 }
 
-#[cfg(test)]
-pub fn mode_line(
-    mode_id: &str,
-    exit: &ExitConfirmation,
-    now: Instant,
-    theme: &UiTheme,
-) -> Line<'static> {
-    mode_line_armed(mode_id, exit.is_armed(now), theme)
-}
-
 /// The Mode Line when the caller already knows whether the exit window is open.
 pub fn mode_line_armed(mode_id: &str, armed: bool, theme: &UiTheme) -> Line<'static> {
     if armed {
@@ -153,6 +138,17 @@ pub fn mode_line_armed(mode_id: &str, armed: bool, theme: &UiTheme) -> Line<'sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Mode Line for an exit confirmation read against `draft` at `now`.
+    fn mode_line(
+        mode_id: &str,
+        exit: &ExitConfirmation,
+        now: Instant,
+        draft: &Arc<str>,
+        theme: &UiTheme,
+    ) -> Line<'static> {
+        mode_line_armed(mode_id, exit.is_armed_on(now, draft), theme)
+    }
 
     fn text(line: &Line<'_>) -> String {
         line.spans.iter().map(|s| s.content.as_ref()).collect()
@@ -191,23 +187,28 @@ mod tests {
     #[test]
     fn armed_inside_window() {
         let now = Instant::now();
+        let draft: Arc<str> = Arc::from("");
         let mut exit = ExitConfirmation::default();
-        exit.arm(now, Arc::from(""));
-        assert!(exit.is_armed(now));
-        assert!(exit.is_armed(now + EXIT_CONFIRMATION_WINDOW - Duration::from_millis(1)));
+        exit.arm(now, draft.clone());
+        assert!(exit.is_armed_on(now, &draft));
+        assert!(exit.is_armed_on(
+            now + EXIT_CONFIRMATION_WINDOW - Duration::from_millis(1),
+            &draft
+        ));
     }
 
     #[test]
     fn not_armed_after_window() {
         let now = Instant::now();
+        let draft: Arc<str> = Arc::from("");
         let mut exit = ExitConfirmation::default();
-        exit.arm(now, Arc::from(""));
-        assert!(!exit.is_armed(now + EXIT_CONFIRMATION_WINDOW));
+        exit.arm(now, draft.clone());
+        assert!(!exit.is_armed_on(now + EXIT_CONFIRMATION_WINDOW, &draft));
     }
 
     #[test]
     fn disarmed_is_never_armed() {
-        assert!(!ExitConfirmation::Disarmed.is_armed(Instant::now()));
+        assert!(!ExitConfirmation::Disarmed.is_armed_on(Instant::now(), &Arc::from("")));
     }
 
     #[test]
@@ -276,6 +277,7 @@ mod tests {
             "plan",
             &ExitConfirmation::Disarmed,
             Instant::now(),
+            &Arc::from(""),
             &UiTheme::default(),
         );
         assert_eq!(text(&line), "  ⏵⏵ plan mode (shift+tab to cycle)");
@@ -284,10 +286,11 @@ mod tests {
     #[test]
     fn mode_line_shows_exit_prompt_while_armed() {
         let now = Instant::now();
+        let draft: Arc<str> = Arc::from("");
         let mut exit = ExitConfirmation::default();
-        exit.arm(now, Arc::from(""));
+        exit.arm(now, draft.clone());
         let theme = UiTheme::default();
-        let line = mode_line("code", &exit, now, &theme);
+        let line = mode_line("code", &exit, now, &draft, &theme);
         assert_eq!(text(&line), "  Press Ctrl-C again to exit");
         assert!(line.spans.iter().all(|s| s.style == theme.error_accent));
     }
@@ -295,12 +298,14 @@ mod tests {
     #[test]
     fn mode_line_returns_to_the_mode_once_the_window_passes() {
         let now = Instant::now();
+        let draft: Arc<str> = Arc::from("");
         let mut exit = ExitConfirmation::default();
-        exit.arm(now, Arc::from(""));
+        exit.arm(now, draft.clone());
         let line = mode_line(
             "code",
             &exit,
             now + EXIT_CONFIRMATION_WINDOW,
+            &draft,
             &UiTheme::default(),
         );
         assert_eq!(text(&line), "  ⏵⏵ code mode (shift+tab to cycle)");
@@ -309,7 +314,13 @@ mod tests {
     #[test]
     fn mode_line_styles_mode_in_accent_and_hint_muted() {
         let theme = UiTheme::default();
-        let line = mode_line("code", &ExitConfirmation::Disarmed, Instant::now(), &theme);
+        let line = mode_line(
+            "code",
+            &ExitConfirmation::Disarmed,
+            Instant::now(),
+            &Arc::from(""),
+            &theme,
+        );
         assert_eq!(line.spans[0].content, "  ⏵⏵ code mode");
         assert_eq!(line.spans[0].style, theme.accent_bold);
         assert_eq!(line.spans[1].content, " (shift+tab to cycle)");

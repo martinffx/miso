@@ -137,22 +137,4 @@ mod tests {
         store.settle(id);
         assert_eq!(store.take_restorations().text, ["a"]);
     }
-
-    #[test]
-    fn batches_buffered_across_a_wait_come_out_oldest_first() {
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut store = AgentStore::detached().with_sink(tx);
-        let (session, a, b) = (Uuid::new_v4(), restored("a"), restored("b"));
-        let id = store
-            .submit("hi".into(), AwaitingSource::Picker)
-            .expect("the Agent is there");
-        assert!(store.offer_restorations(session, std::slice::from_ref(&a)));
-        store.settle(id);
-        assert!(store.offer_restorations(session, std::slice::from_ref(&b)));
-
-        let taken = store.take_restorations();
-
-        assert_eq!(taken.text, ["a", "b"]);
-        assert_eq!(taken.acknowledgements.len(), 2);
-    }
 }

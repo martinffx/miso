@@ -6,8 +6,10 @@ use std::sync::Arc;
 
 use crate::command::registry::{SkillLookup, skill_named_by};
 use crate::skills::SkillCatalog;
-use crate::ui::realm::composer_history::ComposerHistory;
 use crate::ui::views::text::sanitize_terminal_text;
+use history::ComposerHistory;
+
+mod history;
 
 /// Where the cursor goes when the draft's text is replaced. `Start` and `AfterToken` are only
 /// honoured for single-line text; multi-line text always ends with the cursor at the end.

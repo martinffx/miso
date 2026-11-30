@@ -4,8 +4,7 @@ use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::types::{InterruptSource, SubmissionSource, UiMsg};
-use crate::ui::store::agent::{agent_gone, awaiting, prompt_head};
-use crate::ui::store::screen::waiting_prompt;
+use crate::ui::store::agent::{agent_gone, awaiting, composer_free};
 use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnInputs, TurnOverride, TurnSummary};
 use crate::ui::store::ui::{ActiveTheme, UiAction};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
@@ -158,9 +157,7 @@ pub(crate) fn send_submission(
     text: String,
     source: SubmissionSource,
 ) -> bool {
-    if awaiting(agent.borrow().state()).is_some()
-        || waiting_prompt(prompt_head(agent.borrow().state()).as_ref()).is_some()
-    {
+    if !composer_free(agent.borrow().state()) {
         return false;
     }
     ui.borrow_mut().dispatch(UiAction::DisarmExit);
@@ -195,6 +192,7 @@ impl Composer {
         agent: Shared<AgentStore>,
         ui: Shared<UiStore>,
         store: Shared<ComposerStore>,
+        turn: Shared<SessionTurnMemo>,
     ) -> Self {
         let ActiveTheme { name, theme } = ui.borrow().select(|ui| ui.theme.clone());
         Self {
@@ -205,7 +203,7 @@ impl Composer {
             // Never the store's draft, so the first key or draw loads it.
             synced: Arc::from(""),
             theme_name: name,
-            turn: Shared::default(),
+            turn,
             picker_route: Box::new(|| PickerRoute::Closed),
         }
     }
@@ -217,6 +215,7 @@ impl Composer {
             Shared::new(AgentStore::detached()),
             Shared::default(),
             Shared::new(ComposerStore::new(Arc::default())),
+            Shared::default(),
         )
     }
 
@@ -239,8 +238,7 @@ impl Composer {
     }
 
     /// Resets the editor to the store's text and cursor when another writer changed the draft
-    /// since the editor last matched it. The editor keeps whether it has the keyboard: rebuilding
-    /// it would drop that.
+    /// since the editor last matched it.
     fn resync(&mut self) {
         let (draft, cursor) = {
             let store = self.store.borrow();
@@ -249,17 +247,7 @@ impl Composer {
         if Arc::ptr_eq(&draft, &self.synced) {
             return;
         }
-        let focused =
-            self.editor
-                .query(Attribute::Focus)
-                .and_then(|found| match found.into_attr() {
-                    AttrValue::Flag(focused) => Some(focused),
-                    _ => None,
-                });
         self.editor.set_text_with_cursor(&draft, cursor);
-        if let Some(focused) = focused {
-            self.editor.set_focused(focused);
-        }
         self.synced = draft;
     }
 
@@ -380,7 +368,9 @@ impl Composer {
         let source = SubmissionSource::Composer {
             draft: text.clone(),
         };
-        send_submission(&self.agent, &self.ui, &self.turn, text, source);
+        if send_submission(&self.agent, &self.ui, &self.turn, text, source) {
+            self.editor.reset_cursor();
+        }
         None
     }
 
@@ -388,9 +378,7 @@ impl Composer {
     /// no approval or question owns the keys. Down with nothing to recall on an empty draft opens
     /// the Agents picker.
     fn recall(&mut self, step: HistoryStep) -> Option<UiMsg> {
-        if self.locked()
-            || waiting_prompt(prompt_head(self.agent.borrow().state()).as_ref()).is_some()
-        {
+        if !composer_free(self.agent.borrow().state()) {
             return None;
         }
         let opens_agents = match step {
@@ -540,8 +528,10 @@ impl Component for Composer {
         self.editor.state()
     }
 
-    fn perform(&mut self, cmd: Cmd) -> CmdResult {
-        self.editor.perform(cmd)
+    /// All editing goes through `on`, which tells the Composer Store; a command here would edit
+    /// the text behind its back.
+    fn perform(&mut self, _cmd: Cmd) -> CmdResult {
+        CmdResult::NoChange
     }
 }
 

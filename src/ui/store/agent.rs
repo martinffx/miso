@@ -60,6 +60,13 @@ pub(crate) fn agent_gone(state: &AgentState) -> bool {
     state.link != AgentLink::Connected
 }
 
+/// Selector: the Composer is free to send or recall: no submission awaits the Agent's answer and
+/// no approval or question waits on the user.
+pub(crate) fn composer_free(state: &AgentState) -> bool {
+    awaiting(state).is_none()
+        && crate::ui::store::screen::waiting_prompt(prompt_head(state).as_ref()).is_none()
+}
+
 /// Selector: the error to show when the Agent is gone, none while it is connected.
 pub(crate) fn agent_error(state: &AgentState) -> Option<&'static str> {
     agent_gone(state).then_some(AGENT_COMMAND_CHANNEL_CLOSED_ERROR)

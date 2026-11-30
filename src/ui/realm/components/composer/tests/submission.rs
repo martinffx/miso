@@ -213,3 +213,31 @@ fn the_composer_is_locked_exactly_while_a_submission_is_awaiting() {
     composer.on(&key(Key::Char('b')));
     assert_eq!(draft(&composer), "ab", "unlocked once settled");
 }
+
+#[test]
+fn submitting_shows_the_cursor_and_restarts_its_blink() {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    let now = Arc::new(Mutex::new(Instant::now()));
+    let reader = now.clone();
+    let (composer, _rx) = sending_composer();
+    let mut composer = composer.with_clock(Arc::new(move || *reader.lock().unwrap()));
+    composer.attr(Attribute::Focus, AttrValue::Flag(true));
+    composer.on(&key(Key::Char('h')));
+    composer.on(&key(Key::Char('i')));
+    let cursor_shown = |composer: &mut Composer| {
+        let buffer = render_composer_buffer(composer, 12, 3);
+        buffer[(4, 1)]
+            .style()
+            .add_modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    };
+    assert!(cursor_shown(&mut composer));
+    *now.lock().unwrap() += Duration::from_millis(500);
+    assert!(!cursor_shown(&mut composer), "the blink hid the cursor");
+    *now.lock().unwrap() += Duration::from_millis(100);
+
+    composer.on(&key(Key::Enter));
+
+    assert!(cursor_shown(&mut composer));
+}

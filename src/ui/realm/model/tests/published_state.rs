@@ -165,6 +165,26 @@ fn restorations_appear_in_the_publish_that_fails_the_submission() {
 }
 
 #[test]
+fn a_batch_buffered_across_the_wait_lands_behind_the_batch_of_the_settling_publish() {
+    let (mut model, mut rx) = sink_realm_model();
+    let id = submit_draft(&mut model, &mut rx, "draft");
+    model.update_published(|session| reject_restored_user_turn(session, "A"));
+    assert_eq!(model.composer_text(), "draft");
+
+    model.update_published(|session| {
+        reject_restored_user_turn(session, "B");
+        session.live_mut().set_submission(
+            id,
+            Err(crate::agent::protocol::AgentError::Other(
+                "disk full".into(),
+            )),
+        );
+    });
+
+    assert_eq!(model.composer_text(), "B\n\nA\n\ndraft");
+}
+
+#[test]
 fn ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change() {
     let (mut model, _rx) = drained_model();
     model.publish(streaming_root());
