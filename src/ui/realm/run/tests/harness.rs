@@ -490,8 +490,20 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// Gives both prompts a real dwell; a test Runtime starts with none.
     pub(super) fn set_prompt_dwell(&mut self, dwell: std::time::Duration) {
-        self.permission_prompt.borrow_mut().set_dwell(dwell);
-        self.question_prompt.borrow_mut().set_dwell(dwell);
+        if let Some(prompt) = self
+            .component_mut::<crate::ui::realm::components::permission_prompt::PermissionPrompt>(
+                Id::Approval,
+            )
+        {
+            prompt.set_dwell(dwell);
+        }
+        if let Some(prompt) = self
+            .component_mut::<crate::ui::realm::components::question_prompt::QuestionPrompt>(
+                Id::Question,
+            )
+        {
+            prompt.set_dwell(dwell);
+        }
     }
 
     pub(super) fn validation_app() -> ApplicationResult<RealmApp> {
@@ -599,25 +611,6 @@ impl<T: MisoTerminal> Runtime<T> {
     /// The terminal's width as of the latest `Resized`.
     pub(super) fn terminal_width(&self) -> u16 {
         self.ui.borrow().select(terminal_size).0
-    }
-
-    /// The frame's layout at `width` by `height` for `stream_line_count` live lines.
-    pub(super) fn measure_layout(
-        &mut self,
-        width: u16,
-        height: u16,
-        stream_line_count: usize,
-    ) -> Layout {
-        let prompt = self.screen().prompt;
-        let activity_visible = self.activity_visible();
-        app::measure_with_stream(
-            &mut self.app,
-            prompt,
-            (width, height),
-            activity_visible,
-            stream_line_count,
-        )
-        .layout
     }
 
     /// The frame's layout at `width` by `height`, as the App view measures it.

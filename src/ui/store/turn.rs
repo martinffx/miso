@@ -3,8 +3,8 @@
 //! Agent Store's root, the failure on show, the Interrupted hold and the override the UI wrote.
 //!
 //! History-dependent state lives in [`TurnState`], a reducer slice of the UI Store: the override,
-//! the failure notice, the hold ordinal and the two acknowledgement cursors (`handled_error`,
-//! `last_shown`).
+//! the failure notice, the hold ordinal and the cursors the steps keep (`handled_error`,
+//! `last_shown`, `shown_prompt` and the reported `preparation` epochs).
 
 use crate::agent::protocol::AgentError;
 use crate::agent::types::{
@@ -12,7 +12,10 @@ use crate::agent::types::{
 };
 use crate::identity::{Same, same_map, same_vec_by};
 use crate::ui::store::AgentStore;
+use crate::ui::store::screen::PromptKind;
+use std::collections::HashMap;
 use std::sync::Arc;
+use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum TurnSummary {
@@ -112,6 +115,11 @@ pub(crate) struct TurnState {
     /// What the Session said on its own when the git probe last looked, so work that ends under
     /// an error shown over it still probes.
     pub last_own: TurnSummary,
+    /// The approval or question the shown-prompt step last acted on.
+    pub shown_prompt: Option<PromptKind>,
+    /// The last preparation epoch reported, by owning Session. Each batch has its own epoch, so
+    /// an identical batch after a resubmit is reported again and a skipped version loses nothing.
+    pub preparation: HashMap<Uuid, u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +137,10 @@ pub(crate) enum TurnAction {
         shown: TurnSummary,
         own: TurnSummary,
     },
+    /// The shown-prompt step acted on this approval or question, or on none.
+    PromptShown(Option<PromptKind>),
+    /// The preparation failures of `owner` were reported at this epoch.
+    PreparationReported { owner: Uuid, epoch: u64 },
 }
 
 impl TurnState {
@@ -177,6 +189,10 @@ impl TurnState {
             TurnAction::Seen { shown, own } => {
                 self.last_shown = shown;
                 self.last_own = own;
+            }
+            TurnAction::PromptShown(kind) => self.shown_prompt = kind,
+            TurnAction::PreparationReported { owner, epoch } => {
+                self.preparation.insert(owner, epoch);
             }
         }
         self

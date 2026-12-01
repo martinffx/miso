@@ -193,14 +193,14 @@ fn picker_state_changes_do_not_affect_projection_state() {
             .unwrap();
     model.publish(session);
     let text = live_text(&mut model);
-    let before_projection = (model.ui.borrow().transcript().committed_line_cursor(), text);
+    let before_projection = (model.ui.borrow().live_tail().committed_line_cursor, text);
 
     type_text(&mut model, "/");
     send_key(&mut model, tuirealm::event::Key::Esc);
 
     let text = live_text(&mut model);
     assert_eq!(
-        (model.ui.borrow().transcript().committed_line_cursor(), text),
+        (model.ui.borrow().live_tail().committed_line_cursor, text),
         before_projection
     );
 }

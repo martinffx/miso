@@ -215,7 +215,7 @@ fn file_picker_append_after_a_newline_keeps_the_draft_height_and_ranks_the_query
 
     type_text(&mut model, "@");
     finish_file_search(&mut model, &["src/main.rs", "tests/main.rs"]);
-    let one_line_height = model.measure_layout(80, 24, 0).composer_height;
+    let one_line_height = model.layout_at(80, 24).composer_height;
     send_key_with_modifiers(
         &mut model,
         tuirealm::event::Key::Enter,
@@ -224,10 +224,7 @@ fn file_picker_append_after_a_newline_keeps_the_draft_height_and_ranks_the_query
     type_text(&mut model, "t");
 
     assert_eq!(model.composer_store.borrow().line_count(), 2);
-    assert_eq!(
-        model.measure_layout(80, 24, 0).composer_height,
-        one_line_height + 1
-    );
+    assert_eq!(model.layout_at(80, 24).composer_height, one_line_height + 1);
     let rows = rendered_picker(&mut model);
     assert!(
         rows.iter().any(|row| {
@@ -248,7 +245,7 @@ fn file_picker_backspace_keeps_the_draft_height_and_reranks_the_query() {
     type_text(&mut model, "@");
     finish_file_search(&mut model, &["src/main.rs", "tests/main.rs"]);
     type_text(&mut model, "t");
-    let one_line_height = model.measure_layout(80, 24, 0).composer_height;
+    let one_line_height = model.layout_at(80, 24).composer_height;
     send_key_with_modifiers(
         &mut model,
         tuirealm::event::Key::Enter,
@@ -258,10 +255,7 @@ fn file_picker_backspace_keeps_the_draft_height_and_reranks_the_query() {
     send_key(&mut model, tuirealm::event::Key::Backspace);
 
     assert_eq!(model.composer_store.borrow().line_count(), 1);
-    assert_eq!(
-        model.measure_layout(80, 24, 0).composer_height,
-        one_line_height
-    );
+    assert_eq!(model.layout_at(80, 24).composer_height, one_line_height);
     let rows = rendered_picker(&mut model);
     assert!(
         rows.iter().any(|row| {

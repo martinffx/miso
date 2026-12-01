@@ -138,7 +138,7 @@ State goes in a store only if someone besides its owner reads it: the layout, th
 - **Prompts** select their head through a value memo and call their setters only when it changes, so tabs, scroll and arming survive republishes. The Question prompt reads its failure text from the Agent Store and drops drafts when the root Session id changes.
 - **Checklist** resets its own scroll when the todos, the settled count or its expansion change; paging is a UI Store request. Config and Permissions are mounted once and reset their drafts when opened.
 - **Interrupt.** `interrupt_action(&AgentStore, &UiStore, &ComposerStore) -> InterruptAction` is a pure function. The focused component calls it on Ctrl-C or Esc and carries out the result: deny or cancel its own prompt call, cancel active work, clear the draft, or arm or confirm exit.
-- **Measure.** `trait Measure { fn desired_height(&self, width: u16, budget: u16) -> u16; }` on the Composer, the prompts, the Picker, the StreamSection, the Checklist and AgentBlocks.
+- **Measure.** `trait Measure { fn desired_height(&mut self, width: u16, budget: u16) -> u16; }` on the Composer, the prompts, the Picker, the StreamSection, the Checklist and AgentBlocks.
 
 ### Runtime, steps and App view
 

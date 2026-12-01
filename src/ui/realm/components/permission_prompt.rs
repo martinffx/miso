@@ -353,16 +353,6 @@ impl PermissionPrompt {
         self.sync();
     }
 
-    pub(crate) fn view(&mut self, frame: &mut Frame, area: Rect) {
-        self.sync();
-        self.panel.view(frame, area);
-    }
-
-    pub(crate) fn desired_height(&mut self, width: u16) -> u16 {
-        self.sync();
-        self.panel.desired_height(width)
-    }
-
     #[cfg(test)]
     pub(crate) fn set_dwell(&mut self, dwell: std::time::Duration) {
         self.panel.set_dwell(dwell);
@@ -375,20 +365,19 @@ impl PermissionPrompt {
     }
 }
 
-/// The mounted component: the prompt on screen. It draws itself, takes its own keys and sends
-/// each decision through the Agent Store; the Runtime reads
-/// the height and whether a frame drew it through the shared handle.
-pub(crate) struct ApprovalMount(pub(crate) Shared<PermissionPrompt>);
-
-impl Measure for ApprovalMount {
+impl Measure for PermissionPrompt {
+    /// A prompt opened since the last call is rebuilt first, so the frame it opens in measures
+    /// the fresh panel.
     fn desired_height(&mut self, width: u16, _budget: u16) -> u16 {
-        self.0.borrow_mut().desired_height(width)
+        self.sync();
+        self.panel.desired_height(width)
     }
 }
 
-impl Component for ApprovalMount {
+impl Component for PermissionPrompt {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        self.0.borrow_mut().view(frame, area);
+        self.sync();
+        self.panel.view(frame, area);
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -406,10 +395,10 @@ impl Component for ApprovalMount {
     }
 }
 
-impl AppComponent<UiMsg, NoUserEvent> for ApprovalMount {
+impl AppComponent<UiMsg, NoUserEvent> for PermissionPrompt {
     fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
         let key = event.as_keyboard()?;
-        self.0.borrow_mut().on_key(key);
+        self.on_key(key);
         None
     }
 }

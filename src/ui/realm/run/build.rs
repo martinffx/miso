@@ -10,21 +10,20 @@ use super::startup::StartupSelectionMetadata;
 use super::{FRAME_INTERVAL, Runtime};
 use crate::ui::realm::components::activity::ActivityRow;
 use crate::ui::realm::components::agent_blocks::AgentBlocks;
-use crate::ui::realm::components::config_prompt::{ConfigMount, ConfigPrompt};
+use crate::ui::realm::components::config_prompt::ConfigPrompt;
 use crate::ui::realm::components::inspector::AgentInspector;
 use crate::ui::realm::components::mode_line::ModeLine;
-use crate::ui::realm::components::permission_prompt::{ApprovalMount, PermissionPrompt};
+use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::PermissionsPanel;
 use crate::ui::realm::components::picker::{ModalStartup, Picker};
 use crate::ui::realm::components::prompt::{Clock, system_clock};
-use crate::ui::realm::components::question_prompt::{QuestionMount, QuestionPrompt};
+use crate::ui::realm::components::question_prompt::QuestionPrompt;
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::components::todos::Checklist;
 use crate::ui::realm::components::{Composer, GlobalEvents};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
 use crate::ui::realm::interrupt::Interrupter;
-use crate::ui::realm::steps;
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp};
 use crate::ui::store::ui::{ActiveTheme, UiAction};
@@ -107,11 +106,19 @@ impl<T: MisoTerminal> Runtime<T> {
         let composer_store =
             Shared::new(ComposerStore::new(opts.selection_metadata.skills.clone()));
         let session_turn = Shared::default();
+        let interrupter = Interrupter::new(
+            agent.clone(),
+            ui.clone(),
+            composer_store.clone(),
+            session_turn.clone(),
+            opts.clock.clone(),
+        );
         let composer = Composer::new(
             agent.clone(),
             ui.clone(),
             composer_store.clone(),
             session_turn.clone(),
+            interrupter.clone(),
         )
         .with_clock(opts.clock.clone())
         .with_modes(
@@ -125,13 +132,6 @@ impl<T: MisoTerminal> Runtime<T> {
             opts.theme.clone(),
             opts.clock.clone(),
         );
-        let interrupter = Interrupter::new(
-            agent.clone(),
-            ui.clone(),
-            composer_store.clone(),
-            session_turn.clone(),
-            opts.clock.clone(),
-        );
         let permission_prompt = PermissionPrompt::new(
             agent.clone(),
             ui.clone(),
@@ -140,18 +140,20 @@ impl<T: MisoTerminal> Runtime<T> {
         );
         let question_prompt =
             QuestionPrompt::new(agent.clone(), ui.clone(), opts.clock.clone(), interrupter);
+        let mut app = Self::app_with_composer(composer, parts.listener_cfg)?;
+        // The approval, question and Config prompts: each is the prompt on screen while it is
+        // shown, drawing itself, taking its keys and answering the layout's `Measure`.
+        app.mount(Id::Approval, Box::new(permission_prompt), Vec::new())?;
+        app.mount(Id::Question, Box::new(question_prompt), Vec::new())?;
+        app.mount(Id::Config, Box::new(config_prompt), Vec::new())?;
         let mut model = Self {
-            app: Self::app_with_composer(composer, parts.listener_cfg)?,
+            app,
             terminal: opts.terminal,
             agent,
             ui,
             #[cfg(test)]
             publisher: parts.publisher,
             observed: None,
-            permission_prompt: Shared::new(permission_prompt),
-            question_prompt: Shared::new(question_prompt),
-            config_prompt: Shared::new(config_prompt),
-            cursors: steps::Cursors::default(),
             composer_store,
             session_turn,
             animation_start: (opts.clock)(),
@@ -168,7 +170,7 @@ impl<T: MisoTerminal> Runtime<T> {
         model.mount_checklist()?;
         model.mount_inspector()?;
         model.mount_footer(parts.spawn_file_reference_search)?;
-        model.mount_prompts()?;
+        model.mount_permissions()?;
         model.read_terminal_size();
         Ok(model)
     }
@@ -256,24 +258,8 @@ impl<T: MisoTerminal> Runtime<T> {
         )
     }
 
-    /// Mounts the two prompts. Each is the prompt on screen while it is shown: it draws itself
-    /// and takes its keys.
-    fn mount_prompts(&mut self) -> ApplicationResult<()> {
-        self.app.mount(
-            Id::Approval,
-            Box::new(ApprovalMount(self.permission_prompt.clone())),
-            Vec::new(),
-        )?;
-        self.app.mount(
-            Id::Question,
-            Box::new(QuestionMount(self.question_prompt.clone())),
-            Vec::new(),
-        )?;
-        self.app.mount(
-            Id::Config,
-            Box::new(ConfigMount(self.config_prompt.clone())),
-            Vec::new(),
-        )?;
+    /// Mounts the permissions panel, which selects from the Agent Store and the UI Store.
+    fn mount_permissions(&mut self) -> ApplicationResult<()> {
         self.app.mount(
             Id::Permissions,
             Box::new(PermissionsPanel::new(

@@ -28,11 +28,9 @@ fn composer_beside_modal() -> Composer {
 /// A Composer whose Agent takes the Commands it sends, which the test reads from the receiver.
 fn sending_composer() -> (Composer, UnboundedReceiver<Command>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let composer = Composer::new(
-        Shared::new(AgentStore::detached().with_sink(tx)),
-        Shared::default(),
-        Shared::new(ComposerStore::new(Arc::default())),
-        Shared::default(),
+    let composer = Composer::over(
+        AgentStore::detached().with_sink(tx),
+        ComposerStore::new(Arc::default()),
     );
     (composer, rx)
 }
@@ -58,12 +56,7 @@ fn skill_composer() -> Composer {
         None,
         &crate::config::ToolLimits::default(),
     );
-    Composer::new(
-        Shared::new(AgentStore::detached()),
-        Shared::default(),
-        Shared::new(ComposerStore::new(Arc::new(skills))),
-        Shared::default(),
-    )
+    Composer::over(AgentStore::detached(), ComposerStore::new(Arc::new(skills)))
 }
 
 /// The draft the Composer Store holds.

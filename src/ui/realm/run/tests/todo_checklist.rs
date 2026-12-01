@@ -243,7 +243,7 @@ fn replaced_todos_reset_the_scroll_once_at_the_publish_not_at_the_draw() {
 /// The rows the checklist is given at the model's current size.
 fn todo_rows_given(model: &mut Runtime<FakeTerminal>) -> usize {
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    usize::from(model.measure_layout(width, height, 0).todo_height)
+    usize::from(model.layout_at(width, height).todo_height)
 }
 
 #[test]
@@ -533,7 +533,13 @@ fn todo_picker_precedence_and_resize_preserve_usable_layout() {
         model.draw();
         assert!(model.terminal.as_ref().unwrap().last_height <= height);
         assert_eq!(model.composer_text(), "first\nsecond\nthird");
-        let metrics = model.measure_layout(120, height, 100);
+        model.ui.borrow_mut().show_transcript_for_test(
+            std::sync::Arc::new(crate::ui::views::projection::RenderedSession::from_lines(
+                vec![Line::from("line"); 100],
+            )),
+            0,
+        );
+        let metrics = model.layout_at(120, height);
         let areas = metrics.areas(ratatui::layout::Rect::new(0, 0, 120, height));
         assert!(areas.todos.bottom() <= areas.composer.y);
         assert!(areas.composer.bottom() <= areas.status.y);

@@ -16,7 +16,6 @@ struct Rig {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     composer: Shared<ComposerStore>,
-    cursors: Cursors,
     observed: Option<Session>,
     sent: UnboundedReceiver<Command>,
 }
@@ -31,7 +30,6 @@ impl Rig {
             agent,
             ui: Shared::default(),
             composer: Shared::new(ComposerStore::new(Arc::default())),
-            cursors: Cursors::default(),
             observed: None,
             sent,
         }
@@ -66,9 +64,8 @@ impl Rig {
             &self.agent,
             &self.ui,
             &self.composer,
-            &mut self.cursors,
         );
-        shown_prompt(&mut self.cursors, &self.agent, &self.ui);
+        shown_prompt(&self.agent, &self.ui);
         refocus
     }
 
@@ -307,7 +304,7 @@ fn a_prompt_appearing_closes_the_picker_once() {
 }
 
 #[test]
-fn a_preparation_failure_is_shown_once_per_batch_and_an_agent_error_shows_over_it() {
+fn a_preparation_failure_is_shown_once_per_batch() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
     let failures = || {
@@ -390,26 +387,44 @@ fn the_interrupted_hold_is_released_once_the_cancelled_turn_settles() {
 
 #[test]
 fn the_root_and_each_child_report_their_own_preparation_batch_once() {
-    let batch = |token: &str| {
-        vec![crate::agent::protocol::PreparationFailure {
-            token: token.into(),
-            reason: crate::agent::protocol::PreparationFailureReason::MissingFile,
-        }]
-    };
     let mut rig = Rig::new();
     rig.publish(|_| {});
     assert_eq!(rig.notice(), None, "an empty batch reports nothing");
 
+    rig.publish(|session| session.live_mut().set_preparation_failures(batch("@root")));
+    assert_eq!(rig.notice().as_deref(), Some("@root: file not found"));
+
+    rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
     rig.publish(|session| {
-        session.live_mut().set_preparation_failures(batch("@root"));
         let mut child = Session::default();
         child.live_mut().set_preparation_failures(batch("@child"));
         session.live_mut().put_child(child);
     });
-    // Both are reported; the child's, listed after the root's, is the one left on show.
+    // Only the child's batch is new: the root's is not shown over it again.
     assert_eq!(rig.notice().as_deref(), Some("@child: file not found"));
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
-    rig.publish(|session| session.live_mut().set_mode("plan"));
+    rig.publish(|session| session.live_mut().put_child(Session::default()));
+    assert_eq!(rig.notice(), None, "neither batch is reported again");
+}
+
+#[test]
+fn a_child_publish_with_no_failures_does_not_report_the_root_batch_again() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    rig.publish(|session| session.live_mut().set_preparation_failures(batch("@root")));
+    assert_eq!(rig.notice().as_deref(), Some("@root: file not found"));
+
+    rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
+    // The children moved, so the preparation step runs; the root's epoch is already reported.
+    rig.publish(|session| session.live_mut().put_child(Session::default()));
+
     assert_eq!(rig.notice(), None);
+}
+
+fn batch(token: &str) -> Vec<crate::agent::protocol::PreparationFailure> {
+    vec![crate::agent::protocol::PreparationFailure {
+        token: token.into(),
+        reason: crate::agent::protocol::PreparationFailureReason::MissingFile,
+    }]
 }

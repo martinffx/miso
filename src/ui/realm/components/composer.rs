@@ -1,6 +1,6 @@
 use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
 use crate::ui::realm::components::activity::activity_props;
-use crate::ui::realm::components::prompt::{Clock, system_clock};
+use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::layout::Measure;
@@ -139,21 +139,16 @@ pub(crate) fn send_submission(
 }
 
 impl Composer {
-    /// A Composer over the stores it selects from and dispatches to.
+    /// A Composer over the stores it selects from and dispatches to, pressing interrupt keys
+    /// through `interrupter`.
     pub fn new(
         agent: Shared<AgentStore>,
         ui: Shared<UiStore>,
         store: Shared<ComposerStore>,
         turn: Shared<SessionTurnMemo>,
+        interrupter: Interrupter,
     ) -> Self {
         let ActiveTheme { name, theme } = ui.borrow().select(|ui| ui.theme.clone());
-        let interrupter = Interrupter::new(
-            agent.clone(),
-            ui.clone(),
-            store.clone(),
-            turn.clone(),
-            system_clock(),
-        );
         Self {
             editor: TextEditor::new(theme),
             agent,
@@ -173,12 +168,22 @@ impl Composer {
     /// A Composer over stores with no Agent behind them, for tests.
     #[cfg(test)]
     pub(crate) fn detached() -> Self {
-        Self::new(
-            Shared::new(AgentStore::detached()),
-            Shared::default(),
-            Shared::new(ComposerStore::new(Arc::default())),
-            Shared::default(),
-        )
+        Self::over(AgentStore::detached(), ComposerStore::new(Arc::default()))
+    }
+
+    /// A Composer over `agent` and `store` with fresh UI and turn state, for tests.
+    #[cfg(test)]
+    pub(crate) fn over(agent: AgentStore, store: ComposerStore) -> Self {
+        let (agent, ui, store) = (Shared::new(agent), Shared::default(), Shared::new(store));
+        let turn = Shared::default();
+        let interrupter = Interrupter::new(
+            agent.clone(),
+            ui.clone(),
+            store.clone(),
+            turn.clone(),
+            crate::ui::realm::components::prompt::system_clock(),
+        );
+        Self::new(agent, ui, store, turn, interrupter)
     }
 
     /// Shift-Tab cycles through `modes`, starting from `startup_mode` until a Session carries one.
@@ -190,7 +195,6 @@ impl Composer {
 
     /// Reads time from `clock` instead of the wall clock.
     pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
-        self.interrupter = self.interrupter.with_clock(clock.clone());
         self.editor = self.editor.with_clock(clock);
         self
     }

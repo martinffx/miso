@@ -13,7 +13,7 @@ fn streaming_snapshot_updates_live_projection_without_committed_history() {
 
     model.publish(session);
 
-    assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 1);
+    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 1);
     assert_eq!(
         normalize_rendered_text(&live_text(&mut model)),
         "\n⏺ partial"
@@ -71,7 +71,7 @@ fn finalized_assistant_snapshot_without_terminal_commits_stable_projection() {
 
     model.publish(session);
 
-    assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 4);
+    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 4);
     assert_eq!(live_text(&mut model), "");
 }
 
@@ -92,7 +92,7 @@ fn finalized_snapshot_commits_history_through_terminal() {
     let terminal = model.terminal.as_ref().unwrap();
     assert_eq!(terminal.inserted.len(), 1);
     assert_eq!(terminal.inserted[0].len(), 2);
-    assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 2);
+    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 2);
 }
 
 #[test]
@@ -110,15 +110,11 @@ fn new_session_snapshot_resets_stale_committed_cursor_state() {
             .unwrap();
 
     model.publish(old_session);
-    model
-        .ui
-        .borrow_mut()
-        .transcript_mut()
-        .set_committed_line_cursor_for_test(5);
+    model.ui.borrow_mut().set_committed_line_cursor_for_test(5);
 
     model.publish(session);
 
-    assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 1);
+    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 1);
     assert_eq!(live_text(&mut model), "");
 }
 
@@ -136,7 +132,7 @@ fn empty_new_session_clears_previous_stream_content() {
     model.publish(old_session);
     model.publish(new_session);
 
-    assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 0);
+    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 0);
     assert_eq!(live_text(&mut model), "");
 }
 
@@ -158,7 +154,7 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
     model.publish(session.clone());
     model.draw();
     let minimum = model.terminal.as_ref().unwrap().last_height;
-    let committed = model.ui.borrow().transcript().committed_line_cursor();
+    let committed = model.ui.borrow().live_tail().committed_line_cursor;
     let id = session
         .create_pending_user_turn(UserMessage::new("k"))
         .unwrap();
@@ -182,7 +178,7 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
                 .contains("> k"))
     );
     assert_eq!(
-        model.ui.borrow().transcript().committed_line_cursor(),
+        model.ui.borrow().live_tail().committed_line_cursor,
         committed
     );
 
@@ -214,7 +210,7 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
                 .contains("> line 19"))
     );
     assert_eq!(
-        model.ui.borrow().transcript().committed_line_cursor(),
+        model.ui.borrow().live_tail().committed_line_cursor,
         committed
     );
 
@@ -274,7 +270,7 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
     assert_eq!(model.terminal.as_ref().unwrap().last_height, 12);
     assert!(live_text(&mut model).contains("> last"));
     assert!(activity_text(&model).contains("Reading files"));
-    assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 1);
+    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 1);
 
     model.close_picker();
     set_composer_lines(&mut model, 1);
@@ -283,7 +279,7 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
     model.draw();
     assert!(model.terminal.as_ref().unwrap().last_height < 12);
     assert!(live_text(&mut model).is_empty());
-    assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 1);
+    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 1);
     let history: Vec<_> = model
         .terminal
         .as_ref()
@@ -315,15 +311,15 @@ fn finalized_snapshot_does_not_advance_commit_when_terminal_insert_fails() {
 
     model.publish(session);
 
-    assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 0);
+    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 0);
     assert_eq!(normalize_rendered_text(&live_text(&mut model)), "⏺ hi");
     model.draw();
-    assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 0);
+    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 0);
     model.terminal.as_mut().unwrap().fail_insert = false;
     model.draw();
     model.draw();
     assert_eq!(model.terminal.as_ref().unwrap().inserted.len(), 1);
-    assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 1);
+    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 1);
 }
 
 #[test]

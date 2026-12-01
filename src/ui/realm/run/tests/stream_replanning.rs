@@ -28,22 +28,22 @@ fn streaming_text_tick_updates_activity_without_replanning_projection() {
 
     model.publish(session);
     let live_text_before = live_text(&mut model);
-    let committed_before = model.ui.borrow().transcript().committed_line_cursor();
+    let committed_before = model.ui.borrow().live_tail().committed_line_cursor;
     model.prepare_frame();
-    let rendered_before = Arc::clone(model.ui.borrow().transcript().rendered());
+    let rendered_before = model.ui.borrow().live_tail().rendered;
 
     clock.advance(Duration::from_millis(250));
     model.begin_frame();
     model.prepare_frame();
 
     assert!(
-        Arc::ptr_eq(&rendered_before, model.ui.borrow().transcript().rendered()),
+        Arc::ptr_eq(&rendered_before, &model.ui.borrow().live_tail().rendered),
         "a tick with streaming text keeps the plan"
     );
     assert_eq!(activity_text(&model), "⠙ working...");
     assert_eq!(live_text(&mut model), live_text_before);
     assert_eq!(
-        model.ui.borrow().transcript().committed_line_cursor(),
+        model.ui.borrow().live_tail().committed_line_cursor,
         committed_before
     );
 }
@@ -73,17 +73,17 @@ fn running_thinking_replans_the_projection_on_every_phase() {
 
     model.publish(session);
     model.prepare_frame();
-    let mut previous = Arc::clone(model.ui.borrow().transcript().rendered());
+    let mut previous = model.ui.borrow().live_tail().rendered;
 
     for _ in 0..3 {
         clock.advance(Duration::from_millis(250));
         model.begin_frame();
         model.prepare_frame();
         assert!(
-            !Arc::ptr_eq(&previous, model.ui.borrow().transcript().rendered()),
+            !Arc::ptr_eq(&previous, &model.ui.borrow().live_tail().rendered),
             "a phase while reasoning runs replans"
         );
-        previous = Arc::clone(model.ui.borrow().transcript().rendered());
+        previous = model.ui.borrow().live_tail().rendered;
     }
     assert!(live_text(&mut model).contains("checking files"));
 }
@@ -110,8 +110,7 @@ fn the_phase_replans_only_while_the_published_turns_have_running_reasoning() {
             }),
     )
     .unwrap();
-    let plan =
-        |model: &Runtime<FakeTerminal>| Arc::clone(model.ui.borrow().transcript().rendered());
+    let plan = |model: &Runtime<FakeTerminal>| model.ui.borrow().live_tail().rendered;
     // Whether the next 250 ms phase replans the Stream Section.
     let phase_replans = |model: &mut Runtime<FakeTerminal>| {
         let before = plan(model);
@@ -177,12 +176,12 @@ fn a_reasoning_turn_replans_the_stream_at_most_four_times_a_second() {
     model.prepare_frame();
 
     // A second of frames at the 16 ms frame clock (62 x 16 ms = 992 ms).
-    let mut plans = vec![Arc::as_ptr(model.ui.borrow().transcript().rendered())];
+    let mut plans = vec![Arc::as_ptr(&model.ui.borrow().live_tail().rendered)];
     for _ in 0..62 {
         clock.advance(Duration::from_millis(16));
         model.begin_frame();
         model.prepare_frame();
-        let plan = Arc::as_ptr(model.ui.borrow().transcript().rendered());
+        let plan = Arc::as_ptr(&model.ui.borrow().live_tail().rendered);
         if plans.last() != Some(&plan) {
             plans.push(plan);
         }
@@ -291,14 +290,14 @@ fn composer_changed_replans_latest_session_without_new_snapshot() {
     .unwrap();
 
     model.publish(session);
-    assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 0);
+    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 0);
 
     model.terminal.as_mut().unwrap().fail_insert = false;
 
     model.composer_store.borrow_mut().edit("a\nb\nc\nd", 0);
     model.prepare_frame();
 
-    assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 5);
+    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 5);
     let terminal = model.terminal.as_ref().unwrap();
     assert_eq!(terminal.inserted.len(), 1);
     assert_eq!(terminal.inserted[0].len(), 5);
@@ -322,7 +321,7 @@ fn composer_changed_does_not_commit_streaming_partial_tail() {
     model.publish(session);
     model.composer_store.borrow_mut().edit("a\nb\nc", 0);
 
-    assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 1);
+    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 1);
     assert_eq!(normalize_rendered_text(&live_text(&mut model)), "  partial");
 }
 
