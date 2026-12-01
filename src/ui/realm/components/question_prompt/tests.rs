@@ -470,6 +470,36 @@ fn a_new_root_session_drops_the_drafts_of_the_one_before_it() {
 }
 
 #[test]
+fn a_new_root_session_keeps_the_answers_given_to_its_own_questions() {
+    // The store cannot answer a question of a session before it is the root, so the kept
+    // question is shown directly under the id the next root will have.
+    let mut asking = asking(1);
+    let old = asking.questions().remove(0);
+    tap(&mut asking.prompt, Key::Enter);
+    let mut kept = old.clone();
+    let new_session = uuid::Uuid::new_v4();
+    kept.id.session_id = new_session;
+    asking.prompt.set_question(&kept, ItemState::Open);
+    draw(&mut asking.prompt, 80, 24);
+    tap(&mut asking.prompt, Key::Enter);
+
+    asking.prompt.forget_other_sessions(new_session);
+
+    asking.prompt.set_question(&old, ItemState::Open);
+    let rows = draw(&mut asking.prompt, 80, 24);
+    assert!(
+        !shows(&rows, "✔"),
+        "the old session's answer is gone: {rows:#?}"
+    );
+    asking.prompt.set_question(&kept, ItemState::Open);
+    let rows = draw(&mut asking.prompt, 80, 24);
+    assert!(
+        shows(&rows, "✔"),
+        "the new session's answer is kept: {rows:#?}"
+    );
+}
+
+#[test]
 fn a_republish_of_the_same_question_keeps_the_tab_and_the_drafts() {
     let mut asking = asking(1);
     let session = asked(1);

@@ -170,3 +170,26 @@ fn the_first_frame_after_a_prompt_arrives_reserves_and_draws_no_picker_before_th
         assert!(frame.contains("cargo publish"), "{kind:?}: {frame}");
     }
 }
+
+#[test]
+fn a_squeezed_question_fills_the_frame() {
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(8),
+        ..Default::default()
+    });
+    harness.root(Session::default());
+    present_question(&mut harness.model);
+
+    let frame = harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Question));
+    assert!(frame.contains("── Question "), "{frame}");
+    assert!(
+        !frame.contains("code mode"),
+        "the prompt fills the frame: {frame}"
+    );
+    assert_eq!(
+        frame.matches("── Question ").count(),
+        1,
+        "the prompt is drawn once, over the whole frame: {frame}"
+    );
+}

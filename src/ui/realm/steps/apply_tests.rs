@@ -187,6 +187,10 @@ fn a_rejected_submission_shows_the_failure_and_keeps_the_draft() {
 
     assert_eq!(rig.draft(), "hello");
     assert!(rig.notice().unwrap().contains("no"));
+    assert!(
+        awaiting(rig.agent.borrow().state()).is_none(),
+        "a failed outcome ends the wait"
+    );
 }
 
 #[test]
@@ -212,6 +216,27 @@ fn a_builtin_outcome_opens_a_picker_the_permissions_panel_or_quits() {
         assert!(check(&rig), "{builtin:?}");
         assert!(refocus, "{builtin:?}");
     }
+}
+
+#[test]
+fn accepting_clear_clears_the_draft_and_sends_no_command() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let id = rig.submit("/clear");
+
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_submission(id, Ok(AcceptedSubmission::Builtin(Builtin::NewSession)))
+    });
+
+    assert_eq!(rig.draft(), "");
+    let turn = Shared::default();
+    assert_eq!(
+        selected_turn(&rig.agent, &rig.ui, &turn).summary,
+        TurnSummary::Idle
+    );
+    assert_eq!(rig.sent(), vec![], "the UI does not send NewSession itself");
 }
 
 #[test]
@@ -266,6 +291,12 @@ fn a_settling_publish_clears_the_draft_before_its_restorations_land() {
     });
 
     assert_eq!(rig.draft(), "old", "settle first, then restore");
+    let acks = rig
+        .sent()
+        .into_iter()
+        .filter(|command| matches!(command, Command::AcknowledgeRestoration { .. }))
+        .count();
+    assert_eq!(acks, 1, "acknowledged in the publish that accepts");
 }
 
 #[test]
@@ -533,6 +564,27 @@ fn the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_shows_the_error_on
             );
         }
     }
+}
+
+#[test]
+fn the_agent_going_away_keeps_an_error_already_shown() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let id = rig.submit("keep me");
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_submission(id, Err(AgentError::Other("disk full".into())))
+    });
+    let turn = Shared::default();
+    let before = selected_turn(&rig.agent, &rig.ui, &turn).summary;
+    assert!(matches!(&before, TurnSummary::Error(text) if text.contains("disk full")));
+    drop(rig.fixture.live);
+
+    agent_closed(&rig.agent, &rig.ui, &rig.composer, &turn);
+
+    assert_eq!(selected_turn(&rig.agent, &rig.ui, &turn).summary, before);
+    assert!(!rig.ui.borrow().select(quit));
 }
 
 #[test]

@@ -76,7 +76,7 @@ Files: file_picker, command_picker, composer_history, model_theme_picker, provid
 | provider_picker.rs | `status_bar_reverts_after_an_error` | DELETE | `realm/steps/apply_tests.rs::an_agent_error_drops_the_pending_model_once_and_a_later_pick_survives_it`; `store/agent.rs::model_name_is_pending_then_the_sessions_then_the_startup_name` |
 | provider_picker.rs | `the_current_model_is_read_when_a_provider_is_chosen_not_when_the_chain_opens` | PORT | `realm/components/picker/tests/modal.rs::the_providers_chain_reads_the_model_in_force_when_a_provider_is_chosen` (new) |
 | mode_picker.rs | `mode_picker_includes_modes_and_starts_on_current_mode` | DELETE | `realm/slash/catalog.rs::mode_catalog_preserves_order_and_marks_current`; `realm/slash/picker.rs::current_item_starts_selected_when_present` |
-| mode_picker.rs | `mode_selection_sends_set_mode_and_waits_for_acknowledgement` | DELETE | `realm/components/picker/tests/modal.rs::selecting_a_mode_sends_set_mode_and_closes`; `store/agent.rs::mode_is_the_sessions_once_published_else_the_startup_mode` |
+| mode_picker.rs | `mode_selection_sends_set_mode_and_waits_for_acknowledgement` | DELETE | `realm/components/picker/tests/modal.rs::selecting_a_mode_sends_set_mode_and_closes`; `realm/components/picker/tests/modal.rs::a_picked_mode_is_shown_only_once_a_session_carries_it` (new; the shown mode stays until a Session carries it); `store/agent.rs::mode_is_the_sessions_once_published_else_the_startup_mode` |
 | mode_picker.rs | `cycle_mode_sends_next_mode_without_submitting_composer_text` | DELETE | `realm/components/composer/tests/submission.rs::backtab_sends_the_next_mode_without_submitting_the_draft` |
 | mode_picker.rs | `cycle_mode_wraps_around_to_first_mode` | DELETE | `realm/components/composer/tests/submission.rs::backtab_wraps_around_to_the_first_mode` |
 | mode_picker.rs | `cycle_mode_is_ignored_while_picker_is_open` | DELETE | `realm/components/composer/tests/submission.rs::backtab_is_ignored_while_a_modal_picker_is_open` |
@@ -94,7 +94,7 @@ Files: file_picker, command_picker, composer_history, model_theme_picker, provid
 | file_reference.rs | `closing_picker_clears_picker_state_and_redraws` | DELETE | `realm/components/picker/tests/commands.rs::escape_puts_the_draft_back_with_the_cursor_at_the_start_and_sends_nothing`; `realm/components/picker/tests/commands.rs::a_close_requested_elsewhere_restores_the_draft` |
 | file_reference.rs | `picker_state_changes_do_not_affect_projection_state` | KEEP | Runtime wiring: opening and closing the Picker leaves the Stream Section's committed lines and live text alone |
 | builtin_commands.rs | `builtin_submissions_open_pickers_only_after_the_agent_accepts` | KEEP | Runtime wiring: a typed built-in is awaited, then the accepted outcome opens the panel in the Picker and clears the draft |
-| builtin_commands.rs | `clear_acceptance_clears_the_draft_without_a_new_session_command` | DELETE | `realm/steps/apply_tests.rs::an_accepted_turn_clears_the_unchanged_draft_once_and_records_history` (acceptance clears; `finish_accepted` sends nothing for `NewSession`) |
+| builtin_commands.rs | `clear_acceptance_clears_the_draft_without_a_new_session_command` | DELETE | `realm/steps/apply_tests.rs::accepting_clear_clears_the_draft_and_sends_no_command` (new; also asserts the summary stays Idle); `realm/steps/apply_tests.rs::an_accepted_turn_clears_the_unchanged_draft_once_and_records_history` (acceptance clears; `finish_accepted` sends nothing for `NewSession`) |
 | builtin_commands.rs | `quit_and_exit_end_the_ui_only_after_exit_is_accepted` | DELETE | `realm/steps/apply_tests.rs::a_builtin_outcome_opens_a_picker_the_permissions_panel_or_quits`; `realm/submit.rs::quit_is_the_agents_to_accept_while_it_is_connected` (new) |
 | builtin_commands.rs | `failed_submission_keeps_the_text_unlocks_and_shows_the_error` | DELETE | `realm/steps/apply_tests.rs::a_rejected_submission_shows_the_failure_and_keeps_the_draft`; `realm/components/composer/tests/submission.rs::the_composer_is_locked_exactly_while_a_submission_is_awaiting` |
 | builtin_commands.rs | `results_for_other_submissions_change_nothing` | DELETE | `store/agent/submission.rs::a_settled_submission_clears_the_wait_only_for_its_id` |
@@ -184,8 +184,8 @@ Files: permissions_panel, prompt_panel, prompt_rejection, approval_queue, questi
 | prompt_panel.rs | `a_failed_question_reply_is_shown_once_across_many_frames_and_resubmitting_adds_no_second_error` | DELETE | `store/agent/prompts/tests.rs::a_prompt_failure_is_offered_once_by_pointer_and_again_when_it_is_replaced`; `realm/components/question_prompt/tests.rs::a_reply_that_fails_again_with_the_same_text_shows_it_again` |
 | prompt_panel.rs | `the_prompt_keeps_its_rows_when_subagent_blocks_compete_for_them` | DELETE | `realm/layout.rs::the_prompt_is_placed_before_the_subagent_blocks_in_a_short_terminal`; `the_subagent_blocks_are_offered_half_of_what_the_prompt_leaves` |
 | prompt_panel.rs | `a_command_that_does_not_fit_cannot_be_approved_without_scrolling_to_it` | KEEP | The layout height decides what the prompt shows and so whether it arms |
-| prompt_panel.rs | `the_chip_counts_a_session_that_starts_waiting_behind_the_shown_one` | DELETE | `realm/components/permission_prompt/tests.rs::the_chip_names_the_session_and_its_place_in_the_queue`; `store/agent/prompt_queue/tests.rs::children_wait_after_the_root` |
-| prompt_panel.rs | `a_new_waiting_session_keeps_the_selection_and_note_on_the_shown_prompt` | DELETE | `realm/components/permission_prompt/tests.rs::a_republish_of_the_same_head_keeps_the_tab_and_the_arming`; `realm/components/prompt/tests/key_handling.rs::drafts_and_notes_survive_a_reconcile_for_surviving_keys`; `store/agent/prompts/tests.rs::the_head_is_the_session_that_waited_first_and_survives_a_republish` |
+| prompt_panel.rs | `the_chip_counts_a_session_that_starts_waiting_behind_the_shown_one` | DELETE | `realm/components/permission_prompt/tests.rs::the_chip_counts_a_session_that_starts_waiting_behind_the_shown_one` (new; the count re-pushes the tabs); `realm/components/permission_prompt/tests.rs::the_chip_names_the_session_and_its_place_in_the_queue`; `store/agent/prompt_queue/tests.rs::children_wait_after_the_root` |
+| prompt_panel.rs | `a_new_waiting_session_keeps_the_selection_and_note_on_the_shown_prompt` | DELETE | `realm/components/permission_prompt/tests.rs::a_new_waiting_session_keeps_the_selection_and_note_on_the_shown_prompt` (new; the re-push keeps tab, option and note); `realm/components/permission_prompt/tests.rs::a_republish_of_the_same_head_keeps_the_tab_and_the_arming`; `realm/components/prompt/tests/key_handling.rs::drafts_and_notes_survive_a_reconcile_for_surviving_keys`; `store/agent/prompts/tests.rs::the_head_is_the_session_that_waited_first_and_survives_a_republish` |
 | prompt_panel.rs | `a_refused_reply_for_a_question_no_longer_shown_tells_the_user_and_keeps_its_answers` | PORT | `realm/steps/apply_tests.rs::a_question_reply_the_agent_did_not_apply_is_told_unless_that_question_is_the_one_shown` (new); answers kept: `realm/components/question_prompt/tests.rs::a_question_offered_again_repeats_the_reply_that_was_refused` |
 | prompt_panel.rs | `a_call_waiting_behind_an_open_picker_does_not_take_its_keys` | KEEP | Key routing between a picker and a waiting prompt |
 | prompt_panel.rs | `a_question_arriving_over_an_open_picker_closes_it_and_takes_the_keys` | KEEP | Focus and keys move from the Picker to the Question |
@@ -193,7 +193,7 @@ Files: permissions_panel, prompt_panel, prompt_rejection, approval_queue, questi
 | prompt_panel.rs | `an_approval_arriving_over_the_command_picker_puts_the_users_draft_back` | KEEP | Step closes the Picker component, which gives the draft back to the Composer |
 | prompt_panel.rs | `a_prompt_over_a_draft_with_unread_rows_points_at_scrolling` | DELETE | `realm/components/prompt/tests/arming.rs::enter_is_inert_while_the_required_rows_are_cut_off` (asserts `read the rest`) |
 | prompt_panel.rs | `a_small_terminal_gives_the_prompt_the_whole_frame_and_the_draft_returns_after_it` | KEEP | Composer hidden by the layout and drawn again after the prompt |
-| prompt_panel.rs | `a_squeezed_question_fills_the_frame` | DELETE | `store/screen.rs::a_prompt_over_the_root_fills_a_squeezed_frame` (both kinds) |
+| prompt_panel.rs | `a_squeezed_question_fills_the_frame` | KEEP | Runtime wiring: the decision is `store/screen.rs::a_prompt_over_the_root_fills_a_squeezed_frame`, but only the App view's `prompt_fills_frame` branch (`realm/app.rs`) draws the prompt alone with no Status Bar or Mode Line; no lower layer draws the App view. Restored from cedc251; also asserts the prompt is drawn once, so skipping the early return fails it |
 | prompt_panel.rs | `esc_on_a_child_prompt_denies_the_calls_still_open_after_one_was_approved` | DELETE | `realm/prompts.rs::a_root_prompt_cancels_the_root_turn_and_a_child_prompt_denies_its_open_calls` (an open call is denied, a sent one is not); `realm/interrupt/tests.rs::carrying_out_a_child_approval_denies_its_open_calls_only_and_never_cancels` (new) |
 | prompt_panel.rs | `a_picker_opened_by_a_message_queued_behind_the_prompt_does_not_appear_under_it` | KEEP | Frame-step ordering: a queued picker request versus a prompt |
 | prompt_panel.rs | `escape_before_the_prompt_was_drawn_is_the_composers_interrupt` | DELETE | `realm/prompts.rs::an_undrawn_prompt_leaves_the_interrupt_to_the_composer`; `realm/components/permission_prompt/tests.rs::an_interrupt_before_the_approval_was_drawn_is_the_composers_cancel_of_the_work` |
@@ -205,7 +205,7 @@ Files: permissions_panel, prompt_panel, prompt_rejection, approval_queue, questi
 | prompt_rejection.rs | `a_rejected_decision_on_a_decided_call_tells_the_user` | PORT | `realm/steps/apply_tests.rs::a_decision_the_agent_did_not_apply_tells_the_user_why_once` (new; every rejection wording) |
 | prompt_rejection.rs | `a_new_session_forgets_sent_decisions_and_the_queue_order` | DELETE | `store/agent/prompts/tests.rs::a_new_session_forgets_the_queue_and_the_sent_marks` |
 | prompt_rejection.rs | `a_prompt_over_an_empty_composer_takes_focus_and_enter_commits_once` | DELETE | `realm/components/permission_prompt/tests.rs::a_sent_call_cannot_be_decided_again`; `the_first_option_approves_the_call`; focus: the kept `a_prompt_arriving_while_the_composer_is_idle_takes_the_keyboard_and_gives_it_back` |
-| prompt_rejection.rs | `approving_through_the_panel_starts_the_call` | DELETE | `store/agent/prompts/tests.rs::a_sent_mark_goes_when_the_session_stops_listing_the_call`; focus back to the Composer: the kept idle-composer test |
+| prompt_rejection.rs | `approving_through_the_panel_starts_the_call` | DELETE | `store/agent/prompts/tests.rs::a_sent_mark_goes_when_the_session_stops_listing_the_call`; `realm/components/permission_prompt/tests.rs::a_sent_call_cannot_be_decided_again` (now also asserts the tab says `Sent; waiting for the agent.`, the status the `approval_queue.rs` originals checked); focus back to the Composer: the kept idle-composer test |
 | prompt_rejection.rs | `a_prompt_replaces_the_composer_and_the_draft_returns_after_it` | KEEP | Composer hidden by the prompt, status bar follows, draft returns |
 | prompt_rejection.rs | `keys_answer_a_prompt_over_a_draft_and_the_draft_is_still_there_after` | DELETE | The kept `a_prompt_replaces_the_composer_and_the_draft_returns_after_it` and `a_prompt_arriving_mid_draft_takes_the_keys_and_sends_no_composer_text`; `permission_prompt/tests.rs::an_armed_digit_commits_that_option` |
 | prompt_rejection.rs | `esc_on_a_child_prompt_over_a_draft_denies_its_call_and_keeps_the_draft` | DELETE | `realm/prompts.rs::a_root_prompt_cancels_the_root_turn_and_a_child_prompt_denies_its_open_calls`; draft kept: the kept mid-draft test |
@@ -304,10 +304,10 @@ Files: permissions_panel, prompt_panel, prompt_rejection, approval_queue, questi
 | file | before | after (kept) | deleted | ported |
 |---|---|---|---|---|
 | permissions_panel.rs | 24 | 19 | 5 | 0 |
-| prompt_panel.rs | 19 | 7 | 11 | 1 |
+| prompt_panel.rs | 19 | 8 | 10 | 1 |
 | prompt_rejection.rs | 13 | 2 | 9 | 2 |
 | approval_queue.rs | 12 | 3 | 8 | 1 |
-| question_panel.rs | 10 | 5 | 4 | 1 |
+| question_panel.rs | 10 | 6 | 3 | 1 |
 | shell_approval.rs | 2 | 1 | 0 | 1 |
 | interrupt_hold.rs | 14 | 2 | 3 | 9 |
 | child_inspector.rs | 17 | 4 | 4 | 9 |
@@ -315,7 +315,7 @@ Files: permissions_panel, prompt_panel, prompt_rejection, approval_queue, questi
 | agent_blocks.rs | 4 | 3 | 1 | 0 |
 | agent_viewport.rs | 5 | 0 | 5 | 0 |
 | todo_checklist.rs | 14 | 6 | 8 | 0 |
-| **total** | 143 | 54 | 62 | 27 |
+| **total** | 143 | 56 | 60 | 27 |
 
 agent_viewport.rs was removed from `run/tests.rs`. Ports are counted per Runtime test; several Runtime tests share one new test (the hold and inspector scroll cases), so 27 ported tests became 22 new tests: 2 in `store/agent/prompts/tests.rs`, 1 in `store/agent/children.rs`, 9 in `realm/steps/apply_tests.rs` (2 prompt-failure wording, 7 hold and shown-turn), 1 in `realm/interrupt/tests.rs`, 1 in `realm/components/permission_prompt/tests.rs`, 6 in `realm/components/inspector.rs`, 2 in `views/agent_blocks.rs`.
 
@@ -388,7 +388,7 @@ Files: status_bar, publish_sync, published_state, mode_line, view_render, stream
 | published_state.rs | `a_question_does_not_accept_keys_before_it_has_been_drawn` | KEEP | Focus and keys with a question not yet drawn |
 | published_state.rs | `the_question_stays_armed_across_an_unrelated_child_publish` | KEEP | Child publish with a question on screen, in the frame |
 | published_state.rs | `question_drafts_do_not_survive_a_new_session` | DELETE | `components/question_prompt/tests.rs::a_new_root_session_drops_the_drafts_of_the_one_before_it` |
-| published_state.rs | `restorations_appear_in_the_publish_that_accepts_the_submission` | DELETE | `steps/apply_tests.rs::a_settling_publish_clears_the_draft_before_its_restorations_land` |
+| published_state.rs | `restorations_appear_in_the_publish_that_accepts_the_submission` | DELETE | `steps/apply_tests.rs::a_settling_publish_clears_the_draft_before_its_restorations_land` (now also asserts one `AcknowledgeRestoration` is sent in that publish) |
 | published_state.rs | `restorations_appear_in_the_publish_that_fails_the_submission` | KEEP | Failure and a restoration in one publish: the step test has them in two |
 | published_state.rs | `a_batch_buffered_across_the_wait_lands_behind_the_batch_of_the_settling_publish` | KEEP | Order of two restoration batches (B, A, draft); no lower test |
 | published_state.rs | `ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change` | KEEP | no single lower test spans Ctrl-C over a live error and the turn-input reset; pieces: `store/turn.rs::an_override_wins_over_a_live_error_while_the_inputs_are_unchanged`, `an_override_lapses_when_a_turn_input_changes` and `each_turn_input_slice_lapses_an_override_and_nothing_else_does`; `steps/tests.rs::a_child_publish_moves_the_children_but_not_the_turn_inputs` |
@@ -401,8 +401,7 @@ Files: status_bar, publish_sync, published_state, mode_line, view_render, stream
 | published_state.rs | `after_a_clear_the_new_sessions_streamed_lines_reach_scrollback_and_the_old_ones_do_not_replay` | KEEP | Scrollback across `/clear` |
 | published_state.rs | `todos_rebuilt_with_the_same_content_keep_the_checklist_scroll_and_replaced_ones_reset_it_once` | KEEP | Checklist scroll across publishes; `steps/tests.rs::the_todo_list_compares_by_value_not_by_pointer` covers the comparison only |
 | published_state.rs | `the_shown_prompt_is_measured_at_the_frames_width` | KEEP | The prompt is measured at the frame width through the layout |
-| published_state.rs | `a_second_call_changes_the_prompts_body_and_the_layout_follows` | KEEP | Layout follows the prompt body |
-| published_state.rs | `the_prompt_gets_the_rows_it_wants` | KEEP | Layout gives the prompt its rows |
+| published_state.rs | `the_layout_sizes_the_prompt_from_the_rows_the_prompt_wants` | KEEP | Layout gives the prompt its rows and follows a changed body. Split in the pruning into two kept tests, `the_prompt_gets_the_rows_it_wants` and `a_second_call_changes_the_prompts_body_and_the_layout_follows`; listed once under its old name |
 | mode_line.rs | `mode_line_starts_with_the_current_mode` | DELETE | `realm/components/mode_line.rs::the_row_shows_the_mode_or_the_exit_prompt`; kept `published_mode_drives_the_mode_line_and_a_blank_mode_changes_nothing` asserts the start |
 | mode_line.rs | `mode_changed_updates_the_mode_line` | DELETE | kept `publish_sync.rs::published_mode_drives_the_mode_line_and_a_blank_mode_changes_nothing` (the same publish of "plan") |
 | mode_line.rs | `ticks_inside_the_window_keep_the_exit_prompt` | KEEP | The 1500 ms exit window against the Runtime clock; no lower test asserts the boundary |
@@ -486,7 +485,7 @@ Files: status_bar, publish_sync, published_state, mode_line, view_render, stream
 | runtime_lifecycle.rs | `activity_text_spins_while_streaming` | KEEP | The frame clock drives the spinner phase every 250 ms |
 | runtime_lifecycle.rs | `model_dispatches_existing_agent_command_protocol` | DELETE | `store/agent.rs::each_action_sends_its_command` and `store/agent/submission.rs::submit_sends_the_command_and_records_the_wait` |
 | runtime_lifecycle.rs | `observe_agent_updates_model_from_the_published_session` | DELETE | kept `status_bar.rs::a_session_published_before_the_loop_starts_is_shown_without_another_publish` and `stream_projection.rs::streaming_snapshot_updates_live_projection_without_committed_history` |
-| runtime_lifecycle.rs | `disconnect_after_submission_failure_keeps_draft_available` | DELETE | `steps/apply_tests.rs::the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_shows_the_error_on_any_other` and `the_agent_going_away_ends_the_wait_for_a_submission_and_is_handled_once`; `realm/interrupt/tests.rs::carrying_out_the_draft_and_exit_steps` |
+| runtime_lifecycle.rs | `disconnect_after_submission_failure_keeps_draft_available` | DELETE | `steps/apply_tests.rs::the_agent_going_away_keeps_an_error_already_shown` (new; the submission failure's error survives the disconnect) and `steps/apply_tests.rs::the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_shows_the_error_on_any_other` and `the_agent_going_away_ends_the_wait_for_a_submission_and_is_handled_once`; `realm/interrupt/tests.rs::carrying_out_the_draft_and_exit_steps` |
 | runtime_lifecycle.rs | `agent_closed_quits_when_the_agent_is_gone` | DELETE | `steps/apply_tests.rs::the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_shows_the_error_on_any_other` |
 | frame_tick.rs | `the_cursor_cell_alternates_every_500_ms_of_clock_time` | KEEP | Frame tick, draw count, cursor blink or focus derivation: the frame loop itself |
 | frame_tick.rs | `an_idle_run_draws_once_per_frame_tick` | KEEP | Frame tick, draw count, cursor blink or focus derivation: the frame loop itself |
@@ -530,7 +529,7 @@ Files: status_bar, publish_sync, published_state, mode_line, view_render, stream
 |---|---|---|---|---|
 | status_bar.rs | 22 | 17 | 5 | 0 |
 | publish_sync.rs | 20 | 10 | 10 | 0 |
-| published_state.rs | 20 | 14 | 6 | 0 |
+| published_state.rs | 19 | 14 | 5 | 0 |
 | mode_line.rs | 19 | 8 | 11 | 0 |
 | view_render.rs | 17 | 11 | 3 | 3 |
 | stream_replanning.rs | 14 | 10 | 0 | 4 |
@@ -542,7 +541,7 @@ Files: status_bar, publish_sync, published_state, mode_line, view_render, stream
 | footer_rows.rs | 7 | 5 | 2 | 0 |
 | short_terminal.rs | 6 | 0 | 0 | 6 |
 | live_tool_progress.rs | 3 | 1 | 2 | 0 |
-| **total** | 182 | 111 | 52 | 19 |
+| **total** | 181 | 111 | 51 | 19 |
 
 `layout.rs` and `short_terminal.rs` were removed from `run/tests.rs`: their tests called `layout::measure` and never touched the Runtime, so they moved beside it (`realm/layout/tests.rs`, split out of `layout.rs`). Ported counts are per Runtime test; 15 ported tests became 14 new ones: 12 in `realm/layout/tests.rs` and 2 in `store/turn.rs` (4 Runtime tests became 2 there).
 
@@ -564,14 +563,30 @@ Harness split under 500 lines: `harness.rs` (the `UiHarness`) and `runtime_ext.r
 
 ## Totals
 
-Unique Runtime tests (`src/ui/realm/run/tests/`) before and after the three groups.
+Unique Runtime tests (`src/ui/realm/run/tests/`) before and after the three groups. Method: script (`/tmp/ledger.py`, not committed) over the verdict rows (`| file.rs | `test` | VERDICT |`), grouped by `## Group N` section, counting one row per original test; the per-file Counts tables and this table are generated from the same rows, and the 436 `#[test]` functions in `cedc251:src/ui/realm/run/tests/` were checked against the row names (the only difference was the split test below).
 
 | group | before | after (kept) | deleted | ported |
 |---|---|---|---|---|
 | 1 | 112 | 10 | 77 | 25 |
-| 2 | 143 | 55 | 61 | 27 |
-| 3 | 182 | 112 | 51 | 19 |
-| **total** | 437 | 177 | 189 | 71 |
+| 2 | 143 | 56 | 60 | 27 |
+| 3 | 181 | 111 | 51 | 19 |
+| **total** | 436 | 177 | 188 | 71 |
 
-437 Runtime tests became 177 (59% fewer). The 71 ported Runtime tests became fewer new lower-layer tests (several share one), so the rules the deleted and ported tests asserted are now pinned at the store, component, step or view that owns them. The 177 that remain assert cross-component wiring, frame-step ordering and terminal, scrollback or viewport behaviour.
+436 Runtime tests became 177 (59% fewer). `the_layout_sizes_the_prompt_from_the_rows_the_prompt_wants` was split into two kept tests during the pruning; it is listed once, under its old name. The 71 ported Runtime tests became fewer new lower-layer tests (several share one), so the rules the deleted and ported tests asserted are now pinned at the store, component, step or view that owns them. The 177 that remain assert cross-component wiring, frame-step ordering and terminal, scrollback or viewport behaviour.
 
+### Review follow-ups
+
+Rules a review found no longer pinned, now covered at the lowest layer that reaches the branch (each new test was checked to fail with the branch broken):
+
+- An error already shown survives the Agent going away: `realm/steps/apply_tests.rs::the_agent_going_away_keeps_an_error_already_shown`.
+- The chip count and the selection and note across a new waiting session: `realm/components/permission_prompt/tests.rs` (two new tests, see group 2 rows).
+- A squeezed prompt fills the frame: restored as Runtime KEEP (`prompt_panel.rs::a_squeezed_question_fills_the_frame`), because only the App view draws it.
+- A sent call's tab says `Sent; waiting for the agent.`: asserted in `permission_prompt/tests.rs::a_sent_call_cannot_be_decided_again`.
+- Not Runtime tests, so without a row above: `forgetting_other_sessions_keeps_only_the_answers_of_the_one_given` (a component test deleted earlier) is replaced by `realm/components/question_prompt/tests.rs::a_new_root_session_keeps_the_answers_given_to_its_own_questions` (shows the kept question directly under the next root's id, because the store cannot answer a session's question before it is the root); a live error stops showing once the Agent clears it is `store/turn.rs::a_live_error_stops_showing_once_the_agent_clears_it`; a failed outcome ends the wait is asserted in `steps/apply_tests.rs::a_rejected_submission_shows_the_failure_and_keeps_the_draft`.
+
+### Known gaps
+
+- The agent blocks height sweep over 1..24 rows was dropped; `views/agent_blocks.rs` covers heights 12, 6 and 2 only.
+- `Rig::interrupt` in `steps/apply_tests.rs` re-implements `Interrupter::cancel_work`; only `realm/interrupt/tests.rs` pins the real one, so the two can drift.
+- The `published_state.rs` prompt-row test (`the_prompt_gets_the_rows_it_wants`) asserts only `>=` the wanted rows, not the exact allocation.
+- The mode pick test asserts the shown mode is unchanged until a Session carries it, but no mutation of the store can break that (it holds no pending mode), so it guards the picker sending the command rather than a local mode.

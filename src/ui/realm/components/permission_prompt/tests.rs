@@ -403,6 +403,47 @@ fn the_chip_names_the_session_and_its_place_in_the_queue() {
 }
 
 #[test]
+fn the_chip_counts_a_session_that_starts_waiting_behind_the_shown_one() {
+    let mut waiting = waiting(&[shell_call("pwd", &[])]);
+    assert!(!shows(&draw(&mut waiting.prompt, 80, 30), "1 of"));
+    let root = waiting.live.live.session().clone();
+
+    waiting.publish_children(vec![waiting_child(&root, "Researcher")]);
+
+    let screen = draw(&mut waiting.prompt, 80, 30);
+    assert!(shows(&screen, "1 of 2"), "{screen:#?}");
+}
+
+#[test]
+fn a_new_waiting_session_keeps_the_selection_and_note_on_the_shown_prompt() {
+    let mut waiting = waiting(&[shell_call("pwd", &["pwd"]), shell_call("ls", &["ls"])]);
+    waiting.tap(Key::Right);
+    draw(&mut waiting.prompt, 80, 30);
+    // A digit would answer at once, so the note is added after moving to the option.
+    waiting.tap(Key::Down);
+    waiting.tap(Key::Tab);
+    waiting.tap(Key::Char('x'));
+    draw(&mut waiting.prompt, 80, 30);
+    let root = waiting.live.live.session().clone();
+
+    waiting.publish_children(vec![waiting_child(&root, "Researcher")]);
+    let screen = draw(&mut waiting.prompt, 80, 30);
+    assert!(shows(&screen, "1 of 2"), "re-pushed: {screen:#?}");
+    waiting.tap(Key::Tab);
+    waiting.tap(Key::Enter);
+
+    assert_eq!(
+        waiting.sent(),
+        vec![(
+            waiting.ids[1],
+            Decision::Remember {
+                note: Some(ApprovalNote::parse("x").unwrap())
+            }
+        )]
+    );
+}
+
+#[test]
 fn a_lone_waiting_session_shows_no_place_in_the_queue() {
     let mut waiting = waiting(&[shell_call("pwd", &[])]);
     assert!(!shows(&draw(&mut waiting.prompt, 80, 30), "1 of 1"));
@@ -421,7 +462,11 @@ fn a_child_heading_names_the_subagent() {
 fn a_sent_call_cannot_be_decided_again() {
     let mut waiting = waiting(&[shell_call("pwd", &[])]);
     waiting.tap(Key::Enter);
-    draw(&mut waiting.prompt, 80, 30);
+    let screen = draw(&mut waiting.prompt, 80, 30);
+    assert!(
+        shows(&screen, "Sent; waiting for the agent."),
+        "{screen:#?}"
+    );
     waiting.tap(Key::Enter);
     assert_eq!(
         waiting.sent(),
