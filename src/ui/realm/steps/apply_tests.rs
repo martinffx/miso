@@ -415,6 +415,147 @@ fn a_child_publish_with_no_failures_does_not_report_the_root_batch_again() {
     assert_eq!(rig.notice(), None);
 }
 
+#[test]
+fn a_rejected_submission_is_not_recorded_in_history() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let id = rig.submit("rejected");
+
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_submission(id, Err(AgentError::Other("no".into())))
+    });
+
+    assert_eq!(rig.draft(), "rejected");
+    rig.composer.borrow_mut().edit("", 0);
+    assert!(!rig.composer.borrow_mut().older(), "nothing was recorded");
+}
+
+#[test]
+fn an_accepted_built_in_typed_in_the_composer_is_recorded_like_any_turn() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let id = rig.submit("/help");
+
+    rig.publish(|session| {
+        session.live_mut().set_submission(
+            id,
+            Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(
+                UiPicker::Help,
+            ))),
+        )
+    });
+
+    assert_eq!(rig.draft(), "");
+    assert!(rig.composer.borrow_mut().older());
+    assert_eq!(rig.draft(), "/help");
+}
+
+#[test]
+fn a_built_in_run_from_the_picker_leaves_the_draft_and_the_history_alone() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    rig.composer.borrow_mut().edit("fix the parser", 14);
+    let id = rig
+        .agent
+        .borrow_mut()
+        .submit("/help".into(), SubmissionSource::Picker)
+        .unwrap();
+    rig.sent();
+
+    let refocus = rig.publish(|session| {
+        session.live_mut().set_submission(
+            id,
+            Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(
+                UiPicker::Help,
+            ))),
+        )
+    });
+
+    assert!(!refocus, "nothing of the draft settled");
+    assert_eq!(rig.draft(), "fix the parser");
+    assert!(rig.ui.borrow().select(picker_open).is_some());
+    assert!(
+        !rig.composer.borrow_mut().older(),
+        "the built-in is not history"
+    );
+}
+
+#[test]
+fn a_restoration_held_while_a_submission_awaits_lands_ahead_of_the_draft_when_it_fails() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let id = rig.submit("new draft");
+    rig.publish(|session| rejected_turn(session, "old"));
+    assert_eq!(rig.draft(), "new draft", "held while awaiting");
+
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_submission(id, Err(AgentError::Other("disk full".into())))
+    });
+
+    assert_eq!(rig.draft(), "old\n\nnew draft");
+}
+
+#[test]
+fn the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_shows_the_error_on_any_other() {
+    for (draft, quits) in [("", true), ("/quit", true), ("keep me", false)] {
+        let mut rig = Rig::new();
+        rig.publish(|_| {});
+        rig.composer.borrow_mut().edit(draft, draft.len());
+        let turn = Shared::default();
+        drop(rig.fixture.live);
+
+        agent_closed(&rig.agent, &rig.ui, &rig.composer, &turn);
+
+        assert_eq!(rig.ui.borrow().select(quit), quits, "{draft:?}");
+        assert_eq!(
+            rig.composer.borrow().draft().to_string(),
+            draft,
+            "{draft:?}: the draft is not discarded"
+        );
+        let shown = selected_turn(&rig.agent, &rig.ui, &turn).summary;
+        if quits {
+            assert_ne!(
+                shown,
+                TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into())
+            );
+        } else {
+            assert_eq!(
+                shown,
+                TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into())
+            );
+        }
+    }
+}
+
+#[test]
+fn the_agent_going_away_ends_the_wait_for_a_submission_and_is_handled_once() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    rig.submit("hello");
+    assert!(awaiting(rig.agent.borrow().state()).is_some());
+    let turn = Shared::default();
+    drop(rig.fixture.live);
+
+    agent_closed(&rig.agent, &rig.ui, &rig.composer, &turn);
+
+    assert!(awaiting(rig.agent.borrow().state()).is_none());
+    assert_eq!(
+        rig.composer.borrow().draft().to_string(),
+        "hello",
+        "the unsent draft is kept"
+    );
+    rig.composer.borrow_mut().edit("", 0);
+    agent_closed(&rig.agent, &rig.ui, &rig.composer, &turn);
+    assert!(
+        !rig.ui.borrow().select(quit),
+        "a later frame does nothing more"
+    );
+}
+
 fn batch(token: &str) -> Vec<crate::agent::protocol::PreparationFailure> {
     vec![crate::agent::protocol::PreparationFailure {
         token: token.into(),

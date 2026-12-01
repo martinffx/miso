@@ -208,4 +208,81 @@ mod tests {
             "plan"
         );
     }
+    /// A Skill catalog in a temp dir: `review` (hint `<path>`), `help`, `hidden` (not
+    /// user-invocable) and `broken` (its name does not match its folder).
+    fn skills(root: &std::path::Path) -> crate::skills::SkillCatalog {
+        for (name, extra) in [
+            ("review", "argument-hint: <path>\n"),
+            ("help", ""),
+            ("hidden", "user-invocable: false\n"),
+            ("broken", "name: wrong\n"),
+        ] {
+            let package = root.join(".agents/skills").join(name);
+            std::fs::create_dir_all(&package).unwrap();
+            std::fs::write(
+                package.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: Review code\n{extra}---\nBody"),
+            )
+            .unwrap();
+        }
+        crate::skills::SkillCatalog::discover(
+            None,
+            root,
+            None,
+            &crate::config::ToolLimits::default(),
+        )
+    }
+
+    #[test]
+    fn invocable_skills_follow_the_built_ins_with_their_hint_and_a_broken_or_hidden_one_is_left_out()
+     {
+        let root = tempfile::tempdir().unwrap();
+
+        let catalog = command_catalog(&skills(root.path()));
+
+        let builtins = crate::command::registry::commands().len();
+        assert_eq!(catalog.builtins.len(), builtins);
+        let rows = &catalog.items[builtins..];
+        let labels: Vec<_> = rows.iter().map(|item| item.label.as_str()).collect();
+        assert!(labels.contains(&"/skill:help"), "{labels:?}");
+        let review = rows
+            .iter()
+            .find(|item| item.label.starts_with("/review"))
+            .unwrap();
+        assert_eq!(review.label, "/review <path>");
+        assert_eq!(review.description, "Review code");
+        assert!(
+            !labels
+                .iter()
+                .any(|label| label.contains("hidden") || label.contains("broken")),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn the_default_model_of_each_provider_is_one_current_catalog_entry() {
+        use crate::config::{Config, ModelId, ProviderKind};
+
+        let openrouter = ModelId::from_legacy(ProviderKind::OpenRouter, "moonshotai/kimi-k2.6");
+        for (configured, expected) in [
+            (Config::default().model, "openai/gpt-6.1-sol"),
+            (openrouter, "moonshotai/kimi-k2.6"),
+        ] {
+            let current = picker_model_name(&configured);
+            assert_eq!(current, expected);
+
+            let catalog = model_catalog(&configured.provider().to_string(), &current);
+            let marked: Vec<_> = catalog.iter().filter(|item| item.current).collect();
+            assert_eq!(marked.len(), 1, "exactly one Current entry for {current}");
+            assert_eq!(marked[0].label, expected);
+        }
+
+        // The OpenAI default is a real catalog entry, not an appended custom one.
+        let default = Config::default().model;
+        let provider = default.provider().to_string();
+        assert_eq!(
+            model_catalog(&provider, &picker_model_name(&default)).len(),
+            model_catalog(&provider, "").len(),
+        );
+    }
 }

@@ -152,6 +152,19 @@ mod tests {
                 "Reading files...",
                 true,
             ),
+            // Preparation that continues after a Provider error still reads files.
+            (
+                ActivityProps::new(
+                    TurnSummary::Error("provider".into()),
+                    false,
+                    false,
+                    true,
+                    false,
+                    0,
+                ),
+                "Reading files...",
+                true,
+            ),
             (
                 ActivityProps::new(TurnSummary::Idle, false, false, false, true, 0),
                 "⠋ working...",

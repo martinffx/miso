@@ -27,29 +27,6 @@ pub(super) fn write_file(root: &Path, relative: &str) {
     fs::write(path, "content").unwrap();
 }
 
-pub(super) fn test_skills(root: &Path) -> Arc<crate::skills::SkillCatalog> {
-    for (name, extra) in [
-        ("review", "argument-hint: <path>\n"),
-        ("help", ""),
-        ("hidden", "user-invocable: false\n"),
-        ("broken", "name: wrong\n"),
-    ] {
-        let package = root.join(".agents/skills").join(name);
-        fs::create_dir_all(&package).unwrap();
-        fs::write(
-            package.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: Review code\n{extra}---\nBody"),
-        )
-        .unwrap();
-    }
-    Arc::new(crate::skills::SkillCatalog::discover(
-        None,
-        root,
-        None,
-        &crate::config::ToolLimits::default(),
-    ))
-}
-
 pub(super) fn model_with_cwd(cwd: &Path) -> Runtime<FakeTerminal> {
     Runtime::new_test(RuntimeOpts {
         agent: AgentStore::detached(),

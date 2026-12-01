@@ -268,4 +268,20 @@ mod tests {
         assert!(!store.set_model(model_other_than_current(&fixture), None));
         assert_eq!(pending_model(store.state()), None);
     }
+    #[test]
+    fn a_cross_provider_pick_is_sent_but_not_shown_until_the_session_carries_it() {
+        let (mut store, mut rx, fixture) = store();
+        let current = fixture.live.session().settings().model.provider();
+        let other: ModelId = match current {
+            ProviderKind::OpenAi => "openrouter/moonshotai/kimi-k3",
+            ProviderKind::OpenRouter => "openai/gpt-5.5",
+        }
+        .parse()
+        .unwrap();
+
+        assert!(store.set_model(other.clone(), None));
+
+        assert_eq!(rx.try_recv().unwrap(), Command::SetModel(other));
+        assert_eq!(pending_model(store.state()), None);
+    }
 }

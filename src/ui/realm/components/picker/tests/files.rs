@@ -295,3 +295,22 @@ fn a_dot_slash_query_names_files_only() {
     fixture.forwards(PickerKey::Select);
     assert_eq!(fixture.draft(), "@./general ");
 }
+
+#[test]
+fn enter_on_an_agent_row_writes_the_mention_and_launches_nothing() {
+    let mut fixture = fixture();
+    fixture
+        .picker
+        .set_agent_catalog(Arc::new(AgentCatalog::default()));
+    fixture.opens_files_after("");
+    fixture.edits("@gen", 4);
+    fixture.finds_latest(&["general"]);
+
+    fixture.forwards(PickerKey::Select);
+
+    assert_eq!(fixture.draft(), "@general ");
+    assert!(
+        fixture.sent.try_recv().is_err(),
+        "a mention launches nothing"
+    );
+}
