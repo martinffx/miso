@@ -94,7 +94,7 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
     model.write_turn(TurnSummary::Streaming);
     ctrl_c(&mut model);
     assert_eq!(activity_text(&model), "interrupted");
-    assert!(model.activity_visible());
+    assert!(model.activity_row_props().visible());
     assert_no_exception_in_status_bar(&model);
 
     model.update_published(|session| {
@@ -105,7 +105,7 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
             ))
     });
     assert_eq!(activity_text(&model), "error: boom");
-    assert!(model.activity_visible());
+    assert!(model.activity_row_props().visible());
     assert_no_exception_in_status_bar(&model);
 }
 

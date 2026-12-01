@@ -1,6 +1,6 @@
 //! The Stream Component: the live tail of the stream section, the lines not yet in scrollback.
 //!
-//! The UI Store's transcript plans the section and commits stable lines to scrollback
+//! The UI Store plans the section and commits stable lines to scrollback
 //! (ADR-0009); this Component selects its live tail, draws what fits its area and keeps the tail
 //! in a `Memo`.
 
@@ -73,7 +73,7 @@ impl Stream {
 
 impl Measure for Stream {
     /// The lines not yet in scrollback, which the layout reserves room for.
-    fn desired_height(&mut self, _width: u16, _budget: u16) -> u16 {
+    fn desired_height(&mut self, _width: u16) -> u16 {
         u16::try_from(self.ui.borrow().live_line_count()).unwrap_or(u16::MAX)
     }
 }
@@ -125,7 +125,8 @@ mod tests {
 
     fn component(rendered: Arc<RenderedSession>, cursor: usize, theme: UiTheme) -> Stream {
         let ui = Shared::<UiStore>::default();
-        ui.borrow_mut().show_transcript_for_test(rendered, cursor);
+        ui.borrow_mut()
+            .show_stream_section_for_test(rendered, cursor);
         let mut component = Stream::new(ui);
         component.set_theme(theme);
         component
@@ -166,9 +167,9 @@ mod tests {
 
     #[test]
     fn it_measures_the_lines_not_yet_in_scrollback() {
-        assert_eq!(component_of(0, 0).desired_height(80, 24), 0);
-        assert_eq!(component_of(5, 0).desired_height(80, 24), 5);
-        assert_eq!(component_of(5, 3).desired_height(80, 24), 2);
+        assert_eq!(component_of(0, 0).desired_height(80), 0);
+        assert_eq!(component_of(5, 0).desired_height(80), 5);
+        assert_eq!(component_of(5, 3).desired_height(80), 2);
     }
 
     fn component_of(count: usize, cursor: usize) -> Stream {

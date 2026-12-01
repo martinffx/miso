@@ -88,8 +88,8 @@ Follows the P3 refactor (bd `miso-7zfa.7`, merged to main), which extracted `Ban
 | Pickers | `model/pickers.rs`, drawn by `render_picker_*` in `Model::view`; keys forwarded by the Composer through `PickerRoute` | modify → Picker component with focus; UI Store picker slice | A picker is a component |
 | File search | `Pickers` worker, results via `UiMsg::FileReferenceSearchFinished` | modify → Picker-local, drained on Tick | Only the Picker reads it |
 | `AgentViews` | Model-held `Shared` (`agents.rs:167`), ADR-0014 / miso-n7i6.45 | delete → children, launch order, delivered in Agent Store; hidden, inspected in UI Store; scroll Inspector-local | No Model-held state |
-| Stream Section | `Shared<StreamSection>` (`views/stream_section.rs:70`), synced by `Model::commit_transcript` | modify → UI Store `transcript` slice | Rendering and scrollback position are UI facts |
-| `root_needs_tick` | Model field | modify → folded into the transcript memo | Only the stream plan reads it |
+| Stream Section | `Shared<StreamSection>` (`views/stream_section.rs:70`), synced by `Model::commit_stream_section` | modify → UI Store `stream_section` slice | Rendering and scrollback position are UI facts |
+| `root_needs_tick` | Model field | modify → folded into the Stream Section memo | Only the stream plan reads it |
 | Interrupt | `Model::interrupt` reaching band, queue, Composer, awaiting | modify → pure `interrupt_action` | Tested through inputs and outputs |
 | Mode and model getters | `current_mode`, `current_model_name` duplicate ModeLine/StatusBar selectors | modify → shared selector functions | Remove duplication |
 | Layout heights | `Shared<Composer>` line count, `Band.published_rows`, Shared Checklist/AgentBlocks views | modify → `Measure` trait on mounted components | Layout without Model-held state |
@@ -116,7 +116,7 @@ State goes in a store only if someone besides its owner reads it: the layout, th
 | Store | Holds | Actions | Notes |
 |---|---|---|---|
 | **Agent Store** (`src/ui/store/agent.rs` + `agent/` by slice) | pinned root Session, agent gone, awaiting submission, pending model, waiting prompts (ordered) + sent set, child agents (launch order, delivered results) | `submit`, `cancel`, `decide`, `reply`, `set_mode`, `set_model`, `ack_restoration`, permission rule and setting Commands | The UI's agent client. Gated steps (not the per-frame pin) update waiting prompts and child agents when their slice moves. Also holds the dismissed-question set, per-item failure text (including failures the UI makes when the Agent is gone) and restoration bookkeeping (buffered while awaiting, inserted set). `decide` accepts only open calls of the head, scoped to the head's owner; `reply` only the open question. A rejection or failure reported in the Session clears its sent mark. Knows nothing about width, theme or lines. |
-| **UI Store** (`src/ui/store/ui.rs`) | size, phase, theme, git, checklist expanded, exit armed, quit, Config open, Permissions open, picker (open request: kind, optional provider list, counter; navigation requests from the Composer), Checklist page requests, Config (`Option<providers>`), hidden children, inspected child, `transcript` | reducer actions per fact; `transcript.commit(session, insert)` | `transcript` is the existing `StreamSection`, unchanged, with `root_needs_tick` folded into its memo. Selectors `live_tail`, `live_line_count`. |
+| **UI Store** (`src/ui/store/ui.rs`) | size, phase, theme, git, checklist expanded, exit armed, quit, Config open, Permissions open, picker (open request: kind, optional provider list, counter; navigation requests from the Composer), Checklist page requests, Config (`Option<providers>`), hidden children, inspected child, `stream_section` | reducer actions per fact; `stream_section.commit(session, insert)` | `stream_section` is the existing `StreamSection`, unchanged, with `root_needs_tick` folded into its memo. Selectors `live_tail`, `live_line_count`. |
 | **Composer Store** (`src/ui/store/composer.rs`, new) | draft `Arc<str>` + cursor, Composer History, argument hint | `edit`, `write(text, placement)`, `clear`, `older`, `newer`, `settle(accepted)`, `restore(text)` | Owns the history rules and "clear only if unchanged". Selector `line_count` for layout. The `SkillCatalog` for the hint is given at construction. |
 
 ### Components
@@ -127,7 +127,7 @@ State goes in a store only if someone besides its owner reads it: the layout, th
 | Picker (new) | UI Store (picker, hidden, theme); Agent Store (model, mode, children) | UI Store (close, hidden, inspected); Composer Store (`write` for preview, insert, restore); Agent Store (`set_model`, `set_mode`) | query (read from the draft token for inline pickers), selection, rows, `FileSearch` worker and receiver |
 | Approval, Question | Agent Store (waiting prompts); UI Store (theme) | Agent Store (`decide`, `reply`, `cancel`) | tabs, notes editors, arming |
 | Config | Agent Store (settings); UI Store (theme) | Agent Store (setting); UI Store (theme, close) | panel drafts |
-| StreamSection | UI Store `transcript.live_tail` | — | — |
+| StreamSection | UI Store `stream_section.live_tail` | — | — |
 | Inspector | Agent Store (child Session); UI Store (inspected, phase) | Agent Store `cancel`; UI Store (close, switch child) | scroll |
 | ActivityRow, Checklist, StatusBar, ModeLine, AgentBlocks, Permissions | unchanged, reading the moved fields from their new store | unchanged | unchanged |
 
@@ -138,7 +138,7 @@ State goes in a store only if someone besides its owner reads it: the layout, th
 - **Prompts** select their head through a value memo and call their setters only when it changes, so tabs, scroll and arming survive republishes. The Question prompt reads its failure text from the Agent Store and drops drafts when the root Session id changes.
 - **Checklist** resets its own scroll when the todos, the settled count or its expansion change; paging is a UI Store request. Config and Permissions are mounted once and reset their drafts when opened.
 - **Interrupt.** `interrupt_action(&AgentStore, &UiStore, &ComposerStore) -> InterruptAction` is a pure function. The focused component calls it on Ctrl-C or Esc and carries out the result: deny or cancel its own prompt call, cancel active work, clear the draft, or arm or confirm exit.
-- **Measure.** `trait Measure { fn desired_height(&mut self, width: u16, budget: u16) -> u16; }` on the Composer, the prompts, the Picker, the StreamSection, the Checklist and AgentBlocks.
+- **Measure.** `trait Measure { fn desired_height(&mut self, width: u16) -> u16; }` on the Composer, the prompts, the Picker, the StreamSection, the Checklist and the Activity Row. AgentBlocks fills what the layout can spare, so it has an inherent `budgeted_height(width, budget)` that the layout closure calls.
 
 ### Runtime, steps and App view
 
@@ -147,7 +147,7 @@ State goes in a store only if someone besides its owner reads it: the layout, th
   2. the Agent Store pins the root Session;
   3. run the steps;
   4. derive the Screen and set focus;
-  5. `transcript.commit(session, terminal.insert_history)`, unless inspecting;
+  5. `stream_section.commit(session, terminal.insert_history)`, unless inspecting;
   6. draw via the App view.
   After every polled event, even one that returns no message, it re-derives the Screen and sets focus, so a key typed before the next frame reaches the right component. Ticks that pile up behind a slow frame are merged into it. The Runtime holds no UI state. Quit is the UI Store `quit` flag.
 - **Steps** (`src/ui/realm/steps.rs`) are free functions `(previous, &Session, &stores)`, each gated on its slice as today, in this order:
@@ -183,7 +183,7 @@ Four stacked PRs, each based on the previous one's branch and merged in order:
 1. **ADR-0014 amendment + the Agent Store as agent client.** Amend ADR-0014 (dated note): stores never call stores; the store-or-local rule; no root Model; the Composer as a controlled input; the Agent Store as the agent client; reverse the `AgentViews` decision; narrow `UiMsg`. Move awaiting, pending model, the prompt queue and sent set, and `AgentViews` into the Agent Store and UI Store; prompts select their payloads and dispatch `decide`/`reply`; delete `Band`.
 2. **Composer Store + controlled Composer.** History, restorations, settle and the argument hint; delete `Submission` and `Restorations`.
 3. **Picker component.** UI Store picker slice, focus, file search; delete `Pickers` and `render_picker_*`.
-4. **No Model.** Stream Section into the UI Store `transcript` slice; Runtime, App view and step functions; `interrupt_action`; delete `model.rs` and its allowlist entry.
+4. **No Model.** Stream Section into the UI Store `stream_section` slice; Runtime, App view and step functions; `interrupt_action`; delete `model.rs` and its allowlist entry.
 
 Glossary: the Agent Store entry grows, and Composer Store and Picker are defined, in `src/ui/CONTEXT.md`, each in the PR that introduces it.
 
@@ -194,7 +194,7 @@ Glossary: the Agent Store entry grows, and Composer Store and Picker are defined
 - **Stores never call stores over "downward only".** One rule with nothing to police; a `RefCell` cycle cannot be written. Cost: submit is two calls in the Composer.
 - **A controlled Composer over a write inbox.** Other writers write the store directly and the draft is selectable. Cost: a resync check each draw and a keystroke dispatch.
 - **Deleting the Model over a thin Model.** Nothing remains that would attract state again. Cost: three new modules (Runtime, App view, steps) to wire.
-- **The Stream Section as a UI Store slice over a new Transcript Store.** It renders at UI width and theme and tracks scrollback, which are UI facts; the existing type moves unchanged.
+- **The Stream Section as a UI Store slice over a new Stream Section Store.** It renders at UI width and theme and tracks scrollback, which are UI facts; the existing type moves unchanged.
 - **Modal pickers take focus; inline pickers stay with the Composer.** Modal pickers own their keys; inline pickers keep the Composer's text editing instead of re-implementing it. Cost: the Composer forwards navigation keys through the UI Store.
 - **Known limitation:** components draw from several stores, so a test of one component needs real stores and a fake Agent.
 

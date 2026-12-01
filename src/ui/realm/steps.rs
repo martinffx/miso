@@ -7,6 +7,9 @@
 //! session id and the todo list are reset keys and compare by value (`PartialEq`), never with
 //! `Same`, because a false "moved" there visibly loses scroll, selection or the dwell. The other
 //! slices compare with `Same`, where a false "moved" only repeats an idempotent step.
+//!
+//! This module owns `apply`, which runs the steps in order for a new root; `observe` pins the root
+//! and calls it. The predicates and the moves they return are private to it.
 
 use crate::agent::protocol::{
     AcceptedSubmission, Builtin, DecisionRejection, PreparationFailure, PreparationFailureReason,
@@ -18,7 +21,7 @@ use crate::ui::realm::types::SubmissionSource;
 use crate::ui::store::agent::{awaiting, is_awaiting, prompt_head};
 use crate::ui::store::screen::{PromptKind, waiting_prompt};
 use crate::ui::store::turn::{
-    SessionTurn, TurnAction, TurnInputs, TurnOverride, TurnState, TurnSummary,
+    SessionTurn, TurnAction, TurnInputs, TurnState, TurnSummary, write_turn,
 };
 use crate::ui::store::ui::{UiAction, config_open, permissions_open};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
@@ -44,33 +47,30 @@ fn moved<T>(
 
 /// What the agents step has to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct AgentsMoved {
+struct AgentsMoved {
     /// The children changed: read them (`AgentStore::sync_children`).
-    pub children: bool,
+    children: bool,
     /// The turns or the children changed: record delivered results.
-    pub delivery: bool,
+    delivery: bool,
 }
 
 /// What the shown-prompt step does when what the Agent waits on moved. Focus is re-derived either
 /// way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct PromptMove {
+struct PromptMove {
     /// A prompt appeared where none was shown: it replaces the Composer, so a picker has nothing
     /// to offer.
-    pub closes_picker: bool,
+    closes_picker: bool,
     /// An approval replaced a non-approval: the Checklist goes back to its compact view so the
     /// prompt has room. A question leaves it as it is.
-    pub collapses_checklist: bool,
+    collapses_checklist: bool,
 }
 
 /// Shown-prompt step: what to do when the approval or question on screen went from `previous` to
 /// `now` (the Config Prompt is not counted), or `None` when it did not move. Unlike the Session
 /// steps it is gated on this cursor, because the prompt queue also moves on a decision, a reply
 /// or a failure, with no publish.
-pub(super) fn prompt_moved(
-    previous: Option<PromptKind>,
-    now: Option<PromptKind>,
-) -> Option<PromptMove> {
+fn prompt_moved(previous: Option<PromptKind>, now: Option<PromptKind>) -> Option<PromptMove> {
     (previous != now).then_some(PromptMove {
         closes_picker: previous.is_none() && now.is_some(),
         collapses_checklist: now == Some(PromptKind::Approval)
@@ -79,13 +79,13 @@ pub(super) fn prompt_moved(
 }
 
 /// New-session step: the Session id was replaced. A first Session is not a replacement.
-pub(super) fn new_session(previous: Option<&Session>, now: &Session) -> bool {
+fn new_session(previous: Option<&Session>, now: &Session) -> bool {
     previous.is_some_and(|previous| previous.id() != now.id())
 }
 
 /// Checklist step: whether the Checklist collapses back to compact and the top, for another
 /// Session or cleared todos. The Checklist scrolls itself to the top when the todos are replaced.
-pub(super) fn checklist_collapses(previous: Option<&Session>, now: &Session) -> bool {
+fn checklist_collapses(previous: Option<&Session>, now: &Session) -> bool {
     match previous {
         None => now.todos().is_empty(),
         Some(previous) if previous.id() != now.id() => true,
@@ -94,7 +94,7 @@ pub(super) fn checklist_collapses(previous: Option<&Session>, now: &Session) -> 
 }
 
 /// Agents step: launch order and delivery.
-pub(super) fn agents(previous: Option<&Session>, now: &Session) -> AgentsMoved {
+fn agents(previous: Option<&Session>, now: &Session) -> AgentsMoved {
     let children = moved(
         previous,
         now,
@@ -113,13 +113,8 @@ pub(super) fn agents(previous: Option<&Session>, now: &Session) -> AgentsMoved {
     }
 }
 
-/// Prompt queue step: the turns or the children changed.
-pub(super) fn prompts(previous: Option<&Session>, now: &Session) -> bool {
-    agents(previous, now).delivery
-}
-
 /// Settle step: the submission outcome moved.
-pub(super) fn submission(previous: Option<&Session>, now: &Session) -> bool {
+fn submission(previous: Option<&Session>, now: &Session) -> bool {
     moved(
         previous,
         now,
@@ -129,7 +124,7 @@ pub(super) fn submission(previous: Option<&Session>, now: &Session) -> bool {
 }
 
 /// Restorations step: the pending restorations moved.
-pub(super) fn restorations(previous: Option<&Session>, now: &Session) -> bool {
+fn restorations(previous: Option<&Session>, now: &Session) -> bool {
     moved(
         previous,
         now,
@@ -140,12 +135,12 @@ pub(super) fn restorations(previous: Option<&Session>, now: &Session) -> bool {
 
 /// Restore step: the pending restorations moved, or a submission settled or failed this frame.
 /// (The Agent closing runs it too, from the close handler.)
-pub(super) fn restore(previous: Option<&Session>, now: &Session, settled: bool) -> bool {
+fn restore(previous: Option<&Session>, now: &Session, settled: bool) -> bool {
     settled || restorations(previous, now)
 }
 
 /// Prompt failures step: the root's prompt failures or the children moved.
-pub(super) fn prompt_failures(previous: Option<&Session>, now: &Session) -> bool {
+fn prompt_failures(previous: Option<&Session>, now: &Session) -> bool {
     moved(
         previous,
         now,
@@ -161,7 +156,7 @@ pub(super) fn prompt_failures(previous: Option<&Session>, now: &Session) -> bool
 
 /// Error step, first half: the preparation batch (the root's epoch and failures, or a child)
 /// moved.
-pub(super) fn preparation(previous: Option<&Session>, now: &Session) -> bool {
+fn preparation(previous: Option<&Session>, now: &Session) -> bool {
     moved(
         previous,
         now,
@@ -183,15 +178,35 @@ pub(super) fn preparation(previous: Option<&Session>, now: &Session) -> bool {
 
 /// Error and hold release steps: the turn summary's inputs moved. A child's progress is none of
 /// them.
-pub(super) fn turn_inputs(previous: Option<&Session>, now: &Session) -> bool {
+fn turn_inputs(previous: Option<&Session>, now: &Session) -> bool {
     !previous.is_some_and(|previous| TurnInputs::of(previous).holds_for(now))
+}
+
+/// One frame's look at the Agent: pins its root and, when that is not the Session `observed`
+/// holds, applies it and remembers it. An unchanged Session is ignored. Returns whether the
+/// keyboard is to be given again.
+pub(super) fn observe(
+    observed: &mut Option<Session>,
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    composer: &Shared<ComposerStore>,
+) -> bool {
+    agent.borrow_mut().pin_root();
+    let Some(session) = agent.borrow().select(Session::clone) else {
+        return false;
+    };
+    if observed.as_ref().is_some_and(|seen| seen.same(&session)) {
+        return false;
+    }
+    let previous = observed.replace(session.clone());
+    apply(previous.as_ref(), &session, agent, ui, composer)
 }
 
 /// Applies a published root that is not the one last applied, running each named step whose slice
 /// moved, in order: new-Session reset, Checklist, agents, prompt queue, settle, restorations,
 /// prompt failures, error and pending model, hold release. Returns whether the keyboard is to be
 /// given again to whoever has it (a new Session, a settled draft, a panel opened).
-pub(super) fn apply(
+fn apply(
     previous: Option<&Session>,
     session: &Session,
     agent: &Shared<AgentStore>,
@@ -212,8 +227,6 @@ pub(super) fn apply(
     }
     if moved.delivery {
         agent.borrow_mut().record_delivered_results();
-    }
-    if prompts(previous, session) {
         agent.borrow_mut().sync_prompts();
     }
     // Settle before restoring: the restored text goes ahead of the draft the settle left.
@@ -229,8 +242,9 @@ pub(super) fn apply(
     if prompt_failures(previous, session) {
         apply_prompt_failures(agent, ui);
     }
-    reconcile_error(previous, session, agent, ui);
-    release_hold(previous, session, ui);
+    let inputs_moved = turn_inputs(previous, session);
+    reconcile_error(previous, session, inputs_moved, agent, ui);
+    release_hold(inputs_moved, session, ui);
     refocus
 }
 
@@ -265,13 +279,6 @@ pub(super) fn flush_restorations(agent: &Shared<AgentStore>, composer: &Shared<C
     for (session_id, turn_ids) in taken.acknowledgements {
         agent.ack_restoration(session_id, turn_ids);
     }
-}
-
-/// The UI writes a summary. It applies until the turn inputs change, so the last writer wins
-/// until the Session moves on.
-pub(super) fn write_turn(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, summary: TurnSummary) {
-    let inputs = agent.borrow().select(TurnInputs::of);
-    dispatch_turn(ui, TurnAction::Override(TurnOverride { summary, inputs }));
 }
 
 /// The approval or question the Agent waits on.
@@ -459,11 +466,11 @@ fn rejection_wording(reason: DecisionRejection) -> String {
 fn reconcile_error(
     previous: Option<&Session>,
     session: &Session,
+    inputs_moved: bool,
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
 ) {
     let preparation_moved = preparation(previous, session);
-    let inputs_moved = turn_inputs(previous, session);
     // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
     // model already in force, which changes no Session slice.
     agent.borrow_mut().reconcile_pending_model();
@@ -553,8 +560,8 @@ fn preparation_wording(failures: &[PreparationFailure]) -> String {
 /// settled or the Session no longer says work is active. The Agent keeps draining the cancelled
 /// stream and a delta it publishes derives an active turn, which must not bring the spinner back.
 /// Release is permanent: a later open turn at the same ordinal shows the spinner.
-fn release_hold(previous: Option<&Session>, session: &Session, ui: &Shared<UiStore>) {
-    if !turn_inputs(previous, session) {
+fn release_hold(inputs_moved: bool, session: &Session, ui: &Shared<UiStore>) {
+    if !inputs_moved {
         return;
     }
     let Some(ordinal) = ui.borrow().select(|state| state.turn.hold) else {

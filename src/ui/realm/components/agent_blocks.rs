@@ -1,7 +1,6 @@
 //! The Agent Blocks Component: a header and the last few lines of each child still running or
 //! awaiting delivery, below the stream.
 
-use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::delivered;
 use crate::ui::store::ui::{hidden_children, phase, terminal_size, theme};
@@ -63,9 +62,11 @@ impl AgentBlocks {
     }
 }
 
-impl Measure for AgentBlocks {
-    /// Rows the blocks take within `budget`, 0 when there is nothing to show.
-    fn desired_height(&mut self, width: u16, budget: u16) -> u16 {
+impl AgentBlocks {
+    /// Rows the blocks take at `width` within `budget`, the rows the layout can spare, 0 when
+    /// there is nothing to show. The one component that fills what it is given, so it is not
+    /// [`Measure`](crate::ui::realm::layout::Measure).
+    pub(crate) fn budgeted_height(&mut self, width: u16, budget: u16) -> u16 {
         let (tick, theme) = {
             let ui = self.ui.borrow();
             (ui.select(phase), ui.select(theme))
@@ -116,6 +117,6 @@ mod tests {
             Shared::new(AgentStore::detached()),
             Shared::<UiStore>::default(),
         );
-        assert_eq!(blocks.desired_height(80, 10), 0);
+        assert_eq!(blocks.budgeted_height(80, 10), 0);
     }
 }

@@ -1,4 +1,4 @@
-//! The UI Store's transcript: the Stream Section planned at the state's width, theme and phase,
+//! The UI Store's Stream Section: it is planned at the state's width, theme and phase,
 //! and committed to scrollback by the Runtime each frame.
 
 use super::UiStore;
@@ -10,7 +10,7 @@ use ratatui::text::Line;
 use std::io;
 
 impl UiStore {
-    /// Plans the transcript for `session` at the current width, theme and phase, and hands each
+    /// Plans the Stream Section for `session` at the current width, theme and phase, and hands each
     /// newly stable line to `insert` exactly once. Idempotent: repeating it with the same inputs
     /// replans nothing. A failed `insert` leaves the lines live, and the next call retries.
     pub(crate) fn commit(
@@ -26,7 +26,7 @@ impl UiStore {
         } else {
             0
         };
-        self.transcript.sync(
+        self.stream_section.sync(
             &SyncInputs {
                 session,
                 theme: &self.state.theme.theme,
@@ -50,36 +50,36 @@ impl UiStore {
             self.state.size.0,
             self.state.phase,
         );
-        self.transcript
+        self.stream_section
             .flush_stable(session.id(), &rendered, insert);
     }
 
     /// Selector: what the Stream Component cuts its tail from.
     pub(crate) fn live_tail(&self) -> StreamProps {
-        self.transcript.props(&self.state.theme.theme)
+        self.stream_section.props(&self.state.theme.theme)
     }
 
     /// Selector: the lines not yet committed, which the layout reserves room for.
     pub(crate) fn live_line_count(&self) -> usize {
-        self.transcript.live_line_count()
+        self.stream_section.live_line_count()
     }
 
-    /// Arranges a transcript that already shows `rendered` with `committed_line_cursor` lines in
+    /// Arranges a Stream Section that already shows `rendered` with `committed_line_cursor` lines in
     /// scrollback.
     #[cfg(test)]
-    pub(crate) fn show_transcript_for_test(
+    pub(crate) fn show_stream_section_for_test(
         &mut self,
         rendered: std::sync::Arc<crate::ui::views::projection::RenderedSession>,
         committed_line_cursor: usize,
     ) {
-        self.transcript =
+        self.stream_section =
             crate::ui::views::StreamSection::showing_for_test(rendered, committed_line_cursor);
     }
 
     /// Arranges that `committed_line_cursor` lines are already in scrollback.
     #[cfg(test)]
     pub(crate) fn set_committed_line_cursor_for_test(&mut self, committed_line_cursor: usize) {
-        self.transcript
+        self.stream_section
             .set_committed_line_cursor_for_test(committed_line_cursor);
     }
 }

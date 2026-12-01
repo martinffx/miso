@@ -368,7 +368,7 @@ impl PermissionPrompt {
 impl Measure for PermissionPrompt {
     /// A prompt opened since the last call is rebuilt first, so the frame it opens in measures
     /// the fresh panel.
-    fn desired_height(&mut self, width: u16, _budget: u16) -> u16 {
+    fn desired_height(&mut self, width: u16) -> u16 {
         self.sync();
         self.panel.desired_height(width)
     }

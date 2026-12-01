@@ -49,7 +49,7 @@ pub(super) struct RuntimeOpts<T = RealmTerminal> {
     pub(super) terminal: Option<T>,
     pub(super) theme: UiTheme,
     pub(super) selection_metadata: StartupSelectionMetadata,
-    /// The time source of the model and its prompts; tests move it by hand.
+    /// The time source of the Runtime and its prompts; tests move it by hand.
     pub(super) clock: Clock,
 }
 
@@ -146,7 +146,7 @@ impl<T: MisoTerminal> Runtime<T> {
         app.mount(Id::Approval, Box::new(permission_prompt), Vec::new())?;
         app.mount(Id::Question, Box::new(question_prompt), Vec::new())?;
         app.mount(Id::Config, Box::new(config_prompt), Vec::new())?;
-        let mut model = Self {
+        let mut runtime = Self {
             app,
             terminal: opts.terminal,
             agent,
@@ -167,12 +167,12 @@ impl<T: MisoTerminal> Runtime<T> {
             background_rx,
             startup_banner_inserted: false,
         };
-        model.mount_checklist()?;
-        model.mount_inspector()?;
-        model.mount_footer(parts.spawn_file_reference_search)?;
-        model.mount_permissions()?;
-        model.read_terminal_size();
-        Ok(model)
+        runtime.mount_checklist()?;
+        runtime.mount_inspector()?;
+        runtime.mount_footer(parts.spawn_file_reference_search)?;
+        runtime.mount_permissions()?;
+        runtime.read_terminal_size();
+        Ok(runtime)
     }
 
     /// Mounts the Checklist, which holds handles to the stores it selects from.

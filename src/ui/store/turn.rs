@@ -11,8 +11,9 @@ use crate::agent::types::{
     PromptFailure, PromptKey, Session, SubmissionOutcome, Turn, TurnStatus, UserTurnStatus,
 };
 use crate::identity::{Same, same_map, same_vec_by};
-use crate::ui::store::AgentStore;
 use crate::ui::store::screen::PromptKind;
+use crate::ui::store::ui::UiAction;
+use crate::ui::store::{AgentStore, Shared, UiStore};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -41,7 +42,7 @@ impl TurnSummary {
 }
 
 /// The slices of a Session the turn summary is derived from. A child's progress is none of them,
-/// so it does not lapse an override. The Model's hold release reads the same slices through
+/// so it does not lapse an override. The Interrupted hold's release reads the same slices through
 /// the error and hold-release steps' predicate (`steps::turn_inputs`).
 #[derive(Debug, Clone)]
 pub(crate) struct TurnInputs {
@@ -95,6 +96,17 @@ impl TurnOverride {
             _ => false,
         }
     }
+}
+
+/// The UI writes a summary. It applies until the turn inputs change, so the last writer wins
+/// until the Session moves on. A free function over the two handles, so no store calls another.
+pub(crate) fn write_turn(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, summary: TurnSummary) {
+    let inputs = agent.borrow().select(TurnInputs::of);
+    ui.borrow_mut()
+        .dispatch(UiAction::Turn(TurnAction::Override(TurnOverride {
+            summary,
+            inputs,
+        })));
 }
 
 /// The History-dependent state of the turn summary.

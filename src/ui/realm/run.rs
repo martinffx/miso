@@ -13,9 +13,8 @@ use std::time::{Duration, Instant};
 pub use self::startup::{PermissionsOverview, StartupSelectionMetadata};
 use super::app;
 use super::steps;
-use crate::agent::protocol::QuestionId;
 use crate::agent::types::Session;
-use crate::identity::Same;
+#[cfg(test)]
 use crate::ui::realm::components::activity::activity_props;
 use crate::ui::realm::components::picker::Picker;
 use crate::ui::realm::components::prompt::Clock;
@@ -25,9 +24,10 @@ use crate::ui::realm::types::{Id, RealmApp, UiMsg};
 use crate::ui::store::agent::AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
 use crate::ui::store::screen::{Base, Keys, PromptKind, Screen};
 use crate::ui::store::turn::TurnSummary;
-use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, shown_turn};
+use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, shown_turn, write_turn};
 use crate::ui::store::ui::{UiAction, quit, terminal_size};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
+#[cfg(test)]
 use crate::ui::views::ActivityProps;
 use crate::ui::views::banner;
 use tuirealm::application::PollStrategy;
@@ -50,8 +50,8 @@ pub struct Runtime<T: MisoTerminal = RealmTerminal> {
     /// The root the last `observe_session` applied: what each named step compares the new root
     /// with (`steps`). It is the only step memory the Runtime keeps; the rest is in the UI Store.
     observed: Option<Session>,
-    /// The draft, its cursor and Composer History; the Composer edits it and the Runtime writes it
-    /// for the pickers and restorations.
+    /// The draft, its cursor and Composer History; the Composer edits it and the frame steps write
+    /// it for restorations and the pickers.
     composer_store: Shared<ComposerStore>,
     /// What the Session says about the turn, scanned once per root and shared with the Activity
     /// Row. The turn summary itself is derived (`store::turn`); its history lives in the UI Store.
@@ -112,7 +112,7 @@ impl<T: MisoTerminal> Runtime<T> {
     /// The UI writes a summary. It applies until the turn inputs change, so the last writer wins
     /// until the Session moves on.
     fn write_turn(&mut self, summary: TurnSummary) {
-        steps::write_turn(&self.agent, &self.ui, summary);
+        write_turn(&self.agent, &self.ui, summary);
     }
 
     fn now(&self) -> Instant {
@@ -128,6 +128,7 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// The Activity Row's props as the Row selects them.
+    #[cfg(test)]
     fn activity_row_props(&self) -> ActivityProps {
         activity_props(&self.agent, &self.ui, &self.session_turn)
     }
@@ -178,7 +179,7 @@ impl<T: MisoTerminal> Runtime<T> {
         self.agent.borrow_mut().abandon_awaiting();
         steps::flush_restorations(&self.agent, &self.composer_store);
         // Unlocks the shown question: a reply sent but never answered would stay locked.
-        if let Some(id) = self.shown_question_id() {
+        if let Some(id) = steps::shown_question_id(&self.agent) {
             let error = AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
             self.agent.borrow_mut().fail_question(id, error);
         }
@@ -201,21 +202,8 @@ impl<T: MisoTerminal> Runtime<T> {
     /// The turn summary is not a step: it is derived (`store::turn`), and a summary the UI wrote
     /// (Ctrl-C) lapses when the turn inputs change.
     fn observe_session(&mut self) {
-        self.agent.borrow_mut().pin_root();
-        let Some(session) = self.agent.borrow().select(Session::clone) else {
-            return;
-        };
-        if self
-            .observed
-            .as_ref()
-            .is_some_and(|observed| observed.same(&session))
-        {
-            return;
-        }
-        let previous = self.observed.replace(session.clone());
-        let refocus = steps::apply(
-            previous.as_ref(),
-            &session,
+        let refocus = steps::observe(
+            &mut self.observed,
             &self.agent,
             &self.ui,
             &self.composer_store,
@@ -227,12 +215,12 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// The post-observe phase: prepares everything `view()` reads. Each frame runs it after
     /// `begin_frame` and before the draw. While an Agent Inspector is open the
-    /// root transcript is left alone.
+    /// root Stream Section is left alone.
     fn prepare_frame(&mut self) {
         if matches!(self.screen().base, Base::Inspector(_)) {
             return;
         }
-        self.commit_transcript();
+        self.commit_stream_section();
     }
 
     /// Prepares the views and draws once. A component's draw clamps its own state, so what it
@@ -247,7 +235,7 @@ impl<T: MisoTerminal> Runtime<T> {
     /// once, after `begin_frame` and before `view()`. It is memoised on what shapes the plan, so
     /// repeating it replans nothing, and it runs outside `observe_session` because the width, the
     /// inspector and the animation phase change without a publish.
-    fn commit_transcript(&mut self) {
+    fn commit_stream_section(&mut self) {
         let Some(root) = self.root() else {
             return;
         };
@@ -276,7 +264,6 @@ impl<T: MisoTerminal> Runtime<T> {
             UiMsg::Tick => {}
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
         }
-        // A summary the event wrote (Ctrl-C) ends work now, whatever the next publish says.
         self.probe_when_work_ends();
         self.sync_focus(false);
     }
@@ -288,19 +275,12 @@ impl<T: MisoTerminal> Runtime<T> {
             .select(|ui| crate::ui::store::screen::current(&self.agent.borrow(), ui))
     }
 
-    /// The question on screen.
-    fn shown_question_id(&self) -> Option<QuestionId> {
-        steps::shown_question_id(&self.agent)
-    }
-
     /// Runs the shown-prompt step, derives who has the keys and gives them the keyboard if they
     /// do not have it already. The one place the keyboard moves. `reassert` gives it again even then.
     fn sync_focus(&mut self, reassert: bool) {
         let reassert = steps::shown_prompt(&self.agent, &self.ui) || reassert;
         let target = match self.screen().keys {
-            Keys::Prompt(PromptKind::Question) => Id::Question,
-            Keys::Prompt(PromptKind::Approval) => Id::Approval,
-            Keys::Prompt(PromptKind::Config) => Id::Config,
+            Keys::Prompt(kind) => app::prompt_id(kind),
             Keys::Picker => Id::Picker,
             Keys::Permissions => Id::Permissions,
             Keys::Inspector => Id::AgentInspector,
@@ -313,9 +293,7 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// The mounted Component with this `id`, as its concrete type.
     fn component_mut<C: 'static>(&mut self, id: Id) -> Option<&mut C> {
-        self.app
-            .get_component_mut(&id)
-            .and_then(|component| component.as_any_mut().downcast_mut::<C>())
+        app::component_mut(&mut self.app, id)
     }
 
     fn read_phase(&self) -> usize {
@@ -331,13 +309,10 @@ impl<T: MisoTerminal> Runtime<T> {
         self.probe_when_work_ends();
     }
 
-    fn drain_background_messages(&mut self) -> usize {
-        let mut drained = 0;
+    fn drain_background_messages(&mut self) {
         while let Ok(msg) = self.background_rx.try_recv() {
             self.update(msg);
-            drained += 1;
         }
-        drained
     }
 
     pub fn run(&mut self) -> io::Result<()> {
@@ -456,16 +431,17 @@ impl<T: MisoTerminal> Runtime<T> {
             .flush_stable(&session, |lines| terminal.insert_history(lines));
     }
 
-    /// Draws one frame from the props `prepare_frame` handed over; it changes nothing on the Runtime, only a component's own state (a clamped scroll).
+    /// Draws one frame; it changes nothing on the Runtime, only a component's own state (a clamped
+    /// scroll).
     fn view(&mut self) -> io::Result<()> {
         let screen = self.screen();
         let size = self.ui.borrow().select(terminal_size);
-        let activity_visible = self.activity_visible();
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
-        app::view(&mut self.app, terminal, &screen, size, activity_visible)
+        app::view(&mut self.app, terminal, &screen, size)
     }
+
     /// Reads the terminal's size, the one read of it, and dispatches `Resized`. A terminal that
     /// cannot be read leaves the size as it was.
     fn read_terminal_size(&mut self) {
@@ -476,10 +452,6 @@ impl<T: MisoTerminal> Runtime<T> {
                 .borrow_mut()
                 .dispatch(UiAction::Resized(width, height));
         }
-    }
-
-    fn activity_visible(&self) -> bool {
-        self.activity_row_props().visible()
     }
 }
 
