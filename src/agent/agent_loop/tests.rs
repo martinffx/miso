@@ -1,5 +1,4 @@
 use super::harness::{ChannelProvider, HoldTool, LoopHarness, seed};
-use super::root_subagents::root_scoped_command;
 use super::tool_call_assembly::ToolCallAssembly;
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
@@ -141,7 +140,7 @@ async fn open_stream_awaiting_shell_approval(
     harness: &mut LoopHarness,
     calls: &mut mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>,
 ) -> (mpsc::UnboundedSender<ProviderEvent>, uuid::Uuid) {
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "first".into(),
     });

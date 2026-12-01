@@ -1,6 +1,6 @@
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{AgentError, Command};
+use crate::agent::protocol::{Action, AgentError, Command};
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{
     AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, RunOutcome,
@@ -88,7 +88,7 @@ type Reply<T> = oneshot::Sender<Result<T, AgentError>>;
 enum Request {
     Spawn(SpawnRequest, Box<LaunchContext>, Reply<SpawnReceipt>),
     Stop(Uuid, Reply<StopStatus>),
-    Command(Uuid, Command, Reply<()>),
+    Command(Uuid, Action, Reply<()>),
     Drain {
         close: bool,
         reply: Option<Reply<()>>,
@@ -188,8 +188,8 @@ impl SubagentCoordinator {
             handle.flush().await.unwrap();
         }
     }
-    pub async fn command(&self, id: Uuid, command: Command) -> Result<(), AgentError> {
-        if !matches!(command, Command::ToolApproval { .. }) {
+    pub async fn command(&self, id: Uuid, action: Action) -> Result<(), AgentError> {
+        if !matches!(action, Action::ToolApproval { .. }) {
             return Err(AgentError::Other(
                 "children accept only approval commands".into(),
             ));
@@ -197,7 +197,7 @@ impl SubagentCoordinator {
         let (tx, rx) = oneshot::channel();
         self.handle
             .tx
-            .send(Request::Command(id, command, tx))
+            .send(Request::Command(id, action, tx))
             .map_err(|_| closed())?;
         rx.await.map_err(|_| closed())?
     }
@@ -404,7 +404,7 @@ async fn coordinate<P, F, Fut>(
                 }
                 Some(Request::Stop(id, reply)) => {
                     if let Some(commands) = active.get(&id) {
-                        let _ = commands.send(Command::Cancel);
+                        let _ = commands.send(Command::request(id, Action::Cancel));
                         let _ = reply.send(Ok(StopStatus::Cancelling));
                     } else if let Some(outcome) = terminal.get(&id) {
                         let _ = reply.send(Ok(StopStatus::Terminal(outcome.clone())));
@@ -427,16 +427,16 @@ async fn coordinate<P, F, Fut>(
                         });
                     }
                 }
-                Some(Request::Command(id, command, reply)) => {
-                    let result = active.get(&id).ok_or_else(unknown).and_then(|commands| commands.send(command).map_err(|_| closed()));
+                Some(Request::Command(id, action, reply)) => {
+                    let result = active.get(&id).ok_or_else(unknown).and_then(|commands| commands.send(Command::request(id, action)).map_err(|_| closed()));
                     let _ = reply.send(result);
                 }
                 Some(Request::Drain { close, reply }) => {
                     lifecycle.request_drain(close);
                     if let Some(reply) = reply { waiters.push(reply); }
-                    for commands in active.values() { let _ = commands.send(Command::Cancel); }
+                    for (id, commands) in &active { let _ = commands.send(Command::request(*id, Action::Cancel)); }
                 }
-                None => { lifecycle.request_drain(true); for commands in active.values() { let _ = commands.send(Command::Cancel); } }
+                None => { lifecycle.request_drain(true); for (id, commands) in &active { let _ = commands.send(Command::request(*id, Action::Cancel)); } }
             }
         }
     }

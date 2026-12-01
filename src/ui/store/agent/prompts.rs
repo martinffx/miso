@@ -8,7 +8,7 @@ use super::prompt_queue::{
     ItemState, Owner, PromptHead, PromptQueue, WaitingKind, waiting_sessions,
 };
 use super::{AgentState, AgentStore, agent_gone};
-use crate::agent::protocol::{Command, Decision, QuestionId, QuestionResponse};
+use crate::agent::protocol::{Action, Decision, QuestionId, QuestionResponse};
 use crate::agent::question::QuestionReply;
 use crate::agent::types::{ItemId, PromptFailure, PromptKey};
 use std::collections::HashMap;
@@ -160,14 +160,14 @@ impl AgentStore {
         if !open {
             return false;
         }
-        let command = scoped_to(
-            head.owner,
-            Command::ToolApproval {
+        let (Owner::Root(session_id) | Owner::Child(session_id)) = head.owner;
+        let sent = self.dispatch_to(
+            session_id,
+            Action::ToolApproval {
                 tool_item_id: id,
                 decision,
             },
         );
-        let sent = self.dispatch(command);
         if sent {
             self.state.prompts.queue.mark_sent(id);
         }
@@ -191,7 +191,7 @@ impl AgentStore {
             self.state.prompts.silenced = true;
             return ReplyOutcome::Dismissed;
         }
-        if self.dispatch(Command::QuestionResponse(response)) {
+        if self.dispatch(Action::QuestionResponse(response)) {
             self.state.prompts.queue.mark_sent(id.tool_item_id);
             self.state.prompts.failures.remove(&id.tool_item_id);
             return ReplyOutcome::Sent;
@@ -209,15 +209,6 @@ impl AgentStore {
             .prompts
             .failures
             .insert(id.tool_item_id, error.to_owned());
-    }
-}
-
-/// Wraps `command` so it reaches the loop of the session that owns the prompt.
-fn scoped_to(owner: Owner, command: Command) -> Command {
-    let (Owner::Root(session_id) | Owner::Child(session_id)) = owner;
-    Command::SessionCommand {
-        session_id,
-        command: Box::new(command),
     }
 }
 

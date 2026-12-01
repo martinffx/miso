@@ -49,8 +49,8 @@ fn a_prompt_over_the_inspector_is_visible_and_answerable() {
     assert!(
         matches!(
             commands.as_slice(),
-            [Command::SessionCommand { command, .. }]
-                if matches!(**command, Command::ToolApproval { tool_item_id, decision: Decision::Approve { .. } } if tool_item_id == call)
+            [command]
+                if matches!(command, Action::ToolApproval { tool_item_id, decision: Decision::Approve { .. } } if *tool_item_id == call)
         ),
         "{commands:?}"
     );

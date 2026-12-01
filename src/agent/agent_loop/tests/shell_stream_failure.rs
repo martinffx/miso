@@ -34,7 +34,7 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
         // The next turn's read is now running (held), and the still-open stream
         // then fails: the shell call must be cancelled, but the user's
         // preparation must survive and still reach the next provider call.
-        harness.send(Command::SubmitComposer {
+        harness.send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "next @next.txt".into(),
         });

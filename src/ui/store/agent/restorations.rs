@@ -2,7 +2,7 @@
 //! buffered while a submission awaits and taken once for the Composer.
 
 use super::{AgentStore, awaiting};
-use crate::agent::protocol::Command;
+use crate::agent::protocol::Action;
 use crate::agent::types::{RestoredUserTurn, TurnId};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -29,7 +29,7 @@ pub(crate) struct TakenRestorations {
 impl AgentStore {
     /// Tells the Agent the restored text of `turn_ids` is in the Composer.
     pub(crate) fn ack_restoration(&mut self, session_id: Uuid, turn_ids: Vec<TurnId>) -> bool {
-        self.dispatch(Command::AcknowledgeRestoration {
+        self.dispatch(Action::AcknowledgeRestoration {
             session_id,
             turn_ids,
         })
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn restorations_are_held_while_a_submission_awaits_and_taken_after() {
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = crate::ui::store::test_support::command_channel();
         let mut store = AgentStore::detached().with_sink(tx);
         let (session, a) = (Uuid::new_v4(), restored("a"));
         let id = store

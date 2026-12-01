@@ -12,11 +12,11 @@ use super::*;
 /// `inspector`/`approval_*`/`child_*` bookkeeping fields.
 pub(super) struct UiHarness {
     pub(super) model: Runtime<FakeTerminal>,
-    pub(super) commands_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    pub(super) commands_rx: crate::ui::store::test_support::ActionReceiver,
     // The most recently applied root session id, so `approval()` can decide
-    // whether a batch is the root's own (sent unscoped, matching
-    // `route_command` / `root_scoped_command` in `agent_loop/root_subagents.rs`) or a child's (sent scoped via
-    // nested in the root's live state) without the caller having
+    // whether a batch is the root's own (matching `route_command` in
+    // `agent_loop/root_subagents.rs`) or a child's (nested in the root's live state)
+    // without the caller having
     // to repeat it on every call.
     pub(super) root: Option<uuid::Uuid>,
     /// The latest snapshot sent for each session, and the snapshot as it was before waiting
@@ -89,7 +89,7 @@ impl UiHarness {
         clock: Clock,
         adjust: impl FnOnce(RuntimeOpts<FakeTerminal>) -> RuntimeOpts<FakeTerminal>,
     ) -> Self {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = crate::ui::store::test_support::command_channel();
         let model = Runtime::new_test(adjust(
             RuntimeOpts::test(UiTheme::default())
                 .with_terminal(terminal)
@@ -222,9 +222,14 @@ impl UiHarness {
         }
     }
 
-    /// Commands sent to the agent loop since the last call, in order.
-    pub(super) fn commands(&mut self) -> Vec<Command> {
+    /// Actions sent to the agent loop since the last call, in order.
+    pub(super) fn commands(&mut self) -> Vec<Action> {
         std::iter::from_fn(|| self.commands_rx.try_recv().ok()).collect()
+    }
+
+    /// As `commands`, with the Session each action was addressed to.
+    pub(super) fn requests(&mut self) -> Vec<(uuid::Uuid, Action)> {
+        std::iter::from_fn(|| self.commands_rx.try_recv_to().ok()).collect()
     }
 
     /// Types `/permissions` and delivers the Agent's acceptance, the round trip that opens the
@@ -233,7 +238,7 @@ impl UiHarness {
         self.model.submit_composer("/permissions".into());
         let sent = self.commands();
         let [
-            Command::SubmitComposer {
+            Action::SubmitComposer {
                 submission_id,
                 text,
             },
@@ -257,7 +262,7 @@ impl UiHarness {
         self.model.submit_composer("/config".into());
         let sent = self.commands();
         let [
-            Command::SubmitComposer {
+            Action::SubmitComposer {
                 submission_id,
                 text,
             },

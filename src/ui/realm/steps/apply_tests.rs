@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::agent::protocol::DecisionRejection;
-use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, Command, UiPicker};
+use crate::agent::protocol::{AcceptedSubmission, Action, AgentError, Builtin, UiPicker};
 use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus, UserMessage};
 use crate::agent::types::{PromptFailure, PromptKey};
 use crate::agent::types::{apply_decider, apply_model};
@@ -12,7 +12,6 @@ use crate::ui::store::agent::{awaiting, is_awaiting, pending_model};
 use crate::ui::store::test_support::LiveFixture;
 use crate::ui::store::turn::{TurnAction, TurnSummary};
 use crate::ui::store::ui::{PickerRequest, UiAction, permissions_open, picker_open, quit};
-use tokio::sync::mpsc::UnboundedReceiver;
 
 pub(super) struct Rig {
     fixture: LiveFixture,
@@ -20,13 +19,13 @@ pub(super) struct Rig {
     pub(super) ui: Shared<UiStore>,
     composer: Shared<ComposerStore>,
     observed: Option<Session>,
-    sent: UnboundedReceiver<Command>,
+    sent: crate::ui::store::test_support::ActionReceiver,
 }
 
 impl Rig {
     pub(super) fn new() -> Self {
         let fixture = LiveFixture::new();
-        let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, sent) = crate::ui::store::test_support::command_channel();
         let agent = Shared::new(AgentStore::new(fixture.view.clone(), tx));
         Self {
             fixture,
@@ -84,7 +83,7 @@ impl Rig {
         self.ui.borrow_mut().dispatch(action);
     }
 
-    fn sent(&mut self) -> Vec<Command> {
+    fn sent(&mut self) -> Vec<Action> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
     }
 }
@@ -285,7 +284,7 @@ fn restored_turns_land_ahead_of_the_draft_and_are_acknowledged_once() {
     let acks = rig
         .sent()
         .into_iter()
-        .filter(|command| matches!(command, Command::AcknowledgeRestoration { .. }))
+        .filter(|command| matches!(command, Action::AcknowledgeRestoration { .. }))
         .count();
     assert_eq!(acks, 1);
     rig.publish(|session| session.live_mut().set_mode("plan"));
@@ -310,7 +309,7 @@ fn a_settling_publish_clears_the_draft_before_its_restorations_land() {
     let acks = rig
         .sent()
         .into_iter()
-        .filter(|command| matches!(command, Command::AcknowledgeRestoration { .. }))
+        .filter(|command| matches!(command, Action::AcknowledgeRestoration { .. }))
         .count();
     assert_eq!(acks, 1, "acknowledged in the publish that accepts");
 }

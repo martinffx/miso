@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::protocol::Command;
+use crate::agent::protocol::Action;
 use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::question::QuestionReply;
 use crate::agent::types::Session;
@@ -42,7 +42,7 @@ struct Scene {
     composer: Shared<ComposerStore>,
     turn: Shared<SessionTurnMemo>,
     now: Instant,
-    commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    commands: crate::ui::store::test_support::ActionReceiver,
     _live: LiveFixture,
 }
 
@@ -50,7 +50,7 @@ impl Scene {
     fn over(mut session: Session) -> Self {
         let mut live = LiveFixture::new();
         session.set_id_for_test(live.live.session().id());
-        let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, commands) = crate::ui::store::test_support::command_channel();
         let mut agent = AgentStore::new(live.view.clone(), tx);
         live.live.edit_for_test(|root| *root = session);
         agent.pin_root();
@@ -129,8 +129,12 @@ impl Scene {
         self.agent.borrow().root().unwrap().id()
     }
 
-    fn sent(&mut self) -> Vec<Command> {
+    fn sent(&mut self) -> Vec<Action> {
         std::iter::from_fn(|| self.commands.try_recv().ok()).collect()
+    }
+
+    fn requests(&mut self) -> Vec<(uuid::Uuid, Action)> {
+        std::iter::from_fn(|| self.commands.try_recv_to().ok()).collect()
     }
 }
 
@@ -315,7 +319,7 @@ fn carrying_out_a_cancel_sends_it_holds_the_interruption_and_disarms_the_exit() 
 
     scene.interrupter().press(CtrlC, false);
 
-    assert_eq!(scene.sent(), vec![Command::Cancel]);
+    assert_eq!(scene.sent(), vec![Action::Cancel]);
     assert_eq!(
         crate::ui::store::turn::shown_turn(
             &scene.agent.borrow(),
@@ -340,13 +344,7 @@ fn carrying_out_a_drawn_approval_cancels_the_root_session() {
 
     scene.interrupter().press(Esc, true);
 
-    assert_eq!(
-        scene.sent(),
-        vec![Command::SessionCommand {
-            session_id: scene.root_id(),
-            command: Box::new(Command::Cancel),
-        }]
-    );
+    assert_eq!(scene.requests(), vec![(scene.root_id(), Action::Cancel)]);
 }
 
 #[test]
@@ -380,14 +378,16 @@ fn carrying_out_a_child_approval_denies_its_open_calls_only_and_never_cancels() 
 
     scene.interrupter().press(Esc, true);
 
-    let denial = |id| Command::SessionCommand {
-        session_id: child_id,
-        command: Box::new(Command::ToolApproval {
-            tool_item_id: id,
-            decision: Decision::Deny { note: None },
-        }),
+    let denial = |id| {
+        (
+            child_id,
+            Action::ToolApproval {
+                tool_item_id: id,
+                decision: Decision::Deny { note: None },
+            },
+        )
     };
-    assert_eq!(scene.sent(), vec![denial(ids[1]), denial(ids[2])]);
+    assert_eq!(scene.requests(), vec![denial(ids[1]), denial(ids[2])]);
 
     // Every call is decided now: a repeated interrupt sends nothing.
     scene.interrupter().press(Esc, true);

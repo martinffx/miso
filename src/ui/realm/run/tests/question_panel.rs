@@ -115,13 +115,13 @@ fn a_question_over_a_draft_takes_the_keyboard_and_gives_it_back() {
 
 #[test]
 fn question_focus_survives_delayed_composer_acknowledgment() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
     .unwrap();
     model.submit_composer("sent".into());
-    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer")
     };
     present_question(&mut model);

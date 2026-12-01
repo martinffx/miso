@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn idle_command_channel_closure_cancels_open_tool_items_before_exit() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(vec![], observations.clone());
 
@@ -12,13 +11,14 @@ async fn idle_command_channel_closure_cancels_open_tool_items_before_exit() {
     let (session, tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Running);
     let runtime = start_runtime_with_session(store.clone(), session);
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "second".into(),
         })
@@ -59,7 +59,6 @@ async fn idle_command_channel_closure_cancels_open_tool_items_before_exit() {
 #[tokio::test]
 async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promotes_pending_steering()
  {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(vec![StreamScript::Hanging(vec![])], observations.clone());
 
@@ -69,20 +68,21 @@ async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promo
     let (session, tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Running);
     let runtime = start_runtime_with_session(store.clone(), session);
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "second".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(500, |session| session.has_ready_user_turn()).await;
 
-    cmd_tx.send(Command::Cancel).unwrap();
+    cmd_tx.send(Action::Cancel).unwrap();
 
     let session = wait_for_snapshot(500, |session| {
         session
@@ -115,7 +115,6 @@ async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promo
 
 #[tokio::test]
 async fn cancel_during_pending_tool_marks_the_tool_item_cancelled() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
 
     let settings = CallSettings::default();
@@ -124,12 +123,13 @@ async fn cancel_during_pending_tool_marks_the_tool_item_cancelled() {
     let (session, tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Pending);
     let runtime = start_runtime_with_session(store.clone(), session);
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 
-    cmd_tx.send(Command::Cancel).unwrap();
+    cmd_tx.send(Action::Cancel).unwrap();
 
     let session = wait_for_snapshot(500, |session| {
         session
@@ -159,7 +159,6 @@ async fn cancel_during_pending_tool_marks_the_tool_item_cancelled() {
 
 #[tokio::test]
 async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(
         vec![
@@ -178,6 +177,7 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
     let store = session_store(state.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
@@ -193,7 +193,7 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "write repeatedly".into(),
         })
@@ -210,7 +210,7 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
         })
     })
     .await;
-    cmd_tx.send(Command::Cancel).unwrap();
+    cmd_tx.send(Action::Cancel).unwrap();
     let cancelled = wait_for_snapshot(500, |session| {
         session
             .turns()
@@ -223,7 +223,7 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
     .await;
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "continue".into(),
         })
@@ -261,7 +261,6 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
 
 #[tokio::test]
 async fn cancel_when_idle_is_no_op() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
 
     let settings = CallSettings::default();
@@ -269,12 +268,13 @@ async fn cancel_when_idle_is_no_op() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
-    cmd_tx.send(Command::Cancel).unwrap();
+    cmd_tx.send(Action::Cancel).unwrap();
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "hello".into(),
         })

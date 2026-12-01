@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::protocol::Command;
+use crate::agent::protocol::Action;
 use crate::agent::protocol::QuestionResponse;
 use crate::agent::question::{QuestionReply, QuestionSelection};
 use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
@@ -47,7 +47,7 @@ fn asked_with(input: &str, count: usize) -> Session {
 /// store sends. The question comes from the store, as in the running UI.
 struct Asking {
     prompt: QuestionPrompt,
-    commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    commands: crate::ui::store::test_support::ActionReceiver,
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     live: LiveFixture,
@@ -66,7 +66,7 @@ fn asking_undrawn(count: usize) -> Asking {
 /// As `asking_undrawn`, over `session`.
 fn asking_over(session: Session) -> Asking {
     let live = LiveFixture::new();
-    let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, commands) = crate::ui::store::test_support::command_channel();
     let agent = Shared::new(AgentStore::new(live.view.clone(), tx));
     let ui = Shared::<UiStore>::default();
     let prompt = QuestionPrompt::new(
@@ -109,7 +109,7 @@ impl Asking {
     fn sent(&mut self) -> Vec<QuestionResponse> {
         std::iter::from_fn(|| self.commands.try_recv().ok())
             .map(|command| {
-                let Command::QuestionResponse(response) = command else {
+                let Action::QuestionResponse(response) = command else {
                     panic!("expected a reply, got {command:?}");
                 };
                 response
@@ -370,8 +370,8 @@ fn escape_before_the_question_was_drawn_is_the_composers_interrupt() {
     tap(&mut asking.prompt, Key::Esc);
 
     // The question is not declined: the work waiting on it is cancelled, as the Composer would.
-    let sent: Vec<Command> = std::iter::from_fn(|| asking.commands.try_recv().ok()).collect();
-    assert_eq!(sent, vec![Command::Cancel]);
+    let sent: Vec<Action> = std::iter::from_fn(|| asking.commands.try_recv().ok()).collect();
+    assert_eq!(sent, vec![Action::Cancel]);
 }
 
 #[test]
@@ -561,7 +561,7 @@ fn a_reply_that_cannot_reach_the_agent_is_offered_again_with_its_error() {
     // The Agent's receiver is gone: the store reports the reply failed.
     drop(std::mem::replace(
         &mut asking.commands,
-        tokio::sync::mpsc::unbounded_channel().1,
+        crate::ui::store::test_support::command_channel().1,
     ));
     answer_both(&mut asking.prompt);
     let rows = draw(&mut asking.prompt, 80, 24);
@@ -574,7 +574,7 @@ fn a_decline_that_cannot_reach_the_agent_hides_the_question_and_shows_the_error_
     let mut asking = asking(1);
     drop(std::mem::replace(
         &mut asking.commands,
-        tokio::sync::mpsc::unbounded_channel().1,
+        crate::ui::store::test_support::command_channel().1,
     ));
     tap(&mut asking.prompt, Key::Esc);
 

@@ -61,7 +61,6 @@ async fn assistant_terminal_state_promotes_pending_steering() {
         }
     }
 
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let release_first = Arc::new(Notify::new());
     let provider = BoundaryProvider {
@@ -74,11 +73,12 @@ async fn assistant_terminal_state_promotes_pending_steering() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })
@@ -96,7 +96,7 @@ async fn assistant_terminal_state_promotes_pending_steering() {
     .await;
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "second".into(),
         })
@@ -205,7 +205,6 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
         }
     }
 
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let release_first = Arc::new(Notify::new());
     let provider = BoundaryProvider {
@@ -218,11 +217,12 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })
@@ -240,7 +240,7 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
     .await;
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "second".into(),
         })
@@ -293,7 +293,6 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
 
 #[tokio::test]
 async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_user_turns() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
@@ -312,11 +311,12 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "test".into(),
         })
@@ -356,7 +356,6 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
 
 #[tokio::test]
 async fn raw_reasoning_first_event_marks_submitting_user_turn_done() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
             ProviderEvent::ReasoningTextDelta {
@@ -377,10 +376,11 @@ async fn raw_reasoning_first_event_marks_submitting_user_turn_done() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "test".into(),
         })

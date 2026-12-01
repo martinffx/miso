@@ -56,7 +56,7 @@ impl Fixture {
         }
     }
 
-    fn sent_commands(&mut self) -> Vec<Command> {
+    fn sent_commands(&mut self) -> Vec<Action> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
     }
 
@@ -94,7 +94,7 @@ fn providers(openrouter: CredentialStatus) -> Vec<ProviderEntry> {
 /// A Picker over an Agent whose root lists one running child, `Reviewer`.
 fn with_a_running_child() -> (Fixture, LiveFixture, uuid::Uuid) {
     let mut live = LiveFixture::new();
-    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, sent) = crate::ui::store::test_support::command_channel();
     let mut agent = AgentStore::new(live.view.clone(), tx);
     let child = child_with_outcome(live.live.session(), "Reviewer", None);
     publish_child(&mut live, &mut agent, child.clone());
@@ -110,7 +110,7 @@ fn selecting_a_model_sends_set_model_and_closes() {
     fixture.presses(Key::Down);
     fixture.presses(Key::Enter);
 
-    let Command::SetModel(_) = fixture.sent.try_recv().expect("a model was chosen") else {
+    let Action::SetModel(_) = fixture.sent.try_recv().expect("a model was chosen") else {
         panic!("expected SetModel");
     };
     assert!(!fixture.is_open());
@@ -124,7 +124,7 @@ fn selecting_a_mode_sends_set_mode_and_closes() {
     fixture.presses(Key::Down);
     fixture.presses(Key::Enter);
 
-    assert_eq!(fixture.sent_commands(), [Command::SetMode("plan".into())]);
+    assert_eq!(fixture.sent_commands(), [Action::SetMode("plan".into())]);
     assert!(!fixture.is_open());
 }
 
@@ -149,7 +149,7 @@ fn the_modals_start_on_the_current_row() {
     fixture.presses(Key::Enter);
     assert_eq!(
         fixture.sent_commands(),
-        [Command::SetMode("code".into())],
+        [Action::SetMode("code".into())],
         "no key moved off the current mode"
     );
 }
@@ -447,7 +447,7 @@ fn the_providers_chain_picks_a_provider_then_one_of_its_models() {
         fixture.sent_commands(),
         ["openrouter/moonshotai/kimi-k3.1-pro"
             .parse()
-            .map(Command::SetModel)
+            .map(Action::SetModel)
             .unwrap()]
     );
     assert!(!fixture.is_open());
@@ -547,7 +547,7 @@ fn current_row(drawn: &str) -> String {
 
 #[test]
 fn the_models_start_on_the_model_in_force_and_enter_sends_it_unchanged() {
-    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, sent) = crate::ui::store::test_support::command_channel();
     let mut fixture = fixture_over(AgentStore::detached().with_sink(tx), sent)
         .with_startup(custom_model_startup());
     fixture.asks_for(PickerKind::Models);
@@ -561,16 +561,13 @@ fn the_models_start_on_the_model_in_force_and_enter_sends_it_unchanged() {
 
     assert_eq!(
         fixture.sent_commands(),
-        ["openai/custom/model"
-            .parse()
-            .map(Command::SetModel)
-            .unwrap()]
+        ["openai/custom/model".parse().map(Action::SetModel).unwrap()]
     );
 }
 
 #[test]
 fn a_model_pick_is_pending_so_the_picker_reopens_on_it_before_any_session() {
-    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, sent) = crate::ui::store::test_support::command_channel();
     let mut fixture = fixture_over(AgentStore::detached().with_sink(tx), sent)
         .with_startup(custom_model_startup());
     fixture.asks_for(PickerKind::Models);
@@ -579,10 +576,7 @@ fn a_model_pick_is_pending_so_the_picker_reopens_on_it_before_any_session() {
     fixture.presses(Key::Enter);
     assert_eq!(
         fixture.sent_commands(),
-        ["openai/gpt-5.6-luna"
-            .parse()
-            .map(Command::SetModel)
-            .unwrap()]
+        ["openai/gpt-5.6-luna".parse().map(Action::SetModel).unwrap()]
     );
     assert!(!fixture.is_open());
     fixture.asks_for(PickerKind::Models);
@@ -597,9 +591,9 @@ fn a_model_pick_is_pending_so_the_picker_reopens_on_it_before_any_session() {
 
 #[test]
 fn a_model_the_agent_cannot_be_sent_is_not_marked_current() {
-    let (tx, gone) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, gone) = crate::ui::store::test_support::command_channel();
     drop(gone);
-    let (_unused, sent) = tokio::sync::mpsc::unbounded_channel();
+    let (_unused, sent) = crate::ui::store::test_support::command_channel();
     let mut fixture = fixture_over(AgentStore::detached().with_sink(tx), sent)
         .with_startup(custom_model_startup());
     fixture.asks_for(PickerKind::Models);
@@ -618,7 +612,7 @@ fn the_models_list_the_sessions_provider_and_the_themes_mark_the_one_in_force() 
     live.live.edit_for_test(|session| {
         crate::agent::types::apply_model(session, "openrouter/moonshotai/kimi-k3".parse().unwrap())
     });
-    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, sent) = crate::ui::store::test_support::command_channel();
     let mut agent = AgentStore::new(live.view.clone(), tx);
     agent.pin_root();
     let mut fixture = fixture_over(agent, sent);
@@ -649,7 +643,7 @@ fn the_models_list_the_sessions_provider_and_the_themes_mark_the_one_in_force() 
 #[test]
 fn the_providers_chain_reads_the_model_in_force_when_a_provider_is_chosen() {
     let mut live = LiveFixture::new();
-    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, sent) = crate::ui::store::test_support::command_channel();
     let mut agent = AgentStore::new(live.view.clone(), tx);
     agent.pin_root();
     let mut fixture = fixture_over(agent, sent);

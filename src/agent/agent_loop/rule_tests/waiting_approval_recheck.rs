@@ -32,7 +32,7 @@ async fn waiting_on(calls: &[(&str, &str)], stream_done: bool) -> Waiting {
             writer,
         },
     );
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: ("go").into(),
     });
@@ -70,7 +70,7 @@ async fn rule_change_auto_approves_own_awaiting_siblings() {
     )
     .await;
 
-    waiting.harness.send(Command::AddSessionShellRules(vec![
+    waiting.harness.send(Action::AddSessionShellRules(vec![
         rule("make *"),
         rule("just *"),
     ]));
@@ -110,7 +110,7 @@ async fn rule_change_does_not_approve_a_call_that_leaves_the_workspace() {
     .await;
     waiting
         .harness
-        .send(Command::AddSessionShellRules(vec![rule("touch *")]));
+        .send(Action::AddSessionShellRules(vec![rule("touch *")]));
     let event = waiting
         .harness
         .session_until(|event| {
@@ -134,7 +134,7 @@ async fn auto_approval_starts_the_call_while_siblings_keep_waiting() {
     let mut waiting = waiting_on(&[("shell", "make build"), ("shell", "rm -rf x")], true).await;
     waiting
         .harness
-        .send(Command::AddSessionShellRules(vec![rule("make *")]));
+        .send(Action::AddSessionShellRules(vec![rule("make *")]));
 
     // The rule approves the first call, which starts at once.
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -156,7 +156,7 @@ async fn auto_approval_starts_the_call_while_siblings_keep_waiting() {
         })
         .await;
     let rm_id = offered(&event).unwrap()[0].tool_item_id;
-    waiting.harness.send(Command::ToolApproval {
+    waiting.harness.send(Action::ToolApproval {
         tool_item_id: rm_id,
         decision: Decision::Deny { note: None },
     });
@@ -176,7 +176,7 @@ async fn a_stale_denial_after_a_rule_approved_the_call_changes_nothing() {
     let id = saved.awaiting_approvals()[0].id();
     waiting
         .harness
-        .send(Command::AddSessionShellRules(vec![rule("make *")]));
+        .send(Action::AddSessionShellRules(vec![rule("make *")]));
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while waiting.shell_ran.lock().unwrap().is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -186,14 +186,14 @@ async fn a_stale_denial_after_a_rule_approved_the_call_changes_nothing() {
     .expect("the rule-approved call starts");
 
     // The user's denial arrives after the rule already approved and started the call.
-    waiting.harness.send(Command::ToolApproval {
+    waiting.harness.send(Action::ToolApproval {
         tool_item_id: id,
         decision: Decision::Deny { note: None },
     });
     // Commands are handled in order: the snapshot for this one comes after the denial's.
     waiting
         .harness
-        .send(Command::SetModel("openai/probe".parse().unwrap()));
+        .send(Action::SetModel("openai/probe".parse().unwrap()));
     let event = waiting
         .harness
         .session_until(|session| session.settings().model.model() == "probe")
@@ -208,7 +208,7 @@ async fn non_shell_approvals_are_never_auto_approved() {
     let mut waiting = waiting_on(&[("fetch", "make build"), ("shell", "make build")], true).await;
     waiting
         .harness
-        .send(Command::AddSessionShellRules(vec![rule("make *")]));
+        .send(Action::AddSessionShellRules(vec![rule("make *")]));
     let event = waiting
         .harness
         .session_until(|event| {
@@ -227,7 +227,7 @@ async fn change_during_stream_applies_after_stream() {
     // accepted yet.
     waiting
         .harness
-        .send(Command::AddSessionShellRules(vec![rule("make *")]));
+        .send(Action::AddSessionShellRules(vec![rule("make *")]));
     waiting.harness.session_until(snapshot_with_rules(1)).await;
     assert!(permits(&waiting.permissions, &["make", "build"]));
     assert!(waiting.shell_ran.lock().unwrap().is_empty());
@@ -291,8 +291,8 @@ async fn dropped_writer_does_not_busy_loop() {
         ToolLimits::default(),
         permissions,
     );
-    child.send(Command::SetModel("openai/probe".parse().unwrap()));
+    child.send(Action::SetModel("openai/probe".parse().unwrap()));
     child.session_until(|_| true).await;
-    child.send(Command::Shutdown);
+    child.send_command(Command::Shutdown);
     child.run_ended().await.unwrap();
 }

@@ -4,12 +4,15 @@ use crate::agent::protocol::DecisionRejection;
 use crate::agent::types::Session;
 use crate::agent::types::apply_decider;
 use crate::ui::store::test_support::{LiveFixture, approving, asking};
-use tokio::sync::mpsc::UnboundedReceiver;
 use uuid::Uuid;
 
-fn store() -> (AgentStore, UnboundedReceiver<Command>, LiveFixture) {
+fn store() -> (
+    AgentStore,
+    crate::ui::store::test_support::ActionReceiver,
+    LiveFixture,
+) {
     let fixture = LiveFixture::new();
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = crate::ui::store::test_support::command_channel();
     let mut store = AgentStore::new(fixture.view.clone(), tx);
     store.pin_root();
     (store, rx, fixture)
@@ -117,14 +120,14 @@ fn a_sent_decision_hides_the_call_at_once_and_a_rejection_reopens_it() {
 
     assert!(store.decide(ids[0], approve()));
     assert_eq!(
-        rx.try_recv().unwrap(),
-        Command::SessionCommand {
-            session_id: root.id(),
-            command: Box::new(Command::ToolApproval {
+        rx.try_recv_to().unwrap(),
+        (
+            root.id(),
+            Action::ToolApproval {
                 tool_item_id: ids[0],
                 decision: approve()
-            })
-        }
+            }
+        )
     );
     assert_eq!(
         head_items(&store).unwrap().1,
@@ -201,9 +204,7 @@ fn decide_is_refused_for_a_call_of_a_session_that_is_not_the_head() {
 
     // The head's own call is scoped to the child that owns it.
     assert!(store.decide(child_ids[0], deny()));
-    let Command::SessionCommand { session_id, .. } = rx.try_recv().unwrap() else {
-        panic!("a child's decision is scoped to the child");
-    };
+    let (session_id, _) = rx.try_recv_to().unwrap();
     assert_eq!(session_id, child.id());
 }
 
@@ -249,7 +250,7 @@ fn a_reply_is_sent_only_for_the_open_question_on_screen() {
     );
     assert!(matches!(
         rx.try_recv().unwrap(),
-        Command::QuestionResponse(_)
+        Action::QuestionResponse(_)
     ));
     // Sent, so it is no longer the open one; the next question is shown.
     assert_eq!(
@@ -380,7 +381,7 @@ fn a_question_declined_with_the_agent_gone_stays_hidden_until_a_new_session() {
     publish(&mut fixture, &mut store, &root, &[]);
     drop(rx);
     // The first send finds the Agent gone.
-    store.dispatch(Command::Cancel);
+    store.dispatch(Action::Cancel);
     assert!(agent_gone(store.state()));
 
     let outcome = store.reply(answer(&root, ids[0], QuestionReply::Declined {}));
@@ -405,7 +406,7 @@ fn declining_with_the_agent_gone_hides_every_waiting_session_until_a_new_session
     let (child, _) = approving(1);
     publish(&mut fixture, &mut store, &root, &[&child]);
     drop(rx);
-    store.dispatch(Command::Cancel);
+    store.dispatch(Action::Cancel);
 
     let outcome = store.reply(answer(&root, ids[0], QuestionReply::Declined {}));
 

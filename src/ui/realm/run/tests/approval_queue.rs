@@ -14,14 +14,14 @@ fn attributed_approvals_queue_route_and_restore_focus() {
 
     harness.decide(Decision::Approve { note: None });
     assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: first,
-            command: Box::new(Command::ToolApproval {
+        harness.requests(),
+        vec![(
+            first,
+            Action::ToolApproval {
                 tool_item_id: item,
                 decision: Decision::Approve { note: None },
-            })
-        }]
+            }
+        )]
     );
     // The decision takes effect on its own: there is no confirm step. The first session keeps
     // its place at the head while its decision is on its way, so the next owner waits.
@@ -36,14 +36,14 @@ fn attributed_approvals_queue_route_and_restore_focus() {
     // than cancelling the child outright.
     harness.ctrl_c();
     assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: second,
-            command: Box::new(Command::ToolApproval {
+        harness.requests(),
+        vec![(
+            second,
+            Action::ToolApproval {
                 tool_item_id: other_item,
                 decision: Decision::Deny { note: None },
-            })
-        }]
+            }
+        )]
     );
     harness.clear_waiting(second);
     assert_eq!(harness.focus(), Some(Id::Composer));

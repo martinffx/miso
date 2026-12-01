@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::protocol::Command;
+use crate::agent::protocol::Action;
 use crate::auth::CredentialStatus;
 use crate::config::EnvLock;
 use crate::ui::realm::components::prompt::{system_clock, test_support};
@@ -7,14 +7,13 @@ use crate::ui::store::test_support::LiveFixture;
 use crate::ui::store::ui::{UiAction, config_open};
 use std::collections::BTreeMap;
 use std::path::Path;
-use tokio::sync::mpsc::UnboundedReceiver;
 use tuirealm::event::KeyModifiers;
 
 struct Rig {
     _fixture: LiveFixture,
     prompt: ConfigPrompt,
     ui: Shared<UiStore>,
-    rx: UnboundedReceiver<Command>,
+    rx: crate::ui::store::test_support::ActionReceiver,
 }
 
 fn state(mutate: impl FnOnce(&mut ConfigState)) -> ConfigState {
@@ -53,7 +52,7 @@ fn rig(config: Option<ConfigState>) -> Rig {
             .live
             .change(|draft| draft.live_mut().set_config(Arc::new(config)));
     }
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = crate::ui::store::test_support::command_channel();
     let mut store = AgentStore::new(fixture.view.clone(), tx);
     store.pin_root();
     let ui = Shared::<UiStore>::default();
@@ -100,7 +99,7 @@ impl Rig {
         let mut sent = Vec::new();
         while let Ok(command) = self.rx.try_recv() {
             match command {
-                Command::SetSetting(setting) => sent.push(setting),
+                Action::SetSetting(setting) => sent.push(setting),
                 other => panic!("unexpected {other:?}"),
             }
         }

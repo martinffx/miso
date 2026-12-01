@@ -389,7 +389,7 @@ fn a_prompt_arriving_mid_rule_entry_takes_the_keys_and_the_entry_survives() {
     harness.key(tuirealm::event::Key::Enter);
     assert_eq!(
         harness.commands(),
-        vec![Command::AddSessionShellRules(vec![permission_rule("xy")])]
+        vec![Action::AddSessionShellRules(vec![permission_rule("xy")])]
     );
 }
 

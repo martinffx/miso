@@ -32,7 +32,7 @@ async fn root_with_two_waiting_calls(
             writer,
         },
     );
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: ("go").into(),
     });
@@ -65,7 +65,7 @@ async fn remember_approves_manually_with_the_note_stores_the_rules_and_covers_th
         root_with_two_waiting_calls(&["cargo publish *"]).await;
     let note = ApprovalNote::parse("fine").unwrap();
 
-    harness.send(Command::ToolApproval {
+    harness.send(Action::ToolApproval {
         tool_item_id: ids[0],
         decision: Decision::Remember {
             note: Some(note.clone()),
@@ -126,7 +126,7 @@ async fn remember_approves_manually_with_the_note_stores_the_rules_and_covers_th
     .await
     .expect("both calls start");
 
-    harness.send(Command::Shutdown);
+    harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();
 }
 
@@ -134,7 +134,7 @@ async fn remember_approves_manually_with_the_note_stores_the_rules_and_covers_th
 async fn remember_on_a_call_that_offers_no_rules_is_rejected_and_the_call_keeps_waiting() {
     let (mut harness, ids, _ran, permissions) = root_with_two_waiting_calls(&[]).await;
 
-    harness.send(Command::ToolApproval {
+    harness.send(Action::ToolApproval {
         tool_item_id: ids[0],
         decision: Decision::Remember { note: None },
     });
@@ -147,7 +147,7 @@ async fn remember_on_a_call_that_offers_no_rules_is_rejected_and_the_call_keeps_
     assert!(!permits(&permissions, &["cargo", "publish", "a"]));
 
     // Still waiting: a plain approval is accepted afterwards.
-    harness.send(Command::ToolApproval {
+    harness.send(Action::ToolApproval {
         tool_item_id: ids[0],
         decision: Decision::Approve { note: None },
     });
@@ -161,7 +161,7 @@ async fn remember_on_a_call_that_offers_no_rules_is_rejected_and_the_call_keeps_
     harness
         .session_until(|session| rejection_of(session, root, ids[0]).is_none())
         .await;
-    harness.send(Command::Shutdown);
+    harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();
 }
 
@@ -172,12 +172,12 @@ async fn remember_past_the_rule_limit_is_rejected_and_the_call_keeps_waiting() {
     let full: Vec<_> = (0..MAX_SESSION_PERMISSION_RULES)
         .map(|n| rule(&format!("cmd{n}")))
         .collect();
-    harness.send(Command::AddSessionShellRules(full));
+    harness.send(Action::AddSessionShellRules(full));
     harness
         .session_until(snapshot_with_rules(MAX_SESSION_PERMISSION_RULES))
         .await;
 
-    harness.send(Command::ToolApproval {
+    harness.send(Action::ToolApproval {
         tool_item_id: ids[0],
         decision: Decision::Remember { note: None },
     });
@@ -197,7 +197,7 @@ async fn remember_past_the_rule_limit_is_rejected_and_the_call_keeps_waiting() {
         MAX_SESSION_PERMISSION_RULES
     );
 
-    harness.send(Command::Shutdown);
+    harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();
 }
 
@@ -247,7 +247,7 @@ async fn root_with_child_awaiting_approval() -> (LoopHarness, uuid::Uuid, ItemId
             writer,
         },
     );
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: ("delegate").into(),
     });
@@ -274,15 +274,15 @@ async fn child_remember_approves_manually_and_the_root_stores_the_rules() {
     let (mut harness, child, item) = root_with_child_awaiting_approval().await;
     let note = ApprovalNote::parse("fine").unwrap();
 
-    harness.send(Command::SessionCommand {
-        session_id: child,
-        command: Box::new(Command::ToolApproval {
+    harness.send_to(
+        child,
+        Action::ToolApproval {
             tool_item_id: item,
             decision: Decision::Remember {
                 note: Some(note.clone()),
             },
-        }),
-    });
+        },
+    );
 
     // The child's settled call and the root's rules are both published; either may come first.
     let published = harness
@@ -326,7 +326,7 @@ async fn child_remember_approves_manually_and_the_root_stores_the_rules() {
         .session;
     assert!(child_record.shell_rules().is_empty());
 
-    harness.send(Command::Shutdown);
+    harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();
 }
 
@@ -336,18 +336,18 @@ async fn child_remember_with_a_full_root_reports_an_error_and_the_call_stays_app
     let full: Vec<_> = (0..MAX_SESSION_PERMISSION_RULES)
         .map(|n| rule(&format!("cmd{n}")))
         .collect();
-    harness.send(Command::AddSessionShellRules(full));
+    harness.send(Action::AddSessionShellRules(full));
     harness
         .session_until(snapshot_with_rules(MAX_SESSION_PERMISSION_RULES))
         .await;
 
-    harness.send(Command::SessionCommand {
-        session_id: child,
-        command: Box::new(Command::ToolApproval {
+    harness.send_to(
+        child,
+        Action::ToolApproval {
             tool_item_id: item,
             decision: Decision::Remember { note: None },
-        }),
-    });
+        },
+    );
 
     harness
         .session_until(|session| child_settled_call(session, child, item))
@@ -365,6 +365,6 @@ async fn child_remember_with_a_full_root_reports_an_error_and_the_call_stays_app
         MAX_SESSION_PERMISSION_RULES
     );
 
-    harness.send(Command::Shutdown);
+    harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();
 }

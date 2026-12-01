@@ -99,7 +99,6 @@ impl AppComponent<UiMsg, NoUserEvent> for StatusBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::protocol::Command;
     use crate::agent::types::apply_model;
     use crate::config::ModelId;
     use crate::ui::store::test_support::LiveFixture;
@@ -121,7 +120,7 @@ mod tests {
     struct Agent {
         store: Shared<AgentStore>,
         _fixture: LiveFixture,
-        _rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
+        _rx: crate::ui::store::test_support::ActionReceiver,
     }
 
     fn agent() -> Agent {
@@ -129,7 +128,7 @@ mod tests {
         let mut session = fixture.live.session().clone();
         apply_model(&mut session, "openai/current".parse().unwrap());
         fixture.live.publish_for_test(&session);
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = crate::ui::store::test_support::command_channel();
         let mut store = AgentStore::new(fixture.view.clone(), tx);
         store.pin_root();
         Agent {

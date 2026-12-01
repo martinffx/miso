@@ -101,7 +101,7 @@ fn enter_on_a_built_in_submits_it_alone_and_leaves_the_users_draft() {
 
     fixture.forwards(PickerKey::Select);
 
-    let Ok(Command::SubmitComposer { text, .. }) = fixture.sent.try_recv() else {
+    let Ok(Action::SubmitComposer { text, .. }) = fixture.sent.try_recv() else {
         panic!("the built-in is submitted")
     };
     assert_eq!(text, "/help");

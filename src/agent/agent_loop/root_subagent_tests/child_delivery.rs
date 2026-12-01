@@ -86,7 +86,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         let (child_tx, child_rx) = mpsc::unbounded_channel();
         children.replace_events(child_rx);
         let (calls, mut prompts) = mpsc::unbounded_channel();
-        let (commands, input) = mpsc::unbounded_channel();
+        let (commands, input) = root_channel(runtime.session().id());
         let run = tokio::spawn(run_agent_loop(LoopConfig {
             wiring: LoopWiring {
                 catalog: Some(catalog),
@@ -102,7 +102,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         }));
         let busy_stream = if scenario.starts_with("busy") {
             commands
-                .send(Command::SubmitComposer {
+                .send(Action::SubmitComposer {
                     submission_id: uuid::Uuid::new_v4(),
                     text: "working".into(),
                 })
@@ -123,11 +123,11 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         let child_id = child.id();
         seed(&store, &child);
         if scenario == "cancel" {
-            commands.send(Command::Cancel).unwrap();
+            commands.send(Action::Cancel).unwrap();
         }
         if scenario == "switch" {
             commands
-                .send(Command::SubmitComposer {
+                .send(Action::SubmitComposer {
                     submission_id: uuid::Uuid::new_v4(),
                     text: "/clear".into(),
                 })
@@ -156,10 +156,13 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                     .has_pending_child_results()
             );
             commands
-                .send(Command::SubmitComposer {
-                    submission_id: uuid::Uuid::new_v4(),
-                    text: "new root".into(),
-                })
+                .send_to(
+                    session_view.observe().id(),
+                    Action::SubmitComposer {
+                        submission_id: uuid::Uuid::new_v4(),
+                        text: "new root".into(),
+                    },
+                )
                 .unwrap();
             let (prompt, _) =
                 tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
@@ -167,7 +170,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                     .unwrap()
                     .unwrap();
             assert!(!prompt.turns().iter().any(|turn| matches!(turn, crate::agent::projection::PromptTurn::User { content } if content.contains("Inspector"))));
-            commands.send(Command::Shutdown).unwrap();
+            commands.send_command(Command::Shutdown).unwrap();
             run.await.unwrap().unwrap();
             continue;
         }
@@ -189,7 +192,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                     })
                     .unwrap();
                 commands
-                    .send(Command::SubmitComposer {
+                    .send(Action::SubmitComposer {
                         submission_id: uuid::Uuid::new_v4(),
                         text: "human steering".into(),
                     })
@@ -215,7 +218,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             }
             assert!(prompts.try_recv().is_err());
             commands
-                .send(Command::SubmitComposer {
+                .send(Action::SubmitComposer {
                     submission_id: uuid::Uuid::new_v4(),
                     text: "continue".into(),
                 })
@@ -259,9 +262,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                 .has_submitting_child_results()
         );
         commands
-            .send(Command::SetModel(
-                "openai/delivery-barrier".parse().unwrap(),
-            ))
+            .send(Action::SetModel("openai/delivery-barrier".parse().unwrap()))
             .unwrap();
         next_delivery_event(&mut session_view, |session| {
             session.settings().model.model() == "delivery-barrier"
@@ -292,7 +293,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         child_listed(&mut session_view, child_id).await;
         assert!(prompts.try_recv().is_err());
         commands
-            .send(Command::SubmitComposer {
+            .send(Action::SubmitComposer {
                 submission_id: uuid::Uuid::new_v4(),
                 text: "retry".into(),
             })
@@ -322,7 +323,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         flush.flush().await.unwrap();
         let durable = store.read(root).unwrap().session;
         assert!(!durable.has_pending_child_results() && !durable.has_submitting_child_results());
-        commands.send(Command::Shutdown).unwrap();
+        commands.send_command(Command::Shutdown).unwrap();
         run.await.unwrap().unwrap();
     }
 }
@@ -378,7 +379,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
         .unwrap();
 
     let (calls, mut prompts) = mpsc::unbounded_channel();
-    let (commands, input) = mpsc::unbounded_channel();
+    let (commands, input) = root_channel(runtime.session().id());
 
     let flush = runtime.flush_handle();
     let run = tokio::spawn(run_agent_loop(LoopConfig {
@@ -390,7 +391,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
         ..LoopConfig::new(input, DeliveryProvider(calls), runtime, Arc::new(registry))
     }));
     commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "start".into(),
         })
@@ -506,7 +507,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
         "the model's own reaction must be projected before the result it never saw while generating it"
     );
 
-    commands.send(Command::Shutdown).unwrap();
+    commands.send_command(Command::Shutdown).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), run)
         .await
         .unwrap()

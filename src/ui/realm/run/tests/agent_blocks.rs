@@ -60,7 +60,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     use crate::agent::types::RunOutcome;
     use ratatui::style::{Color, Modifier};
     use tuirealm::event::Key;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let clock = FakeClock::new();
     let mut model = Runtime::new_test(
         RuntimeOpts::test(UiTheme::default())

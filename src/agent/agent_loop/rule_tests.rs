@@ -2,7 +2,6 @@
 //! handle's resync on session activation, and the write path.
 use super::harness::{ChannelProvider, LoopHarness, seed};
 use super::root_subagent_tests::{ChildProvider, RootProvider};
-use super::root_subagents::root_scoped_command;
 use super::tests::rejection_of;
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
@@ -154,7 +153,7 @@ async fn root_with_running_child() -> (LoopHarness, ShellPermissions, uuid::Uuid
             writer,
         },
     );
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: ("delegate").into(),
     });

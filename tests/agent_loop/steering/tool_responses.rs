@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn tool_response_completes_the_matching_tool_item_output() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
@@ -20,13 +19,14 @@ async fn tool_response_completes_the_matching_tool_item_output() {
     let (session, tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Pending);
     let runtime = start_runtime_with_session(store, session);
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 
     cmd_tx
-        .send(Command::ToolResponse {
+        .send(Action::ToolResponse {
             tool_item_id,
             response: UserMessage::new("approved"),
         })
@@ -85,7 +85,6 @@ async fn tool_response_completes_the_matching_tool_item_output() {
 
 #[tokio::test]
 async fn tool_response_rejects_unknown_tool_item_ids() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
 
     let settings = CallSettings::default();
@@ -94,13 +93,14 @@ async fn tool_response_rejects_unknown_tool_item_ids() {
     let (session, _tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Pending);
     let runtime = start_runtime_with_session(store, session);
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 
     cmd_tx
-        .send(Command::ToolResponse {
+        .send(Action::ToolResponse {
             tool_item_id: Uuid::new_v4(),
             response: UserMessage::new("approved"),
         })
@@ -114,7 +114,6 @@ async fn tool_response_rejects_unknown_tool_item_ids() {
 
 #[tokio::test]
 async fn tool_response_rejects_terminal_tool_items() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
 
     let settings = CallSettings::default();
@@ -123,13 +122,14 @@ async fn tool_response_rejects_terminal_tool_items() {
     let (session, tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Completed);
     let runtime = start_runtime_with_session(store, session);
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 
     cmd_tx
-        .send(Command::ToolResponse {
+        .send(Action::ToolResponse {
             tool_item_id,
             response: UserMessage::new("approved"),
         })
@@ -143,7 +143,6 @@ async fn tool_response_rejects_terminal_tool_items() {
 
 #[tokio::test]
 async fn tool_response_rejects_running_tool_items() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
 
     let settings = CallSettings::default();
@@ -152,13 +151,14 @@ async fn tool_response_rejects_running_tool_items() {
     let (session, tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Running);
     let runtime = start_runtime_with_session(store, session);
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
 
     cmd_tx
-        .send(Command::ToolResponse {
+        .send(Action::ToolResponse {
             tool_item_id,
             response: UserMessage::new("approved"),
         })

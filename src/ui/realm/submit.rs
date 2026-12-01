@@ -48,10 +48,9 @@ pub(crate) fn send_submission(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::protocol::Command;
+    use crate::agent::protocol::Action;
     use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, awaiting};
     use crate::ui::store::ui::quit;
-    use tokio::sync::mpsc::UnboundedReceiver;
 
     struct Stores {
         agent: Shared<AgentStore>,
@@ -59,8 +58,8 @@ mod tests {
         turn: Shared<SessionTurnMemo>,
     }
 
-    fn stores() -> (Stores, UnboundedReceiver<Command>) {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    fn stores() -> (Stores, crate::ui::store::test_support::ActionReceiver) {
+        let (tx, rx) = crate::ui::store::test_support::command_channel();
         let stores = Stores {
             agent: Shared::new(AgentStore::detached().with_sink(tx)),
             ui: Shared::default(),
@@ -87,7 +86,7 @@ mod tests {
 
         assert!(matches!(
             rx.try_recv().unwrap(),
-            Command::SubmitComposer { text, .. } if text == "/unknown"
+            Action::SubmitComposer { text, .. } if text == "/unknown"
         ));
         assert!(awaiting(stores.agent.borrow().state()).is_some());
         assert!(!stores.ui.borrow().select(quit));
@@ -136,7 +135,7 @@ mod tests {
 
         assert!(matches!(
             rx.try_recv().unwrap(),
-            Command::SubmitComposer { .. }
+            Action::SubmitComposer { .. }
         ));
         assert!(
             !stores.ui.borrow().select(quit),

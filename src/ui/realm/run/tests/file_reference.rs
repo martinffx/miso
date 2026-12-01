@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn selecting_file_reference_replaces_active_token_without_submitting() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let temp = TempDir::new().unwrap();
     write_file(temp.path(), "src/main.rs");
     let clock = FakeClock::new();

@@ -3,11 +3,13 @@
 //! to swap it, so a caller asks for a change and never touches the parts.
 
 use super::prompt_decisions::refuse_reply;
-use super::root_subagents::{RootSubagents, route_command};
+use super::root_subagents::{RootSubagents, Routed, route_command};
 use super::{TurnActivity, record_submission, refuse_switch, send_error};
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, Command, ProviderEntry};
+use crate::agent::protocol::{
+    AcceptedSubmission, Action, AgentError, Builtin, Command, ProviderEntry,
+};
 use crate::agent::types::CallSettings;
 use crate::agent::types::event::Rejection;
 use crate::auth::{CredentialStatus, credential_status};
@@ -281,9 +283,9 @@ impl<P> ActiveChoice<P> {
                     )
                     .await;
                     let change = match routed {
-                        Some(Command::Shutdown) => Some(Change::Shutdown),
-                        Some(Command::Cancel) => Some(Change::Unchanged),
-                        Some(other) => {
+                        Some(Routed::Shutdown) => Some(Change::Shutdown),
+                        Some(Routed::Action(Action::Cancel)) => Some(Change::Unchanged),
+                        Some(Routed::Action(other)) => {
                             answer_while_switching(other, wait.skills, live);
                             None
                         }
@@ -322,13 +324,13 @@ impl<P> ActiveChoice<P> {
 /// (the UI then sends Shutdown) and everything else is refused in the form its sender expects,
 /// so a decision or answer is offered again rather than left marked as sent.
 fn answer_while_switching(
-    command: Command,
+    command: Action,
     skills: &crate::skills::SkillCatalog,
     live: &mut LiveSession,
 ) {
     let error = AgentError::Other("a provider switch is in progress".into());
     match command {
-        Command::SubmitComposer {
+        Action::SubmitComposer {
             submission_id,
             text,
         } => match resolve_submission(&text, skills) {

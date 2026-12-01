@@ -2,7 +2,7 @@
 //! published, sends the Agent Commands, and records that the Agent is gone.
 
 use crate::agent::live_session::SessionView;
-use crate::agent::protocol::Command;
+use crate::agent::protocol::{Action, Command};
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Session;
 use crate::config::{ModelId, Setting};
@@ -182,42 +182,47 @@ impl AgentStore {
     /// Cancels the active work of `session` (the root Session when none) and says whether the
     /// Cancel reached the Agent.
     pub(crate) fn cancel(&mut self, session: Option<Uuid>) -> bool {
-        self.dispatch(match session {
-            Some(session_id) => Command::SessionCommand {
-                session_id,
-                command: Box::new(Command::Cancel),
-            },
-            None => Command::Cancel,
-        })
+        match session {
+            Some(session_id) => self.dispatch_to(session_id, Action::Cancel),
+            None => self.dispatch(Action::Cancel),
+        }
     }
 
     /// Asks the Agent to switch to the prompt Mode `mode` and says whether it reached the Agent.
     pub(crate) fn set_mode(&mut self, mode: String) -> bool {
-        self.dispatch(Command::SetMode(mode))
+        self.dispatch(Action::SetMode(mode))
     }
 
     /// Adds `rule` to the root Session's shell Permission Rules.
     pub(crate) fn add_shell_rule(&mut self, rule: PermissionRule) -> bool {
-        self.dispatch(Command::AddSessionShellRules(vec![rule]))
+        self.dispatch(Action::AddSessionShellRules(vec![rule]))
     }
 
     /// Removes `rule` from the root Session's shell Permission Rules.
     pub(crate) fn remove_shell_rule(&mut self, rule: PermissionRule) -> bool {
-        self.dispatch(Command::RemoveSessionShellRule(rule))
+        self.dispatch(Action::RemoveSessionShellRule(rule))
     }
 
     /// Asks the Agent to save `setting` to `miso.toml`.
     pub(crate) fn set_setting(&mut self, setting: Setting) -> bool {
-        self.dispatch(Command::SetSetting(setting))
+        self.dispatch(Action::SetSetting(setting))
     }
 
-    /// Sends `command` and says whether it reached the Agent. If the Agent is gone, the link
+    /// Sends `action` to the root Session and says whether it reached the Agent.
+    fn dispatch(&mut self, action: Action) -> bool {
+        // Only a test store has no view; it addresses the nil Session.
+        let root = self.select(Session::id).unwrap_or_default();
+        self.dispatch_to(root, action)
+    }
+
+    /// Sends `action` to Session `session_id` as a request under a fresh Request Id and says
+    /// whether it reached the Agent. Nobody reads the reply yet. If the Agent is gone, the link
     /// says so. A store with no sink delivers nothing and reports no error.
-    fn dispatch(&mut self, command: Command) -> bool {
+    pub(super) fn dispatch_to(&mut self, session_id: Uuid, action: Action) -> bool {
         let sent = self
             .sink
             .as_ref()
-            .is_some_and(|sink| sink.send(command).is_ok());
+            .is_some_and(|sink| sink.send(Command::request(session_id, action)).is_ok());
         if !sent && self.sink.is_some() && self.state.link == AgentLink::Connected {
             self.state.link = AgentLink::SendFailed;
         }
@@ -234,21 +239,21 @@ mod tests {
 
     #[test]
     fn dispatch_reaches_the_sink() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::ui::store::test_support::command_channel();
         let mut store = AgentStore::detached().with_sink(tx);
 
-        assert!(store.dispatch(Command::Cancel));
+        assert!(store.dispatch(Action::Cancel));
         assert_eq!(agent_error(store.state()), None);
-        assert!(matches!(rx.try_recv().unwrap(), Command::Cancel));
+        assert!(matches!(rx.try_recv().unwrap(), Action::Cancel));
     }
 
     #[test]
     fn dispatch_to_a_closed_sink_returns_state_with_the_error() {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = crate::ui::store::test_support::command_channel();
         drop(rx);
         let mut store = AgentStore::detached().with_sink(tx);
 
-        assert!(!store.dispatch(Command::Cancel));
+        assert!(!store.dispatch(Action::Cancel));
         assert_eq!(
             agent_error(store.state()),
             Some(AGENT_COMMAND_CHANNEL_CLOSED_ERROR)
@@ -263,18 +268,24 @@ mod tests {
     fn dispatch_without_a_sink_reports_no_error() {
         let mut store = AgentStore::detached();
 
-        assert!(!store.dispatch(Command::Cancel));
+        assert!(!store.dispatch(Action::Cancel));
         assert_eq!(agent_error(store.state()), None);
     }
 
-    type Action = Box<dyn FnOnce(&mut AgentStore) -> bool>;
+    type Act = Box<dyn FnOnce(&mut AgentStore) -> bool>;
     type Repeatable = Box<dyn Fn(&mut AgentStore) -> bool>;
 
-    fn sent(act: impl FnOnce(&mut AgentStore) -> bool) -> (bool, Option<Command>, AgentStore) {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut store = AgentStore::detached().with_sink(tx);
+    /// Runs `act` on a store over a real root Session and returns what the Agent received, with
+    /// that root's id.
+    fn sent(
+        act: impl FnOnce(&mut AgentStore) -> bool,
+    ) -> (bool, Option<(Uuid, Action)>, AgentStore, Uuid) {
+        let fixture = LiveFixture::new();
+        let root = fixture.view.observe().id();
+        let (tx, mut rx) = crate::ui::store::test_support::command_channel();
+        let mut store = AgentStore::new(fixture.view.clone(), tx);
         let reached = act(&mut store);
-        (reached, rx.try_recv().ok(), store)
+        (reached, rx.try_recv_to().ok(), store, root)
     }
 
     fn rule(text: &str) -> PermissionRule {
@@ -282,52 +293,75 @@ mod tests {
     }
 
     #[test]
-    fn each_action_sends_its_command() {
+    fn each_action_sends_a_request_to_the_root_or_the_addressed_session() {
         let id = Uuid::new_v4();
         let turn = Uuid::new_v4();
         let setting = Setting::Theme("dracula".into());
-        let cases: Vec<(Action, Command)> = vec![
-            (Box::new(|s| s.cancel(None)), Command::Cancel),
+        // `None` is the root.
+        let cases: Vec<(Act, Option<Uuid>, Action)> = vec![
+            (Box::new(|s| s.cancel(None)), None, Action::Cancel),
             (
                 Box::new(move |s| s.cancel(Some(id))),
-                Command::SessionCommand {
-                    session_id: id,
-                    command: Box::new(Command::Cancel),
-                },
+                Some(id),
+                Action::Cancel,
             ),
             (
                 Box::new(|s| s.set_mode("plan".into())),
-                Command::SetMode("plan".into()),
+                None,
+                Action::SetMode("plan".into()),
             ),
             (
                 Box::new(move |s| s.ack_restoration(id, vec![turn])),
-                Command::AcknowledgeRestoration {
+                None,
+                Action::AcknowledgeRestoration {
                     session_id: id,
                     turn_ids: vec![turn],
                 },
             ),
             (
                 Box::new(|s| s.add_shell_rule(rule("make"))),
-                Command::AddSessionShellRules(vec![rule("make")]),
+                None,
+                Action::AddSessionShellRules(vec![rule("make")]),
             ),
             (
                 Box::new(|s| s.remove_shell_rule(rule("make"))),
-                Command::RemoveSessionShellRule(rule("make")),
+                None,
+                Action::RemoveSessionShellRule(rule("make")),
             ),
             (
                 Box::new({
                     let setting = setting.clone();
                     move |s| s.set_setting(setting)
                 }),
-                Command::SetSetting(setting),
+                None,
+                Action::SetSetting(setting),
             ),
         ];
-        for (act, expected) in cases {
-            let (reached, command, store) = sent(act);
+        for (act, target, expected) in cases {
+            let (reached, request, store, root) = sent(act);
             assert!(reached);
-            assert_eq!(command, Some(expected));
+            assert_eq!(request, Some((target.unwrap_or(root), expected)));
             assert_eq!(agent_error(store.state()), None);
         }
+    }
+
+    #[test]
+    fn every_request_gets_a_fresh_request_id() {
+        let fixture = LiveFixture::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut store = AgentStore::new(fixture.view.clone(), tx);
+
+        assert!(store.set_mode("plan".into()));
+        assert!(store.set_mode("plan".into()));
+
+        let ids: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|command| match command {
+                Command::Request { request_id, .. } => request_id,
+                other => panic!("expected a request, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
     }
 
     #[test]
@@ -343,7 +377,7 @@ mod tests {
             Box::new(|s| s.set_setting(Setting::Theme("dracula".into()))),
         ];
         for act in actions {
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, rx) = crate::ui::store::test_support::command_channel();
             drop(rx);
             let mut store = AgentStore::detached().with_sink(tx);
             assert!(!act(&mut store));
@@ -357,7 +391,7 @@ mod tests {
     #[test]
     fn mode_is_the_sessions_once_published_else_the_startup_mode() {
         let fixture = LiveFixture::new();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = crate::ui::store::test_support::command_channel();
         let store = AgentStore::new(fixture.view.clone(), tx);
         let published = fixture.live.session().live().mode().to_owned();
 
@@ -376,7 +410,7 @@ mod tests {
     #[test]
     fn model_name_is_pending_then_the_sessions_then_the_startup_name() {
         let fixture = LiveFixture::new();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = crate::ui::store::test_support::command_channel();
         let mut store = AgentStore::new(fixture.view.clone(), tx);
         let spell: fn(&ModelId) -> String = |model| model.to_string();
         let current = fixture.live.session().settings().model.clone();
@@ -421,7 +455,7 @@ mod tests {
     fn select_reads_the_pinned_root_until_the_next_pin() {
         let mut fixture = LiveFixture::new();
         let view = fixture.view.clone();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = crate::ui::store::test_support::command_channel();
         let mut store = AgentStore::new(view, tx);
         store.pin_root();
         let pinned = fixture.live.session().clone();
@@ -439,7 +473,7 @@ mod tests {
     fn select_returns_the_latest_root() {
         let mut fixture = LiveFixture::new();
         let view = fixture.view.clone();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = crate::ui::store::test_support::command_channel();
         let store = AgentStore::new(view, tx);
         assert_eq!(
             store.select(|session| session.id()),

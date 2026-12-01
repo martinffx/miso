@@ -1,11 +1,10 @@
 use super::*;
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::protocol::Command;
+use crate::agent::protocol::Action;
 use crate::ui::realm::StartupSelectionMetadata;
 use crate::ui::realm::file_reference::FileReference;
 use crate::ui::store::agent::awaiting;
 use crate::ui::store::ui::{PickerKey, PickerRequest, UiAction, picker_open};
-use tokio::sync::mpsc::UnboundedReceiver;
 use tuirealm::event::Event;
 
 /// A Picker over real stores and an Agent that hands the Commands it is sent to `sent`. Its
@@ -15,17 +14,20 @@ struct Fixture {
     ui: Shared<UiStore>,
     composer: Shared<ComposerStore>,
     agent: Shared<AgentStore>,
-    sent: UnboundedReceiver<Command>,
+    sent: crate::ui::store::test_support::ActionReceiver,
     _root: tempfile::TempDir,
 }
 
 fn fixture() -> Fixture {
-    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, sent) = crate::ui::store::test_support::command_channel();
     fixture_over(AgentStore::detached().with_sink(tx), sent)
 }
 
 /// A Picker over `agent`, whose Commands arrive on `sent`.
-fn fixture_over(agent: AgentStore, sent: UnboundedReceiver<Command>) -> Fixture {
+fn fixture_over(
+    agent: AgentStore,
+    sent: crate::ui::store::test_support::ActionReceiver,
+) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let skills = Arc::new(crate::ui::store::test_support::skill_catalog(
         root.path(),

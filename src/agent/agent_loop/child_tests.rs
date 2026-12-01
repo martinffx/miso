@@ -1,4 +1,4 @@
-use super::harness::{ChannelProvider, HoldTool, LoopHarness};
+use super::harness::{ChannelProvider, HoldTool, LoopHarness, root_channel};
 use super::tool_call_assembly::TOOL_CALL_LIMIT_ERROR;
 use super::*;
 use crate::agent::protocol::Decision;
@@ -225,19 +225,19 @@ async fn child_tools_require_approval_then_continue_assignment() {
             PathBuf::from("/bin/sh"),
         ))
         .unwrap();
-    let (commands, rx) = mpsc::unbounded_channel();
+    let (commands, rx) = root_channel(runtime.session().id());
     // Attempts to inject a new human turn or widen the launch policy are ignored.
     commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "injected @secret.txt".into(),
         })
         .unwrap();
     commands
-        .send(Command::SetModel("openai/injected-model".parse().unwrap()))
+        .send(Action::SetModel("openai/injected-model".parse().unwrap()))
         .unwrap();
     commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "/clear".into(),
         })
@@ -266,7 +266,7 @@ async fn child_tools_require_approval_then_continue_assignment() {
     assert!(!dir.path().join("result").exists());
     assert_eq!(waiting.len(), 1);
     commands
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: waiting[0].id(),
             decision: Decision::Approve { note: None },
         })
@@ -326,7 +326,7 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
             PathBuf::from("/bin/sh"),
         ))
         .unwrap();
-    let (commands, rx) = mpsc::unbounded_channel();
+    let (commands, rx) = root_channel(runtime.session().id());
     let task = tokio::spawn(child_task(
         rx,
         provider,
@@ -349,7 +349,7 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
     let snapshot = view.observe();
     let waiting = snapshot.awaiting_approvals();
     commands
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: waiting[0].id(),
             decision: Decision::Deny { note: None },
         })
@@ -420,7 +420,7 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
         events: Mutex::new(vec![tool_events("commit", "{}")]),
         prompts: Arc::new(Mutex::new(Vec::new())),
     };
-    let (commands, rx) = mpsc::unbounded_channel();
+    let (commands, rx) = root_channel(runtime.session().id());
     let task = tokio::spawn(child_task(
         rx,
         provider,
@@ -434,7 +434,7 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
     tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
         .await
         .unwrap();
-    commands.send(Command::Cancel).unwrap();
+    commands.send(Action::Cancel).unwrap();
     assert!(!task.is_finished());
     flush.flush().await.unwrap();
     assert!(
@@ -500,7 +500,7 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
         child_session(&mut session);
         let (runtime, session_view) = LiveSession::start_child(store, session.clone()).unwrap();
         let started = Arc::new(tokio::sync::Notify::new());
-        let (commands, rx) = mpsc::unbounded_channel();
+        let (commands, rx) = root_channel(runtime.session().id());
         let seen_text = started.clone();
         let mut watch = session_view.clone();
         tokio::spawn(async move {
@@ -532,7 +532,7 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
         tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
             .await
             .unwrap();
-        commands.send(Command::Cancel).unwrap();
+        commands.send(Action::Cancel).unwrap();
         let final_session = tokio::time::timeout(std::time::Duration::from_secs(2), task)
             .await
             .unwrap()

@@ -202,7 +202,7 @@ impl AppComponent<UiMsg, NoUserEvent> for PermissionsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::protocol::Command;
+    use crate::agent::protocol::Action;
     use crate::ui::views::PermissionsSources;
     use std::sync::Arc;
 
@@ -222,7 +222,7 @@ mod tests {
         panel: PermissionsPanel,
         session: ShellRules,
         ui: Shared<UiStore>,
-        commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
+        commands: crate::ui::store::test_support::ActionReceiver,
     }
 
     impl Fixture {
@@ -241,7 +241,7 @@ mod tests {
         }
 
         /// The Commands the panel sent since the last call.
-        fn sent(&mut self) -> Vec<Command> {
+        fn sent(&mut self) -> Vec<Action> {
             std::iter::from_fn(|| self.commands.try_recv().ok()).collect()
         }
     }
@@ -253,7 +253,7 @@ mod tests {
             config_path: "/home/u/.config/miso/miso.toml".into(),
             read_roots: vec!["/home/u/code/other-repo".into()],
         });
-        let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, commands) = crate::ui::store::test_support::command_channel();
         let ui = Shared::<UiStore>::default();
         let mut fixture = Fixture {
             panel: PermissionsPanel::new(
@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(panel.on(&key(Key::Char('d'))), None);
         assert_eq!(
             panel.sent(),
-            vec![Command::RemoveSessionShellRule(rule("just build"))]
+            vec![Action::RemoveSessionShellRule(rule("just build"))]
         );
 
         // With no Session rules there is nothing to remove, whatever is on screen.
@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(panel.on(&key(Key::Enter)), None);
         assert_eq!(
             panel.sent(),
-            vec![Command::AddSessionShellRules(vec![rule("npm run *")])]
+            vec![Action::AddSessionShellRules(vec![rule("npm run *")])]
         );
         assert!(
             !rendered(&mut panel).contains("Add rule:"),
@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(panel.on(&key(Key::Delete)), None);
         assert_eq!(
             panel.sent(),
-            vec![Command::RemoveSessionShellRule(rule("just build"))]
+            vec![Action::RemoveSessionShellRule(rule("just build"))]
         );
     }
 
@@ -388,7 +388,7 @@ mod tests {
         assert_eq!(panel.on(&key(Key::Enter)), None);
         assert_eq!(
             panel.sent(),
-            vec![Command::AddSessionShellRules(vec![rule("make")])]
+            vec![Action::AddSessionShellRules(vec![rule("make")])]
         );
     }
 

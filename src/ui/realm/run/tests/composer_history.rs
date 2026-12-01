@@ -4,7 +4,7 @@ use super::*;
 fn history_intents_are_ignored_while_the_composer_is_not_free() {
     let ignored = |setup: &dyn Fn(
         &mut Runtime<FakeTerminal>,
-        &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+        &mut crate::ui::store::test_support::ActionReceiver,
     )| {
         let (mut model, mut rx) = sink_model();
         submit_and_accept(&mut model, &mut rx, "earlier");

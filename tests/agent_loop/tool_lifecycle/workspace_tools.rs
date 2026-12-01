@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("source.txt"), "original\n").unwrap();
@@ -65,6 +64,7 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
     let store = session_store(state.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
@@ -77,7 +77,7 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "update files".into(),
         })

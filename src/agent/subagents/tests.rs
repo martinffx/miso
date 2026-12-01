@@ -370,7 +370,7 @@ async fn only_owned_child_approval_commands_are_routed() {
         owner
             .command(
                 id,
-                Command::SubmitComposer {
+                Action::SubmitComposer {
                     submission_id: Uuid::new_v4(),
                     text: "/clear".into(),
                 }
@@ -383,26 +383,21 @@ async fn only_owned_child_approval_commands_are_routed() {
         crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();
     assert!(
         owner
-            .command(id, Command::AddSessionShellRules(vec![rule.clone()]))
+            .command(id, Action::AddSessionShellRules(vec![rule.clone()]))
             .await
             .is_err()
     );
     assert!(
         owner
-            .command(id, Command::RemoveSessionShellRule(rule))
+            .command(id, Action::RemoveSessionShellRule(rule))
             .await
             .is_err()
     );
-    assert!(
-        owner
-            .command(Uuid::new_v4(), Command::Cancel)
-            .await
-            .is_err()
-    );
+    assert!(owner.command(Uuid::new_v4(), Action::Cancel).await.is_err());
     owner
         .command(
             id,
-            Command::ToolApproval {
+            Action::ToolApproval {
                 tool_item_id: Uuid::new_v4(),
                 decision: Decision::Approve { note: None },
             },
