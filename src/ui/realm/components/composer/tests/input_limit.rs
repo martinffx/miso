@@ -35,7 +35,7 @@ fn oversized_restored_composer_can_shrink_but_not_submit_or_grow() {
 }
 
 #[test]
-fn composer_limit_covers_sanitized_paste_tabs_and_file_replacements() {
+fn composer_limit_covers_sanitized_paste_and_tabs() {
     let mut composer = Composer::detached();
     composer.on(&Event::Paste(format!("\u{1b}[31m{}", "x".repeat(31_999))));
     composer.on(&key(Key::Tab));
@@ -44,15 +44,6 @@ fn composer_limit_covers_sanitized_paste_tabs_and_file_replacements() {
     assert_eq!(composer_text(&composer).chars().count(), 32_000);
     assert!(composer.editor.limit_error());
 
-    let text = format!("{} @a", "x".repeat(31_997));
-    load(&mut composer, &text);
-    let cursor = composer.editor.cursor();
-    composer.insert_file_reference("longer.rs");
-    assert!(composer_text(&composer) == text);
-    assert_eq!(composer.editor.cursor(), cursor);
-    assert!(composer.editor.limit_error());
-    composer.on(&key(Key::Backspace));
-    assert!(!composer.editor.limit_error());
     let wide_text = format!("{}界", "x".repeat(31_998));
     load(&mut composer, &wide_text);
     composer.on(&key(Key::Tab));

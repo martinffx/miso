@@ -1,8 +1,7 @@
 use super::*;
 
 fn pickers() -> Pickers {
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    Pickers::new(false, tx)
+    Pickers::new()
 }
 
 fn open(pickers: &mut Pickers, kind: PickerKind) -> PickerEffect {
@@ -31,39 +30,6 @@ fn rows(pickers: &Pickers) -> Vec<String> {
         .collect()
 }
 
-fn type_str(pickers: &mut Pickers, text: &str) {
-    for ch in text.chars() {
-        pickers.input(PickerInput::Append(ch));
-    }
-}
-
-#[test]
-fn agent_mentions_completion_prioritizes_agents_and_disambiguates_files() {
-    let mut pickers = pickers();
-    pickers.set_agent_catalog(Arc::new(AgentCatalog::default()));
-    pickers.file_references = vec![
-        FileReference::from_path("general"),
-        FileReference::from_path("general.rs"),
-    ];
-    let items = pickers.file_items("gen");
-    assert_eq!(items[0].agent_badge, Some(("general".into(), None)));
-    assert!(items[1..].iter().all(|item| item.agent_badge.is_none()));
-    assert_eq!(
-        items
-            .iter()
-            .map(|item| (item.value.as_str(), item.description.as_str()))
-            .collect::<Vec<_>>(),
-        vec![
-            ("general", "agent"),
-            ("./general", "file"),
-            ("general.rs", "file")
-        ]
-    );
-    let forced = pickers.file_items("./general");
-    assert!(forced.iter().all(|item| item.description == "file"));
-    assert!(forced.iter().any(|item| item.value == "./general"));
-}
-
 #[test]
 fn opening_the_provider_picker_kind_opens_nothing() {
     let mut pickers = pickers();
@@ -75,10 +41,12 @@ fn opening_the_provider_picker_kind_opens_nothing() {
 }
 
 #[test]
-fn the_command_picker_is_not_held_here() {
-    let mut pickers = pickers();
-    assert_eq!(open(&mut pickers, PickerKind::Commands), PickerEffect::None);
-    assert!(!pickers.is_open());
+fn the_inline_pickers_are_not_held_here() {
+    for kind in [PickerKind::Commands, PickerKind::Files] {
+        let mut pickers = pickers();
+        assert_eq!(open(&mut pickers, kind), PickerEffect::None);
+        assert!(!pickers.is_open());
+    }
 }
 
 #[test]
@@ -89,12 +57,10 @@ fn agents_without_children_open_nothing() {
 }
 
 #[test]
-fn a_modal_reports_itself_and_a_composer_picker_does_not() {
+fn a_picker_held_here_is_a_modal() {
     let mut pickers = pickers();
     open(&mut pickers, PickerKind::Themes);
     assert!(pickers.shown().unwrap().modal());
-    open(&mut pickers, PickerKind::Files);
-    assert!(!pickers.shown().unwrap().modal());
 }
 
 #[test]
@@ -131,7 +97,7 @@ fn space_in_the_agents_picker_toggles_the_selected_agent() {
         pickers.input(PickerInput::Append(' ')),
         PickerEffect::ToggleAgent(id)
     );
-    assert_eq!(pickers.query(), "");
+    assert_eq!(pickers.shown().unwrap().state().query(), "");
 }
 
 #[test]
@@ -156,82 +122,6 @@ fn refresh_agents_replaces_rows_only_while_the_agents_picker_is_open() {
     let before = rows(&pickers);
     pickers.refresh_agents(|| panic!("rows are read only for the Agents picker"));
     assert_eq!(rows(&pickers), before);
-}
-
-#[test]
-fn files_query_is_replayed_onto_each_rebuilt_list() {
-    let mut pickers = pickers();
-    open(&mut pickers, PickerKind::Files);
-    pickers.search_finished(
-        pickers.file_search.generation(),
-        vec![
-            FileReference::from_path("src/main.rs"),
-            FileReference::from_path("README.md"),
-        ],
-    );
-    type_str(&mut pickers, "main");
-    assert_eq!(pickers.query(), "main");
-    assert_eq!(rows(&pickers), vec!["src/main.rs"]);
-
-    pickers.input(PickerInput::Backspace);
-    assert_eq!(pickers.query(), "mai");
-    pickers.input(PickerInput::Paste("n.r".to_string()));
-    assert_eq!(pickers.query(), "main.r");
-    assert_eq!(pickers.input(PickerInput::Append('s')), PickerEffect::None);
-    assert_eq!(rows(&pickers), vec!["src/main.rs"]);
-}
-
-#[test]
-fn a_search_result_rebuilds_the_open_files_rows_with_the_typed_query() {
-    let mut pickers = pickers();
-    open(&mut pickers, PickerKind::Files);
-    type_str(&mut pickers, "read");
-    pickers.search_finished(
-        pickers.file_search.generation(),
-        vec![
-            FileReference::from_path("README.md"),
-            FileReference::from_path("src/main.rs"),
-        ],
-    );
-    assert_eq!(pickers.query(), "read");
-    assert_eq!(rows(&pickers), vec!["README.md"]);
-}
-
-#[test]
-fn a_superseded_or_late_search_result_is_dropped() {
-    let mut pickers = pickers();
-    open(&mut pickers, PickerKind::Files);
-    let stale = pickers.file_search.generation();
-    open(&mut pickers, PickerKind::Files);
-    pickers.search_finished(stale, vec![FileReference::from_path("old.rs")]);
-    assert!(pickers.file_references.is_empty());
-
-    let current = pickers.file_search.generation();
-    pickers.input(PickerInput::Close);
-    assert!(pickers.file_search.is_cancelled());
-    pickers.search_finished(current, vec![FileReference::from_path("late.rs")]);
-    assert!(pickers.file_references.is_empty());
-}
-
-#[test]
-fn enter_in_the_files_picker_inserts_the_row_or_closes_on_the_loading_row() {
-    let mut pickers = pickers();
-    open(&mut pickers, PickerKind::Files);
-    assert_eq!(
-        pickers.input(PickerInput::Select),
-        PickerEffect::Close,
-        "the scanning row has no value"
-    );
-
-    open(&mut pickers, PickerKind::Files);
-    pickers.search_finished(
-        pickers.file_search.generation(),
-        vec![FileReference::from_path("src/main.rs")],
-    );
-    assert_eq!(
-        pickers.input(PickerInput::Select),
-        PickerEffect::InsertReference("src/main.rs".to_string())
-    );
 }
 
 #[test]
@@ -401,9 +291,6 @@ fn the_route_follows_the_open_picker() {
     assert_eq!(route(), PickerRoute::Closed);
     open(&mut pickers, PickerKind::Themes);
     assert_eq!(route(), PickerRoute::Open);
-    pickers.input(PickerInput::Close);
-    open(&mut pickers, PickerKind::Files);
-    assert_eq!(route(), PickerRoute::Files);
     pickers.input(PickerInput::Close);
     assert_eq!(route(), PickerRoute::Closed);
 }

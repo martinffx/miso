@@ -1,44 +1,34 @@
-//! The pickers the Model still holds. The Files picker edits the draft in place and leaves the
-//! Composer visible; a Modal takes input without touching the draft and hides the Composer. The
-//! Command Picker is the Picker component's (`components/picker.rs`).
+//! The pickers the Model still holds, all Modals: they take input without touching the draft and
+//! hide the Composer. The Command Picker and the File Reference picker are the Picker
+//! component's (`components/picker.rs`).
 //!
-//! `Pickers` owns the open picker, the File Reference search that feeds the Files picker and the
-//! per-kind rules (Help `q`/`?`, the Agents Space toggle, the Files query replay, what Enter does).
-//! It never touches the Composer, the Agent or the terminal: every input answers with a
-//! `PickerEffect` the Model carries out. The `/provider` chain (choose a provider, then one of its
-//! models) is a Modal whose steps live here too.
+//! `Pickers` owns the open picker and the per-kind rules (Help `q`/`?`, the Agents Space toggle,
+//! what Enter does). It never touches the Composer, the Agent or the terminal: every input
+//! answers with a `PickerEffect` the Model carries out. The `/provider` chain (choose a provider,
+//! then one of its models) is a Modal whose steps live here too.
 //!
 //! The open picker is the one copy of picker state: the Composer reads whether a picker is open
-//! (and whether it is the Files picker) through `Pickers::route`.
-
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
-
-use tokio::sync::mpsc::UnboundedSender;
+//! through `Pickers::route`.
 
 use super::StartupSelectionMetadata;
 use super::layout::PickerFooter;
-use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::ProviderEntry;
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::ui::realm::components::composer::PickerRoute;
-use crate::ui::realm::file_reference::{FileReference, FileSearch, rank_file_references};
 use crate::ui::realm::slash::{
     PickerItem, PickerKind, PickerState, mode_catalog, model_catalog, theme_catalog,
 };
-use crate::ui::realm::types::UiMsg;
 use crate::ui::store::Shared;
 use std::cell::Ref;
 
 /// The pickers `open` can open. The Provider Picker needs the Agent's entries, so the Model
-/// opens it and it has no variant here; the Command Picker is not held here at all.
+/// opens it and it has no variant here; the Command and File Reference pickers are not held here
+/// at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenablePicker {
     Agents,
     Help,
-    Files,
     Models,
     Modes,
     Themes,
@@ -51,11 +41,10 @@ impl TryFrom<PickerKind> for OpenablePicker {
         Ok(match kind {
             PickerKind::Agents => Self::Agents,
             PickerKind::Help => Self::Help,
-            PickerKind::Files => Self::Files,
             PickerKind::Models => Self::Models,
             PickerKind::Modes => Self::Modes,
             PickerKind::Themes => Self::Themes,
-            PickerKind::Commands | PickerKind::Providers => return Err(()),
+            PickerKind::Commands | PickerKind::Files | PickerKind::Providers => return Err(()),
         })
     }
 }
@@ -65,7 +54,6 @@ impl From<OpenablePicker> for PickerKind {
         match kind {
             OpenablePicker::Agents => Self::Agents,
             OpenablePicker::Help => Self::Help,
-            OpenablePicker::Files => Self::Files,
             OpenablePicker::Models => Self::Models,
             OpenablePicker::Modes => Self::Modes,
             OpenablePicker::Themes => Self::Themes,
@@ -87,7 +75,6 @@ enum ProviderPicker {
 
 /// The open picker. `Provider` is the `/provider` chain, shown as a Modal.
 enum ActivePicker {
-    References(PickerState),
     Modal(PickerState),
     Provider(ProviderPicker),
 }
@@ -95,7 +82,7 @@ enum ActivePicker {
 impl ActivePicker {
     fn state(&self) -> &PickerState {
         match self {
-            Self::References(state) | Self::Modal(state) => state,
+            Self::Modal(state) => state,
             Self::Provider(
                 ProviderPicker::ChooseProvider { state, .. }
                 | ProviderPicker::ChooseModel { state },
@@ -105,7 +92,7 @@ impl ActivePicker {
 
     fn state_mut(&mut self) -> &mut PickerState {
         match self {
-            Self::References(state) | Self::Modal(state) => state,
+            Self::Modal(state) => state,
             Self::Provider(
                 ProviderPicker::ChooseProvider { state, .. }
                 | ProviderPicker::ChooseModel { state },
@@ -115,14 +102,6 @@ impl ActivePicker {
 
     fn is_modal(&self) -> bool {
         matches!(self, Self::Modal(_) | Self::Provider(_))
-    }
-
-    /// How the Composer treats keys while this picker is open.
-    fn route(&self) -> PickerRoute {
-        match self {
-            Self::References(_) => PickerRoute::Files,
-            _ => PickerRoute::Open,
-        }
     }
 }
 
@@ -142,7 +121,6 @@ pub(super) struct OpenSources<'a> {
 /// A key or paste for the open picker.
 pub(super) enum PickerInput {
     Append(char),
-    Paste(String),
     Backspace,
     Next,
     Previous,
@@ -151,8 +129,8 @@ pub(super) enum PickerInput {
 }
 
 /// What the Model must do after a picker input. `Close` and `CredentialMissing` come back with
-/// the picker already gone (its File Reference search cancelled); the others leave it open, and
-/// the Model closes it when the effect succeeds.
+/// the picker already gone; the others leave it open, and the Model closes it when the effect
+/// succeeds.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PickerEffect {
     None,
@@ -167,8 +145,6 @@ pub(super) enum PickerEffect {
     Inspect(uuid::Uuid),
     /// Show or hide this child in the viewport, then refresh the Agents rows.
     ToggleAgent(uuid::Uuid),
-    /// Replace the `@` token in the Composer with this path.
-    InsertReference(String),
     /// Enter on a provider with no credential: tell the user why. The picker is already gone.
     CredentialMissing(String),
 }
@@ -202,26 +178,13 @@ impl ShownPicker<'_> {
 pub(super) struct Pickers {
     /// Shared so the Composer can read whether a picker is open; this is the only copy.
     active: Shared<Option<ActivePicker>>,
-    file_references: Vec<FileReference>,
-    agent_catalog: Option<Arc<AgentCatalog>>,
-    file_search: FileSearch,
-    /// Where a finished File Reference search reports.
-    background: UnboundedSender<UiMsg>,
 }
 
 impl Pickers {
-    pub(super) fn new(spawn_file_search: bool, background: UnboundedSender<UiMsg>) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             active: Shared::new(None),
-            file_references: Vec::new(),
-            agent_catalog: None,
-            file_search: FileSearch::new(spawn_file_search),
-            background,
         }
-    }
-
-    pub(super) fn set_agent_catalog(&mut self, catalog: Arc<AgentCatalog>) {
-        self.agent_catalog = Some(catalog);
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -235,7 +198,7 @@ impl Pickers {
             active
                 .borrow()
                 .as_ref()
-                .map_or(PickerRoute::Closed, ActivePicker::route)
+                .map_or(PickerRoute::Closed, |_| PickerRoute::Open)
         }
     }
 
@@ -243,11 +206,6 @@ impl Pickers {
         Ref::filter_map(self.active.borrow(), Option::as_ref)
             .ok()
             .map(ShownPicker)
-    }
-
-    #[cfg(test)]
-    pub(super) fn file_search(&self) -> &FileSearch {
-        &self.file_search
     }
 
     fn kind(&self) -> Option<PickerKind> {
@@ -258,7 +216,8 @@ impl Pickers {
     }
 
     /// Opens `kind`, replacing any open picker. Nothing opens for the Provider Picker, the
-    /// Command Picker or Agents without children, which would be an empty list.
+    /// Command and File Reference pickers or Agents without children, which would be an empty
+    /// list.
     pub(super) fn open(&mut self, kind: PickerKind, sources: OpenSources<'_>) -> PickerEffect {
         let Ok(kind) = OpenablePicker::try_from(kind) else {
             return PickerEffect::None;
@@ -269,12 +228,6 @@ impl Pickers {
         let items = match kind {
             OpenablePicker::Help => Vec::new(),
             OpenablePicker::Agents => sources.agents,
-            OpenablePicker::Files => {
-                self.start_search(sources.metadata);
-                let mut items = self.file_items("");
-                items.push(PickerItem::new("", "scanning files", ""));
-                items
-            }
             OpenablePicker::Models => model_catalog(
                 sources
                     .provider
@@ -286,41 +239,19 @@ impl Pickers {
         };
 
         let state = PickerState::new(kind.into(), items);
-        *self.active.borrow_mut() = Some(match kind {
-            OpenablePicker::Files => ActivePicker::References(state),
-            OpenablePicker::Help
-            | OpenablePicker::Agents
-            | OpenablePicker::Models
-            | OpenablePicker::Modes
-            | OpenablePicker::Themes => ActivePicker::Modal(state),
-        });
+        *self.active.borrow_mut() = Some(ActivePicker::Modal(state));
         PickerEffect::None
     }
 
     pub(super) fn input(&mut self, input: PickerInput) -> PickerEffect {
         match input {
             PickerInput::Append(ch) => self.append(ch),
-            PickerInput::Paste(text) => self.paste(text),
             PickerInput::Backspace => self.backspace(),
             PickerInput::Next => self.step(PickerState::select_next),
             PickerInput::Previous => self.step(PickerState::select_previous),
             PickerInput::Select => self.select(),
             PickerInput::Close => self.close(),
         }
-    }
-
-    /// A File Reference search delivered `files`. Only the latest search counts, and only while
-    /// the Files picker is still open: its rows are rebuilt with the query typed so far.
-    pub(super) fn search_finished(&mut self, generation: u64, files: Vec<FileReference>) {
-        let Some(files) = self.file_search.finished(generation, files) else {
-            return;
-        };
-        if self.kind() != Some(PickerKind::Files) {
-            return;
-        }
-        self.file_references = files;
-        let query = self.query();
-        self.refresh_files(query);
     }
 
     /// Replaces the Agents rows, if that picker is open.
@@ -375,22 +306,8 @@ impl Pickers {
             .and_then(|active| active.state().selected_item().cloned())
     }
 
-    fn query(&self) -> String {
-        self.active
-            .borrow()
-            .as_ref()
-            .map(|active| active.state().query().to_string())
-            .unwrap_or_default()
-    }
-
     fn close(&mut self) -> PickerEffect {
-        let taken = self.active.borrow_mut().take();
-        if taken
-            .as_ref()
-            .is_some_and(|picker| picker.state().kind() == PickerKind::Files)
-        {
-            self.file_search.cancel();
-        }
+        self.active.borrow_mut().take();
         PickerEffect::Close
     }
 
@@ -410,12 +327,6 @@ impl Pickers {
                     .and_then(|item| item.value.parse::<uuid::Uuid>().ok())
                     .map_or(PickerEffect::None, PickerEffect::ToggleAgent);
             }
-            Some(PickerKind::Files) => {
-                let mut query = self.query();
-                query.push(ch);
-                self.refresh_files(query);
-                return PickerEffect::None;
-            }
             _ => {}
         }
         if let Some(active) = self.active.borrow_mut().as_mut() {
@@ -426,12 +337,6 @@ impl Pickers {
 
     fn backspace(&mut self) -> PickerEffect {
         match self.kind() {
-            Some(PickerKind::Files) => {
-                let mut query = self.query();
-                query.pop();
-                self.refresh_files(query);
-                PickerEffect::None
-            }
             Some(PickerKind::Help) => PickerEffect::None,
             _ => {
                 if let Some(active) = self.active.borrow_mut().as_mut() {
@@ -440,15 +345,6 @@ impl Pickers {
                 PickerEffect::None
             }
         }
-    }
-
-    fn paste(&mut self, text: String) -> PickerEffect {
-        if self.kind() == Some(PickerKind::Files) {
-            let mut query = self.query();
-            query.push_str(&text);
-            self.refresh_files(query);
-        }
-        PickerEffect::None
     }
 
     fn step(&mut self, move_selection: fn(&mut PickerState)) -> PickerEffect {
@@ -483,70 +379,11 @@ impl Pickers {
                 .map_or(PickerEffect::None, PickerEffect::SetModel),
             (OpenablePicker::Modes, Some(item)) => PickerEffect::SetMode(item.value),
             (OpenablePicker::Themes, Some(item)) => PickerEffect::ApplyTheme(item.value),
-            (OpenablePicker::Files, Some(item)) if !item.value.is_empty() => {
-                PickerEffect::InsertReference(item.value)
-            }
-            (OpenablePicker::Help | OpenablePicker::Files, _) => self.close(),
+            (OpenablePicker::Help, _) => self.close(),
             (OpenablePicker::Models | OpenablePicker::Modes | OpenablePicker::Themes, None) => {
                 PickerEffect::None
             }
         }
-    }
-
-    /// Agents first, then files, as the `@` token ranks them. `./query` names a file only.
-    fn file_items(&self, query: &str) -> Vec<PickerItem> {
-        let catalog = self.agent_catalog.as_deref();
-        let mut ranked = catalog
-            .into_iter()
-            .flat_map(|catalog| catalog.definitions())
-            .filter(|agent| {
-                !query.starts_with("./")
-                    && agent.name.to_lowercase().contains(&query.to_lowercase())
-            })
-            .map(|agent| {
-                let mut item = PickerItem::new(&agent.name, &agent.name, "agent");
-                item.agent_badge = Some((agent.name.clone(), agent.color));
-                item
-            })
-            .collect::<Vec<_>>();
-        ranked.extend(
-            rank_file_references(
-                &self.file_references,
-                query.strip_prefix("./").unwrap_or(query),
-            )
-            .into_iter()
-            .map(|file| {
-                let value = if crate::agent::file_reference::is_agent_reference(&file.path, catalog)
-                {
-                    format!("./{}", file.path)
-                } else {
-                    file.path.clone()
-                };
-                PickerItem::new(value, file.path, "file")
-            }),
-        );
-        ranked
-    }
-
-    fn start_search(&mut self, metadata: &StartupSelectionMetadata) {
-        self.file_references.clear();
-        let root = PathBuf::from(&metadata.current_working_directory);
-        let git_timeout = Duration::from_millis(metadata.file_reference_git_timeout_ms);
-        let tx = self.background.clone();
-        self.file_search
-            .start(root, git_timeout, move |generation, files| {
-                let _ = tx.send(UiMsg::FileReferenceSearchFinished { generation, files });
-            });
-    }
-
-    /// Rebuilds the Files rows for `query` and replays it, so the ranking and the typed query agree.
-    fn refresh_files(&mut self, query: String) {
-        let items = self.file_items(&query);
-        let mut state = PickerState::new(PickerKind::Files, items);
-        for ch in query.chars() {
-            state.append_query(ch);
-        }
-        *self.active.borrow_mut() = Some(ActivePicker::References(state));
     }
 
     /// Enter in the `/provider` chain: a provider with a credential opens its models, one without

@@ -193,7 +193,7 @@ The shared catalog of slash-command names, aliases, and descriptions (`src/comma
 _Avoid_: Divergent command picker and dispatcher definitions.
 
 **Picker**:
-The Component that draws a picker and holds its query, selection and rows. It is set up by an open request in the UI Store, when it next sees one. With a Composer Picker the Composer keeps the keyboard and edits the draft; the Picker reads its query from the draft token at the Composer Store's cursor, and takes the keys the Composer forwards (Up, Down, Enter, Esc, Ctrl-N, Ctrl-P) from the UI Store. It writes what it is browsing into the draft through the Composer Store.
+The Component that draws a picker and holds its query, selection and rows. It is set up by an open request in the UI Store, when it next sees one. With a Composer Picker the Composer keeps the keyboard and edits the draft; the Picker reads its query from the draft token at the Composer Store's cursor (what follows the `@` for a File Reference), and takes the keys the Composer forwards (Up, Down, Enter, Esc, Ctrl-N, Ctrl-P) from the UI Store. It writes what it is browsing, or the chosen File Reference, into the draft through the Composer Store. It also holds the File Reference search and takes its results in as events arrive.
 _Avoid_: Popup, dropdown.
 
 **Composer Picker**:

@@ -84,25 +84,6 @@ fn keys_that_do_not_edit_change_nothing() {
 }
 
 #[test]
-fn replace_range_puts_the_cursor_after_the_replacement() {
-    let mut editor = editor();
-    editor.paste("see @fo now");
-    editor.replace_range(4..7, "@foo.rs ");
-    assert_eq!(editor.text(), "see @foo.rs  now");
-    assert_eq!(editor.cursor(), Some(12));
-}
-
-#[test]
-fn replace_range_over_the_limit_is_refused() {
-    let mut editor = editor();
-    let text = format!("{} @a", "x".repeat(31_997));
-    editor.set_text(&text, text.chars().count());
-    editor.replace_range(32_000 - 2..32_000, "@longer.rs ");
-    assert_eq!(editor.text(), text);
-    assert!(editor.limit_error());
-}
-
-#[test]
 fn set_text_over_the_limit_can_shrink_but_not_grow() {
     let mut editor = editor();
     editor.set_text(&"x".repeat(32_002), 32_002);

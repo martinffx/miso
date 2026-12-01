@@ -31,7 +31,6 @@ fn locked_composer_preserves_text_and_only_allows_interrupt() {
         })),
         Some(UiMsg::Interrupt(InterruptSource::CtrlC))
     );
-    composer.insert_file_reference("changed");
     assert_eq!(composer_text(&composer), "submitted");
     assert_eq!(draft(&composer), "submitted");
 }

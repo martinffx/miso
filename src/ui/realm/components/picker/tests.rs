@@ -1,5 +1,7 @@
 use super::*;
+use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::Command;
+use crate::ui::realm::file_reference::FileReference;
 use crate::ui::store::agent::awaiting;
 use crate::ui::store::ui::{PickerKey, UiAction, picker_open};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -55,6 +57,36 @@ fn fixture() -> Fixture {
 }
 
 impl Fixture {
+    /// What the Composer does for `@`: types it after `before` and asks for the picker.
+    fn opens_files_after(&mut self, before: &str) {
+        let text = format!("{before}@");
+        let cursor = text.chars().count();
+        self.edits(&text, cursor);
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::OpenPicker(PickerKind::Files));
+        self.event();
+    }
+
+    /// The search worker, numbered `generation`, finds `paths`; the next event takes them in.
+    fn finds(&mut self, generation: u64, paths: &[&str]) {
+        self.picker.deliver_search(
+            generation,
+            paths
+                .iter()
+                .copied()
+                .map(FileReference::from_path)
+                .collect(),
+        );
+        self.event();
+    }
+
+    /// The latest search finds `paths`.
+    fn finds_latest(&mut self, paths: &[&str]) {
+        let generation = self.picker.search_generation();
+        self.finds(generation, paths);
+    }
+
     /// The next event the application would hand the Picker.
     fn event(&mut self) {
         self.picker.on(&Event::Tick);
@@ -343,4 +375,284 @@ fn it_ignores_keys_forwarded_before_a_picker_is_asked_for() {
     fixture.edits("/zzz", 4);
     assert_eq!(fixture.draft(), "/zzz");
     assert!(fixture.sent.try_recv().is_err());
+}
+
+#[test]
+fn results_from_the_search_fill_the_list_on_tick() {
+    let mut fixture = fixture();
+    fixture.opens_files_after("");
+    let rows = fixture.drawn();
+    assert!(rows.contains("scanning files"), "{rows}");
+
+    fixture.finds_latest(&["README.md", "src/main.rs"]);
+
+    let rows = fixture.drawn();
+    assert!(!rows.contains("scanning files"), "{rows}");
+    let readme = rows.find("README.md").expect(&rows);
+    let main = rows.find("src/main.rs").expect(&rows);
+    assert!(readme < main, "ranked results in order:\n{rows}");
+    assert_eq!(fixture.picker.desired_height(), 2);
+}
+
+#[test]
+fn the_query_is_what_follows_the_at_in_the_draft() {
+    let mut fixture = fixture();
+    fixture.opens_files_after("open ");
+    fixture.finds_latest(&["src/main.rs", "tests/main.rs"]);
+
+    fixture.edits("open @t", 7);
+    let rows = fixture.drawn();
+    assert!(
+        rows.find("tests/main.rs").unwrap() < rows.find("src/main.rs").unwrap_or(usize::MAX),
+        "{rows}"
+    );
+
+    fixture.edits("open @", 6);
+    let rows = fixture.drawn();
+    assert!(
+        rows.find("src/main.rs").unwrap() < rows.find("tests/main.rs").unwrap(),
+        "an empty query ranks as before:\n{rows}"
+    );
+    assert!(fixture.is_open());
+    assert_eq!(
+        fixture.draft(),
+        "open @",
+        "the Picker leaves the draft alone"
+    );
+}
+
+#[test]
+fn a_result_that_arrives_after_typing_ranks_with_the_typed_query() {
+    let mut fixture = fixture();
+    fixture.opens_files_after("");
+    fixture.edits("@t", 2);
+
+    fixture.finds_latest(&["src/main.rs", "tests/main.rs"]);
+
+    let rows = fixture.drawn();
+    assert!(
+        rows.find("tests/main.rs").unwrap() < rows.find("src/main.rs").unwrap_or(usize::MAX),
+        "{rows}"
+    );
+}
+
+#[test]
+fn a_superseded_search_is_ignored_and_the_picker_stays_open() {
+    let mut fixture = fixture();
+    fixture.opens_files_after("");
+    let stale = fixture.picker.search_generation() - 1;
+
+    fixture.finds(stale, &["old.rs"]);
+
+    let rows = fixture.drawn();
+    assert!(!rows.contains("old.rs"), "{rows}");
+    assert!(rows.contains("scanning files"), "{rows}");
+    fixture.finds_latest(&["new.rs"]);
+    assert!(fixture.drawn().contains("new.rs"));
+}
+
+#[test]
+fn closing_cancels_the_search_and_a_late_result_is_dropped() {
+    let mut fixture = fixture();
+    fixture.opens_files_after("");
+    let generation = fixture.picker.search_generation();
+
+    fixture.forwards(PickerKey::Close);
+    assert!(fixture.picker.search_cancelled());
+    fixture.finds(generation, &["late.rs"]);
+
+    assert!(!fixture.is_open());
+    assert!(!fixture.drawn().contains("late.rs"));
+    assert_eq!(fixture.draft(), "@", "what was typed stays");
+}
+
+#[test]
+fn backspace_over_the_at_closes_the_picker() {
+    let mut fixture = fixture();
+    fixture.opens_files_after("");
+
+    fixture.edits("", 0);
+
+    assert!(!fixture.is_open());
+    assert!(fixture.picker.search_cancelled());
+}
+
+#[test]
+fn a_newline_neither_closes_the_picker_nor_changes_the_query() {
+    let mut fixture = fixture();
+    fixture.opens_files_after("");
+    fixture.edits("@foo", 4);
+    fixture.finds_latest(&["src/foo.rs", "src/bar.rs"]);
+
+    fixture.edits("@foo\n", 5);
+    assert!(fixture.is_open());
+    let rows = fixture.drawn();
+    assert!(
+        rows.contains("src/foo.rs") && !rows.contains("src/bar.rs"),
+        "{rows}"
+    );
+
+    fixture.edits("@foo", 4);
+    assert!(fixture.is_open());
+    assert!(!fixture.drawn().contains("src/bar.rs"));
+}
+
+#[test]
+fn enter_replaces_the_token_up_to_the_cursor_with_the_reference_and_closes() {
+    let mut fixture = fixture();
+    fixture.opens_files_after("open ");
+    fixture.edits("open @tests main", 16);
+    fixture.finds_latest(&["tests/main.rs"]);
+
+    fixture.forwards(PickerKey::Select);
+
+    assert_eq!(fixture.draft(), "open @tests/main.rs ");
+    assert_eq!(fixture.cursor(), 20);
+    assert!(!fixture.is_open());
+    assert!(fixture.picker.search_cancelled());
+    assert!(
+        fixture.sent.try_recv().is_err(),
+        "a reference is not submitted"
+    );
+}
+
+#[test]
+fn enter_keeps_what_follows_the_cursor() {
+    let mut fixture = fixture();
+    fixture.opens_files_after("see ");
+    fixture.edits("see @sr now", 7);
+    fixture.finds_latest(&["src/main.rs"]);
+
+    fixture.forwards(PickerKey::Select);
+
+    assert_eq!(fixture.draft(), "see @src/main.rs  now");
+    assert_eq!(fixture.cursor(), 17);
+}
+
+#[test]
+fn a_request_with_no_at_before_the_cursor_opens_nothing() {
+    let mut fixture = fixture();
+    fixture.edits("hello", 5);
+
+    fixture
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenPicker(PickerKind::Files));
+    fixture.event();
+
+    assert!(fixture.drawn().trim().is_empty());
+    assert_eq!(fixture.picker.desired_height(), 0);
+}
+
+#[test]
+fn a_path_with_a_terminator_is_quoted() {
+    for (path, expected) in [
+        ("path with space.rs", "@\"path with space.rs\" "),
+        ("report,final.rs", "@\"report,final.rs\" "),
+        ("plain.rs", "@plain.rs "),
+    ] {
+        let mut fixture = fixture();
+        fixture.opens_files_after("");
+        fixture.finds_latest(&[path]);
+        fixture.forwards(PickerKey::Select);
+        assert_eq!(fixture.draft(), expected);
+    }
+}
+
+#[test]
+fn enter_on_the_loading_row_or_no_match_closes_without_inserting() {
+    let mut fixture = fixture();
+    fixture.opens_files_after("");
+    fixture.forwards(PickerKey::Select);
+    assert_eq!(fixture.draft(), "@");
+    assert!(!fixture.is_open());
+
+    fixture.opens_files_after("");
+    fixture.finds_latest(&["src/main.rs"]);
+    fixture.edits("@zzzz", 5);
+    fixture.forwards(PickerKey::Select);
+    assert_eq!(fixture.draft(), "@zzzz");
+    assert!(!fixture.is_open());
+    assert!(fixture.picker.search_cancelled());
+}
+
+#[test]
+fn a_reference_that_would_overflow_the_input_limit_leaves_the_draft_as_it_was() {
+    let mut fixture = fixture();
+    let prefix = format!("{} ", "x".repeat(31_997));
+    fixture.opens_files_after(&prefix);
+    fixture.edits(&format!("{prefix}@a"), 32_000);
+    fixture.finds_latest(&["longer.rs"]);
+
+    fixture.forwards(PickerKey::Select);
+
+    assert_eq!(fixture.draft(), format!("{prefix}@a"));
+    assert_eq!(fixture.cursor(), 32_000);
+    assert!(!fixture.is_open());
+}
+
+#[test]
+fn enter_while_a_submission_awaits_leaves_the_picker_open() {
+    let mut fixture = fixture();
+    fixture.opens_files_after("");
+    fixture.finds_latest(&["src/main.rs"]);
+    send_submission(
+        &fixture.agent,
+        &fixture.ui,
+        &Shared::default(),
+        "hello".to_string(),
+        SubmissionSource::Picker,
+    );
+    assert!(awaiting(fixture.agent.borrow().state()).is_some());
+
+    fixture.forwards(PickerKey::Select);
+
+    assert_eq!(fixture.draft(), "@");
+    assert!(fixture.is_open());
+}
+
+#[test]
+fn down_and_up_move_the_highlight_without_touching_the_draft() {
+    let mut fixture = fixture();
+    fixture.opens_files_after("");
+    fixture.finds_latest(&["a.rs", "b.rs"]);
+
+    fixture.forwards(PickerKey::Next);
+    assert_eq!(fixture.draft(), "@", "no preview in the draft");
+    fixture.forwards(PickerKey::Next);
+    fixture.forwards(PickerKey::Previous);
+    fixture.forwards(PickerKey::Select);
+
+    assert_eq!(fixture.draft(), "@b.rs ");
+}
+
+#[test]
+fn agents_come_first_and_a_file_named_like_one_is_disambiguated() {
+    let mut fixture = fixture();
+    fixture
+        .picker
+        .set_agent_catalog(Arc::new(AgentCatalog::default()));
+    fixture.opens_files_after("");
+    fixture.edits("@gen", 4);
+    fixture.finds_latest(&["general", "general.rs"]);
+    assert!(fixture.drawn().contains("agent"), "{}", fixture.drawn());
+
+    fixture.forwards(PickerKey::Next);
+    fixture.forwards(PickerKey::Select);
+    assert_eq!(fixture.draft(), "@./general ", "the file is the second row");
+}
+
+#[test]
+fn a_dot_slash_query_names_files_only() {
+    let mut fixture = fixture();
+    fixture
+        .picker
+        .set_agent_catalog(Arc::new(AgentCatalog::default()));
+    fixture.opens_files_after("");
+    fixture.edits("@./general", 10);
+    fixture.finds_latest(&["general"]);
+
+    assert!(!fixture.drawn().contains("agent"), "{}", fixture.drawn());
+    fixture.forwards(PickerKey::Select);
+    assert_eq!(fixture.draft(), "@./general ");
 }

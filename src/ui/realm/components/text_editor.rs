@@ -9,7 +9,6 @@ use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
 use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::text::sanitize_terminal_text;
-use std::ops::Range;
 use std::time::{Duration, Instant};
 use tui_realm_textarea::{
     TEXTAREA_CMD_DEL_LINE_BY_END, TEXTAREA_CMD_DEL_LINE_BY_HEAD, TEXTAREA_CMD_DEL_NEXT_WORD,
@@ -296,34 +295,6 @@ impl TextEditor {
         self.update_cursor_hint_after_paste(&previous_text, &sanitized);
         self.recount_lines();
         Some(sanitized)
-    }
-
-    /// Replaces the chars in `range` with `replacement` and puts the cursor after it. A
-    /// replacement that would grow the text past the input limit is refused and flagged.
-    pub(crate) fn replace_range(&mut self, range: Range<usize>, replacement: &str) {
-        let chars = self.text().chars().collect::<Vec<_>>();
-        let end = range.end.min(chars.len());
-        let start = range.start.min(end);
-        let suffix_len = chars.len() - end;
-        let prefix = chars[..start].iter().collect::<String>();
-        let suffix = chars[end..].iter().collect::<String>();
-        let next_text = format!("{prefix}{replacement}{suffix}");
-        if !input_fits(&next_text) && next_text.chars().count() >= chars.len() {
-            self.limit_error = true;
-            return;
-        }
-        self.limit_error = !input_fits(&next_text);
-
-        self.component = Self::textarea(self.theme.clone(), self.cursor_visible, self.focused);
-        self.component.paste(&next_text);
-        for _ in 0..suffix_len {
-            let _ = self.component.perform(Cmd::Move(Direction::Left));
-        }
-        self.recount_lines();
-
-        let next_cursor = start + replacement.chars().count();
-        self.cursor_index_hint = Some(next_cursor);
-        self.cursor_column_hint = (!next_text.contains('\n')).then_some(next_cursor);
     }
 
     /// Switches to `theme`; the text and cursor are kept.

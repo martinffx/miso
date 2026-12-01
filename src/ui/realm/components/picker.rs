@@ -1,15 +1,22 @@
 //! The Picker: the list of choices drawn where the Status Bar sits while a picker is open. It
 //! is set up by an open request in the UI Store, in `on` and never in its draw.
 //!
-//! The Command Picker (`/`) is an inline picker. The Composer keeps the keyboard and edits the
-//! draft; it forwards Up, Down, Enter, Esc, Ctrl-N and Ctrl-P as UI Store requests. The Picker
-//! reads its query from the draft token at the Composer Store's cursor, and shows what it is
-//! browsing by writing the token back, ahead of what the user had in the draft.
+//! The Command Picker (`/`) and the File Reference picker (`@`) are inline pickers. The
+//! Composer keeps the keyboard and edits the draft; it forwards Up, Down, Enter, Esc, Ctrl-N and
+//! Ctrl-P as UI Store requests. The Command Picker reads its query from the draft token at the
+//! Composer Store's cursor, and shows what it is browsing by writing the token back, ahead of
+//! what the user had in the draft. The File Reference picker reads its query from what follows
+//! its `@`, and writes the chosen reference over it. It owns the File Reference search worker
+//! and drains the results in `on`, so they land on the next event, a Tick at the latest.
 
+use crate::agent::definitions::AgentCatalog;
+use crate::agent::file_reference::is_agent_reference;
+use crate::input_limits::input_fits;
 use crate::skills::SkillCatalog;
 use crate::ui::realm::components::composer::send_submission;
+use crate::ui::realm::file_reference::{FileReference, FileSearch, rank_file_references};
 use crate::ui::realm::slash::catalog::command_catalog;
-use crate::ui::realm::slash::{PickerKind, PickerState, render_picker_inline};
+use crate::ui::realm::slash::{PickerItem, PickerKind, PickerState, render_picker_inline};
 use crate::ui::realm::types::{SubmissionSource, UiMsg};
 use crate::ui::store::agent::awaiting;
 use crate::ui::store::composer::CursorPlacement;
@@ -17,7 +24,10 @@ use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{PickerKey, UiAction, picker_requests, theme};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, NoUserEvent};
@@ -91,6 +101,120 @@ fn query_at(draft: &str, cursor: usize) -> Option<String> {
     token.strip_prefix('/').map(str::to_string)
 }
 
+/// The File Reference picker: `at` is where the `@` that opened it sits in the draft, and the
+/// query is what has been typed after it.
+struct FilePicker {
+    state: PickerState,
+    at: usize,
+    /// The files the search found; none until it finishes.
+    references: Vec<FileReference>,
+    /// The draft the Picker last read; another one is an edit to take the query from.
+    synced: Arc<str>,
+}
+
+/// The open picker. At most one is open.
+enum Open {
+    Commands(CommandPicker),
+    Files(FilePicker),
+}
+
+impl Open {
+    fn kind(&self) -> PickerKind {
+        match self {
+            Self::Commands(_) => PickerKind::Commands,
+            Self::Files(_) => PickerKind::Files,
+        }
+    }
+
+    fn state(&self) -> &PickerState {
+        match self {
+            Self::Commands(picker) => &picker.state,
+            Self::Files(picker) => &picker.state,
+        }
+    }
+}
+
+/// Agents first, then files, as the `@` token ranks them. `./query` names a file only.
+fn file_items(
+    references: &[FileReference],
+    catalog: Option<&AgentCatalog>,
+    query: &str,
+) -> Vec<PickerItem> {
+    let mut ranked = catalog
+        .into_iter()
+        .flat_map(|catalog| catalog.definitions())
+        .filter(|agent| {
+            !query.starts_with("./") && agent.name.to_lowercase().contains(&query.to_lowercase())
+        })
+        .map(|agent| {
+            let mut item = PickerItem::new(&agent.name, &agent.name, "agent");
+            item.agent_badge = Some((agent.name.clone(), agent.color));
+            item
+        })
+        .collect::<Vec<_>>();
+    ranked.extend(
+        rank_file_references(references, query.strip_prefix("./").unwrap_or(query))
+            .into_iter()
+            .map(|file| {
+                let value = if is_agent_reference(&file.path, catalog) {
+                    format!("./{}", file.path)
+                } else {
+                    file.path.clone()
+                };
+                PickerItem::new(value, file.path, "file")
+            }),
+    );
+    ranked
+}
+
+impl FilePicker {
+    /// Rebuilds the rows for `query` and replays it, so the ranking and the typed query agree.
+    fn rebuild(&mut self, query: &str, catalog: Option<&AgentCatalog>) {
+        let mut state = PickerState::new(
+            PickerKind::Files,
+            file_items(&self.references, catalog, query),
+        );
+        for ch in query.chars() {
+            state.append_query(ch);
+        }
+        self.state = state;
+    }
+}
+
+/// How a path is written after the `@`: quoted when a terminator would end the token early.
+fn reference_token(path: &str) -> String {
+    let needs_quotes = path.chars().any(|character| {
+        character.is_whitespace()
+            || matches!(character, ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}')
+    }) && !path.contains('"');
+    if needs_quotes {
+        format!("@\"{path}\"")
+    } else {
+        format!("@{path}")
+    }
+}
+
+/// The draft with the `@` token before `cursor` replaced by a reference to `path`, and where the
+/// cursor goes. None when no `@` starts a word before the cursor, or when the replacement would
+/// grow the draft past the input limit.
+fn with_reference(draft: &str, cursor: usize, path: &str) -> Option<(String, usize)> {
+    let chars = draft.chars().collect::<Vec<_>>();
+    let cursor = cursor.min(chars.len());
+    let start = (0..cursor)
+        .rev()
+        .find(|&index| chars[index] == '@' && (index == 0 || chars[index - 1].is_whitespace()))?;
+    let replacement = format!("{} ", reference_token(path));
+    let text = format!(
+        "{}{replacement}{}",
+        chars[..start].iter().collect::<String>(),
+        chars[cursor..].iter().collect::<String>(),
+    );
+    if !input_fits(&text) && text.chars().count() >= chars.len() {
+        return None;
+    }
+    Some((text, start + replacement.chars().count()))
+}
+
 pub(crate) struct Picker {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
@@ -99,7 +223,15 @@ pub(crate) struct Picker {
     skills: Arc<SkillCatalog>,
     /// How many open requests have been acted on.
     opens_seen: u64,
-    commands: Option<CommandPicker>,
+    open: Option<Open>,
+    /// The Agents the `@` token can name.
+    catalog: Option<Arc<AgentCatalog>>,
+    /// The File Reference search worker, and where it scans and reports.
+    search: FileSearch,
+    workspace: PathBuf,
+    git_timeout: Duration,
+    found: Sender<(u64, Vec<FileReference>)>,
+    results: Receiver<(u64, Vec<FileReference>)>,
 }
 
 impl Picker {
@@ -110,6 +242,7 @@ impl Picker {
         turn: Shared<SessionTurnMemo>,
         skills: Arc<SkillCatalog>,
     ) -> Self {
+        let (found, results) = channel();
         Self {
             agent,
             ui,
@@ -117,32 +250,59 @@ impl Picker {
             turn,
             skills,
             opens_seen: 0,
-            commands: None,
+            open: None,
+            catalog: None,
+            search: FileSearch::new(false),
+            workspace: PathBuf::new(),
+            git_timeout: Duration::ZERO,
+            found,
+            results,
         }
+    }
+
+    /// Has the File Reference picker scan `workspace`, giving git `git_timeout`, on a worker
+    /// thread when `spawn` is set. Without it a search is numbered but never scanned.
+    pub(crate) fn with_file_search(
+        mut self,
+        workspace: PathBuf,
+        git_timeout: Duration,
+        spawn: bool,
+    ) -> Self {
+        self.search = FileSearch::new(spawn);
+        self.workspace = workspace;
+        self.git_timeout = git_timeout;
+        self
+    }
+
+    pub(crate) fn set_agent_catalog(&mut self, catalog: Arc<AgentCatalog>) {
+        self.catalog = Some(catalog);
     }
 
     /// Rows the picker wants: a row per match, at least one while it is open; none when closed.
     pub(crate) fn desired_height(&self) -> u16 {
-        self.commands.as_ref().map_or(0, |picker| {
-            u16::try_from(picker.state.visible_items().len().max(1)).unwrap_or(u16::MAX)
+        self.open.as_ref().map_or(0, |open| {
+            u16::try_from(open.state().visible_items().len().max(1)).unwrap_or(u16::MAX)
         })
     }
 
     /// Takes in what the UI Store asked for since the last event: an open request, the draft the
-    /// user edited, and the keys the Composer forwarded.
+    /// user edited, the keys the Composer forwarded, and the files the search found.
     fn sync(&mut self) {
+        self.drain_search();
         let requests = self.ui.borrow().select(picker_requests);
         if requests.opens != self.opens_seen {
             self.opens_seen = requests.opens;
-            self.commands = None;
-            if requests.open == Some(PickerKind::Commands) {
-                self.open();
+            self.open = None;
+            match requests.open {
+                Some(PickerKind::Commands) => self.open_commands(),
+                Some(PickerKind::Files) => self.open_files(),
+                _ => {}
             }
-        } else if requests.open != Some(PickerKind::Commands) {
+        } else if self.open.as_ref().map(Open::kind) != requests.open {
             // Closed elsewhere, such as by a prompt that took the screen.
             self.close();
         }
-        if self.commands.is_none() {
+        if self.open.is_none() {
             return;
         }
         self.read_edit();
@@ -161,9 +321,56 @@ impl Picker {
         }
     }
 
+    /// Takes in the files a finished search delivered. Only the latest search counts, and only
+    /// while the File Reference picker is still open: its rows are rebuilt with the query typed
+    /// so far.
+    fn drain_search(&mut self) {
+        while let Ok((generation, files)) = self.results.try_recv() {
+            let Some(files) = self.search.finished(generation, files) else {
+                continue;
+            };
+            if let Some(Open::Files(picker)) = &mut self.open {
+                picker.references = files;
+                let query = picker.state.query().to_string();
+                picker.rebuild(&query, self.catalog.as_deref());
+            }
+        }
+    }
+
+    /// Opens the File Reference picker on the `@` just before the cursor, and starts the search.
+    /// Nothing opens when that is not an `@`.
+    fn open_files(&mut self) {
+        let (draft, cursor) = {
+            let composer = self.composer.borrow();
+            (composer.draft().clone(), composer.cursor())
+        };
+        let Some(at) = cursor.checked_sub(1) else {
+            return;
+        };
+        if draft.chars().nth(at) != Some('@') {
+            return;
+        }
+        let found = self.found.clone();
+        self.search.start(
+            self.workspace.clone(),
+            self.git_timeout,
+            move |generation, files| {
+                let _ = found.send((generation, files));
+            },
+        );
+        let mut items = file_items(&[], self.catalog.as_deref(), "");
+        items.push(PickerItem::new("", "scanning files", ""));
+        self.open = Some(Open::Files(FilePicker {
+            state: PickerState::new(PickerKind::Files, items),
+            at,
+            references: Vec::new(),
+            synced: draft,
+        }));
+    }
+
     /// Opens the Command Picker on the draft: the token at the cursor is the query, and what
     /// follows it is the draft to put back. A draft with no token has the `/` written ahead of it.
-    fn open(&mut self) {
+    fn open_commands(&mut self) {
         let (draft, cursor) = {
             let composer = self.composer.borrow();
             (composer.draft().clone(), composer.cursor())
@@ -179,19 +386,19 @@ impl Picker {
         let catalog = command_catalog(&self.skills);
         let mut state = PickerState::new(PickerKind::Commands, catalog.items);
         state.set_query(&query);
-        self.commands = Some(CommandPicker {
+        self.open = Some(Open::Commands(CommandPicker {
             state,
             rest,
             preview: Preview::Query,
             builtins: catalog.builtins,
             synced: Arc::from(""),
-        });
+        }));
         self.write(format!("/{query}"));
     }
 
     /// Shows `token` in the draft ahead of the rest, with the cursor after it.
     fn write(&mut self, token: String) {
-        let Some(picker) = self.commands.as_mut() else {
+        let Some(Open::Commands(picker)) = self.open.as_mut() else {
             return;
         };
         let (text, cursor) = compose(&token, &picker.rest);
@@ -200,21 +407,30 @@ impl Picker {
         picker.synced = composer.draft().clone();
     }
 
-    /// When the draft is not the one the Picker last wrote, the Composer edited it: the query is
-    /// what the draft now says. A draft that no longer starts with a `/` closes the picker.
+    /// When the draft is not the one the Picker last wrote or read, the Composer edited it: the
+    /// query is what the draft now says. A draft that no longer has the trigger closes the picker.
     fn read_edit(&mut self) {
-        let Some(picker) = self.commands.as_ref() else {
-            return;
-        };
         let (draft, cursor) = {
             let composer = self.composer.borrow();
             (composer.draft().clone(), composer.cursor())
         };
-        if Arc::ptr_eq(&draft, &picker.synced) {
-            return;
+        match self.open.as_ref() {
+            Some(Open::Commands(picker)) if !Arc::ptr_eq(&draft, &picker.synced) => {
+                self.read_command_edit(&draft, cursor);
+            }
+            Some(Open::Files(picker)) if !Arc::ptr_eq(&draft, &picker.synced) => {
+                self.read_file_edit(&draft, cursor);
+            }
+            _ => {}
         }
+    }
+
+    fn read_command_edit(&mut self, draft: &Arc<str>, cursor: usize) {
+        let Some(Open::Commands(picker)) = self.open.as_ref() else {
+            return;
+        };
         let query = match picker.preview {
-            Preview::Query => query_at(&draft, cursor),
+            Preview::Query => query_at(draft, cursor),
             // The preview is not the query: the edit, a character typed or one deleted, applies
             // to the query the user had typed.
             Preview::Selection => {
@@ -234,34 +450,71 @@ impl Picker {
             self.close();
             return;
         };
-        if let Some(picker) = self.commands.as_mut() {
+        if let Some(Open::Commands(picker)) = self.open.as_mut() {
             picker.state.set_query(&query);
             picker.preview = Preview::Query;
         }
         self.write(format!("/{query}"));
     }
 
-    /// Moves the highlight and shows the row in the draft.
-    fn step(&mut self, move_selection: fn(&mut PickerState)) {
-        let Some(picker) = self.commands.as_mut() else {
+    /// The query is what was typed between the `@` and the cursor, without its line breaks. A
+    /// draft whose `@` is gone, or that the cursor has gone back past, closes the picker.
+    fn read_file_edit(&mut self, draft: &Arc<str>, cursor: usize) {
+        let Some(Open::Files(picker)) = self.open.as_mut() else {
             return;
         };
-        move_selection(&mut picker.state);
-        picker.preview = Preview::Selection;
-        let token = picker.committed_token();
-        self.write(token);
+        let chars = draft.chars().collect::<Vec<_>>();
+        if chars.get(picker.at) != Some(&'@') || cursor <= picker.at {
+            self.close();
+            return;
+        }
+        picker.synced = draft.clone();
+        let query = chars[picker.at + 1..cursor.min(chars.len())]
+            .iter()
+            .filter(|ch| !matches!(ch, '\n' | '\r'))
+            .collect::<String>();
+        if query != picker.state.query() {
+            picker.rebuild(&query, self.catalog.as_deref());
+        }
     }
 
-    /// Enter: a built-in is sent to the Agent and the user's own draft stays; anything else
-    /// becomes editable text in the draft.
+    /// Moves the highlight and, in the Command Picker, shows the row in the draft.
+    fn step(&mut self, move_selection: fn(&mut PickerState)) {
+        match self.open.as_mut() {
+            Some(Open::Commands(picker)) => {
+                move_selection(&mut picker.state);
+                picker.preview = Preview::Selection;
+                let token = picker.committed_token();
+                self.write(token);
+            }
+            Some(Open::Files(picker)) => move_selection(&mut picker.state),
+            None => {}
+        }
+    }
+
+    /// Enter in the Command Picker: a built-in is sent to the Agent and the user's own draft
+    /// stays; anything else becomes editable text in the draft. In the File Reference picker the
+    /// row replaces the `@` token; the loading row, or no row, only closes it.
     fn select(&mut self) {
         if awaiting(self.agent.borrow().state()).is_some() {
             return;
         }
-        let Some(picker) = self.commands.take() else {
+        let Some(open) = self.open.take() else {
             return;
         };
         self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
+        match open {
+            Open::Commands(picker) => self.select_command(picker),
+            Open::Files(picker) => {
+                self.search.cancel();
+                if let Some(item) = picker.state.selected_item().filter(|i| !i.value.is_empty()) {
+                    self.insert_reference(&item.value);
+                }
+            }
+        }
+    }
+
+    fn select_command(&mut self, picker: CommandPicker) {
         match picker.choice() {
             Choice::Insert(token) => {
                 let (text, cursor) = compose(&token, &picker.rest);
@@ -282,13 +535,26 @@ impl Picker {
         }
     }
 
-    /// Dismisses the picker and puts the user's draft back, cursor at the start.
+    /// Replaces the `@` token before the cursor with a reference to `path`.
+    fn insert_reference(&mut self, path: &str) {
+        let mut composer = self.composer.borrow_mut();
+        let replaced = with_reference(composer.draft(), composer.cursor(), path);
+        if let Some((text, cursor)) = replaced {
+            composer.edit(&text, cursor);
+        }
+    }
+
+    /// Dismisses the picker. The Command Picker puts the user's draft back, cursor at the start;
+    /// the File Reference picker leaves what was typed.
     fn close(&mut self) {
-        let Some(picker) = self.commands.take() else {
+        let Some(open) = self.open.take() else {
             return;
         };
         self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
-        self.put_back(&picker.rest);
+        match open {
+            Open::Commands(picker) => self.put_back(&picker.rest),
+            Open::Files(_) => self.search.cancel(),
+        }
     }
 
     fn put_back(&mut self, draft: &str) {
@@ -296,13 +562,29 @@ impl Picker {
             .borrow_mut()
             .edit(draft, CursorPlacement::Start.offset(draft));
     }
+
+    /// Delivers `files` as a search with `generation` would, for a test with no worker.
+    #[cfg(test)]
+    pub(crate) fn deliver_search(&self, generation: u64, files: Vec<FileReference>) {
+        let _ = self.found.send((generation, files));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_generation(&self) -> u64 {
+        self.search.generation()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_cancelled(&self) -> bool {
+        self.search.is_cancelled()
+    }
 }
 
 impl Component for Picker {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        if let Some(picker) = &self.commands {
+        if let Some(open) = &self.open {
             let theme = self.ui.borrow().select(theme);
-            render_picker_inline(frame, area, &picker.state, &theme);
+            render_picker_inline(frame, area, open.state(), &theme);
         }
     }
 
