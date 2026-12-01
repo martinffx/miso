@@ -532,7 +532,7 @@ fn a_new_root_session_drops_the_drafts_of_the_one_before_it() {
     let rows = draw(&mut asking.prompt, 80, 24);
     assert!(shows(&rows, "✔ Header a"), "{rows:#?}");
 
-    // /clear: the Model resets the prompts, then the new Session asks its own question.
+    // /clear: the Runtime resets the prompts, then the new Session asks its own question.
     asking.agent.borrow_mut().clear_prompts();
     asking.publish(asked(1));
     draw(&mut asking.prompt, 80, 24);

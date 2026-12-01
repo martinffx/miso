@@ -5,7 +5,7 @@ Each item names the rule it breaks. Fuller explanations: `docs/ui-architecture.m
 ## UI
 
 - **Mirroring a Session slice into a Model field and also selecting it in a component.** Breaks one owner per piece of state. Select it instead.
-- **Adding state, a `UiMsg` variant or a handler to the root Model.** Each addition looks small; together they made `model.rs` a god object. Keep the state in the component that reads it, or in a store when others read it too (see the frozen-Model note in ui-components.md).
+- **Adding state, a `UiMsg` variant or a handler to the Runtime.** Each addition looks small; together they made the old `model.rs` a god object. Keep the state in the component that reads it, or in a store when others read it too (see "The Runtime holds no UI state" in ui-components.md).
 - **A draw that writes anything but its own clamped state** (the miso-tksp class: dispatching to a store or arming another component from `view`). Keep the fact in the component that owns it.
 - **An unguarded Session step.** Give it a predicate in `src/ui/realm/steps.rs` and a harness test.
 - **Comparing a reset key with `Same`.** The session id and the todo list compare with `PartialEq`.

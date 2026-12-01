@@ -6,14 +6,14 @@ mod git_command;
 mod git_probe;
 mod interrupt;
 mod layout;
-mod model;
 pub(crate) mod prompts;
+mod run;
 pub(crate) mod slash;
 mod steps;
 mod terminal;
 pub(crate) mod types;
 
-pub use model::{Model, PermissionsOverview, StartupSelectionMetadata};
+pub use run::{PermissionsOverview, Runtime, StartupSelectionMetadata};
 pub use slash::ModeCatalogEntry;
 pub use terminal::restore_terminal_modes;
 pub use types::AgentCommandSink;

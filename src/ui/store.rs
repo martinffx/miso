@@ -15,7 +15,7 @@ pub use ui::UiStore;
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 
-/// A cheap-to-clone handle to one store (or other shared UI state), held by the Model and by each
+/// A cheap-to-clone handle to one store (or other shared UI state), held by the Runtime and by each
 /// Component that selects from it. The UI runs on one thread, so a borrow is never contended; a
 /// borrow must not be held across a call that borrows the same handle again.
 #[derive(Debug)]

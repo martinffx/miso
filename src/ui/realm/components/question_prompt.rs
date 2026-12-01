@@ -370,7 +370,7 @@ impl QuestionPrompt {
 }
 
 /// The mounted component: the prompt on screen. It draws itself, takes its own keys and sends
-/// each reply through the Agent Store; the Model reads
+/// each reply through the Agent Store; the Runtime reads
 /// the height and whether a frame drew it through the shared handle.
 pub(crate) struct QuestionMount(pub(crate) Shared<QuestionPrompt>);
 

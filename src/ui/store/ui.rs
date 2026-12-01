@@ -1,6 +1,6 @@
 //! The UI Store: a concrete reducer for the UI facts the root layout and several Components
 //! share. It holds the terminal size, whether the Checklist is expanded, and the facts the footer,
-//! the Activity Row and the Model act on (the frame's phase, the Git Snapshot, the Exit
+//! the Activity Row and the Runtime act on (the frame's phase, the Git Snapshot, the Exit
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
 use crate::agent::protocol::{ProviderEntry, UiPicker};
