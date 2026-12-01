@@ -114,6 +114,11 @@ impl UiHarness {
             .forward_to_subscribers(&tuirealm::event::Event::Tick);
     }
 
+    /// Asks for the picker `kind` as the Composer or the Agent does, and lets the Picker act on it.
+    pub(super) fn open_picker(&mut self, kind: PickerKind) {
+        open_picker(&mut self.model, kind);
+    }
+
     /// A key event delivered to whichever component currently has focus, the
     /// same routing the real crossterm input listener performs.
     pub(super) fn key(&mut self, code: tuirealm::event::Key) {
@@ -150,7 +155,7 @@ impl UiHarness {
 
     /// Opens the Agents picker and picks its first agent, the way a user opens the inspector.
     pub(super) fn inspect_first_agent(&mut self) {
-        self.send(UiMsg::OpenPicker(PickerKind::Agents));
+        self.open_picker(PickerKind::Agents);
         self.key(tuirealm::event::Key::Enter);
     }
 
@@ -416,11 +421,14 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// Hands `event` to the components subscribed to every event, as the application does once
-    /// the focused component has had it.
+    /// the focused component has had it. A focused component is not handed it twice.
     pub(super) fn forward_to_subscribers(
         &mut self,
         event: &tuirealm::event::Event<tuirealm::event::NoUserEvent>,
     ) {
+        if self.app.focus() == Some(&Id::Picker) {
+            return;
+        }
         if let Some(picker) = self.app.get_component_mut(&Id::Picker) {
             picker.on(event);
         }

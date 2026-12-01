@@ -12,7 +12,6 @@ use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::types::{PromptFailure, Session};
 use crate::config::{ModelId, ProviderKind};
 use crate::identity::Same;
-use crate::ui::realm::agents::{picker_items, toggle_hidden};
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
 use crate::ui::realm::components::composer::ComposerMount;
@@ -30,25 +29,21 @@ use crate::ui::realm::components::todos::{Checklist, checklist_props};
 use crate::ui::realm::components::{Composer, GlobalEvents};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
 use crate::ui::realm::prompts::{Interrupt, interrupt};
-use crate::ui::realm::slash::{
-    ModeCatalogEntry, PickerItem, PickerKind, render_modal, render_picker_inline,
-};
+use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, InterruptSource, RealmApp, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{
     AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone, awaiting, is_awaiting, mode,
-    model_name, prompt_head,
+    prompt_head,
 };
-use crate::ui::store::screen::{
-    Base, Keys, PromptKind, Screen, screen, shown_prompt, waiting_prompt,
-};
+use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, shown_prompt, waiting_prompt};
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnInputs, TurnOverride, shown_turn,
 };
 use crate::ui::store::turn::{TurnState, TurnSummary};
 use crate::ui::store::ui::{
-    ActiveTheme, UiAction, config_open, exit_armed, inspected, permissions_open, phase,
-    picker_open, quit, terminal_size, theme,
+    ActiveTheme, UiAction, config_open, exit_armed, modal_picker_open, permissions_open, phase,
+    quit, terminal_size, theme,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, name_for};
@@ -60,7 +55,6 @@ use crate::ui::views::{
     ActivityProps, AgentBlocksView, ChecklistView, PermissionsSources, StreamSection, SyncInputs,
 };
 use layout::{Layout, LayoutInputs, PickerFooter};
-use pickers::{OpenSources, PickerEffect, PickerInput, Pickers};
 use ratatui::layout::Rect;
 use reported_failures::ReportedFailures;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
@@ -162,9 +156,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     checklist_rows: Shared<ChecklistView>,
     /// The agent blocks' view, shared with their Component; the layout reads its height.
     agent_blocks: Shared<AgentBlocksView>,
-    /// The Composer, shared with its mounted component: the Model asks it to insert a File
-    /// Reference and to show its cursor.
-    composer: Shared<Composer>,
     /// The draft, its cursor and Composer History; the Composer edits it and the Model writes it
     /// for the pickers and restorations.
     composer_store: Shared<ComposerStore>,
@@ -189,7 +180,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// Set by the process when a signal ends the run; the UI then quits whatever is unsent.
     external_quit: Option<Arc<std::sync::atomic::AtomicBool>>,
     selection_metadata: StartupSelectionMetadata,
-    pickers: Pickers,
     background_tx: tokio::sync::mpsc::UnboundedSender<UiMsg>,
     background_rx: tokio::sync::mpsc::UnboundedReceiver<UiMsg>,
     startup_banner_inserted: bool,
@@ -273,7 +263,6 @@ impl<T: MisoTerminal> Model<T> {
                 name: theme_name,
                 theme: opts.theme.clone(),
             })));
-        let pickers = Pickers::new();
         let agent = Shared::new(opts.agent);
         let composer_store =
             Shared::new(ComposerStore::new(opts.selection_metadata.skills.clone()));
@@ -285,8 +274,7 @@ impl<T: MisoTerminal> Model<T> {
                 composer_store.clone(),
                 session_turn.clone(),
             )
-            .with_clock(opts.clock.clone())
-            .with_picker_route(pickers.route()),
+            .with_clock(opts.clock.clone()),
         );
         let config_prompt = ConfigPrompt::new(
             agent.clone(),
@@ -299,7 +287,7 @@ impl<T: MisoTerminal> Model<T> {
             PermissionPrompt::new(agent.clone(), ui.clone(), opts.clock.clone());
         let question_prompt = QuestionPrompt::new(agent.clone(), ui.clone(), opts.clock.clone());
         let mut model = Self {
-            app: Self::app_with_composer(composer.clone(), parts.listener_cfg)?,
+            app: Self::app_with_composer(composer, parts.listener_cfg)?,
             terminal: opts.terminal,
             agent,
             ui,
@@ -312,7 +300,6 @@ impl<T: MisoTerminal> Model<T> {
             observed_prompt: None,
             checklist_rows: Shared::default(),
             agent_blocks: Shared::default(),
-            composer,
             composer_store,
             reported_failures: ReportedFailures::default(),
             stream: Shared::default(),
@@ -325,7 +312,6 @@ impl<T: MisoTerminal> Model<T> {
             last_tick_frame: None,
             external_quit: None,
             selection_metadata: opts.selection_metadata,
-            pickers,
             background_tx,
             background_rx,
             startup_banner_inserted: false,
@@ -418,6 +404,7 @@ impl<T: MisoTerminal> Model<T> {
                     self.session_turn.clone(),
                     self.selection_metadata.skills.clone(),
                 )
+                .with_startup(self.selection_metadata.clone())
                 .with_file_search(
                     PathBuf::from(&self.selection_metadata.current_working_directory),
                     Duration::from_millis(self.selection_metadata.file_reference_git_timeout_ms),
@@ -629,6 +616,7 @@ impl<T: MisoTerminal> Model<T> {
             self.on_agent_closed();
         }
         self.probe_when_work_ends();
+        self.sync_picker();
         self.sync_focus(false);
     }
 
@@ -678,14 +666,10 @@ impl<T: MisoTerminal> Model<T> {
         let previous = self.observed.replace(session.clone());
         let previous = previous.as_ref();
 
-        let mut picker_stale = false;
-        picker_stale |= self.observe_new_session(previous, &session);
+        self.observe_new_session(previous, &session);
         self.observe_todos(previous, &session);
-        picker_stale |= self.observe_agents(previous, &session);
+        self.observe_agents(previous, &session);
         self.observe_prompts(previous, &session);
-        if picker_stale {
-            self.refresh_agent_picker();
-        }
 
         let settled = self.settle_submission(previous, &session);
         if steps::restore(previous, &session, settled) {
@@ -699,19 +683,18 @@ impl<T: MisoTerminal> Model<T> {
     /// A new Session starts with no prompt, no children and no failure on show. Keyed by the
     /// Session id (`PartialEq`): it runs once when the id is replaced, never for a first Session.
     /// The stream section is keyed by the id itself and needs no reset; the Question drafts of
-    /// the Sessions before it are forgotten. Returns whether the agent picker listed children
-    /// that are gone.
-    fn observe_new_session(&mut self, previous: Option<&Session>, session: &Session) -> bool {
+    /// the Sessions before it are forgotten. An open agents picker drops the children's rows on
+    /// its next event.
+    fn observe_new_session(&mut self, previous: Option<&Session>, session: &Session) {
         if !steps::new_session(previous, session) {
-            return false;
+            return;
         }
         self.dispatch_turn(TurnAction::Notice(None));
-        let had_children = self.agent.borrow_mut().clear_children();
+        self.agent.borrow_mut().clear_children();
         self.ui.borrow_mut().dispatch(UiAction::ForgetChildren);
         self.dispatch_turn(TurnAction::Hold(None));
         self.agent.borrow_mut().clear_prompts();
         self.sync_focus(true);
-        had_children
     }
 
     /// Collapses the checklist for a new Session or when the todos are cleared. The Checklist
@@ -722,18 +705,15 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// Reads the children (launch order) and the results the root delivered. Returns whether the
-    /// agent picker is stale.
-    fn observe_agents(&mut self, previous: Option<&Session>, session: &Session) -> bool {
+    /// Reads the children (launch order) and the results the root delivered.
+    fn observe_agents(&mut self, previous: Option<&Session>, session: &Session) {
         let moved = steps::agents(previous, session);
-        let mut picker_stale = false;
         if moved.children {
-            picker_stale |= self.agent.borrow_mut().sync_children();
+            self.agent.borrow_mut().sync_children();
         }
         if moved.delivery {
-            picker_stale |= self.agent.borrow_mut().record_delivered_results();
+            self.agent.borrow_mut().record_delivered_results();
         }
-        picker_stale
     }
 
     /// Takes the waiting sessions into the prompt queue when the turns or the children changed.
@@ -945,13 +925,6 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::ApplyTheme(name) => self.apply_theme(&name),
             UiMsg::Tick => {}
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
-            UiMsg::OpenPicker(kind) => self.open_picker(kind),
-            UiMsg::PickerAppend(ch) => self.picker_input(PickerInput::Append(ch)),
-            UiMsg::PickerBackspace => self.picker_input(PickerInput::Backspace),
-            UiMsg::PickerMoveNext => self.picker_input(PickerInput::Next),
-            UiMsg::PickerMovePrevious => self.picker_input(PickerInput::Previous),
-            UiMsg::PickerSelect => self.picker_select(),
-            UiMsg::PickerClose => self.close_picker(),
             UiMsg::CycleMode => self.cycle_mode(),
             UiMsg::Interrupt(source) => self.interrupt(source),
             #[cfg(test)]
@@ -976,12 +949,9 @@ impl<T: MisoTerminal> Model<T> {
 
     /// The Screen for the published Session and the state the Model owns.
     fn screen(&self) -> Screen {
-        screen(
-            self.root().as_ref(),
-            self.ui.borrow().select(inspected),
-            self.permissions_open(),
-            self.shown_prompt(),
-        )
+        self.ui
+            .borrow()
+            .select(|ui| crate::ui::store::screen::current(&self.agent.borrow(), ui))
     }
 
     /// The approval or question the Agent waits on.
@@ -1053,6 +1023,7 @@ impl<T: MisoTerminal> Model<T> {
             Keys::Prompt(PromptKind::Question) => Id::Question,
             Keys::Prompt(PromptKind::Approval) => Id::Approval,
             Keys::Prompt(PromptKind::Config) => Id::Config,
+            Keys::Picker => Id::Picker,
             Keys::Permissions => Id::Permissions,
             Keys::Inspector => Id::AgentInspector,
             Keys::Composer => Id::Composer,
@@ -1083,16 +1054,14 @@ impl<T: MisoTerminal> Model<T> {
         }
         match accepted {
             AcceptedSubmission::UserTurn => {}
-            AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Providers(entries))) => {
-                if !self.prompt_active() {
-                    self.pickers.open_providers(entries);
-                }
-            }
             AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)) => {
                 // A Question or Approval that arrived while the built-in was in
                 // flight owns the keys; a picker opened now would hide it.
                 if !self.prompt_active() {
-                    self.open_picker(picker.into());
+                    self.request_picker(match picker {
+                        UiPicker::Providers(entries) => UiAction::OpenProviders(entries),
+                        picker => UiAction::OpenPicker(picker.into()),
+                    });
                 }
             }
             AcceptedSubmission::Builtin(Builtin::OpenConfig(providers)) => {
@@ -1201,128 +1170,29 @@ impl<T: MisoTerminal> Model<T> {
         })
     }
 
-    fn refresh_agent_picker(&mut self) {
-        let (agent, ui) = (&self.agent, &self.ui);
-        self.pickers.refresh_agents(|| agent_rows(agent, ui));
+    /// Asks the UI Store for a picker, or for none, and has the Picker act on it at once, so
+    /// the frame being built shows the picker (or its absence) and the Screen keys follow it.
+    fn request_picker(&mut self, action: UiAction) {
+        self.ui.borrow_mut().dispatch(action);
+        self.sync_picker();
     }
 
-    /// Carries out what a picker input asked for.
-    fn apply_picker_effect(&mut self, effect: PickerEffect) {
-        match effect {
-            PickerEffect::None => {}
-            PickerEffect::ChooseModels(provider) => {
-                // Another provider's current model is not in this catalog.
-                let current = if self.current_provider() == Some(provider) {
-                    self.picker_model_name()
-                } else {
-                    String::new()
-                };
-                self.pickers.open_models(provider, &current);
-            }
-            PickerEffect::Close => self.finish_close_picker(),
-            PickerEffect::SetModel(model) => self.set_model(model),
-            PickerEffect::SetMode(mode) => {
-                if self.agent.borrow_mut().set_mode(mode) {
-                    self.close_picker();
-                }
-            }
-            PickerEffect::ApplyTheme(name) => {
-                self.apply_theme(&name);
-                self.close_picker();
-            }
-            PickerEffect::Inspect(id) => {
-                self.close_picker();
-                if let Some(inspector) = self.component_mut::<AgentInspector>(Id::AgentInspector) {
-                    inspector.open(id);
-                }
-            }
-            PickerEffect::ToggleAgent(id) => {
-                if toggle_hidden(&self.agent, &self.ui, id) {
-                    self.refresh_agent_picker();
-                }
-            }
-            PickerEffect::CredentialMissing(message) => {
-                self.write_turn(TurnSummary::Error(message));
-                self.finish_close_picker();
-            }
+    /// Has the Picker take in what the stores say now: a request, a closed prompt, the children
+    /// the agents picker lists.
+    fn sync_picker(&mut self) {
+        if let Some(picker) = self.component_mut::<Picker>(Id::Picker) {
+            picker.sync();
         }
-    }
-
-    fn picker_input(&mut self, input: PickerInput) {
-        let effect = self.pickers.input(input);
-        self.apply_picker_effect(effect);
-    }
-
-    /// Opens `kind`. The Provider Picker needs the Agent's entries; `open_providers` opens it.
-    fn open_picker(&mut self, kind: PickerKind) {
-        if self.awaiting_any() {
-            return;
-        }
-        // Keys queued in the same frame behind the one that showed the prompt can still reach
-        // the composer; a picker opened by them would sit under a prompt that answers its keys.
-        if self.prompt_active() {
-            return;
-        }
-        if matches!(kind, PickerKind::Commands | PickerKind::Files) {
-            self.ui.borrow_mut().dispatch(UiAction::OpenPicker(kind));
-            return;
-        }
-        let theme_name = self.current_theme_name();
-        let (provider, model, mode) = (
-            self.current_provider(),
-            self.picker_model_name(),
-            self.mode(),
-        );
-        let effect = self.pickers.open(
-            kind,
-            OpenSources {
-                agents: agent_rows(&self.agent, &self.ui),
-                metadata: &self.selection_metadata,
-                provider,
-                model,
-                mode,
-                theme: theme_name,
-            },
-        );
-        self.apply_picker_effect(effect);
     }
 
     /// Dismisses the picker. The Command Picker, which is the Picker component's, puts the
     /// original draft back when it sees the request.
     fn close_picker(&mut self) {
-        self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
-        self.picker_input(PickerInput::Close);
-    }
-
-    /// The Composer's side of a picker closing; the picker itself is already gone.
-    fn finish_close_picker(&mut self) {
-        self.sync_focus(true);
-        self.composer.borrow_mut().reset_cursor();
-    }
-
-    fn picker_select(&mut self) {
-        if self.awaiting_any() {
-            return;
-        }
-        self.picker_input(PickerInput::Select);
-    }
-
-    /// Sends `SetModel` and closes the picker. A same-provider pick shows at once; a
-    /// cross-provider one waits for the Agent's snapshot, so the Status Bar never
-    /// names a model the Agent has not switched to.
-    fn set_model(&mut self, model_id: ModelId) {
-        let startup_provider = self.current_provider();
-        if self
-            .agent
-            .borrow_mut()
-            .set_model(model_id, startup_provider)
-        {
-            self.close_picker();
-        }
+        self.request_picker(UiAction::ClosePicker);
     }
 
     fn cycle_mode(&mut self) {
-        if self.pickers.is_open() || self.selection_metadata.modes.is_empty() {
+        if self.ui.borrow().select(modal_picker_open) || self.selection_metadata.modes.is_empty() {
             return;
         }
 
@@ -1358,30 +1228,9 @@ impl<T: MisoTerminal> Model<T> {
         self.ui.borrow().select(theme)
     }
 
-    /// The provider of the snapshot's model; the profile only before the first snapshot.
-    fn current_provider(&self) -> Option<ProviderKind> {
-        match self.root() {
-            Some(session) => Some(session.settings().model.provider()),
-            None => ProviderKind::parse(&self.selection_metadata.provider_profile).ok(),
-        }
-    }
-
     /// The mode in force: the Session's once published, the startup mode before that.
     fn mode(&self) -> String {
         mode(&self.agent.borrow(), &self.selection_metadata.current_mode)
-    }
-
-    /// The Model ID in force as the picker catalog spells it.
-    fn picker_model_name(&self) -> String {
-        model_name(
-            &self.agent.borrow(),
-            &self.selection_metadata.current_model,
-            StartupSelectionMetadata::picker_model_name,
-        )
-    }
-
-    fn current_theme_name(&self) -> &'static str {
-        self.ui.borrow().select(|ui| ui.theme.name)
     }
 
     /// The animation phase of the current frame, read once in `begin_frame`: whole `PHASE_PERIOD`s
@@ -1612,11 +1461,8 @@ impl<T: MisoTerminal> Model<T> {
         let wanted = self.prompt_rows(terminal_width);
         let prompt_rows_wanted = wanted.unwrap_or(0);
         let prompt_rows = prompt_rows_wanted.min(layout::PROMPT_MAX_HEIGHT);
-        let shown_picker = self.pickers.shown();
-        let modal = shown_picker.as_ref().is_some_and(|shown| shown.modal());
-        let picker = shown_picker.as_ref().map(|shown| shown.state());
-        let command_picker = self.ui.borrow().select(picker_open).is_some();
-        let theme = self.theme();
+        let picker = self.picker_footer();
+        let modal = picker.is_some_and(|picker| picker.modal);
         if self.terminal.is_none() {
             return Ok(());
         }
@@ -1674,13 +1520,7 @@ impl<T: MisoTerminal> Model<T> {
             if !modal {
                 app.view(&Id::Composer, frame, areas.composer);
             }
-            if let Some(picker) = picker {
-                if modal {
-                    render_modal(frame, areas.status, picker, &theme);
-                } else {
-                    render_picker_inline(frame, areas.status, picker, &theme);
-                }
-            } else if command_picker {
+            if picker.is_some() {
                 app.view(&Id::Picker, frame, areas.status);
             } else {
                 app.view(&Id::StatusBar, frame, areas.status);
@@ -1731,11 +1571,7 @@ impl<T: MisoTerminal> Model<T> {
             .checklist_rows
             .borrow_mut()
             .desired_height(&props, width);
-        let picker = self
-            .pickers
-            .shown()
-            .map(|shown| shown.footer())
-            .or_else(|| self.command_picker_footer());
+        let picker = self.picker_footer();
         let inputs = LayoutInputs {
             terminal_height: height,
             composer_lines: self.composer_store.borrow().line_count(),
@@ -1754,14 +1590,15 @@ impl<T: MisoTerminal> Model<T> {
         })
     }
 
-    /// What the open Command Picker takes from the layout: a row per match, at least one.
-    fn command_picker_footer(&self) -> Option<PickerFooter> {
-        self.ui.borrow().select(picker_open)?;
+    /// What the open picker takes from the layout: a row per match, at least one, or Help's
+    /// fixed body. A Modal also hides the Composer.
+    fn picker_footer(&self) -> Option<PickerFooter> {
         let picker = self.app.get_component(&Id::Picker)?;
         let picker = picker.as_any().downcast_ref::<Picker>()?;
-        Some(PickerFooter {
-            modal: false,
-            body_rows: picker.desired_height().max(1),
+        let body_rows = picker.desired_height();
+        (body_rows > 0).then(|| PickerFooter {
+            modal: picker.is_modal(),
+            body_rows,
         })
     }
 
@@ -1771,13 +1608,6 @@ impl<T: MisoTerminal> Model<T> {
 }
 
 mod layout;
-mod pickers;
 mod reported_failures;
 #[cfg(test)]
 mod tests;
-
-/// The `/agents` picker's rows: the Agent Store's children shown with the UI Store's hidden set.
-fn agent_rows(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) -> Vec<PickerItem> {
-    let agent = agent.borrow();
-    ui.borrow().select(|ui| picker_items(agent.state(), ui))
-}

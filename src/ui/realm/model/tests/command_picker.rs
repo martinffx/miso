@@ -77,8 +77,8 @@ fn command_picker_help_opens_a_read_only_modal_that_hides_the_composer() {
         "/help must open the read-only Help Modal:\n{help:?}"
     );
 
-    model.update(UiMsg::PickerMoveNext);
-    model.update(UiMsg::PickerAppend('m'));
+    send_key(&mut model, tuirealm::event::Key::Down);
+    send_key(&mut model, tuirealm::event::Key::Char('m'));
 
     assert_eq!(
         rendered_picker(&mut model),
@@ -86,7 +86,7 @@ fn command_picker_help_opens_a_read_only_modal_that_hides_the_composer() {
         "the Help Modal ignores navigation and query input"
     );
 
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Enter);
     assert!(
         !frame_text(&mut model).contains("? for help menu"),
         "PickerSelect must close the Help Modal"
@@ -103,7 +103,7 @@ fn a_modal_hides_the_composer_and_returns_the_draft_untouched_on_close() {
     ] {
         let (mut model, mut rx) = sink_model();
         paste_text(&mut model, "fix this");
-        model.open_picker(PickerKind::Help);
+        open_picker(&mut model, PickerKind::Help);
 
         let frame = frame_text(&mut model);
         assert!(frame.contains("Help"), "{close:?}: titled\n{frame}");
@@ -140,7 +140,7 @@ fn every_modal_is_titled_and_hides_the_composer() {
     ] {
         let (mut model, _rx) = sink_model();
         paste_text(&mut model, "my draft");
-        model.open_picker(kind);
+        open_picker(&mut model, kind);
 
         let frame = frame_text(&mut model);
         assert!(frame.contains(title), "{title}\n{frame}");
@@ -189,7 +189,7 @@ fn help_picker_renders_minimal_shortcuts_only() {
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
-    model.update(UiMsg::OpenPicker(PickerKind::Help));
+    open_picker(&mut model, PickerKind::Help);
 
     model.draw();
 

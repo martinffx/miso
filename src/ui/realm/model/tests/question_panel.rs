@@ -66,7 +66,7 @@ fn root_question_is_visible_during_child_inspection_and_restores_focus() {
     let root_id = harness.root(root.clone());
     let child = viewport_child(&root, "Reviewer");
     harness.child(root_id, child);
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
 

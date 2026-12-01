@@ -308,7 +308,10 @@ fn a_handled_error_does_not_clear_a_later_pending_model() {
             .set_error(crate::agent::protocol::AgentError::Other("boom".into()))
     });
 
-    model.set_model("openai/gpt-5.5".parse().unwrap());
+    model
+        .agent
+        .borrow_mut()
+        .set_model("openai/gpt-5.5".parse().unwrap(), None);
     assert_eq!(status_text(&model), "  Model: openai/gpt-5.5");
 
     // The error is still on the Session while an unrelated turn lands: it is not new.

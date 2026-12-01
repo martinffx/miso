@@ -93,9 +93,9 @@ fn model_switch_updates_the_status_bar() {
     ))));
     assert_eq!(status_text(&model), "  Model: custom/model   ⎇ main");
 
-    model.update(UiMsg::OpenPicker(PickerKind::Models));
-    model.update(UiMsg::PickerMovePrevious);
-    model.update(UiMsg::PickerSelect);
+    open_picker(&mut model, PickerKind::Models);
+    send_key(&mut model, tuirealm::event::Key::Up);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert_eq!(status_text(&model), "  Model: openai/gpt-5.6-luna   ⎇ main");
 }

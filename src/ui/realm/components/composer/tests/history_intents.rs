@@ -163,11 +163,14 @@ fn modified_arrows_do_not_recall_history() {
 fn only_plain_down_on_an_empty_draft_opens_the_agents_picker() {
     let mut composer = Composer::detached();
 
+    assert_eq!(composer.on(&key(Key::Down)), None);
     assert_eq!(
-        composer.on(&key(Key::Down)),
-        Some(UiMsg::OpenPicker(PickerKind::Agents))
+        composer.ui.borrow().select(picker_open),
+        Some(PickerKind::Agents)
     );
+    composer.ui.borrow_mut().dispatch(UiAction::ClosePicker);
     assert_eq!(composer.on(&ctrl_key(Key::Char('n'))), None);
+    assert_eq!(composer.ui.borrow().select(picker_open), None);
 }
 
 #[test]

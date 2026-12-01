@@ -1,6 +1,10 @@
 //! The Picker: the list of choices drawn where the Status Bar sits while a picker is open. It
 //! is set up by an open request in the UI Store, in `on` and never in its draw.
 //!
+//! A Modal picker (Help, Agents, Models, Modes, Themes, Providers; `modal.rs`) takes the keys
+//! from the derived Screen, reads them in `on` and acts on the stores itself. The two below leave
+//! the keys with the Composer.
+//!
 //! The Command Picker (`/`) and the File Reference picker (`@`) are inline pickers. The
 //! Composer keeps the keyboard and edits the draft; it forwards Up, Down, Enter, Esc, Ctrl-N and
 //! Ctrl-P as UI Store requests. The Command Picker reads its query from the draft token at the
@@ -15,14 +19,16 @@ use crate::input_limits::input_fits;
 use crate::skills::SkillCatalog;
 use crate::ui::realm::components::composer::send_submission;
 use crate::ui::realm::file_reference::{FileReference, FileSearch, rank_file_references};
+use crate::ui::realm::model::StartupSelectionMetadata;
 use crate::ui::realm::slash::catalog::command_catalog;
-use crate::ui::realm::slash::{PickerItem, PickerKind, PickerState, render_picker_inline};
+use crate::ui::realm::slash::{PickerItem, PickerKind, PickerState, render_inline, render_modal};
 use crate::ui::realm::types::{SubmissionSource, UiMsg};
 use crate::ui::store::agent::awaiting;
 use crate::ui::store::composer::CursorPlacement;
 use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{PickerKey, UiAction, picker_requests, theme};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
+use modal::Modal;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -116,13 +122,16 @@ struct FilePicker {
 enum Open {
     Commands(CommandPicker),
     Files(FilePicker),
+    Modal(Modal),
 }
 
 impl Open {
-    fn kind(&self) -> PickerKind {
+    /// The kind the UI Store's request names.
+    fn requested(&self) -> PickerKind {
         match self {
             Self::Commands(_) => PickerKind::Commands,
             Self::Files(_) => PickerKind::Files,
+            Self::Modal(modal) => modal.requested(),
         }
     }
 
@@ -130,6 +139,7 @@ impl Open {
         match self {
             Self::Commands(picker) => &picker.state,
             Self::Files(picker) => &picker.state,
+            Self::Modal(modal) => modal.state(),
         }
     }
 }
@@ -228,6 +238,8 @@ pub(crate) struct Picker {
     catalog: Option<Arc<AgentCatalog>>,
     /// The File Reference search worker, and where it scans and reports.
     search: FileSearch,
+    /// What the Modal catalogs start from before the Agent publishes a Session.
+    startup: StartupSelectionMetadata,
     workspace: PathBuf,
     git_timeout: Duration,
     found: Sender<(u64, Vec<FileReference>)>,
@@ -253,6 +265,7 @@ impl Picker {
             open: None,
             catalog: None,
             search: FileSearch::new(false),
+            startup: StartupSelectionMetadata::default(),
             workspace: PathBuf::new(),
             git_timeout: Duration::ZERO,
             found,
@@ -274,37 +287,58 @@ impl Picker {
         self
     }
 
+    /// Has the Modal pickers start from the model, mode and modes the run began with.
+    pub(crate) fn with_startup(mut self, startup: StartupSelectionMetadata) -> Self {
+        self.startup = startup;
+        self
+    }
+
     pub(crate) fn set_agent_catalog(&mut self, catalog: Arc<AgentCatalog>) {
         self.catalog = Some(catalog);
     }
 
     /// Rows the picker wants: a row per match, at least one while it is open; none when closed.
+    /// Help has a fixed body.
     pub(crate) fn desired_height(&self) -> u16 {
-        self.open.as_ref().map_or(0, |open| {
-            u16::try_from(open.state().visible_items().len().max(1)).unwrap_or(u16::MAX)
-        })
+        match &self.open {
+            None => 0,
+            Some(Open::Modal(modal)) => modal.rows(),
+            Some(open) => {
+                u16::try_from(open.state().visible_items().len().max(1)).unwrap_or(u16::MAX)
+            }
+        }
+    }
+
+    /// Whether the open picker is a Modal, which hides the Composer.
+    pub(crate) fn is_modal(&self) -> bool {
+        matches!(self.open, Some(Open::Modal(_)))
     }
 
     /// Takes in what the UI Store asked for since the last event: an open request, the draft the
     /// user edited, the keys the Composer forwarded, and the files the search found.
-    fn sync(&mut self) {
+    pub(crate) fn sync(&mut self) {
         self.drain_search();
         let requests = self.ui.borrow().select(picker_requests);
         if requests.opens != self.opens_seen {
             self.opens_seen = requests.opens;
             self.open = None;
             match requests.open {
+                // Keys queued behind the one that showed a prompt, or a submission awaiting an
+                // answer, can still ask: the prompt owns the keys, so nothing opens.
+                Some(_) if self.blocked() => self.ui.borrow_mut().dispatch(UiAction::ClosePicker),
                 Some(PickerKind::Commands) => self.open_commands(),
                 Some(PickerKind::Files) => self.open_files(),
-                _ => {}
+                Some(kind) => self.open_modal(kind, requests.providers.clone()),
+                None => {}
             }
-        } else if self.open.as_ref().map(Open::kind) != requests.open {
+        } else if self.open.as_ref().map(Open::requested) != requests.open {
             // Closed elsewhere, such as by a prompt that took the screen.
             self.close();
         }
         if self.open.is_none() {
             return;
         }
+        self.refresh_agents();
         self.read_edit();
         for key in &requests.keys {
             match key {
@@ -488,6 +522,7 @@ impl Picker {
                 self.write(token);
             }
             Some(Open::Files(picker)) => move_selection(&mut picker.state),
+            Some(Open::Modal(modal)) => modal.step(move_selection),
             None => {}
         }
     }
@@ -498,6 +533,9 @@ impl Picker {
     fn select(&mut self) {
         if awaiting(self.agent.borrow().state()).is_some() {
             return;
+        }
+        if matches!(self.open, Some(Open::Modal(_))) {
+            return self.select_modal();
         }
         let Some(open) = self.open.take() else {
             return;
@@ -511,6 +549,7 @@ impl Picker {
                     self.insert_reference(&item.value);
                 }
             }
+            Open::Modal(_) => {}
         }
     }
 
@@ -554,6 +593,7 @@ impl Picker {
         match open {
             Open::Commands(picker) => self.put_back(&picker.rest),
             Open::Files(_) => self.search.cancel(),
+            Open::Modal(_) => {}
         }
     }
 
@@ -567,6 +607,15 @@ impl Picker {
     #[cfg(test)]
     pub(crate) fn deliver_search(&self, generation: u64, files: Vec<FileReference>) {
         let _ = self.found.send((generation, files));
+    }
+
+    /// The rows the open picker lists, after its filter.
+    #[cfg(test)]
+    pub(crate) fn rows(&self) -> Vec<PickerItem> {
+        self.open
+            .as_ref()
+            .map(|open| open.state().visible_items().into_iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     #[cfg(test)]
@@ -584,7 +633,10 @@ impl Component for Picker {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
         if let Some(open) = &self.open {
             let theme = self.ui.borrow().select(theme);
-            render_picker_inline(frame, area, open.state(), &theme);
+            match open {
+                Open::Modal(_) => render_modal(frame, area, open.state(), &theme),
+                _ => render_inline(frame, area, open.state(), &theme),
+            }
         }
     }
 
@@ -604,11 +656,21 @@ impl Component for Picker {
 }
 
 impl AppComponent<UiMsg, NoUserEvent> for Picker {
-    fn on(&mut self, _ev: &Event<NoUserEvent>) -> Option<UiMsg> {
+    /// A key reaches a Modal only when it was open before this event: the key that asked for it
+    /// is the Composer's, and the Picker, handed the same event, must not act on it.
+    fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
+        let had_modal = self.is_modal();
         self.sync();
+        if let Event::Keyboard(key) = ev
+            && had_modal
+            && self.has_keys()
+        {
+            self.modal_key(key);
+        }
         None
     }
 }
 
+mod modal;
 #[cfg(test)]
 mod tests;

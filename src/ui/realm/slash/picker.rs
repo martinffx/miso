@@ -10,6 +10,14 @@ pub enum PickerKind {
     Themes,
 }
 
+impl PickerKind {
+    /// Whether the picker takes the keys and hides the Composer. The Command and File Reference
+    /// pickers leave both with the Composer.
+    pub fn is_modal(self) -> bool {
+        !matches!(self, Self::Commands | Self::Files)
+    }
+}
+
 impl From<crate::agent::protocol::UiPicker> for PickerKind {
     fn from(picker: crate::agent::protocol::UiPicker) -> Self {
         use crate::agent::protocol::UiPicker;

@@ -1,4 +1,3 @@
-use crate::ui::realm::slash::PickerKind;
 use crate::ui::views::footer::GitSnapshot;
 use tuirealm::application::Application;
 
@@ -51,13 +50,6 @@ pub enum InterruptSource {
 pub enum UiMsg {
     /// A theme chosen in the Config Prompt: show it now. The prompt saves it itself.
     ApplyTheme(String),
-    OpenPicker(PickerKind),
-    PickerAppend(char),
-    PickerBackspace,
-    PickerMoveNext,
-    PickerMovePrevious,
-    PickerSelect,
-    PickerClose,
     CycleMode,
     Interrupt(InterruptSource),
     Tick,

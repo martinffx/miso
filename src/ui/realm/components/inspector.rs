@@ -17,13 +17,16 @@ const HINT: &str = "↑↓ scroll · ←→ siblings · Esc root · Ctrl-C stop 
 
 /// The Agent Inspector Component: one child's transcript, scrolled by its own keys. It selects
 /// its props (the viewed child, its outcome, the width, the phase) in its draw and owns the
-/// scroll, which it clamps there and resets when the inspector opens or the viewed child
-/// changes. Esc, Ctrl-C and the sibling keys act through the stores in `on`.
+/// scroll, which it clamps there and resets when the inspector opens (the Agents picker asks the
+/// UI Store for it) or the viewed child changes. Esc, Ctrl-C and the sibling keys act through the
+/// stores in `on`.
 pub(crate) struct AgentInspector {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     view: InspectorView,
     state: InspectorState,
+    /// The child the scroll belongs to; any other, or none, starts the scroll afresh.
+    scrolled: Option<uuid::Uuid>,
 }
 
 impl AgentInspector {
@@ -33,15 +36,18 @@ impl AgentInspector {
             ui,
             view: InspectorView::default(),
             state: InspectorState::default(),
+            scrolled: None,
         }
     }
 
-    /// Opens the inspector on `session_id`, scrolled to the top.
-    pub fn open(&mut self, session_id: uuid::Uuid) {
-        self.ui
-            .borrow_mut()
-            .dispatch(UiAction::Inspect(Some(session_id)));
-        self.state = InspectorState::default();
+    /// Starts the scroll at the top when the viewed child is not the one it belongs to: the
+    /// inspector was just opened, or a sibling is now viewed.
+    fn follow_viewed(&mut self) {
+        let viewed = self.ui.borrow().select(inspected);
+        if viewed != self.scrolled {
+            self.scrolled = viewed;
+            self.state = InspectorState::default();
+        }
     }
 
     /// Esc closes, Ctrl-C stops the viewed child, a sibling key switches to the next child.
@@ -80,6 +86,7 @@ fn scroll_msg(key: Key) -> Option<InspectorMsg> {
 
 impl Component for AgentInspector {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
+        self.follow_viewed();
         let (tick, (width, _), theme) = {
             let ui = self.ui.borrow();
             (ui.select(phase), ui.select(terminal_size), ui.select(theme))
@@ -124,6 +131,7 @@ impl AppComponent<UiMsg, NoUserEvent> for AgentInspector {
         let Event::Keyboard(key) = ev else {
             return None;
         };
+        self.follow_viewed();
         match scroll_msg(key.code) {
             Some(msg) => {
                 self.state.update(msg);
@@ -134,6 +142,7 @@ impl AppComponent<UiMsg, NoUserEvent> for AgentInspector {
                     self.state = InspectorState::default();
                 }
                 self.handle_key(*key);
+                self.follow_viewed();
                 None
             }
         }
@@ -154,6 +163,14 @@ mod tests {
         Event::Keyboard(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
+    /// What the Agents picker does on Enter: asks the UI Store to show `child`.
+    fn open(inspector: &mut AgentInspector, child: uuid::Uuid) {
+        inspector
+            .ui
+            .borrow_mut()
+            .dispatch(UiAction::Inspect(Some(child)));
+    }
+
     #[test]
     fn scroll_keys_scroll_without_a_message() {
         let mut inspector = inspector();
@@ -165,7 +182,7 @@ mod tests {
     fn esc_closes_the_inspector_through_the_ui_store() {
         let mut inspector = inspector();
         let viewed = uuid::Uuid::new_v4();
-        inspector.open(viewed);
+        open(&mut inspector, viewed);
         assert_eq!(inspector.ui.borrow().select(inspected), Some(viewed));
         assert_eq!(inspector.on(&key(Key::Esc)), None);
         assert_eq!(inspector.ui.borrow().select(inspected), None);
@@ -178,9 +195,30 @@ mod tests {
         assert_eq!(inspector.on(&key(Key::Right)), None);
         assert_eq!(inspector.state, InspectorState::default());
 
+        // Scrolled in one child, then another child is opened: the scroll starts at the top.
+        open(&mut inspector, uuid::Uuid::new_v4());
         inspector.on(&key(Key::PageDown));
-        inspector.open(uuid::Uuid::new_v4());
-        assert_eq!(inspector.state, InspectorState::default());
+        let scrolled = inspector.state;
+        inspector.on(&key(Key::PageDown));
+        open(&mut inspector, uuid::Uuid::new_v4());
+        inspector.on(&key(Key::PageDown));
+        assert_eq!(inspector.state, scrolled);
+    }
+
+    #[test]
+    fn closing_and_opening_the_same_child_again_starts_the_scroll_afresh() {
+        let mut inspector = inspector();
+        let child = uuid::Uuid::new_v4();
+        open(&mut inspector, child);
+        inspector.on(&key(Key::PageDown));
+        let scrolled = inspector.state;
+        inspector.on(&key(Key::PageDown));
+
+        inspector.on(&key(Key::Esc));
+        open(&mut inspector, child);
+        inspector.on(&key(Key::PageDown));
+
+        assert_eq!(inspector.state, scrolled);
     }
 
     /// An inspector over a fake Agent whose root lists two children, `first` launched before
@@ -232,7 +270,7 @@ mod tests {
     #[test]
     fn esc_closes_the_inspector() {
         let (mut inspector, ui, _rx, [first, _], _fixture) = with_siblings();
-        inspector.open(first);
+        open(&mut inspector, first);
         assert_eq!(viewed(&ui), Some(first));
 
         inspector.handle_key(KeyEvent::new(Key::Esc, KeyModifiers::NONE));
@@ -243,7 +281,7 @@ mod tests {
     #[test]
     fn ctrl_c_stops_the_viewed_child_without_closing() {
         let (mut inspector, ui, mut rx, [first, _], _fixture) = with_siblings();
-        inspector.open(first);
+        open(&mut inspector, first);
 
         inspector.handle_key(ctrl_c());
 
@@ -262,7 +300,7 @@ mod tests {
     #[test]
     fn scroll_keys_leave_the_inspector_open_and_send_nothing() {
         let (mut inspector, ui, mut rx, [first, _], _fixture) = with_siblings();
-        inspector.open(first);
+        open(&mut inspector, first);
 
         for code in [
             Key::Up,
@@ -281,7 +319,7 @@ mod tests {
     #[test]
     fn sibling_keys_cycle_by_launch_order() {
         let (mut inspector, ui, _rx, [first, second], _fixture) = with_siblings();
-        inspector.open(first);
+        open(&mut inspector, first);
 
         inspector.handle_key(KeyEvent::new(Key::Right, KeyModifiers::NONE));
         assert_eq!(viewed(&ui), Some(second));

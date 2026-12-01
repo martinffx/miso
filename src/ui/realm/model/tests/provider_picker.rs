@@ -6,7 +6,7 @@ use super::*;
 /// the open chains, so an open picker is told apart from a closed one.
 fn closed_provider_picker_rows() -> Vec<String> {
     let (mut model, _rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
-    model.update(UiMsg::PickerClose);
+    send_key(&mut model, tuirealm::event::Key::Esc);
     rendered_picker(&mut model)
 }
 
@@ -22,8 +22,8 @@ fn provider_chain_sends_the_exact_model_id() {
     let rows = rendered_picker(&mut model).join("\n");
     assert!(rows.contains("openrouter"), "{rows}");
 
-    model.update(UiMsg::PickerMoveNext);
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Down);
+    send_key(&mut model, tuirealm::event::Key::Enter);
     assert!(
         rx.try_recv().is_err(),
         "picking a provider sends nothing yet"
@@ -35,7 +35,7 @@ fn provider_chain_sends_the_exact_model_id() {
         "only the chosen provider's models:\n{rows}"
     );
 
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Enter);
     assert_eq!(
         rx.try_recv().unwrap(),
         Command::SetModel("openrouter/moonshotai/kimi-k3.1-pro".parse().unwrap())
@@ -53,26 +53,26 @@ fn escape_at_each_provider_step_sends_no_command() {
         closed,
         "the Provider Picker is open"
     );
-    model.update(UiMsg::PickerClose);
+    send_key(&mut model, tuirealm::event::Key::Esc);
     assert_eq!(rendered_picker(&mut model), closed);
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Enter);
     assert!(rx.try_recv().is_err());
 
     let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
-    model.update(UiMsg::PickerMoveNext);
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Down);
+    send_key(&mut model, tuirealm::event::Key::Enter);
     assert_ne!(
         rendered_picker(&mut model),
         closed,
         "the Model Picker is open"
     );
-    model.update(UiMsg::PickerClose);
+    send_key(&mut model, tuirealm::event::Key::Esc);
     assert_eq!(
         rendered_picker(&mut model),
         closed,
         "Esc drops the whole chain"
     );
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Enter);
     assert!(rx.try_recv().is_err());
 }
 
@@ -121,8 +121,8 @@ fn missing_provider_hint_renders_and_picking_it_shows_the_error() {
     let rows = rendered_picker(&mut model).join("\n");
     assert!(rows.contains("set OPENROUTER_API_KEY"), "{rows}");
 
-    model.update(UiMsg::PickerMoveNext);
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Down);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert!(rx.try_recv().is_err(), "a Missing provider sends nothing");
     assert_eq!(
@@ -138,9 +138,9 @@ fn status_bar_holds_through_a_cross_provider_send_then_shows_the_new_id() {
     let before = status_text(&model);
     assert!(before.contains("openai/gpt-6.1-sol"), "{before}");
 
-    model.update(UiMsg::PickerMoveNext);
-    model.update(UiMsg::PickerSelect);
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Down);
+    send_key(&mut model, tuirealm::event::Key::Enter);
+    send_key(&mut model, tuirealm::event::Key::Enter);
     assert!(matches!(rx.try_recv().unwrap(), Command::SetModel(_)));
     assert_eq!(
         status_text(&model),
@@ -156,7 +156,7 @@ fn status_bar_holds_through_a_cross_provider_send_then_shows_the_new_id() {
 fn model_picker_lists_the_snapshots_provider_after_a_switch() {
     let (mut model, _rx) = sink_model();
     model.publish(snapshot_with_model("openrouter/moonshotai/kimi-k3"));
-    model.update(UiMsg::OpenPicker(PickerKind::Models));
+    open_picker(&mut model, PickerKind::Models);
     let rows = rendered_picker(&mut model).join("\n");
     // The picker shows the first rows of the OpenRouter catalog, not OpenAI's.
     assert!(rows.contains("anthropic/claude-opus-5.5"), "{rows}");
@@ -167,9 +167,9 @@ fn model_picker_lists_the_snapshots_provider_after_a_switch() {
 fn status_bar_reverts_after_an_error() {
     let (mut model, mut rx) = sink_model();
     model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
-    model.update(UiMsg::OpenPicker(PickerKind::Models));
-    model.update(UiMsg::PickerMovePrevious);
-    model.update(UiMsg::PickerSelect);
+    open_picker(&mut model, PickerKind::Models);
+    send_key(&mut model, tuirealm::event::Key::Up);
+    send_key(&mut model, tuirealm::event::Key::Enter);
     let Command::SetModel(picked) = rx.try_recv().unwrap() else {
         panic!("expected SetModel")
     };
@@ -192,7 +192,7 @@ fn the_current_model_is_read_when_a_provider_is_chosen_not_when_the_chain_opens(
     let (mut model, _rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
     model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
 
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Enter);
     let rows = rendered_picker(&mut model).join("\n");
     assert!(rows.contains("gpt-6.1-sol"), "{rows}");
 }

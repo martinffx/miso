@@ -92,7 +92,7 @@ fn model_catalog_includes_the_current_configured_model() {
         },
     })
     .unwrap();
-    model.update(UiMsg::OpenPicker(PickerKind::Models));
+    open_picker(&mut model, PickerKind::Models);
 
     let frame = frame_text(&mut model);
     assert!(
@@ -128,9 +128,9 @@ fn opening_help_picker_updates_model_state_and_redraws() {
     )
     .unwrap();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Help));
+    open_picker(&mut model, PickerKind::Help);
 
     // The Help picker's render path shows its fixed hint lines instead of a
-    // catalog (see `render_picker_inline`'s `PickerKind::Help` special case).
+    // catalog (see `render_inline`'s `PickerKind::Help` special case).
     assert!(frame_text(&mut model).contains("? for help menu"));
 }

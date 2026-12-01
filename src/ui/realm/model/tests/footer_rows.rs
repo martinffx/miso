@@ -5,8 +5,8 @@ fn selecting_the_current_model_leaves_no_pending_model() {
     let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
     model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
 
-    model.update(UiMsg::PickerSelect);
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Enter);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert_eq!(
         rx.try_recv().unwrap(),
@@ -168,14 +168,10 @@ fn each_footer_row_rebuilds_only_for_its_own_change() {
 }
 
 fn agent_picker_descriptions(model: &Model<FakeTerminal>) -> Vec<String> {
-    model
-        .pickers
-        .shown()
-        .unwrap()
-        .state()
-        .visible_items()
-        .iter()
-        .map(|item| item.description.clone())
+    picker(model)
+        .rows()
+        .into_iter()
+        .map(|item| item.description)
         .collect()
 }
 
@@ -187,7 +183,7 @@ fn an_open_agents_picker_refreshes_when_the_root_delivers_a_childs_result() {
     model.publish(root.clone());
     let mut child = viewport_child(&root, "Reviewer");
     model.publish_child(child.clone());
-    model.open_picker(PickerKind::Agents);
+    open_picker(&mut model, PickerKind::Agents);
     assert!(agent_picker_descriptions(&model)[0].starts_with("running"));
 
     // The root shows the result before the child's own settled Session arrives.
@@ -209,7 +205,7 @@ fn an_open_agents_picker_empties_when_a_new_session_clears_the_children() {
     let root = Session::new();
     model.publish(root.clone());
     model.publish_child(viewport_child(&root, "Reviewer"));
-    model.open_picker(PickerKind::Agents);
+    open_picker(&mut model, PickerKind::Agents);
     assert_eq!(agent_picker_descriptions(&model).len(), 1);
 
     model.publish(Session::new());
@@ -222,8 +218,14 @@ fn picking_the_current_model_after_an_in_flight_pick_shows_the_current_model() {
     let (mut model, _rx) = sink_model();
     model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
 
-    model.set_model("openai/gpt-5.5".parse().unwrap());
-    model.set_model("openai/gpt-6.1-sol".parse().unwrap());
+    model
+        .agent
+        .borrow_mut()
+        .set_model("openai/gpt-5.5".parse().unwrap(), None);
+    model
+        .agent
+        .borrow_mut()
+        .set_model("openai/gpt-6.1-sol".parse().unwrap(), None);
     assert_eq!(status_text(&model), "  Model: openai/gpt-6.1-sol");
 
     // The Agent publishes the earlier pick first; the status must not flash it.

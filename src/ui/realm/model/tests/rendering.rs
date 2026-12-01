@@ -59,8 +59,7 @@ pub(super) fn paste_text<T: MisoTerminal>(model: &mut Model<T>, text: &str) {
 /// Opens the Command Picker as a built-in does, then lets the Picker see the request on the
 /// next event, as the frame Tick does.
 pub(super) fn open_command_picker<T: MisoTerminal>(model: &mut Model<T>) {
-    model.update(UiMsg::OpenPicker(PickerKind::Commands));
-    model.forward_to_subscribers(&tuirealm::event::Event::Tick);
+    open_picker(model, PickerKind::Commands);
 }
 
 pub(super) fn line_texts(lines: &[Line<'static>]) -> Vec<String> {
@@ -97,7 +96,7 @@ pub(super) fn frame_text(model: &mut Model<FakeTerminal>) -> String {
 }
 
 /// Renders one frame and returns the picker's status-area rows as plain
-/// text, one row per line — the same area `render_picker_inline` draws to,
+/// text, one row per line — the same area `render_inline` draws to,
 /// and no more (the composer gutter and transcript print similar text
 /// elsewhere in the frame, so a whole-frame check would be ambiguous).
 /// Reuses `Model::measure_layout`/`Layout::areas`, the same layout math
