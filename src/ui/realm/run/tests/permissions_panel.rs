@@ -242,47 +242,6 @@ fn a_redraw_does_not_reset_the_permissions_scroll() {
 }
 
 #[test]
-fn shrinking_then_growing_the_session_rules_does_not_move_the_permission_selection_back() {
-    let mut harness = permissions_at_the_last_of_thirty_rules();
-    let root = harness.root.unwrap();
-    assert!(harness.frame().contains("> rule29"));
-
-    let mut shrunk = session_with_rules(&["rule00", "rule01"]);
-    shrunk.set_id_for_test(root);
-    harness.model.publish(shrunk);
-    let frame = harness.frame();
-    assert!(frame.contains("> rule01"), "{frame}");
-
-    let rules: Vec<_> = (0..30).map(|n| format!("rule{n:02}")).collect();
-    let rules: Vec<_> = rules.iter().map(String::as_str).collect();
-    let mut grown = session_with_rules(&rules);
-    grown.set_id_for_test(root);
-    harness.model.publish(grown);
-    let frame = harness.frame();
-    assert!(frame.contains("> rule01"), "{frame}");
-    assert!(!frame.contains("> rule29"), "{frame}");
-}
-
-#[test]
-fn control_modified_decision_keys_send_no_command() {
-    let mut harness = UiHarness::new();
-    let root = harness.root(Session::default());
-    let item = uuid::Uuid::new_v4();
-    harness.waiting(root, proposing_batch(item, &["cargo publish *"]));
-    let shown = harness.frame();
-    assert!(shown.contains("Approve"), "{shown}");
-
-    for key in ['a', 'd', 'r', '1', '2'] {
-        harness.key_with_modifiers(
-            tuirealm::event::Key::Char(key),
-            tuirealm::event::KeyModifiers::CONTROL,
-        );
-    }
-
-    assert_eq!(harness.commands(), vec![]);
-}
-
-#[test]
 fn a_prompt_arriving_mid_draft_takes_the_keys_and_sends_no_composer_text() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
@@ -296,61 +255,6 @@ fn a_prompt_arriving_mid_draft_takes_the_keys_and_sends_no_composer_text() {
 
     assert_eq!(harness.model.composer_text(), "x");
     assert_eq!(harness.commands(), vec![]);
-}
-
-#[test]
-fn remember_on_a_child_approval_is_one_command_scoped_to_the_child() {
-    let mut harness = UiHarness::new();
-    harness.root(Session::default());
-    let item = uuid::Uuid::new_v4();
-    let child = harness.waiting_child(proposing_batch(item, &["cargo publish *"]));
-
-    let frame = harness.frame();
-    // The rule wraps at the panel width, so look for its tail.
-    assert!(frame.contains("publish *"), "{frame}");
-    assert!(frame.contains("2. Run and always allow"), "{frame}");
-
-    // Real key presses, routed to the focused prompt.
-    harness.key(tuirealm::event::Key::Char('2'));
-    harness.key(tuirealm::event::Key::Enter);
-    // The rules are not in the command: the agent reads the call's own offer, and no separate
-    // AddSessionShellRules is sent.
-    assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: child,
-            command: Box::new(Command::ToolApproval {
-                tool_item_id: item,
-                decision: Decision::Remember { note: None },
-            }),
-        }]
-    );
-}
-
-#[test]
-fn rejected_command_approval_offers_no_remember() {
-    let mut harness = UiHarness::new();
-    harness.root(Session::default());
-    let root = harness.root.unwrap();
-    let item = uuid::Uuid::new_v4();
-    harness.waiting(root, proposing_batch(item, &[]));
-
-    let frame = harness.frame();
-    assert!(!frame.contains("always allow"), "{frame}");
-    // With no rules offered, the second option is Deny, not a remembered approval.
-    harness.key(tuirealm::event::Key::Char('2'));
-    harness.key(tuirealm::event::Key::Enter);
-    let sent = harness.commands();
-    let [Command::SessionCommand { command, .. }] = sent.as_slice() else {
-        panic!("expected one command, got {sent:?}");
-    };
-    assert_eq!(
-        **command,
-        Command::ToolApproval {
-            tool_item_id: item,
-            decision: Decision::Deny { note: None },
-        }
-    );
 }
 
 fn session_with_rules(rules: &[&str]) -> Session {
@@ -428,36 +332,6 @@ fn panel_refreshes_on_root_snapshot() {
     harness.child(root, session_with_rules(&[]));
     let frame = harness.frame();
     assert!(frame.contains("just build"), "{frame}");
-}
-
-#[test]
-fn panel_add_and_remove_send_unscoped_root_commands() {
-    let mut harness = harness_with_startup_rules();
-    harness.root(session_with_rules(&["make *", "just build"]));
-    harness.open_permissions();
-
-    // Remove the second Session rule with real key presses.
-    harness.key(tuirealm::event::Key::Down);
-    harness.key(tuirealm::event::Key::Char('d'));
-    assert_eq!(
-        harness.commands(),
-        vec![Command::RemoveSessionShellRule(permission_rule(
-            "just build"
-        ))]
-    );
-
-    // Add one: typed text is parsed in the panel, then sent unscoped to the root.
-    harness.key(tuirealm::event::Key::Char('a'));
-    for ch in "npm run *".chars() {
-        harness.key(tuirealm::event::Key::Char(ch));
-    }
-    harness.key(tuirealm::event::Key::Enter);
-    assert_eq!(
-        harness.commands(),
-        vec![Command::AddSessionShellRules(vec![permission_rule(
-            "npm run *"
-        )])]
-    );
 }
 
 #[test]

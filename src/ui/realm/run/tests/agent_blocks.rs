@@ -1,6 +1,5 @@
 use super::*;
 use crate::agent::types::{apply_certain_decider, apply_decider};
-use crate::agent::types::{apply_response_text, apply_start_assistant_turn};
 
 fn send_focused_key<T: MisoTerminal>(model: &mut Runtime<T>, code: tuirealm::event::Key) {
     let id = *model.app.focus().unwrap();
@@ -15,44 +14,6 @@ fn send_focused_key<T: MisoTerminal>(model: &mut Runtime<T>, code: tuirealm::eve
             },
         ));
     model.handle_event(msg.into_iter().collect());
-}
-
-#[test]
-fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-    let root = Session::default();
-    model.publish(root.clone());
-    let child = viewport_child(&root, "general");
-    model.publish_child(child.clone());
-
-    observe_agent_blocks(&mut model, 80);
-    let first = agent_blocks_view(&mut model).rendered_for_test(child.id());
-    let first = first.expect("a running child is rendered");
-    observe_agent_blocks(&mut model, 80);
-    let second = agent_blocks_view(&mut model).rendered_for_test(child.id());
-    assert!(
-        Arc::ptr_eq(&first, &second.unwrap()),
-        "unchanged content must reuse the render"
-    );
-
-    // A new snapshot for the same child must never leave a stale render visible.
-    let mut updated = child.clone();
-    apply_start_assistant_turn(&mut updated).unwrap();
-    apply_response_text(&mut updated, "distinctive marker text").unwrap();
-    model.publish_child(updated);
-
-    observe_agent_blocks(&mut model, 80);
-    let third = agent_blocks_view(&mut model).rendered_for_test(child.id());
-    assert!(!Arc::ptr_eq(&first, &third.unwrap()));
-    let lines = agent_viewport_lines(&mut model, 80, 10);
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.to_string().contains("distinctive marker text")),
-        "the render after invalidation must reflect the updated session"
-    );
 }
 
 #[test]

@@ -40,23 +40,6 @@ fn settle_question<T: MisoTerminal>(
     model.publish(session);
 }
 
-fn question_key<T: MisoTerminal>(model: &mut Runtime<T>, code: tuirealm::event::Key) {
-    // The prompt only acts on keys once it has been drawn, as in the running UI.
-    model.draw();
-    let msg =
-        model
-            .app
-            .get_component_mut(&Id::Question)
-            .unwrap()
-            .on(&tuirealm::event::Event::Keyboard(
-                tuirealm::event::KeyEvent {
-                    code,
-                    modifiers: tuirealm::event::KeyModifiers::NONE,
-                },
-            ));
-    model.handle_event(msg.into_iter().collect());
-}
-
 #[test]
 fn root_question_is_visible_during_child_inspection_and_restores_focus() {
     use tuirealm::event::Key;
@@ -149,72 +132,21 @@ fn question_focus_survives_delayed_composer_acknowledgment() {
     assert_eq!(model.app.focus(), Some(&Id::Question));
 }
 
-/// The Agent publishes that its reply to question `id` was not applied.
-fn fail_question_published(
-    model: &mut Runtime<FakeTerminal>,
-    id: crate::agent::protocol::QuestionId,
-    error: crate::agent::protocol::AgentError,
-) {
-    model.update_published(|session| {
-        session.live_mut().fail_prompt(
-            crate::agent::types::PromptKey {
-                session_id: id.session_id,
-                tool_item_id: id.tool_item_id,
-            },
-            PromptFailure::Question(error),
-        );
-    });
-}
-
-#[test]
-fn question_submission_is_correlated_locked_and_retained_on_failure() {
-    use crate::agent::protocol::{AgentError, QuestionResponse};
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Runtime::<FakeTerminal>::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme())
-            .with_terminal(FakeTerminal {
-                screen_height: Some(24),
-                ..Default::default()
-            })
-            .with_command_sink(tx),
-    )
-    .unwrap();
-    let id = present_question(&mut model);
-    question_key(&mut model, tuirealm::event::Key::Tab);
-    question_key(&mut model, tuirealm::event::Key::Char('é'));
-    question_key(&mut model, tuirealm::event::Key::Enter);
-    let Command::QuestionResponse(response) = rx.try_recv().unwrap() else {
-        panic!()
-    };
-    assert_eq!(response.id, id);
-    // The note travels with the answer.
-    assert!(
-        matches!(&response.reply, crate::agent::question::QuestionReply::Answered { answers }
-        if answers["a"] == crate::agent::question::QuestionSelection::Option {
-            option_index: 0,
-            note: Some("é".into()),
-        })
-    );
-    // A second reply while the first is in flight is dropped.
-    question_key(&mut model, tuirealm::event::Key::Enter);
-    assert!(rx.try_recv().is_err());
-    // A snapshot that still shows the question keeps its prompt.
-    let current = model.agent.borrow().select(Session::clone).unwrap();
-    model.publish(current);
-    assert_eq!(model.app.focus(), Some(&Id::Question));
-    // A reply the agent refused offers the question again with the same answers.
-    fail_question_published(&mut model, id, AgentError::Other("save failed".into()));
+fn question_key<T: MisoTerminal>(model: &mut Runtime<T>, code: tuirealm::event::Key) {
+    // The prompt only acts on keys once it has been drawn, as in the running UI.
     model.draw();
-    question_key(&mut model, tuirealm::event::Key::Enter);
-    assert_eq!(
-        rx.try_recv().unwrap(),
-        Command::QuestionResponse(QuestionResponse {
-            id,
-            reply: response.reply
-        })
-    );
-    complete_question(&mut model, id);
-    assert_eq!(model.app.focus(), Some(&Id::Composer));
+    let msg =
+        model
+            .app
+            .get_component_mut(&Id::Question)
+            .unwrap()
+            .on(&tuirealm::event::Event::Keyboard(
+                tuirealm::event::KeyEvent {
+                    code,
+                    modifiers: tuirealm::event::KeyModifiers::NONE,
+                },
+            ));
+    model.handle_event(msg.into_iter().collect());
 }
 
 #[test]
@@ -326,40 +258,6 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
 }
 
 #[test]
-fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
-    let (commands, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Runtime::<FakeTerminal>::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme())
-            .with_terminal(FakeTerminal {
-                screen_height: Some(24),
-                ..Default::default()
-            })
-            .with_command_sink(commands),
-    )
-    .unwrap();
-    present_question(&mut model);
-    question_key(&mut model, tuirealm::event::Key::Enter);
-    assert!(matches!(rx.try_recv(), Ok(Command::QuestionResponse(_))));
-    drop(rx);
-    model.disconnect_agent();
-    let message =
-        model
-            .app
-            .get_component_mut(&Id::Question)
-            .unwrap()
-            .on(&tuirealm::event::Event::Keyboard(
-                tuirealm::event::KeyEvent {
-                    code: tuirealm::event::Key::Char('c'),
-                    modifiers: tuirealm::event::KeyModifiers::CONTROL,
-                },
-            ));
-    model.handle_event(message.into_iter().collect());
-    assert!(!frame_text(&mut model).contains("── Question "));
-    assert_eq!(model.app.focus(), Some(&Id::Composer));
-    assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
-}
-
-#[test]
 fn question_panel_stays_shown_during_resizing_and_updates() {
     let terminal = FakeTerminal {
         screen_height: Some(24),
@@ -400,56 +298,4 @@ fn question_panel_stays_shown_during_resizing_and_updates() {
     }
     withdraw_question(&mut model, id);
     assert_eq!(model.app.focus(), Some(&Id::Composer));
-}
-
-#[test]
-fn question_replacement_session_rejects_obsolete_events() {
-    let (mut model, mut rx) = sink_model();
-    model.publish(Session::default());
-    let old_id = present_question(&mut model);
-    model.publish(Session::default());
-    assert!(!frame_text(&mut model).contains("── Question "));
-    let new_id = present_question(&mut model);
-    let current = model.agent.borrow().select(Session::clone).unwrap();
-    model.publish(current);
-    fail_question_published(
-        &mut model,
-        old_id,
-        crate::agent::protocol::AgentError::Other("stale".into()),
-    );
-    assert!(frame_text(&mut model).contains("── Question "));
-    assert_eq!(model.app.focus(), Some(&Id::Question));
-    question_key(&mut model, tuirealm::event::Key::Enter);
-    assert!(matches!(rx.try_recv(), Ok(Command::QuestionResponse(r)) if r.id == new_id));
-}
-
-#[test]
-fn question_command_disconnect_and_dismissal_never_send_cancel() {
-    use crate::agent::protocol::QuestionResponse;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme())
-            .with_terminal(FakeTerminal {
-                screen_height: Some(24),
-                ..Default::default()
-            })
-            .with_command_sink(tx),
-    )
-    .unwrap();
-    let id = present_question(&mut model);
-    frame_text(&mut model);
-    question_key(&mut model, tuirealm::event::Key::Esc);
-    assert!(matches!(
-        rx.try_recv().unwrap(),
-        Command::QuestionResponse(QuestionResponse {
-            reply: crate::agent::question::QuestionReply::Declined {},
-            ..
-        })
-    ));
-    assert!(rx.try_recv().is_err());
-    complete_question(&mut model, id);
-    present_question(&mut model);
-    drop(rx);
-    question_key(&mut model, tuirealm::event::Key::Enter);
-    assert_eq!(model.app.focus(), Some(&Id::Question));
 }

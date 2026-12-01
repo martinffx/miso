@@ -563,3 +563,15 @@ fn the_prompt_restyles_when_the_ui_store_theme_moves() {
         .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("dracula"))));
     assert_ne!(before, styled(&mut waiting.prompt));
 }
+
+#[test]
+fn the_body_shows_the_calls_timeout_workspace_and_shell_but_no_startup_warning() {
+    let mut waiting = waiting(&[shell_call("printf hello", &[])]);
+    let screen = draw(&mut waiting.prompt, 80, 30);
+    assert!(shows(&screen, "printf hello"), "{screen:#?}");
+    assert!(shows(&screen, "Timeout: 5000 ms"), "{screen:#?}");
+    assert!(shows(&screen, "Workspace Root: /work"), "{screen:#?}");
+    assert!(shows(&screen, "Shell: /bin/sh -c"), "{screen:#?}");
+    // The authority warning lives in the startup banner, never in a prompt.
+    assert!(!shows(&screen, "unsandboxed"), "{screen:#?}");
+}

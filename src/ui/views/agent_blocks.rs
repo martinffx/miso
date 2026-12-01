@@ -392,6 +392,82 @@ mod tests {
     }
 
     #[test]
+    fn each_outcome_names_itself_in_its_own_colour() {
+        let theme = UiTheme::default();
+        for (outcome, label, colour) in [
+            (
+                RunOutcome::Completed {
+                    response: "done".into(),
+                },
+                "completed",
+                theme.badge_ok.fg,
+            ),
+            (
+                RunOutcome::Failed {
+                    error: "failed provider".into(),
+                    incomplete_response: "partial".into(),
+                },
+                "failed",
+                theme.badge_bad.fg,
+            ),
+            (
+                RunOutcome::Cancelled {
+                    incomplete_response: "partial".into(),
+                },
+                "canceled",
+                theme.muted.fg,
+            ),
+            (
+                RunOutcome::Interrupted {
+                    incomplete_response: "partial".into(),
+                },
+                "interrupted",
+                theme.muted.fg,
+            ),
+        ] {
+            let mut component = AgentBlocksView::default();
+            component.sync(&props(&[child("worker", Some(outcome))]));
+            let lines = component.lines(10);
+            assert!(lines[0].to_string().contains(label), "{label}: {lines:?}");
+            assert_eq!(lines[0].spans[0].style.fg, colour, "{label}");
+        }
+    }
+
+    #[test]
+    fn short_screens_shrink_the_tails_before_the_headers_and_then_fold_the_headers() {
+        use crate::agent::types::{AssistantTurn, Item, ResponseItem, Turn, TurnStatus};
+        let streaming = |name: &str| {
+            let mut session = child(name, None);
+            session
+                .turns_mut_for_test()
+                .push(Turn::Assistant(AssistantTurn::for_test(
+                    TurnStatus::Streaming,
+                    chrono::Utc::now(),
+                    vec![Item::Response(ResponseItem::for_test("one\ntwo\nthree"))],
+                )));
+            session
+        };
+        let children = [streaming("First"), streaming("Second"), streaming("Third")];
+        let mut component = AgentBlocksView::default();
+        component.sync(&props(&children));
+
+        let full = component.lines(12);
+        assert_eq!(full.len(), 12);
+
+        // Six rows: every header stays and each keeps only the last line of its tail.
+        let short = text(component.lines(6));
+        assert_eq!(short.len(), 6);
+        assert_eq!(short.iter().filter(|row| row.contains("label")).count(), 3);
+        assert_eq!(short.iter().filter(|row| row.trim() == "three").count(), 3);
+
+        // Two rows: the first header and a row counting the agents left out.
+        let tiny = component.lines(2);
+        assert_eq!(tiny.len(), 2);
+        assert_eq!(tiny[0], full[0]);
+        assert_eq!(tiny[1].to_string(), "+2 more agents");
+    }
+
+    #[test]
     fn zero_width_draws_nothing() {
         let mut component = AgentBlocksView::default();
         let mut p = props(&[child("alpha", None)]);
