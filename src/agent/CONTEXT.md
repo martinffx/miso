@@ -206,11 +206,15 @@ A side-effect-free function (no IO, no mutation) that checks a change against th
 _Avoid_: Mutator, handler, reducer.
 
 **Agent Command**:
-A request sent to the Agent boundary, such as submitting Composer text, interrupting work or saving a setting (`SetSetting`).
+A message sent to the Agent boundary: a request (a Request Id, the target Session and an Action), or the in-process shutdown.
 _Avoid_: UI-only command.
 
+**Action**:
+What a request asks of its target Session, such as submitting Composer text, cancelling a turn, deciding an approval or saving a setting (`SetSetting`). An Action never holds another request or a shutdown.
+_Avoid_: Session command, nested command.
+
 **Request Id**:
-A Client-generated id on a Session-changing Agent Command, kept with its effect in the Session Log, so a retry gets the original reply instead of acting twice.
+A Client-generated id on every request, kept with its effect in the Session Log, so a retry gets the original reply instead of acting twice.
 _Avoid_: Idempotency key, command id.
 
 **Composer Submission**:
@@ -251,7 +255,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 - Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and are never prompted.
 - A Session is stored as its Session Log. Opening a `miso-session-v4` or `miso-session-v5` file imports it into a new Session Log and removes the file, so older Miso builds can no longer open it. Files older than v4 are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format, and unreadable child Session Logs, are skipped with a warning; `--continue` also skips an unreadable root Session Log with a warning. Valid tool results remain usable without a registered implementation.
 - A Session's `kind` (Root | Delegated) is required, so a child Session cannot load as a root.
-- A request carrying a Request Id gets one reply: accepted, rejected, or failed when its Session Events could not be logged. A retry with a known Request Id gets the original reply and changes nothing; after a restart this holds only when the request's effect reached the Session Log (a request that wrote no line, or ended Failed, is answered only by the live process).
+- Every request gets one reply, even one that changes nothing: accepted, rejected, or failed when its Session Events could not be logged. A retry with a known Request Id gets the original reply and changes nothing; after a restart this holds only when the request's effect reached the Session Log (a request that wrote no line, or ended Failed, is answered only by the live process).
 - The UI sees only the latest published Session, so each outcome is acted on once and skipped versions lose nothing.
 - Logging is best effort: the log writer never delays a provider or tool call, while `/clear`, a child's `Created` line and shutdown wait for it to sync. A root Session with no turns has no Session Log; an existing log is kept to hold Pending Restorations until the UI acknowledges them, then it is deleted. ADR-0011 records the limits.
 

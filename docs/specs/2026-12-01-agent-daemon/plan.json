@@ -22,26 +22,20 @@
             "src/agent/protocol.rs Command, unenveloped",
             "root_subagents.rs route_command normalisation"
           ],
-          "description": "Make Command::Request{request_id, session_id, reply, action: Action} the only envelope. Action carries every Session action but has no Request or Shutdown variant, so nesting is unrepresentable. Delete SessionCommand and the double-shape normalisation in route_command and cancels_stream. Switch every UI and test sender to the new envelope; until T2 the UI drops the reply receiver.",
+          "description": "Collapse Command to Request{request_id, session_id: Uuid, reply, action: Action} or the in-process Shutdown. Action holds every other Agent Command (SubmitComposer, Cancel, ToolApproval, ToolResponse, QuestionResponse, AcknowledgeRestoration, SetModel, SetMode, AddSessionShellRules, RemoveSessionShellRule, SetSetting) and has no Request or Shutdown variant, so nesting is unrepresentable. Delete SessionCommand, the nested Request{command: Box<Command>}, Command::unenveloped and the double-shape normalisation in route_command and cancels_stream. session_id is required: root actions name the root's id; AgentStore::dispatch reads it from the pinned root or, before the first pin, the view (AgentStore::select). Routing is unchanged: the root's id is handled as today's unscoped command, any other id goes to the child path with today's error for an unknown child (Rejected{UnknownSession} is T3). Every UI sender goes through AgentStore::dispatch and mints a fresh Request Id; until T2 the UI drops the reply receiver. Add one test-side constructor for a root request (fresh id, dropped reply) and make the agent-loop and UI test harness send helpers take an Action, so most test sites change one token. No compatibility shim.",
           "files": {
             "reuse": [
-              "src/agent/live_session/requests.rs (begin_request, index)"
+              "src/agent/live_session/requests.rs (begin_request, index)",
+              "src/ui/store/agent.rs (AgentStore::select, dispatch)",
+              "src/agent/agent_loop/harness.rs (send)"
             ],
             "create": [],
             "modify": [
-              "src/agent/protocol.rs",
-              "src/agent/agent_loop/root_subagents.rs",
-              "src/agent/agent_loop.rs",
-              "src/ui/store/agent.rs",
-              "src/ui/store/agent/prompts.rs",
-              "src/ui/realm/components/inspector.rs",
-              "src/ui/realm/interrupt/tests.rs",
-              "src/ui/realm/run/tests/prompt_rejection.rs",
-              "src/ui/realm/run/tests/approval_queue.rs",
-              "src/ui/realm/run/tests/permissions_panel.rs",
-              "src/agent/agent_loop/rule_tests/",
-              "src/agent/agent_loop/root_subagent_tests/",
-              "tests/agent_loop/"
+              "src/agent/",
+              "src/ui/",
+              "tests/agent_loop/",
+              "src/app.rs",
+              "src/app/tests.rs"
             ],
             "delete": []
           },
@@ -53,6 +47,15 @@
                 "agent loop routing",
                 "T14 wire serde"
               ]
+            },
+            {
+              "name": "test root-request constructor",
+              "requirement": "Tests send an Action to the root as a Request with a fresh id and a dropped reply",
+              "consumers": [
+                "agent-loop harness send",
+                "UI run test harness",
+                "tests/agent_loop helpers"
+              ]
             }
           ],
           "validation": {
@@ -62,8 +65,10 @@
               "a retried request id is answered from the index without acting"
             ],
             "acceptance": [
-              "SessionCommand no longer exists",
+              "Command has only Request and Shutdown variants",
+              "SessionCommand and Command::unenveloped no longer exist",
               "Action has no Request or Shutdown variant",
+              "every UI action sends Request with the root or addressed Session id",
               "make lint and make test pass in the default and --all-features builds"
             ]
           }
@@ -125,7 +130,7 @@
             "bd miso-qk46.39 site list",
             "src/agent/types/event.rs Rejection"
           ],
-          "description": "Extend Rejection with unknown mode, config locked or missing, not idle, input too large, provider unavailable, switch in progress, child not waiting, turn moved, question refused or failed. Every site that today reports a refusal only through live state (send_error callers, refuse_reply, send_question_failed, record_submission(Err), fail_child) also records the Rejection so the request's reply is Rejected.",
+          "description": "Extend Rejection with unknown mode, config locked or missing, not idle, input too large, provider unavailable, switch in progress, child not waiting, turn moved, question refused or failed, unknown session. Every site that today reports a refusal only through live state (send_error callers, refuse_reply, send_question_failed, record_submission(Err), fail_child) also records the Rejection so the request's reply is Rejected. A request whose session_id names a Session the loop does not own is Rejected{UnknownSession} and changes nothing.",
           "files": {
             "reuse": [],
             "create": [],
@@ -144,7 +149,8 @@
           "validation": {
             "tests": [
               "one test per refusal class through run_agent_loop asserting Reply::Rejected{reason}",
-              "the rejection is indexed and answered the same after reopen"
+              "the rejection is indexed and answered the same after reopen",
+              "a request naming an unknown Session is Rejected{UnknownSession} and changes nothing"
             ],
             "acceptance": [
               "No refusal replies Accepted with an empty range",
