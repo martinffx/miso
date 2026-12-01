@@ -41,15 +41,10 @@ pub enum Id {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiMsg {
-    /// A theme chosen in the Config Prompt: show it now. The prompt saves it itself.
-    ApplyTheme(String),
-    CycleMode,
     Tick,
     /// A background git probe finished. `None` means it failed or timed out, and the
     /// previous Git Snapshot stays on screen.
     GitProbeFinished(Option<GitSnapshot>),
-    #[cfg(test)]
-    Quit,
 }
 
 pub use crate::ui::store::agent::AgentCommandSink;

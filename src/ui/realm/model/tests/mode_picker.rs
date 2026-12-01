@@ -70,7 +70,7 @@ fn cycle_mode_sends_next_mode_without_submitting_composer_text() {
     )
     .unwrap();
 
-    model.update(UiMsg::CycleMode);
+    send_key(&mut model, tuirealm::event::Key::BackTab);
 
     assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".to_string()));
     assert!(rx.try_recv().is_err());
@@ -84,9 +84,9 @@ fn cycle_mode_wraps_around_to_first_mode() {
         ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
     .unwrap();
-    model.selection_metadata.current_mode = "plan".to_string();
+    model.update_published(|session| session.live_mut().set_mode("plan"));
 
-    model.update(UiMsg::CycleMode);
+    send_key(&mut model, tuirealm::event::Key::BackTab);
 
     assert_eq!(rx.try_recv().unwrap(), Command::SetMode("code".to_string()));
 }
@@ -106,7 +106,7 @@ fn cycle_mode_is_ignored_while_picker_is_open() {
     open_picker(&mut model, PickerKind::Modes);
     let before = frame_text(&mut model);
 
-    model.update(UiMsg::CycleMode);
+    send_key(&mut model, tuirealm::event::Key::BackTab);
 
     assert!(rx.try_recv().is_err());
     assert_eq!(

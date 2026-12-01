@@ -73,27 +73,6 @@ fn current_theme_name_tracks_configured_theme() {
 }
 
 #[test]
-fn apply_theme_updates_current_theme_name() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-
-    model.apply_theme("solarized");
-
-    assert_eq!(model.ui.borrow().select(|ui| ui.theme.name), "solarized");
-}
-
-#[test]
-fn update_handles_quit() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-
-    model.update(crate::ui::realm::types::UiMsg::Quit);
-    assert!(model.quit());
-}
-
-#[test]
 fn status_changes_on_submit_snapshot_interrupt_and_error() {
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))

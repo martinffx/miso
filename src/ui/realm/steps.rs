@@ -8,10 +8,21 @@
 //! `Same`, because a false "moved" there visibly loses scroll, selection or the dwell. The other
 //! slices compare with `Same`, where a false "moved" only repeats an idempotent step.
 
-use crate::agent::types::Session;
+use crate::agent::protocol::{
+    AcceptedSubmission, Builtin, DecisionRejection, PreparationFailure, PreparationFailureReason,
+    ProviderEntry, QuestionId,
+};
+use crate::agent::types::{PromptFailure, Session};
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
-use crate::ui::store::screen::PromptKind;
-use crate::ui::store::turn::TurnInputs;
+use crate::ui::realm::types::SubmissionSource;
+use crate::ui::store::agent::{awaiting, is_awaiting, prompt_head};
+use crate::ui::store::screen::{PromptKind, waiting_prompt};
+use crate::ui::store::turn::{
+    SessionTurn, TurnAction, TurnInputs, TurnOverride, TurnState, TurnSummary,
+};
+use crate::ui::store::ui::{UiAction, config_open, permissions_open};
+use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -176,6 +187,398 @@ pub(super) fn preparation(previous: Option<&Session>, now: &Session) -> bool {
 pub(super) fn turn_inputs(previous: Option<&Session>, now: &Session) -> bool {
     !previous.is_some_and(|previous| TurnInputs::of(previous).holds_for(now))
 }
+
+/// What the steps remember between frames, besides the root they last applied.
+#[derive(Default)]
+pub(super) struct Cursors {
+    /// The approval or question the shown-prompt step last acted on (`prompt_moved`).
+    prompt: Option<PromptKind>,
+    /// The last preparation epoch reported, by owning Session. Each batch has its own epoch, so
+    /// an identical batch after a resubmit is reported again and a skipped version loses nothing.
+    preparation: HashMap<Uuid, u64>,
+}
+
+/// Applies a published root that is not the one last applied, running each named step whose slice
+/// moved, in order: new-Session reset, Checklist, agents, prompt queue, settle, restorations,
+/// prompt failures, error and pending model, hold release. Returns whether the keyboard is to be
+/// given again to whoever has it (a new Session, a settled draft, a panel opened).
+pub(super) fn apply(
+    previous: Option<&Session>,
+    session: &Session,
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    composer: &Shared<ComposerStore>,
+    cursors: &mut Cursors,
+) -> bool {
+    let mut refocus = false;
+    if new_session(previous, session) {
+        reset_for_new_session(agent, ui, cursors);
+        refocus = true;
+    }
+    if checklist_collapses(previous, session) {
+        collapse_checklist(ui);
+    }
+    let moved = agents(previous, session);
+    if moved.children {
+        agent.borrow_mut().sync_children();
+    }
+    if moved.delivery {
+        agent.borrow_mut().record_delivered_results();
+    }
+    if prompts(previous, session) {
+        agent.borrow_mut().sync_prompts();
+    }
+    // Settle before restoring: the restored text goes ahead of the draft the settle left.
+    let settled = submission(previous, session)
+        && settle_submission(session, agent, ui, composer, &mut refocus);
+    if restore(previous, session, settled) {
+        flush_restorations(agent, composer);
+        agent
+            .borrow_mut()
+            .offer_restorations(session.id(), session.pending_restorations());
+        flush_restorations(agent, composer);
+    }
+    if prompt_failures(previous, session) {
+        apply_prompt_failures(agent, ui);
+    }
+    reconcile_error(previous, session, agent, ui, cursors);
+    release_hold(previous, session, ui);
+    refocus
+}
+
+/// The shown-prompt step: when the approval or question on screen moved, closes the picker and
+/// collapses the Checklist as `prompt_moved` says. Returns whether it moved. Gated on its own
+/// cursor, because the prompt queue also moves with no publish.
+pub(super) fn shown_prompt(
+    cursors: &mut Cursors,
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+) -> bool {
+    let now = waiting_prompt_kind(agent);
+    let Some(moved) = prompt_moved(cursors.prompt, now) else {
+        return false;
+    };
+    cursors.prompt = now;
+    if moved.closes_picker {
+        close_picker(ui);
+    }
+    if moved.collapses_checklist {
+        collapse_checklist(ui);
+    }
+    true
+}
+
+/// Puts the restored user turns in the Composer and acknowledges them. The Agent Store holds them
+/// while a submission awaits.
+// review-decision: restorations that arrive while Composer History is browsing are joined to the shown entry and the stashed draft is dropped — this only happens on Esc during a stream with queued steering turns. Reconsider if restorations can arrive outside that path.
+pub(super) fn flush_restorations(agent: &Shared<AgentStore>, composer: &Shared<ComposerStore>) {
+    let taken = agent.borrow_mut().take_restorations();
+    if !taken.text.is_empty() {
+        composer.borrow_mut().restore(&taken.text.join("\n\n"));
+    }
+    let mut agent = agent.borrow_mut();
+    for (session_id, turn_ids) in taken.acknowledgements {
+        agent.ack_restoration(session_id, turn_ids);
+    }
+}
+
+/// The UI writes a summary. It applies until the turn inputs change, so the last writer wins
+/// until the Session moves on.
+pub(super) fn write_turn(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, summary: TurnSummary) {
+    let inputs = agent.borrow().select(TurnInputs::of);
+    dispatch_turn(ui, TurnAction::Override(TurnOverride { summary, inputs }));
+}
+
+/// The approval or question the Agent waits on.
+pub(super) fn waiting_prompt_kind(agent: &Shared<AgentStore>) -> Option<PromptKind> {
+    waiting_prompt(prompt_head(agent.borrow().state()).as_ref())
+}
+
+/// The question on screen.
+pub(super) fn shown_question_id(agent: &Shared<AgentStore>) -> Option<QuestionId> {
+    let head = prompt_head(agent.borrow().state())?;
+    head.shown_question().map(|(question, _)| question.id)
+}
+
+fn dispatch_turn(ui: &Shared<UiStore>, action: TurnAction) {
+    ui.borrow_mut().dispatch(UiAction::Turn(action));
+}
+
+/// Back to the compact Checklist, at the top.
+fn collapse_checklist(ui: &Shared<UiStore>) {
+    ui.borrow_mut().dispatch(UiAction::CollapseChecklist);
+}
+
+/// Dismisses the picker. The Picker takes the request in on its next event: the Command Picker
+/// puts the original draft back then.
+fn close_picker(ui: &Shared<UiStore>) {
+    ui.borrow_mut().dispatch(UiAction::ClosePicker);
+}
+
+/// A new Session starts with no prompt, no children and no failure on show. The stream section
+/// is keyed by the id itself and needs no reset; the Question drafts of the Sessions before it
+/// are forgotten. An open agents picker drops the children's rows on its next event.
+fn reset_for_new_session(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, cursors: &mut Cursors) {
+    dispatch_turn(ui, TurnAction::Notice(None));
+    agent.borrow_mut().clear_children();
+    ui.borrow_mut().dispatch(UiAction::ForgetChildren);
+    dispatch_turn(ui, TurnAction::Hold(None));
+    agent.borrow_mut().clear_prompts();
+    shown_prompt(cursors, agent, ui);
+}
+
+/// Shows a failure message and keeps it on show across Session versions until the next submit.
+fn show_failure(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, message: String) {
+    dispatch_turn(ui, TurnAction::Notice(Some(message.clone())));
+    write_turn(agent, ui, TurnSummary::Error(message));
+}
+
+/// Settles the submission the UI is waiting on once its outcome is published: consuming
+/// `awaiting` is the cursor, so a frame that sees the outcome again does nothing. Returns whether
+/// one settled or failed.
+fn settle_submission(
+    session: &Session,
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    composer: &Shared<ComposerStore>,
+    refocus: &mut bool,
+) -> bool {
+    let Some(outcome) = session.live().submission() else {
+        return false;
+    };
+    if !is_awaiting(agent.borrow().state(), outcome.id) {
+        return false;
+    }
+    match &outcome.result {
+        Ok(accepted) => finish_accepted(outcome.id, accepted.clone(), agent, ui, composer, refocus),
+        Err(error) => {
+            agent.borrow_mut().abandon_awaiting();
+            show_failure(agent, ui, error.to_string());
+            true
+        }
+    }
+}
+
+/// Ends the wait for `id`, records an accepted draft in Composer History and clears it unless the
+/// user has edited it since, then carries out a built-in's outcome. Returns whether the
+/// submission settled.
+fn finish_accepted(
+    id: Uuid,
+    accepted: AcceptedSubmission,
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    composer: &Shared<ComposerStore>,
+    refocus: &mut bool,
+) -> bool {
+    let Some(awaiting) = agent.borrow_mut().settle(id) else {
+        return false;
+    };
+    if let SubmissionSource::Composer { draft } = &awaiting.source
+        && composer.borrow_mut().settle(draft)
+    {
+        *refocus = true;
+    }
+    // A Question or Approval that arrived while the built-in was in flight owns the keys; a
+    // picker or panel opened now would hide it.
+    let prompt_active = waiting_prompt_kind(agent).is_some();
+    match accepted {
+        AcceptedSubmission::UserTurn => {}
+        AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)) => {
+            if !prompt_active {
+                ui.borrow_mut()
+                    .dispatch(UiAction::OpenPicker(picker.into()));
+            }
+        }
+        AcceptedSubmission::Builtin(Builtin::OpenConfig(providers)) => {
+            if !prompt_active {
+                open_config(ui, providers, refocus);
+            }
+        }
+        AcceptedSubmission::Builtin(Builtin::OpenPermissions) => {
+            if !prompt_active {
+                open_permissions(agent, ui, refocus);
+            }
+        }
+        // The fresh Session's snapshot already reset the status.
+        AcceptedSubmission::Builtin(Builtin::NewSession) => {}
+        // The Agent answers `/provider` with a picker or a failure, never this.
+        AcceptedSubmission::Builtin(Builtin::ChooseProvider) => {}
+        AcceptedSubmission::Builtin(Builtin::Exit) => {
+            ui.borrow_mut().dispatch(UiAction::Quit(true))
+        }
+    }
+    true
+}
+
+fn open_permissions(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, refocus: &mut bool) {
+    if ui.borrow().select(permissions_open) || awaiting(agent.borrow().state()).is_some() {
+        return;
+    }
+    close_picker(ui);
+    ui.borrow_mut().dispatch(UiAction::OpenPermissions);
+    *refocus = true;
+}
+
+/// Opens the Config Prompt in the prompt band, or hands an open one the fresh providers.
+fn open_config(ui: &Shared<UiStore>, providers: Vec<ProviderEntry>, refocus: &mut bool) {
+    let was_open = ui.borrow().select(config_open);
+    if !was_open {
+        close_picker(ui);
+    }
+    ui.borrow_mut().dispatch(UiAction::OpenConfig(providers));
+    *refocus |= !was_open;
+}
+
+/// Offers a prompt again for each decision or reply the Agent did not apply. The handled failure
+/// pointers are the cursor.
+fn apply_prompt_failures(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
+    // Which question the user saw before the failures reopened any of them.
+    let shown = shown_question_id(agent);
+    let fresh = agent.borrow_mut().take_prompt_failures();
+    for (key, failure) in fresh {
+        match &*failure {
+            PromptFailure::Decision(reason) => show_failure(agent, ui, rejection_wording(*reason)),
+            PromptFailure::Question(error) => {
+                // Tells the user why a question was not answered when it was not the one shown
+                // before its failure was applied; the Agent Store already offers it again.
+                let id = QuestionId {
+                    session_id: key.session_id,
+                    tool_item_id: key.tool_item_id,
+                };
+                if shown != Some(id) {
+                    let message = format!("the answer was not applied: {error}");
+                    show_failure(agent, ui, message);
+                }
+            }
+        }
+    }
+}
+
+/// A decision the Agent did not apply leaves its call as it was; the user is told why.
+fn rejection_wording(reason: DecisionRejection) -> String {
+    match reason {
+        DecisionRejection::AlreadyDecided => {
+            "that call was already decided and can no longer be changed"
+        }
+        DecisionRejection::NotWaiting => "that call is no longer waiting for a decision",
+        DecisionRejection::RulesRefused => {
+            "the rules for this call could not be added: the decision was not applied"
+        }
+    }
+    .to_owned()
+}
+
+/// Shows new preparation failures, and drops the pending model when the Agent reports a new
+/// error: a rejected model switch leaves the old model in force. The error itself is shown by the
+/// derived turn summary; `handled_error` is the cursor.
+fn reconcile_error(
+    previous: Option<&Session>,
+    session: &Session,
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    cursors: &mut Cursors,
+) {
+    let preparation_moved = preparation(previous, session);
+    let inputs_moved = turn_inputs(previous, session);
+    // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
+    // model already in force, which changes no Session slice.
+    agent.borrow_mut().reconcile_pending_model();
+    let reported = preparation_moved && report_preparation_failures(session, agent, ui, cursors);
+    let Some(error) = session.live().error() else {
+        return;
+    };
+    if reported {
+        // The Agent's error is shown over a failure reported in the same publish.
+        write_turn(agent, ui, TurnSummary::Error(error.to_string()));
+    }
+    if !(reported || inputs_moved) {
+        return;
+    }
+    let handled = ui.borrow().select(|state| state.turn.handled_error.clone());
+    if !handled
+        .as_ref()
+        .is_some_and(|handled| Arc::ptr_eq(handled, error))
+    {
+        dispatch_turn(ui, TurnAction::ErrorHandled(Arc::clone(error)));
+        agent.borrow_mut().clear_pending_model();
+    }
+}
+
+/// Shows the preparation failures of the root and of each child that are new. Returns whether any
+/// was shown.
+fn report_preparation_failures(
+    session: &Session,
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    cursors: &mut Cursors,
+) -> bool {
+    let mut reported = false;
+    for owner in std::iter::once(session).chain(session.live().children().iter().map(|(_, c)| c)) {
+        let live = owner.live();
+        let epoch = live.preparation_epoch();
+        if live.preparation_failures().is_empty()
+            || cursors.preparation.get(&owner.id()) == Some(&epoch)
+        {
+            continue;
+        }
+        cursors.preparation.insert(owner.id(), epoch);
+        let failures: Vec<_> = live.preparation_failures().iter().cloned().collect();
+        show_failure(agent, ui, preparation_wording(&failures));
+        reported = true;
+    }
+    reported
+}
+
+fn preparation_wording(failures: &[PreparationFailure]) -> String {
+    failures
+        .iter()
+        .map(|failure| {
+            format!(
+                "{}: {}",
+                failure.token,
+                match failure.reason {
+                    PreparationFailureReason::UnknownSkill => "unknown skill",
+                    PreparationFailureReason::InvalidSkill => "invalid skill package",
+                    PreparationFailureReason::SkillInvocationDisabled =>
+                        "skill invocation disabled",
+                    PreparationFailureReason::SkillLoadFailed => "skill load failed",
+                    PreparationFailureReason::InvalidPath => "invalid path",
+                    PreparationFailureReason::OutsideWorkspace => "outside workspace",
+                    PreparationFailureReason::MissingFile => "file not found",
+                    PreparationFailureReason::NotAFile => "not a file",
+                    PreparationFailureReason::InvalidUtf8 => "not UTF-8 text",
+                    PreparationFailureReason::TooLarge => "file too large",
+                    PreparationFailureReason::ReadFailed => "read failed",
+                    PreparationFailureReason::CallLimitExceeded => "too many context requests",
+                    PreparationFailureReason::AggregateLimitExceeded =>
+                        "combined context output too large",
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Releases the Interrupted hold once the turn inputs have changed and the cancelled turn has
+/// settled or the Session no longer says work is active. The Agent keeps draining the cancelled
+/// stream and a delta it publishes derives an active turn, which must not bring the spinner back.
+/// Release is permanent: a later open turn at the same ordinal shows the spinner.
+fn release_hold(previous: Option<&Session>, session: &Session, ui: &Shared<UiStore>) {
+    if !turn_inputs(previous, session) {
+        return;
+    }
+    let Some(ordinal) = ui.borrow().select(|state| state.turn.hold) else {
+        return;
+    };
+    if !(TurnState::holds_interrupted(session, ordinal)
+        && SessionTurn::of(session).summary.is_active())
+    {
+        dispatch_turn(ui, TurnAction::Hold(None));
+    }
+}
+
+#[cfg(test)]
+mod apply_tests;
 
 #[cfg(test)]
 mod tests {

@@ -8,9 +8,7 @@
 use crate::ui::realm::layout::Measure;
 use std::collections::HashSet;
 
-use super::prompt::{
-    BodyLine, PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState, prompt_msg,
-};
+use super::prompt::{BodyLine, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState};
 use crate::agent::protocol::Decision;
 use crate::agent::types::{ApprovalNote, ItemId};
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
@@ -306,7 +304,7 @@ impl PermissionPrompt {
         (lines > COMMAND_CLIP_LINES).then_some(id)
     }
 
-    pub(crate) fn on_key(&mut self, key: &KeyEvent) -> Option<PromptEvent> {
+    pub(crate) fn on_key(&mut self, key: &KeyEvent) {
         self.sync();
         let toggles = matches!(key.code, Key::Char('v' | 'V'))
             && !key
@@ -318,9 +316,12 @@ impl PermissionPrompt {
                 self.expanded.insert(id);
             }
             self.refresh();
-            return None;
+            return;
         }
-        match self.panel.on_key(key)? {
+        let Some(outcome) = self.panel.on_key(key) else {
+            return;
+        };
+        match outcome {
             PanelOutcome::Commit { key, option, note } => self.decide(key, option, &note),
             PanelOutcome::Interrupt => {
                 let source = if key.code == Key::Esc {
@@ -329,17 +330,17 @@ impl PermissionPrompt {
                     InterruptSource::CtrlC
                 };
                 self.interrupter.press(source, self.panel.is_drawn());
-                None
             }
         }
     }
 
-    fn decide(&mut self, id: ItemId, option: usize, note: &str) -> Option<PromptEvent> {
-        let (call, _) = self
-            .calls
-            .iter()
-            .find(|(call, _)| call.tool_item_id == id)?;
-        let choice = *choices(call).get(option)?;
+    fn decide(&mut self, id: ItemId, option: usize, note: &str) {
+        let Some((call, _)) = self.calls.iter().find(|(call, _)| call.tool_item_id == id) else {
+            return;
+        };
+        let Some(&choice) = choices(call).get(option) else {
+            return;
+        };
         // The editor enforces the length limit, so only a blank note fails to parse.
         let note = ApprovalNote::parse(note).ok();
         let decision = match choice {
@@ -350,7 +351,6 @@ impl PermissionPrompt {
         // The Agent Store takes only an open call of the head and marks it sent.
         self.agent.borrow_mut().decide(id, decision);
         self.sync();
-        None
     }
 
     pub(crate) fn view(&mut self, frame: &mut Frame, area: Rect) {
@@ -409,7 +409,8 @@ impl Component for ApprovalMount {
 impl AppComponent<UiMsg, NoUserEvent> for ApprovalMount {
     fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
         let key = event.as_keyboard()?;
-        prompt_msg(key, |key| self.0.borrow_mut().on_key(key))
+        self.0.borrow_mut().on_key(key);
+        None
     }
 }
 

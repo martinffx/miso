@@ -7,12 +7,8 @@ use super::app;
 #[cfg(test)]
 use super::layout::Layout;
 use super::steps;
-use crate::agent::protocol::AcceptedSubmission;
-use crate::agent::protocol::Builtin;
-use crate::agent::protocol::DecisionRejection;
-use crate::agent::protocol::ProviderEntry;
 use crate::agent::protocol::QuestionId;
-use crate::agent::types::{PromptFailure, Session};
+use crate::agent::types::Session;
 use crate::identity::Same;
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::AgentBlocks;
@@ -32,24 +28,17 @@ use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
 use crate::ui::realm::interrupt::Interrupter;
 use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
-use crate::ui::realm::types::{Id, RealmApp, SubmissionSource, UiMsg};
-use crate::ui::store::agent::{
-    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, awaiting, is_awaiting, mode, prompt_head,
-};
-use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, waiting_prompt};
-use crate::ui::store::turn::{
-    SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnInputs, TurnOverride, shown_turn,
-};
-use crate::ui::store::turn::{TurnState, TurnSummary};
-use crate::ui::store::ui::{
-    ActiveTheme, UiAction, config_open, modal_picker_open, permissions_open, quit, terminal_size,
-};
+use crate::ui::realm::types::{Id, RealmApp, UiMsg};
+use crate::ui::store::agent::AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
+use crate::ui::store::screen::{Base, Keys, PromptKind, Screen};
+use crate::ui::store::turn::TurnSummary;
+use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, shown_turn};
+use crate::ui::store::ui::{ActiveTheme, UiAction, quit, terminal_size};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, name_for};
 use crate::ui::views::banner;
 use crate::ui::views::footer::GitSnapshot;
 use crate::ui::views::{ActivityProps, PermissionsSources};
-use reported_failures::ReportedFailures;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::event::NoUserEvent;
 use tuirealm::listener::EventListenerCfg;
@@ -132,12 +121,11 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     permission_prompt: Shared<PermissionPrompt>,
     question_prompt: Shared<QuestionPrompt>,
     config_prompt: Shared<ConfigPrompt>,
-    /// The approval or question the shown-prompt step last acted on (`steps::prompt_moved`).
-    observed_prompt: Option<PromptKind>,
+    /// What the steps remember between frames: the prompt on screen and the failures reported.
+    cursors: steps::Cursors,
     /// The draft, its cursor and Composer History; the Composer edits it and the Model writes it
     /// for the pickers and restorations.
     composer_store: Shared<ComposerStore>,
-    reported_failures: ReportedFailures,
     /// What the Session says about the turn, scanned once per root and shared with the Activity
     /// Row. The turn summary itself is derived (`store::turn`); its history lives in the UI Store.
     session_turn: Shared<SessionTurnMemo>,
@@ -245,7 +233,11 @@ impl<T: MisoTerminal> Model<T> {
             composer_store.clone(),
             session_turn.clone(),
         )
-        .with_clock(opts.clock.clone());
+        .with_clock(opts.clock.clone())
+        .with_modes(
+            opts.selection_metadata.modes.clone(),
+            opts.selection_metadata.current_mode.clone(),
+        );
         let config_prompt = ConfigPrompt::new(
             agent.clone(),
             ui.clone(),
@@ -279,9 +271,8 @@ impl<T: MisoTerminal> Model<T> {
             permission_prompt: Shared::new(permission_prompt),
             question_prompt: Shared::new(question_prompt),
             config_prompt: Shared::new(config_prompt),
-            observed_prompt: None,
+            cursors: steps::Cursors::default(),
             composer_store,
-            reported_failures: ReportedFailures::default(),
             session_turn,
             animation_start: (opts.clock)(),
             git_probe: parts.git_probe,
@@ -469,8 +460,7 @@ impl<T: MisoTerminal> Model<T> {
     /// The UI writes a summary. It applies until the turn inputs change, so the last writer wins
     /// until the Session moves on.
     fn write_turn(&mut self, summary: TurnSummary) {
-        let inputs = self.agent.borrow().select(TurnInputs::of);
-        self.dispatch_turn(TurnAction::Override(TurnOverride { summary, inputs }));
+        steps::write_turn(&self.agent, &self.ui, summary);
     }
 
     /// Asks for a fresh Git Snapshot, once, when work ended: the summary shown went from active
@@ -592,7 +582,7 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         self.agent.borrow_mut().abandon_awaiting();
-        self.flush_restorations();
+        steps::flush_restorations(&self.agent, &self.composer_store);
         // Unlocks the shown question: a reply sent but never answered would stay locked.
         if let Some(id) = self.shown_question_id() {
             let error = AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
@@ -600,7 +590,7 @@ impl<T: MisoTerminal> Model<T> {
         }
         if (self.composer_text().is_empty()
             || crate::command::registry::is_quit(&self.composer_text()))
-            && self.waiting_prompt() != Some(PromptKind::Question)
+            && steps::waiting_prompt_kind(&self.agent) != Some(PromptKind::Question)
         {
             self.request_quit();
         } else if !matches!(self.turn_summary(), TurnSummary::Error(_)) {
@@ -629,193 +619,17 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         let previous = self.observed.replace(session.clone());
-        let previous = previous.as_ref();
-
-        self.observe_new_session(previous, &session);
-        self.observe_todos(previous, &session);
-        self.observe_agents(previous, &session);
-        self.observe_prompts(previous, &session);
-
-        let settled = self.settle_submission(previous, &session);
-        if steps::restore(previous, &session, settled) {
-            self.restore_step(&session);
+        let refocus = steps::apply(
+            previous.as_ref(),
+            &session,
+            &self.agent,
+            &self.ui,
+            &self.composer_store,
+            &mut self.cursors,
+        );
+        if refocus {
+            self.sync_focus(true);
         }
-        self.apply_prompt_failure_step(previous, &session);
-        self.observe_error(previous, &session);
-        self.release_hold(previous, &session);
-    }
-
-    /// A new Session starts with no prompt, no children and no failure on show. Keyed by the
-    /// Session id (`PartialEq`): it runs once when the id is replaced, never for a first Session.
-    /// The stream section is keyed by the id itself and needs no reset; the Question drafts of
-    /// the Sessions before it are forgotten. An open agents picker drops the children's rows on
-    /// its next event.
-    fn observe_new_session(&mut self, previous: Option<&Session>, session: &Session) {
-        if !steps::new_session(previous, session) {
-            return;
-        }
-        self.dispatch_turn(TurnAction::Notice(None));
-        self.agent.borrow_mut().clear_children();
-        self.ui.borrow_mut().dispatch(UiAction::ForgetChildren);
-        self.dispatch_turn(TurnAction::Hold(None));
-        self.agent.borrow_mut().clear_prompts();
-        self.sync_focus(true);
-    }
-
-    /// Collapses the checklist for a new Session or when the todos are cleared. The Checklist
-    /// scrolls itself to the top when they are replaced.
-    fn observe_todos(&mut self, previous: Option<&Session>, session: &Session) {
-        if steps::checklist_collapses(previous, session) {
-            self.collapse_checklist();
-        }
-    }
-
-    /// Reads the children (launch order) and the results the root delivered.
-    fn observe_agents(&mut self, previous: Option<&Session>, session: &Session) {
-        let moved = steps::agents(previous, session);
-        if moved.children {
-            self.agent.borrow_mut().sync_children();
-        }
-        if moved.delivery {
-            self.agent.borrow_mut().record_delivered_results();
-        }
-    }
-
-    /// Takes the waiting sessions into the prompt queue when the turns or the children changed.
-    /// What is shown follows from the queue (`sync_focus`).
-    fn observe_prompts(&mut self, previous: Option<&Session>, session: &Session) {
-        if steps::prompts(previous, session) {
-            self.agent.borrow_mut().sync_prompts();
-        }
-    }
-
-    /// Settles the awaited submission once its outcome is published. Consuming
-    /// `awaiting` is the cursor, so a frame that sees the outcome again does nothing. Returns
-    /// whether a submission settled or failed.
-    fn settle_submission(&mut self, previous: Option<&Session>, session: &Session) -> bool {
-        steps::submission(previous, session) && self.apply_submission(session)
-    }
-
-    /// Puts the restored user turns in the Composer and acknowledges them, after settlement: the
-    /// Agent Store holds them while a submission awaits. Older batches go in before `session`'s.
-    fn restore_step(&mut self, session: &Session) {
-        self.flush_restorations();
-        self.agent
-            .borrow_mut()
-            .offer_restorations(session.id(), session.pending_restorations());
-        self.flush_restorations();
-    }
-
-    /// Offers a prompt again for each decision or reply the Agent did not apply. The
-    /// handled failure pointers are the cursor.
-    fn apply_prompt_failure_step(&mut self, previous: Option<&Session>, session: &Session) {
-        if !steps::prompt_failures(previous, session) {
-            return;
-        }
-        // Which question the user saw before the failures reopened any of them.
-        let shown = self.shown_question_id();
-        let fresh = self.agent.borrow_mut().take_prompt_failures();
-        for (key, failure) in fresh {
-            match &*failure {
-                PromptFailure::Decision(reason) => self.decision_rejected(*reason),
-                PromptFailure::Question(error) => self.question_failed(
-                    QuestionId {
-                        session_id: key.session_id,
-                        tool_item_id: key.tool_item_id,
-                    },
-                    &error.to_string(),
-                    shown,
-                ),
-            }
-        }
-    }
-
-    /// Shows new preparation failures, and drops the pending model when the Agent
-    /// reports a new error: a rejected model switch leaves the old model in force. The error
-    /// itself is shown by the derived turn summary. `handled_error` is the cursor.
-    fn observe_error(&mut self, previous: Option<&Session>, session: &Session) {
-        let preparation_moved = steps::preparation(previous, session);
-        let inputs_moved = steps::turn_inputs(previous, session);
-        // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
-        // model already in force, which changes no Session slice.
-        self.agent.borrow_mut().reconcile_pending_model();
-        let reported = preparation_moved && self.report_preparation_failures(session);
-        let Some(error) = session.live().error() else {
-            return;
-        };
-        if reported {
-            // The Agent's error is shown over a failure reported in the same publish.
-            self.write_turn(TurnSummary::Error(error.to_string()));
-        }
-        if !(reported || inputs_moved) {
-            return;
-        }
-        let handled = self
-            .ui
-            .borrow()
-            .select(|state| state.turn.handled_error.clone());
-        if !handled
-            .as_ref()
-            .is_some_and(|handled| Arc::ptr_eq(handled, error))
-        {
-            self.dispatch_turn(TurnAction::ErrorHandled(Arc::clone(error)));
-            self.agent.borrow_mut().clear_pending_model();
-        }
-    }
-
-    /// Releases the Interrupted hold once the turn inputs have changed and the cancelled
-    /// turn has settled or the Session no longer says work is active. The Agent keeps draining
-    /// the cancelled stream and a delta it publishes derives an active turn, which must not bring
-    /// the spinner back. Release is permanent: a later open turn at the same ordinal shows the
-    /// spinner.
-    fn release_hold(&mut self, previous: Option<&Session>, session: &Session) {
-        if !steps::turn_inputs(previous, session) {
-            return;
-        }
-        let Some(ordinal) = self.ui.borrow().select(|state| state.turn.hold) else {
-            return;
-        };
-        if !(TurnState::holds_interrupted(session, ordinal)
-            && SessionTurn::of(session).summary.is_active())
-        {
-            self.dispatch_turn(TurnAction::Hold(None));
-        }
-    }
-
-    /// Shows the preparation failures of the root and of each child that are new. Returns
-    /// whether any was shown.
-    fn report_preparation_failures(&mut self, session: &Session) -> bool {
-        let messages = self.reported_failures.preparation(session);
-        let reported = !messages.is_empty();
-        for message in messages {
-            self.show_failure(message);
-        }
-        reported
-    }
-
-    /// Settles the submission the UI is waiting on once its outcome is published. Returns
-    /// whether one settled or failed.
-    fn apply_submission(&mut self, session: &Session) -> bool {
-        let Some(outcome) = session.live().submission() else {
-            return false;
-        };
-        if !is_awaiting(self.agent.borrow().state(), outcome.id) {
-            return false;
-        }
-        match &outcome.result {
-            Ok(accepted) => return self.finish_accepted_submission(outcome.id, accepted.clone()),
-            Err(error) => {
-                self.agent.borrow_mut().abandon_awaiting();
-                self.show_failure(error.to_string());
-            }
-        }
-        true
-    }
-
-    /// Shows a failure message and keeps it on show across Session versions until the next submit.
-    fn show_failure(&mut self, message: String) {
-        self.dispatch_turn(TurnAction::Notice(Some(message.clone())));
-        self.write_turn(TurnSummary::Error(message));
     }
 
     /// The post-observe phase: prepares everything `view()` reads. Each frame runs it after
@@ -865,36 +679,13 @@ impl<T: MisoTerminal> Model<T> {
     /// Handles one message, then re-derives who has the keys, so the next event is routed to
     /// whoever has them now.
     fn update(&mut self, msg: UiMsg) {
-        self.handle(msg);
+        match msg {
+            UiMsg::Tick => {}
+            UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
+        }
         // A summary the event wrote (Ctrl-C) ends work now, whatever the next publish says.
         self.probe_when_work_ends();
         self.sync_focus(false);
-    }
-
-    fn handle(&mut self, msg: UiMsg) {
-        match msg {
-            UiMsg::ApplyTheme(name) => self.apply_theme(&name),
-            UiMsg::Tick => {}
-            UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
-            UiMsg::CycleMode => self.cycle_mode(),
-            #[cfg(test)]
-            UiMsg::Quit => self.request_quit(),
-        }
-    }
-
-    /// A decision the agent did not apply leaves its call as it was. Only that call is offered
-    /// again, and only if a snapshot still lists it as waiting; the user is told why either way.
-    fn decision_rejected(&mut self, reason: DecisionRejection) {
-        let message = match reason {
-            DecisionRejection::AlreadyDecided => {
-                "that call was already decided and can no longer be changed"
-            }
-            DecisionRejection::NotWaiting => "that call is no longer waiting for a decision",
-            DecisionRejection::RulesRefused => {
-                "the rules for this call could not be added: the decision was not applied"
-            }
-        };
-        self.show_failure(message.to_owned());
     }
 
     /// The Screen for the published Session and the state the Model owns.
@@ -904,44 +695,15 @@ impl<T: MisoTerminal> Model<T> {
             .select(|ui| crate::ui::store::screen::current(&self.agent.borrow(), ui))
     }
 
-    /// The approval or question the Agent waits on.
-    fn waiting_prompt(&self) -> Option<PromptKind> {
-        waiting_prompt(prompt_head(self.agent.borrow().state()).as_ref())
-    }
-
     /// The question on screen.
     fn shown_question_id(&self) -> Option<QuestionId> {
-        let head = prompt_head(self.agent.borrow().state())?;
-        head.shown_question().map(|(question, _)| question.id)
-    }
-
-    /// Whether an approval or a question is on screen (not the Config Prompt).
-    fn prompt_active(&self) -> bool {
-        self.waiting_prompt().is_some()
-    }
-
-    /// The shown-prompt step: when the approval or question on screen moved, closes the picker
-    /// and collapses the Checklist as `steps::prompt_moved` says. Returns whether it moved.
-    fn observe_shown_prompt(&mut self) -> bool {
-        let now = self.waiting_prompt();
-        let Some(moved) = steps::prompt_moved(self.observed_prompt, now) else {
-            return false;
-        };
-        // Write `observed_prompt` before `close_picker`: it re-enters `sync_focus`.
-        self.observed_prompt = now;
-        if moved.closes_picker {
-            self.close_picker();
-        }
-        if moved.collapses_checklist {
-            self.collapse_checklist();
-        }
-        true
+        steps::shown_question_id(&self.agent)
     }
 
     /// Runs the shown-prompt step, derives who has the keys and gives them the keyboard if they
     /// do not have it already. The one place the keyboard moves. `reassert` gives it again even then.
     fn sync_focus(&mut self, reassert: bool) {
-        let reassert = self.observe_shown_prompt() || reassert;
+        let reassert = steps::shown_prompt(&mut self.cursors, &self.agent, &self.ui) || reassert;
         let target = match self.screen().keys {
             Keys::Prompt(PromptKind::Question) => Id::Question,
             Keys::Prompt(PromptKind::Approval) => Id::Approval,
@@ -954,79 +716,6 @@ impl<T: MisoTerminal> Model<T> {
         if reassert || self.app.focus() != Some(&target) {
             let _ = self.app.active(&target);
         }
-    }
-
-    /// Tells the user why question `id` was not answered when it was not the question `shown`
-    /// before its failure was applied; the Agent Store already offers it again.
-    fn question_failed(&mut self, id: QuestionId, error: &str, shown: Option<QuestionId>) {
-        if shown != Some(id) {
-            self.show_failure(format!("the answer was not applied: {error}"));
-        }
-    }
-
-    /// Ends the wait for `id`, records an accepted draft in Composer History and clears it
-    /// unless the user has edited it since. Returns whether the submission settled.
-    fn finish_accepted_submission(&mut self, id: uuid::Uuid, accepted: AcceptedSubmission) -> bool {
-        let Some(awaiting) = self.agent.borrow_mut().settle(id) else {
-            return false;
-        };
-        if let SubmissionSource::Composer { draft } = &awaiting.source
-            && self.composer_store.borrow_mut().settle(draft)
-        {
-            self.sync_focus(true);
-        }
-        match accepted {
-            AcceptedSubmission::UserTurn => {}
-            AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)) => {
-                // A Question or Approval that arrived while the built-in was in
-                // flight owns the keys; a picker opened now would hide it.
-                if !self.prompt_active() {
-                    self.ui
-                        .borrow_mut()
-                        .dispatch(UiAction::OpenPicker(picker.into()));
-                }
-            }
-            AcceptedSubmission::Builtin(Builtin::OpenConfig(providers)) => {
-                if !self.prompt_active() {
-                    self.open_config(providers);
-                }
-            }
-            AcceptedSubmission::Builtin(Builtin::OpenPermissions) => {
-                if !self.prompt_active() {
-                    self.open_permissions();
-                }
-            }
-            // The fresh Session's snapshot already reset the status.
-            AcceptedSubmission::Builtin(Builtin::NewSession) => {}
-            // The Agent answers `/provider` with a picker or a failure, never this.
-            AcceptedSubmission::Builtin(Builtin::ChooseProvider) => {}
-            AcceptedSubmission::Builtin(Builtin::Exit) => self.request_quit(),
-        }
-        true
-    }
-
-    // review-decision: restorations that arrive while Composer History is browsing are joined to the shown entry and the stashed draft is dropped — this only happens on Esc during a stream with queued steering turns. Reconsider if restorations can arrive outside that path.
-    fn flush_restorations(&mut self) {
-        let taken = self.agent.borrow_mut().take_restorations();
-        if !taken.text.is_empty() {
-            self.composer_store
-                .borrow_mut()
-                .restore(&taken.text.join("\n\n"));
-        }
-        let mut agent = self.agent.borrow_mut();
-        for (session_id, turn_ids) in taken.acknowledgements {
-            agent.ack_restoration(session_id, turn_ids);
-        }
-    }
-
-    /// Whether any submission is awaiting the Agent's answer.
-    fn awaiting_any(&self) -> bool {
-        awaiting(self.agent.borrow().state()).is_some()
-    }
-
-    /// Whether the UI Store has the `/permissions` panel open.
-    fn permissions_open(&self) -> bool {
-        self.ui.borrow().select(permissions_open)
     }
 
     /// The startup Default and Config rules and paths, formatted once when the panel is mounted so the
@@ -1045,52 +734,6 @@ impl<T: MisoTerminal> Model<T> {
         })
     }
 
-    fn open_permissions(&mut self) {
-        if self.permissions_open() || self.awaiting_any() {
-            return;
-        }
-        self.close_picker();
-        self.ui.borrow_mut().dispatch(UiAction::OpenPermissions);
-        self.sync_focus(true);
-    }
-
-    /// Opens the Config Prompt in the prompt band, or hands an open one the fresh providers.
-    fn open_config(&mut self, providers: Vec<ProviderEntry>) {
-        let was_open = self.ui.borrow().select(config_open);
-        if !was_open {
-            self.close_picker();
-        }
-        self.ui
-            .borrow_mut()
-            .dispatch(UiAction::OpenConfig(providers));
-        if !was_open {
-            self.sync_focus(true);
-        }
-    }
-
-    /// Dismisses the picker. The Picker takes the request in on its next event: the Command
-    /// Picker puts the original draft back then.
-    fn close_picker(&mut self) {
-        self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
-    }
-
-    fn cycle_mode(&mut self) {
-        if self.ui.borrow().select(modal_picker_open) || self.selection_metadata.modes.is_empty() {
-            return;
-        }
-
-        let current_index = self
-            .selection_metadata
-            .modes
-            .iter()
-            .position(|mode| mode.id == self.mode());
-        let next_index =
-            current_index.map_or(0, |index| (index + 1) % self.selection_metadata.modes.len());
-        let next_mode = self.selection_metadata.modes[next_index].id.clone();
-
-        self.agent.borrow_mut().set_mode(next_mode);
-    }
-
     /// The mounted Component with this `id`, as its concrete type.
     fn component_mut<C: 'static>(&mut self, id: Id) -> Option<&mut C> {
         self.app
@@ -1098,23 +741,9 @@ impl<T: MisoTerminal> Model<T> {
             .and_then(|component| component.as_any_mut().downcast_mut::<C>())
     }
 
-    /// Makes `theme_name` the active theme. The UI Store carries it to every Component that
-    /// selects it.
-    fn apply_theme(&mut self, theme_name: &str) {
-        let active = ActiveTheme::named(theme_name);
-        self.ui
-            .borrow_mut()
-            .dispatch(UiAction::Theme(Box::new(active)));
-    }
-
     #[cfg(test)]
     fn theme(&self) -> UiTheme {
         self.ui.borrow().select(crate::ui::store::ui::theme)
-    }
-
-    /// The mode in force: the Session's once published, the startup mode before that.
-    fn mode(&self) -> String {
-        mode(&self.agent.borrow(), &self.selection_metadata.current_mode)
     }
 
     /// The animation phase of the current frame, read once in `begin_frame`: whole `PHASE_PERIOD`s
@@ -1292,11 +921,6 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// Back to the compact Checklist, at the top.
-    fn collapse_checklist(&mut self) {
-        self.ui.borrow_mut().dispatch(UiAction::CollapseChecklist);
-    }
-
     /// The frame's layout at `width` by `height` for `stream_line_count` live lines.
     #[cfg(test)]
     fn measure_layout(&mut self, width: u16, height: u16, stream_line_count: usize) -> Layout {
@@ -1332,6 +956,5 @@ impl<T: MisoTerminal> Model<T> {
     }
 }
 
-mod reported_failures;
 #[cfg(test)]
 mod tests;

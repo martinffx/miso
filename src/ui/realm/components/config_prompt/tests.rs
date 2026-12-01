@@ -84,13 +84,12 @@ impl Rig {
     }
 
     /// A key, then a frame so the panel is armed for the next Enter.
-    fn tap(&mut self, code: Key) -> Option<PromptEvent> {
-        let event = self.prompt.on_key(&KeyEvent {
+    fn tap(&mut self, code: Key) {
+        self.prompt.on_key(&KeyEvent {
             code,
             modifiers: KeyModifiers::NONE,
         });
         self.draw();
-        event
     }
 
     fn type_text(&mut self, text: &str) {
@@ -204,7 +203,7 @@ fn without_a_config_each_tab_says_it_is_not_loaded() {
     let mut rig = rig(None);
     let screen = rig.draw();
     assert!(shows(&screen, "Settings are not loaded yet."));
-    assert_eq!(rig.tap(Key::Enter), None);
+    rig.tap(Key::Enter);
     assert_eq!(rig.sent(), vec![]);
 }
 
@@ -217,13 +216,10 @@ fn choosing_a_theme_saves_it_and_applies_it_locally() {
     assert!(!shows(&screen, "max agents"));
 
     down(&mut rig, 2);
-    let event = rig.tap(Key::Enter);
+    rig.tap(Key::Enter);
 
-    assert_eq!(
-        event,
-        Some(PromptEvent::Msg(UiMsg::ApplyTheme("dracula".into())))
-    );
     assert_eq!(rig.sent(), vec![Setting::Theme("dracula".into())]);
+    assert_eq!(rig.ui.borrow().select(|ui| ui.theme.name), "dracula");
     assert!(shows(&rig.draw(), "max agents"));
 }
 
@@ -237,7 +233,7 @@ fn max_agents_opens_an_editor_that_rejects_zero_then_saves() {
 
     rig.tap(Key::Backspace);
     rig.type_text("0");
-    assert_eq!(rig.tap(Key::Enter), None);
+    rig.tap(Key::Enter);
     let screen = rig.draw();
     assert!(shows(&screen, "Enter a whole number from 1 to 64."));
     assert_eq!(rig.sent(), vec![]);
@@ -245,7 +241,7 @@ fn max_agents_opens_an_editor_that_rejects_zero_then_saves() {
     rig.tap(Key::Backspace);
     rig.type_text("8");
     assert!(!shows(&rig.draw(), "Enter a whole number"));
-    assert_eq!(rig.tap(Key::Enter), None);
+    rig.tap(Key::Enter);
     assert_eq!(
         rig.sent(),
         vec![Setting::MaxConcurrentAgents(NonZeroUsize::new(8).unwrap())]
@@ -445,19 +441,19 @@ fn escape_steps_back_then_closes() {
     rig.tap(Key::Enter);
     assert!(!shows(&rig.draw(), "max agents"));
 
-    assert_eq!(rig.tap(Key::Esc), None);
+    rig.tap(Key::Esc);
     assert!(shows(&rig.draw(), "max agents"));
     assert_eq!(rig.sent(), vec![]);
 
     // The editor closes on its own Esc and leaves the form.
     down(&mut rig, 1);
     rig.tap(Key::Enter);
-    assert_eq!(rig.tap(Key::Esc), None);
+    rig.tap(Key::Esc);
     assert!(shows(&rig.draw(), "max agents: 4"));
 
     // Esc from the form closes the prompt itself, through the UI Store.
     assert!(rig.ui.borrow().select(config_open));
-    assert_eq!(rig.tap(Key::Esc), None);
+    rig.tap(Key::Esc);
     assert!(!rig.ui.borrow().select(config_open));
 }
 

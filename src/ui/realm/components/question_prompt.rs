@@ -9,9 +9,7 @@
 use crate::ui::realm::layout::Measure;
 use std::collections::{BTreeMap, HashMap};
 
-use super::prompt::{
-    BodyLine, PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState, prompt_msg,
-};
+use super::prompt::{BodyLine, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::question::{QuestionReply, QuestionSelection, ValidatedQuestionRequest};
 use crate::agent::types::Session;
@@ -254,9 +252,12 @@ impl QuestionPrompt {
         self.panel.set_tabs("Question", tabs);
     }
 
-    pub(crate) fn on_key(&mut self, key: &KeyEvent) -> Option<PromptEvent> {
+    pub(crate) fn on_key(&mut self, key: &KeyEvent) {
         self.sync();
-        match self.panel.on_key(key)? {
+        let Some(outcome) = self.panel.on_key(key) else {
+            return;
+        };
+        match outcome {
             PanelOutcome::Commit { key, option, note } => self.answer(key, option, &note),
             // Before the tab was drawn the key was meant for the composer, not for a question
             // nobody has seen.
@@ -267,15 +268,19 @@ impl QuestionPrompt {
                     InterruptSource::CtrlC
                 };
                 self.interrupter.press(source, false);
-                None
             }
             PanelOutcome::Interrupt => self.decline(),
         }
     }
 
-    fn answer(&mut self, index: usize, option: usize, note: &str) -> Option<PromptEvent> {
-        let (id, request) = self.current.as_ref()?;
-        let count = request.questions.get(index)?.options.len();
+    fn answer(&mut self, index: usize, option: usize, note: &str) {
+        let Some((id, request)) = self.current.as_ref() else {
+            return;
+        };
+        let Some(question) = request.questions.get(index) else {
+            return;
+        };
+        let count = question.options.len();
         // The editor enforces the length limit, so only a blank note normalizes to `None`.
         let note = normalize_note(Some(note.to_owned())).ok().flatten();
         let selection = if option == count {
@@ -293,7 +298,7 @@ impl QuestionPrompt {
 
         if state.answers.len() < request.questions.len() {
             self.refresh();
-            return None;
+            return;
         }
         let answers = request
             .questions
@@ -311,11 +316,13 @@ impl QuestionPrompt {
         self.reply(response)
     }
 
-    fn decline(&mut self) -> Option<PromptEvent> {
+    fn decline(&mut self) {
         if self.sent {
-            return None;
+            return;
         }
-        let (id, _) = self.current.as_ref()?;
+        let Some((id, _)) = self.current.as_ref() else {
+            return;
+        };
         self.reply(QuestionResponse {
             id: *id,
             reply: QuestionReply::Declined {},
@@ -325,7 +332,7 @@ impl QuestionPrompt {
     /// Sends `response` through the Agent Store. The failure text is read again afterwards: a
     /// reply that failed again with the same text is shown again, and one that was sent clears
     /// it. A declined question the Agent could not hear is hidden, and the turn shows why.
-    fn reply(&mut self, response: QuestionResponse) -> Option<PromptEvent> {
+    fn reply(&mut self, response: QuestionResponse) {
         let outcome = self.agent.borrow_mut().reply(response);
         self.failure_seen = None;
         self.sync();
@@ -338,7 +345,6 @@ impl QuestionPrompt {
                     inputs,
                 })));
         }
-        None
     }
 
     pub(crate) fn view(&mut self, frame: &mut Frame, area: Rect) {
@@ -397,7 +403,8 @@ impl Component for QuestionMount {
 impl AppComponent<UiMsg, NoUserEvent> for QuestionMount {
     fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
         let key = event.as_keyboard()?;
-        prompt_msg(key, |key| self.0.borrow_mut().on_key(key))
+        self.0.borrow_mut().on_key(key);
+        None
     }
 }
 
