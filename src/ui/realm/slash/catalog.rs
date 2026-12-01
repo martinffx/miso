@@ -1,5 +1,4 @@
 use crate::config::{ModelId, ProviderKind, models_for_provider};
-use crate::ui::realm::model::StartupSelectionMetadata;
 use crate::ui::realm::slash::picker::PickerItem;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,15 +55,19 @@ pub fn command_catalog(skills: &crate::skills::SkillCatalog) -> CommandCatalog {
 /// The Model Picker rows for `provider`. A row's value is the full Model ID, so a pick is parsed
 /// back with `FromStr`; its label is the model as the picker shows it. `active_model` is the
 /// current model as the picker spells it, added when it is not one of the provider's models.
+/// The model as the picker catalog spells it: OpenAI entries carry their `openai/` prefix,
+/// OpenRouter entries are the model as typed.
+pub fn picker_model_name(model: &ModelId) -> String {
+    match model.provider() {
+        ProviderKind::OpenAi => model.to_string(),
+        ProviderKind::OpenRouter => model.model().to_string(),
+    }
+}
+
 pub fn model_catalog(provider: &str, active_model: &str) -> Vec<PickerItem> {
     let mut models = models_for_provider(provider)
         .iter()
-        .map(|model| {
-            (
-                model.to_string(),
-                StartupSelectionMetadata::picker_model_name(model),
-            )
-        })
+        .map(|model| (model.to_string(), picker_model_name(model)))
         .collect::<Vec<_>>();
 
     if !active_model.trim().is_empty() && !models.iter().any(|(_, label)| label == active_model) {

@@ -7,7 +7,7 @@ use crate::auth::CredentialStatus;
 use crate::config::ProviderKind;
 use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
 use crate::ui::store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
-use crate::ui::store::ui::{hidden_children, inspected};
+use crate::ui::store::ui::{hidden_children, inspected, modal_picker_open};
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
 impl Fixture {
@@ -15,6 +15,22 @@ impl Fixture {
     fn asks_for(&mut self, kind: PickerKind) {
         self.ui.borrow_mut().dispatch(UiAction::OpenPicker(kind));
         self.event();
+        self.screen_gives_the_keys();
+    }
+
+    /// The Screen gives the keys to an open Modal, and the application tells the Picker.
+    fn screen_gives_the_keys(&mut self) {
+        let focus = self.ui.borrow().select(modal_picker_open);
+        self.picker.attr(Attribute::Focus, AttrValue::Flag(focus));
+    }
+
+    /// The Agent asks for the Providers picker over `entries`.
+    fn asks_for_providers(&mut self, entries: Vec<ProviderEntry>) {
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::OpenProviders(entries));
+        self.event();
+        self.screen_gives_the_keys();
     }
 
     /// A key reaches the Picker, which has the keys.
@@ -236,7 +252,7 @@ fn help_closes_on_q_or_question_mark_and_has_nothing_to_filter() {
 #[test]
 fn the_key_that_asked_for_a_modal_is_not_the_modals() {
     let mut fixture = fixture();
-    // `?` asked for Help; the Picker is handed the same event before it has seen the request.
+    // `?` asked for Help; the Picker, not yet focused, is handed the same event.
     fixture
         .ui
         .borrow_mut()
@@ -244,6 +260,7 @@ fn the_key_that_asked_for_a_modal_is_not_the_modals() {
     fixture.presses(Key::Char('?'));
 
     assert!(fixture.is_open());
+    fixture.screen_gives_the_keys();
     fixture.presses(Key::Char('?'));
     assert!(!fixture.is_open(), "the next one is");
 }
@@ -256,6 +273,10 @@ fn a_modal_reads_no_keys_when_a_prompt_has_them() {
         .ui
         .borrow_mut()
         .dispatch(UiAction::OpenConfig(Vec::new()));
+    // The Screen gives the keys to the Config Prompt: the Picker loses the keyboard.
+    fixture
+        .picker
+        .attr(Attribute::Focus, AttrValue::Flag(false));
 
     fixture.presses(Key::Down);
     fixture.presses(Key::Enter);
@@ -389,13 +410,7 @@ fn the_agents_rows_follow_the_children_while_it_is_open() {
 #[test]
 fn the_providers_chain_picks_a_provider_then_one_of_its_models() {
     let mut fixture = fixture();
-    fixture
-        .ui
-        .borrow_mut()
-        .dispatch(UiAction::OpenProviders(providers(
-            CredentialStatus::Available,
-        )));
-    fixture.event();
+    fixture.asks_for_providers(providers(CredentialStatus::Available));
     let drawn = fixture.drawn();
     assert!(drawn.contains("Providers"), "{drawn}");
     assert!(drawn.contains("openrouter"), "{drawn}");
@@ -430,13 +445,7 @@ fn the_providers_chain_picks_a_provider_then_one_of_its_models() {
 fn escape_drops_the_whole_providers_chain_at_either_step() {
     for steps in [0, 1] {
         let mut fixture = fixture();
-        fixture
-            .ui
-            .borrow_mut()
-            .dispatch(UiAction::OpenProviders(providers(
-                CredentialStatus::Available,
-            )));
-        fixture.event();
+        fixture.asks_for_providers(providers(CredentialStatus::Available));
         if steps == 1 {
             fixture.presses(Key::Enter);
         }
@@ -455,11 +464,7 @@ fn a_provider_without_a_credential_says_why_and_ends_the_chain() {
     let missing = CredentialStatus::Missing {
         hint: "set OPENROUTER_API_KEY".to_string(),
     };
-    fixture
-        .ui
-        .borrow_mut()
-        .dispatch(UiAction::OpenProviders(providers(missing)));
-    fixture.event();
+    fixture.asks_for_providers(providers(missing));
     assert!(fixture.drawn().contains("set OPENROUTER_API_KEY"));
 
     fixture.presses(Key::Down);
@@ -485,13 +490,7 @@ fn a_providers_request_without_a_list_opens_nothing() {
 fn only_the_current_providers_catalog_marks_a_current_model() {
     let marked = |down: bool| {
         let mut fixture = fixture();
-        fixture
-            .ui
-            .borrow_mut()
-            .dispatch(UiAction::OpenProviders(providers(
-                CredentialStatus::Available,
-            )));
-        fixture.event();
+        fixture.asks_for_providers(providers(CredentialStatus::Available));
         if down {
             fixture.presses(Key::Down);
         }
@@ -501,4 +500,20 @@ fn only_the_current_providers_catalog_marks_a_current_model() {
     // The Picker's startup model belongs to OpenAI.
     assert!(marked(false));
     assert!(!marked(true));
+}
+
+#[test]
+fn a_child_published_while_another_modal_is_open_changes_none_of_its_rows() {
+    let (mut fixture, mut live, _child) = with_a_running_child();
+    fixture.asks_for(PickerKind::Themes);
+    let rows = fixture.picker.rows();
+
+    let second = child_with_outcome(live.live.session(), "Second", None);
+    {
+        let mut agent = fixture.agent.borrow_mut();
+        publish_child(&mut live, &mut agent, second);
+    }
+    fixture.event();
+
+    assert_eq!(fixture.picker.rows(), rows);
 }

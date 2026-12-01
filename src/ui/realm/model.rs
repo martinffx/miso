@@ -10,7 +10,7 @@ use crate::agent::protocol::QuestionId;
 use crate::agent::protocol::{Decision, DecisionRejection};
 use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::types::{PromptFailure, Session};
-use crate::config::{ModelId, ProviderKind};
+use crate::config::ModelId;
 use crate::identity::Same;
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
@@ -20,7 +20,7 @@ use crate::ui::realm::components::inspector::AgentInspector;
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::permission_prompt::{ApprovalMount, PermissionPrompt};
 use crate::ui::realm::components::permissions::PermissionsPanel;
-use crate::ui::realm::components::picker::Picker;
+use crate::ui::realm::components::picker::{ModalStartup, Picker};
 use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::components::question_prompt::{QuestionMount, QuestionPrompt};
 use crate::ui::realm::components::status_bar::StatusBar;
@@ -106,10 +106,7 @@ impl StartupSelectionMetadata {
     /// The model as the picker catalog spells it: OpenAI entries carry their `openai/` prefix,
     /// OpenRouter entries are the model as typed.
     pub fn picker_model_name(model: &ModelId) -> String {
-        match model.provider() {
-            ProviderKind::OpenAi => model.to_string(),
-            ProviderKind::OpenRouter => model.model().to_string(),
-        }
+        crate::ui::realm::slash::catalog::picker_model_name(model)
     }
 }
 
@@ -404,7 +401,12 @@ impl<T: MisoTerminal> Model<T> {
                     self.session_turn.clone(),
                     self.selection_metadata.skills.clone(),
                 )
-                .with_startup(self.selection_metadata.clone())
+                .with_startup(ModalStartup {
+                    provider_profile: self.selection_metadata.provider_profile.clone(),
+                    current_model: self.selection_metadata.current_model.clone(),
+                    current_mode: self.selection_metadata.current_mode.clone(),
+                    modes: self.selection_metadata.modes.clone(),
+                })
                 .with_file_search(
                     PathBuf::from(&self.selection_metadata.current_working_directory),
                     Duration::from_millis(self.selection_metadata.file_reference_git_timeout_ms),
@@ -616,7 +618,6 @@ impl<T: MisoTerminal> Model<T> {
             self.on_agent_closed();
         }
         self.probe_when_work_ends();
-        self.sync_picker();
         self.sync_focus(false);
     }
 
@@ -1058,7 +1059,7 @@ impl<T: MisoTerminal> Model<T> {
                 // A Question or Approval that arrived while the built-in was in
                 // flight owns the keys; a picker opened now would hide it.
                 if !self.prompt_active() {
-                    self.request_picker(match picker {
+                    self.ui.borrow_mut().dispatch(match picker {
                         UiPicker::Providers(entries) => UiAction::OpenProviders(entries),
                         picker => UiAction::OpenPicker(picker.into()),
                     });
@@ -1170,25 +1171,10 @@ impl<T: MisoTerminal> Model<T> {
         })
     }
 
-    /// Asks the UI Store for a picker, or for none, and has the Picker act on it at once, so
-    /// the frame being built shows the picker (or its absence) and the Screen keys follow it.
-    fn request_picker(&mut self, action: UiAction) {
-        self.ui.borrow_mut().dispatch(action);
-        self.sync_picker();
-    }
-
-    /// Has the Picker take in what the stores say now: a request, a closed prompt, the children
-    /// the agents picker lists.
-    fn sync_picker(&mut self) {
-        if let Some(picker) = self.component_mut::<Picker>(Id::Picker) {
-            picker.sync();
-        }
-    }
-
-    /// Dismisses the picker. The Command Picker, which is the Picker component's, puts the
-    /// original draft back when it sees the request.
+    /// Dismisses the picker. The Picker takes the request in on its next event: the Command
+    /// Picker puts the original draft back then.
     fn close_picker(&mut self) {
-        self.request_picker(UiAction::ClosePicker);
+        self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
     }
 
     fn cycle_mode(&mut self) {

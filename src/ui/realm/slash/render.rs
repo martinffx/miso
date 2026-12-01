@@ -15,7 +15,7 @@ pub struct PickerRow {
     pub secondary: String,
 }
 
-/// The symbol `render_inline` prefixes the selected row with. Shared
+/// The symbol `render_list` prefixes the selected row with. Shared
 /// with tests so frame-based assertions identify a picker's selected row
 /// without hard-coding the literal in two places.
 pub(crate) const PICKER_HIGHLIGHT_SYMBOL: &str = "> ";
@@ -71,11 +71,11 @@ pub fn render_modal(frame: &mut Frame<'_>, area: Rect, picker: &PickerState, the
     frame.render_widget(Paragraph::new(Line::from(left)), title_area);
 
     if body_area.height > 0 {
-        render_inline(frame, body_area, picker, theme);
+        render_list(frame, body_area, picker, theme);
     }
 }
 
-pub fn render_inline(frame: &mut Frame<'_>, area: Rect, picker: &PickerState, theme: &UiTheme) {
+pub fn render_list(frame: &mut Frame<'_>, area: Rect, picker: &PickerState, theme: &UiTheme) {
     if picker.kind() == PickerKind::Help {
         let lines = ["/ for commands", "@ for file paths", "? for help menu"]
             .into_iter()

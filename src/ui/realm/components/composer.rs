@@ -7,7 +7,7 @@ use crate::ui::realm::types::{InterruptSource, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{agent_gone, awaiting, composer_free};
 use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnInputs, TurnOverride, TurnSummary};
 use crate::ui::store::ui::{
-    ActiveTheme, PickerKey, UiAction, modal_picker_open, picker_open, picker_requests,
+    ActiveTheme, PickerKey, UiAction, modal_picker_open, picker_open, picker_opens,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::Activity;
@@ -353,15 +353,15 @@ impl Composer {
         }
     }
 
-    /// The inline picker open beside the Composer, if the UI Store has one asked for.
-    fn inline_picker(&self) -> Option<PickerKind> {
+    /// The Composer Picker open beside the Composer, if the UI Store has one asked for.
+    fn composer_picker(&self) -> Option<PickerKind> {
         self.ui
             .borrow()
             .select(picker_open)
             .filter(|kind| matches!(kind, PickerKind::Commands | PickerKind::Files))
     }
 
-    /// Forwards the keys the open inline picker takes to it as UI Store requests: Up, Down,
+    /// Forwards the keys the open Composer Picker takes to it as UI Store requests: Up, Down,
     /// Enter, Esc, Ctrl-N, Ctrl-P and Ctrl-C. Returns whether `key` was one.
     fn forward_picker_key(&mut self, key: &KeyEvent) -> bool {
         let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -442,7 +442,7 @@ impl Component for Composer {
         self.restyle();
         // A picker was asked for since the last draw (a Modal hid the Composer meanwhile): show
         // the cursor as the Composer comes back.
-        let opens = self.ui.borrow().select(picker_requests).opens;
+        let opens = self.ui.borrow().select(picker_opens);
         if opens != self.picker_opens_seen {
             self.picker_opens_seen = opens;
             self.editor.reset_cursor();
@@ -535,7 +535,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             // The Command Picker reads its query from one typed token and a Modal hides the
             // Composer, so a paste there would be misread or land unseen. The File Reference
             // picker reads whatever was typed after its `@`, so a paste is its query.
-            if modal || self.inline_picker() == Some(PickerKind::Commands) {
+            if modal || self.composer_picker() == Some(PickerKind::Commands) {
                 return None;
             }
             self.editor.paste(text)?;
@@ -549,7 +549,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         if modal {
             return None;
         }
-        match self.inline_picker() {
+        match self.composer_picker() {
             Some(PickerKind::Commands) => {
                 self.command_picker_key(key);
                 return None;

@@ -211,6 +211,33 @@ fn enter_on_an_unmatched_query_keeps_it_as_editable_text() {
 }
 
 #[test]
+fn enter_on_an_unmatched_query_puts_the_cursor_after_the_space_before_what_follows() {
+    let mut fixture = fixture();
+    fixture.edits("/zzz abc", 4);
+    fixture
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenPicker(PickerKind::Commands));
+    fixture.event();
+
+    fixture.forwards(PickerKey::Select);
+
+    assert_eq!(fixture.draft(), "/zzz abc");
+    assert_eq!(fixture.cursor(), 5);
+}
+
+#[test]
+fn escape_gives_back_a_leading_space_the_draft_had() {
+    let mut fixture = fixture();
+    fixture.opens_after("/ abc");
+    assert_eq!(fixture.draft(), "/ abc", "no space is added to the preview");
+
+    fixture.forwards(PickerKey::Close);
+
+    assert_eq!(fixture.draft(), " abc");
+}
+
+#[test]
 fn enter_on_a_built_in_submits_it_alone_and_leaves_the_users_draft() {
     let mut fixture = fixture();
     fixture.opens_after("/abc");
@@ -547,6 +574,21 @@ fn a_request_with_no_at_before_the_cursor_opens_nothing() {
 
     assert!(fixture.drawn().trim().is_empty());
     assert_eq!(fixture.picker.desired_height(), 0);
+    assert!(!fixture.is_open(), "the request is withdrawn");
+}
+
+#[test]
+fn a_request_at_the_start_of_the_draft_is_withdrawn_too() {
+    let mut fixture = fixture();
+    fixture.edits("@", 0);
+
+    fixture
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenPicker(PickerKind::Files));
+    fixture.event();
+
+    assert!(!fixture.is_open());
 }
 
 #[test]
