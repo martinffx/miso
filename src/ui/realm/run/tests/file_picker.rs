@@ -428,3 +428,26 @@ fn a_file_request_with_no_at_before_the_cursor_leaves_the_composer_free_to_submi
         "Enter submits instead of piling up behind a picker that is not there"
     );
 }
+
+#[test]
+fn a_reference_in_a_multi_line_draft_leaves_the_cursor_after_it() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/main.rs");
+    let mut model = model_with_cwd(temp.path());
+    type_text(&mut model, "line one ");
+    send_key_with_modifiers(
+        &mut model,
+        tuirealm::event::Key::Enter,
+        tuirealm::event::KeyModifiers::SHIFT,
+    );
+    type_text(&mut model, "line two");
+    send_key(&mut model, tuirealm::event::Key::Up);
+    send_key(&mut model, tuirealm::event::Key::End);
+
+    type_text(&mut model, "@");
+    finish_file_search(&mut model, &["src/main.rs"]);
+    send_key(&mut model, tuirealm::event::Key::Enter);
+    type_text(&mut model, "X");
+
+    assert_eq!(model.composer_text(), "line one @src/main.rs X\nline two");
+}
