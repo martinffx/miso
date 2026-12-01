@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn locked_composer_preserves_text_and_only_allows_interrupt() {
-    let (mut composer, _rx) = sending_composer();
+    let (mut composer, mut rx) = sending_composer();
     composer.on(&Event::Paste("submitted".into()));
     composer
         .agent
@@ -29,8 +29,11 @@ fn locked_composer_preserves_text_and_only_allows_interrupt() {
             code: Key::Char('c'),
             modifiers: KeyModifiers::CONTROL
         })),
-        Some(UiMsg::Interrupt(InterruptSource::CtrlC))
+        None
     );
+    // The awaited submission is active work: the interrupt cancels it.
+    let sent: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert_eq!(sent.last(), Some(&Command::Cancel));
     assert_eq!(composer_text(&composer), "submitted");
     assert_eq!(draft(&composer), "submitted");
 }

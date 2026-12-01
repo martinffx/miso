@@ -5,7 +5,7 @@ use crate::agent::question::{
     Question, QuestionOption, QuestionReply, QuestionRequest, QuestionSelection,
 };
 use crate::ui::realm::components::prompt::test_support::{self, shows};
-use crate::ui::realm::types::UiMsg;
+use crate::ui::realm::interrupt::Interrupter;
 use crate::ui::store::agent::prompt_head;
 use crate::ui::store::test_support::LiveFixture;
 use crate::ui::store::ui::{ActiveTheme, UiAction};
@@ -46,10 +46,14 @@ fn waiting() -> WaitingQuestion {
 
 /// A prompt with no Agent behind it: tests give it questions with `set_question`.
 fn bare() -> QuestionPrompt {
+    let agent = Shared::new(AgentStore::detached());
+    let ui = Shared::default();
+    let interrupter = Interrupter::for_test(&agent, &ui);
     QuestionPrompt::new(
-        Shared::new(AgentStore::detached()),
-        Shared::default(),
+        agent,
+        ui,
         crate::ui::realm::components::prompt::system_clock(),
+        interrupter,
     )
     .without_dwell()
 }
@@ -98,6 +102,12 @@ struct Asking {
 }
 
 fn asking(count: usize) -> Asking {
+    let mut asking = asking_undrawn(count);
+    draw(&mut asking.prompt, 80, 24);
+    asking
+}
+
+fn asking_undrawn(count: usize) -> Asking {
     let live = LiveFixture::new();
     let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
     let agent = Shared::new(AgentStore::new(live.view.clone(), tx));
@@ -106,6 +116,7 @@ fn asking(count: usize) -> Asking {
         agent.clone(),
         ui.clone(),
         crate::ui::realm::components::prompt::system_clock(),
+        Interrupter::for_test(&agent, &ui),
     )
     .without_dwell();
     let mut asking = Asking {
@@ -116,7 +127,6 @@ fn asking(count: usize) -> Asking {
         live,
     };
     asking.publish(asked(count));
-    draw(&mut asking.prompt, 80, 24);
     asking
 }
 
@@ -405,14 +415,13 @@ fn an_answered_tab_marks_the_recorded_answer_apart_from_the_highlight() {
 
 #[test]
 fn escape_before_the_question_was_drawn_is_the_composers_interrupt() {
-    let question = waiting();
-    let mut prompt = bare();
-    prompt.set_question(&question, ItemState::Open);
+    let mut asking = asking_undrawn(1);
 
-    assert_eq!(
-        tap(&mut prompt, Key::Esc),
-        Some(PromptEvent::Msg(UiMsg::Interrupt(InterruptSource::Esc)))
-    );
+    assert_eq!(tap(&mut asking.prompt, Key::Esc), None);
+
+    // The question is not declined: the work waiting on it is cancelled, as the Composer would.
+    let sent: Vec<Command> = std::iter::from_fn(|| asking.commands.try_recv().ok()).collect();
+    assert_eq!(sent, vec![Command::Cancel]);
 }
 
 #[test]

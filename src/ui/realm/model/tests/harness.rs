@@ -113,6 +113,19 @@ impl UiHarness {
         self.model.forward_to_picker(&tuirealm::event::Event::Tick);
     }
 
+    /// Ctrl-C reaches whichever component has focus.
+    pub(super) fn ctrl_c(&mut self) {
+        self.key_with_modifiers(
+            tuirealm::event::Key::Char('c'),
+            tuirealm::event::KeyModifiers::CONTROL,
+        );
+    }
+
+    /// Esc reaches whichever component has focus.
+    pub(super) fn esc(&mut self) {
+        self.key(tuirealm::event::Key::Esc);
+    }
+
     /// Asks for the picker `kind` as the Composer or the Agent does, and lets the Picker act on it.
     pub(super) fn open_picker(&mut self, kind: PickerKind) {
         open_picker(&mut self.model, kind);

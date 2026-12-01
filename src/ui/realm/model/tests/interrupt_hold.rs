@@ -11,7 +11,7 @@ fn preparation_failure() -> Vec<crate::agent::protocol::PreparationFailure> {
 fn an_interrupt_survives_an_unrelated_child_publish() {
     let (mut model, _rx) = drained_model();
     model.publish(streaming_root());
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
     assert_eq!(activity_text(&model), "interrupted");
 
     model.publish_child(Session::default());
@@ -24,7 +24,7 @@ fn an_interrupt_survives_an_unrelated_child_publish() {
 fn a_delta_published_while_the_agent_drains_a_cancelled_stream_keeps_interrupted() {
     let (mut model, _rx) = drained_model();
     model.publish(streaming_root());
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
 
     model.update_published(|session| {
         session
@@ -67,7 +67,7 @@ fn a_steering_turn_coalesced_with_the_cancel_shows_the_spinner() {
         .turns_mut_for_test()
         .push(user_turn_with(UserTurnStatus::Ready));
     model.publish(session);
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
     assert_eq!(activity_text(&model), "interrupted");
 
     replace_turns(
@@ -92,7 +92,7 @@ fn the_hold_read_through_the_ui_store_wins_over_an_active_turn_but_not_over_an_e
         session.turns_mut_for_test().push(turn);
     }
     model.publish(session);
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
 
     model.write_turn(TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "interrupted");
@@ -114,7 +114,7 @@ fn the_hold_follows_the_open_assistant_turn_not_the_turn_index() {
         session.turns_mut_for_test().push(turn);
     }
     model.publish(session);
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
     assert_eq!(activity_text(&model), "interrupted");
 
     replace_turns(
@@ -145,7 +145,7 @@ fn the_hold_follows_the_open_assistant_turn_not_the_turn_index() {
 fn a_steering_reply_already_streaming_after_the_cancel_shows_the_spinner() {
     let (mut model, _rx) = drained_model();
     model.publish(streaming_root());
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
 
     replace_turns(
         &mut model,
@@ -169,7 +169,7 @@ fn a_stale_view_of_the_cancel_still_releases_for_the_steering_turn() {
         .turns_mut_for_test()
         .push(user_turn_with(UserTurnStatus::Ready));
     model.publish(session);
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
     assert_eq!(activity_text(&model), "interrupted");
 
     replace_turns(
@@ -189,7 +189,7 @@ fn a_session_that_reports_the_interruption_releases_the_override() {
     let (mut model, _rx) = drained_model();
     let mut session = streaming_root();
     model.publish(session.clone());
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
 
     session.turns_mut_for_test().clear();
     session
@@ -284,7 +284,7 @@ fn the_git_probe_is_requested_once_when_work_ends_even_after_an_interrupt() {
         Some(git_snapshot(Some("feature"), Some((2, 0)))),
     ));
     model.publish(streaming_root());
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
     model.update_published(|session| {
         session
             .turns_mut_for_test()
@@ -307,7 +307,7 @@ fn a_steering_reply_ending_after_the_hold_releases_probes_git_again() {
         Some(git_snapshot(Some("feature"), Some((2, 0)))),
     ));
     model.publish(streaming_root());
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
     replace_turns(
         &mut model,
         vec![

@@ -34,7 +34,7 @@ fn attributed_approvals_queue_route_and_restore_focus() {
 
     // Esc/Ctrl-C on a queued child's approval denies its waiting calls rather
     // than cancelling the child outright.
-    harness.send(UiMsg::Interrupt(InterruptSource::CtrlC));
+    harness.ctrl_c();
     assert_eq!(
         harness.commands(),
         vec![Command::SessionCommand {
@@ -65,8 +65,8 @@ fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling(
         "{displaying_child}"
     );
 
-    // Ctrl-C and Esc both dispatch UiMsg::Interrupt (approval.rs); the source is irrelevant here.
-    harness.send(UiMsg::Interrupt(InterruptSource::CtrlC));
+    // Ctrl-C and Esc both interrupt the approval; the source is irrelevant here.
+    harness.ctrl_c();
 
     let commands = harness.commands();
     assert_eq!(
@@ -362,7 +362,7 @@ fn a_question_declined_after_the_agent_is_gone_hides_the_queue_so_ctrl_c_reaches
     let frame = harness.frame();
     assert!(!frame.contains("Approve"), "{frame}");
     assert_eq!(harness.focus(), Some(Id::Composer));
-    harness.send(UiMsg::Interrupt(InterruptSource::CtrlC));
-    harness.send(UiMsg::Interrupt(InterruptSource::CtrlC));
+    harness.ctrl_c();
+    harness.ctrl_c();
     assert!(harness.model.quit());
 }

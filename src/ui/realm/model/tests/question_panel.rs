@@ -240,8 +240,8 @@ fn question_disconnect_keeps_the_question_without_success_or_quit() {
     assert!(!frame_text(&mut model).contains("── Question "));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
-    model.interrupt(InterruptSource::CtrlC);
-    model.interrupt(InterruptSource::CtrlC);
+    ctrl_c(&mut model);
+    ctrl_c(&mut model);
     assert!(model.quit());
 }
 

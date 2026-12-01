@@ -1,0 +1,397 @@
+use super::*;
+use crate::agent::protocol::Command;
+use crate::agent::protocol::{QuestionId, QuestionResponse};
+use crate::agent::question::QuestionReply;
+use crate::agent::types::Session;
+use crate::tool::{ApprovalRequest, GateRequest};
+use crate::ui::realm::types::SubmissionSource;
+use crate::ui::store::Shared;
+use crate::ui::store::agent::prompt_head;
+use crate::ui::store::test_support::LiveFixture;
+use crate::ui::store::turn::{TurnAction, TurnInputs, TurnOverride, TurnSummary};
+use crate::ui::store::ui::{UiAction, exit_armed, quit};
+use std::sync::Arc;
+use std::time::Duration;
+
+const ASKED: &str =
+    r#"{"questions":[{"id":"q","question":"Choose?","options":[{"label":"Yes"}]}]}"#;
+
+/// A Session whose assistant turn is streaming.
+fn streaming() -> Session {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session
+}
+
+/// A Session whose response is complete with one shell call waiting for approval.
+fn approving() -> Session {
+    let mut session = streaming();
+    let id = session
+        .append_provider_tool_call(
+            "fc_0".to_owned(),
+            "call_0".to_owned(),
+            "shell",
+            r#"{"command":"pwd"}"#,
+        )
+        .unwrap();
+    session
+        .prepare_provider_tool(
+            id,
+            GateRequest {
+                arguments: serde_json::json!({"command": "pwd"}),
+                approval: Some(ApprovalRequest {
+                    title: "Run shell command".into(),
+                    details: serde_json::json!({"command": "pwd"}),
+                    shell: None,
+                }),
+                exclusive_resource: None,
+            },
+        )
+        .unwrap();
+    assert!(session.await_tool_response());
+    session
+}
+
+/// A Session whose response is complete with one question asked.
+fn asking() -> Session {
+    let mut session = streaming();
+    let id = session
+        .append_provider_tool_call("fq_0".to_owned(), "call_q0".to_owned(), "question", ASKED)
+        .unwrap();
+    session.ask_provider_question(id).unwrap();
+    assert!(session.await_tool_response());
+    session
+}
+
+/// A Session with no open turn.
+fn settled() -> Session {
+    Session::default()
+}
+
+/// The stores an interrupt reads, over a Session the Agent published.
+struct Scene {
+    agent: Shared<AgentStore>,
+    ui: Shared<UiStore>,
+    composer: Shared<ComposerStore>,
+    turn: Shared<SessionTurnMemo>,
+    now: Instant,
+    commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    _live: LiveFixture,
+}
+
+impl Scene {
+    fn over(mut session: Session) -> Self {
+        let mut live = LiveFixture::new();
+        session.set_id_for_test(live.live.session().id());
+        let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
+        let mut agent = AgentStore::new(live.view.clone(), tx);
+        live.live.update(|root| *root = session);
+        agent.pin_root();
+        agent.sync_prompts();
+        Self {
+            agent: Shared::new(agent),
+            ui: Shared::default(),
+            composer: Shared::new(ComposerStore::new(Arc::default())),
+            turn: Shared::default(),
+            now: Instant::now(),
+            commands,
+            _live: live,
+        }
+    }
+
+    fn drafting(self, text: &str) -> Self {
+        self.composer.borrow_mut().edit(text, text.len());
+        self
+    }
+
+    fn awaiting(self) -> Self {
+        self.agent
+            .borrow_mut()
+            .submit("hi".into(), SubmissionSource::Picker)
+            .unwrap();
+        self
+    }
+
+    fn gone(self) -> Self {
+        self.agent.borrow_mut().mark_closed();
+        self
+    }
+
+    fn armed(self) -> Self {
+        let draft = self.composer.borrow().draft().clone();
+        self.ui.borrow_mut().dispatch(UiAction::ArmExit {
+            at: self.now,
+            draft,
+        });
+        self
+    }
+
+    /// What the order says for a press a moment after the scene was set up.
+    fn press(&self, source: InterruptSource, prompt_drawn: bool) -> InterruptAction {
+        let press = Press {
+            source,
+            prompt_drawn,
+            now: self.now + Duration::from_millis(10),
+        };
+        interrupt_action(
+            &self.agent.borrow(),
+            &self.ui.borrow(),
+            &self.composer.borrow(),
+            &mut self.turn.borrow_mut(),
+            press,
+        )
+    }
+
+    fn interrupter(&self) -> Interrupter {
+        let now = self.now + Duration::from_millis(10);
+        Interrupter::new(
+            self.agent.clone(),
+            self.ui.clone(),
+            self.composer.clone(),
+            self.turn.clone(),
+            Arc::new(move || now),
+        )
+    }
+
+    fn root_id(&self) -> uuid::Uuid {
+        self.agent.borrow().root().unwrap().id()
+    }
+
+    fn sent(&mut self) -> Vec<Command> {
+        std::iter::from_fn(|| self.commands.try_recv().ok()).collect()
+    }
+}
+
+use InterruptAction::*;
+use InterruptSource::{CtrlC, Esc};
+
+#[test]
+fn the_interrupt_order_is_prompt_then_work_then_draft_then_exit() {
+    type Case = (
+        &'static str,
+        Scene,
+        InterruptSource,
+        bool,
+        fn(&Scene) -> InterruptAction,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "a drawn approval cancels its own session's turn",
+            Scene::over(approving()).drafting("keep"),
+            Esc,
+            true,
+            |scene| CancelTurn(scene.root_id()),
+        ),
+        (
+            "a prompt not yet drawn acts like the Composer: work first",
+            Scene::over(approving()).drafting("keep"),
+            CtrlC,
+            false,
+            |_| CancelWork,
+        ),
+        (
+            "a prompt not yet drawn, with the Agent gone, acts like the Composer: the draft",
+            Scene::over(approving()).drafting("keep").gone(),
+            Esc,
+            false,
+            |_| ClearDraft,
+        ),
+        (
+            "a prompt on screen never arms the exit",
+            Scene::over(approving()).gone(),
+            CtrlC,
+            false,
+            |_| Nothing,
+        ),
+        (
+            "a question is not interrupted by the order: work comes next",
+            Scene::over(asking()),
+            CtrlC,
+            true,
+            |_| CancelWork,
+        ),
+        (
+            "streaming work is cancelled before the draft is cleared",
+            Scene::over(streaming()).drafting("keep"),
+            CtrlC,
+            false,
+            |_| CancelWork,
+        ),
+        (
+            "a submission the Agent has not answered is active work",
+            Scene::over(settled()).awaiting(),
+            Esc,
+            false,
+            |_| CancelWork,
+        ),
+        (
+            "work with the Agent gone falls through to the draft",
+            Scene::over(streaming()).drafting("keep").gone(),
+            CtrlC,
+            false,
+            |_| ClearDraft,
+        ),
+        (
+            "work with the Agent gone and no draft falls through to the exit",
+            Scene::over(streaming()).gone(),
+            CtrlC,
+            false,
+            |_| ArmExit,
+        ),
+        (
+            "an idle draft is cleared by Ctrl-C",
+            Scene::over(settled()).drafting("keep"),
+            CtrlC,
+            false,
+            |_| ClearDraft,
+        ),
+        (
+            "an idle draft is cleared by Esc",
+            Scene::over(settled()).drafting("keep"),
+            Esc,
+            false,
+            |_| ClearDraft,
+        ),
+        (
+            "Ctrl-C on an idle empty Composer arms the exit",
+            Scene::over(settled()),
+            CtrlC,
+            false,
+            |_| ArmExit,
+        ),
+        (
+            "Esc on an idle empty Composer does nothing",
+            Scene::over(settled()),
+            Esc,
+            false,
+            |_| Nothing,
+        ),
+        (
+            "Ctrl-C inside the window confirms the exit",
+            Scene::over(settled()).armed(),
+            CtrlC,
+            false,
+            |_| Exit,
+        ),
+        (
+            "Esc inside the window does not confirm the exit",
+            Scene::over(settled()).armed(),
+            Esc,
+            false,
+            |_| Nothing,
+        ),
+        (
+            "an exit armed on another draft is armed again",
+            Scene::over(settled()).drafting("x").armed().drafting(""),
+            CtrlC,
+            false,
+            |_| ArmExit,
+        ),
+    ];
+    for (name, scene, source, drawn, expected) in cases {
+        let expected = expected(&scene);
+        assert_eq!(scene.press(source, drawn), expected, "{name}");
+    }
+}
+
+/// Writes the UI's own summary over the current turn inputs, as an interruption does.
+fn hold(scene: &Scene, summary: TurnSummary) {
+    let inputs = scene.agent.borrow().select(TurnInputs::of);
+    scene
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::Turn(TurnAction::Override(TurnOverride {
+            summary,
+            inputs,
+        })));
+}
+
+#[test]
+fn a_shown_interruption_is_not_active_work_but_a_still_streaming_root_is() {
+    let idle = Scene::over(settled());
+    hold(&idle, TurnSummary::Interrupted);
+    assert_eq!(idle.press(CtrlC, false), ArmExit);
+
+    let draining = Scene::over(streaming());
+    hold(&draining, TurnSummary::Interrupted);
+    assert_eq!(draining.press(CtrlC, false), CancelWork);
+
+    let shown_active = Scene::over(settled());
+    hold(&shown_active, TurnSummary::Streaming);
+    assert_eq!(shown_active.press(Esc, false), CancelWork);
+}
+
+#[test]
+fn a_question_declined_after_the_agent_is_gone_stays_hidden_and_ctrl_c_reaches_exit() {
+    let scene = Scene::over(asking()).gone();
+    let id: QuestionId = prompt_head(scene.agent.borrow().state())
+        .unwrap()
+        .shown_question()
+        .unwrap()
+        .0
+        .id;
+    scene.agent.borrow_mut().reply(QuestionResponse {
+        id,
+        reply: QuestionReply::Declined {},
+    });
+    assert_eq!(scene.press(CtrlC, false), ArmExit);
+}
+
+#[test]
+fn carrying_out_a_cancel_sends_it_holds_the_interruption_and_disarms_the_exit() {
+    let mut scene = Scene::over(streaming()).armed();
+
+    scene.interrupter().press(CtrlC, false);
+
+    assert_eq!(scene.sent(), vec![Command::Cancel]);
+    assert_eq!(
+        crate::ui::store::turn::shown_turn(
+            &scene.agent.borrow(),
+            &scene.ui.borrow().select(|state| state.turn.clone()),
+            &mut scene.turn.borrow_mut(),
+        )
+        .summary,
+        TurnSummary::Interrupted
+    );
+    let draft = scene.composer.borrow().draft().clone();
+    assert!(
+        !scene
+            .ui
+            .borrow()
+            .select(|ui| exit_armed(ui, scene.now, &draft))
+    );
+}
+
+#[test]
+fn carrying_out_a_drawn_approval_cancels_the_root_session() {
+    let mut scene = Scene::over(approving());
+
+    scene.interrupter().press(Esc, true);
+
+    assert_eq!(
+        scene.sent(),
+        vec![Command::SessionCommand {
+            session_id: scene.root_id(),
+            command: Box::new(Command::Cancel),
+        }]
+    );
+}
+
+#[test]
+fn carrying_out_the_draft_and_exit_steps() {
+    let scene = Scene::over(settled()).drafting("keep");
+    scene.interrupter().press(CtrlC, false);
+    assert!(scene.composer.borrow().draft().is_empty());
+
+    scene.interrupter().press(CtrlC, false);
+    assert!(!scene.ui.borrow().select(quit));
+    let draft = scene.composer.borrow().draft().clone();
+    assert!(scene.ui.borrow().select(|ui| exit_armed(
+        ui,
+        scene.now + Duration::from_millis(10),
+        &draft
+    )));
+
+    scene.interrupter().press(CtrlC, false);
+    assert!(scene.ui.borrow().select(quit));
+}

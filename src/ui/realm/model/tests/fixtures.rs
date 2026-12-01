@@ -559,8 +559,35 @@ impl FakeClock {
     }
 }
 
-pub(super) fn ctrl_c() -> UiMsg {
-    UiMsg::Interrupt(InterruptSource::CtrlC)
+/// A key for the component that has the keys, then what the Model does after any event.
+fn press_focused<T: MisoTerminal>(
+    model: &mut Model<T>,
+    code: tuirealm::event::Key,
+    modifiers: tuirealm::event::KeyModifiers,
+) {
+    let id = *model.app.focus().unwrap();
+    let event = tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent { code, modifiers });
+    let msg = model.app.get_component_mut(&id).unwrap().on(&event);
+    model.process_realm_messages(msg.into_iter().collect());
+    model.sync_focus(false);
+}
+
+/// Ctrl-C reaches whoever has the keys.
+pub(super) fn ctrl_c<T: MisoTerminal>(model: &mut Model<T>) {
+    press_focused(
+        model,
+        tuirealm::event::Key::Char('c'),
+        tuirealm::event::KeyModifiers::CONTROL,
+    );
+}
+
+/// Esc reaches whoever has the keys.
+pub(super) fn esc<T: MisoTerminal>(model: &mut Model<T>) {
+    press_focused(
+        model,
+        tuirealm::event::Key::Esc,
+        tuirealm::event::KeyModifiers::NONE,
+    );
 }
 
 /// A `question` call with two questions, "a" and "b", waiting for the user's answer.

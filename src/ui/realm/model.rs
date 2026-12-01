@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 use super::steps;
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
+use crate::agent::protocol::DecisionRejection;
 use crate::agent::protocol::ProviderEntry;
 use crate::agent::protocol::QuestionId;
-use crate::agent::protocol::{Decision, DecisionRejection};
 use crate::agent::types::{PromptFailure, Session};
 use crate::identity::Same;
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
@@ -26,13 +26,12 @@ use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::components::todos::{Checklist, checklist_props};
 use crate::ui::realm::components::{Composer, GlobalEvents};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
-use crate::ui::realm::prompts::{Interrupt, interrupt};
+use crate::ui::realm::interrupt::Interrupter;
 use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
-use crate::ui::realm::types::{Id, InterruptSource, RealmApp, SubmissionSource, UiMsg};
+use crate::ui::realm::types::{Id, RealmApp, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{
-    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone, awaiting, is_awaiting, mode,
-    prompt_head,
+    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, awaiting, is_awaiting, mode, prompt_head,
 };
 use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, shown_prompt, waiting_prompt};
 use crate::ui::store::turn::{
@@ -40,8 +39,8 @@ use crate::ui::store::turn::{
 };
 use crate::ui::store::turn::{TurnState, TurnSummary};
 use crate::ui::store::ui::{
-    ActiveTheme, UiAction, config_open, exit_armed, modal_picker_open, permissions_open, phase,
-    quit, terminal_size, theme,
+    ActiveTheme, UiAction, config_open, modal_picker_open, permissions_open, phase, quit,
+    terminal_size, theme,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, name_for};
@@ -258,9 +257,21 @@ impl<T: MisoTerminal> Model<T> {
             opts.theme.clone(),
             opts.clock.clone(),
         );
-        let permission_prompt =
-            PermissionPrompt::new(agent.clone(), ui.clone(), opts.clock.clone());
-        let question_prompt = QuestionPrompt::new(agent.clone(), ui.clone(), opts.clock.clone());
+        let interrupter = Interrupter::new(
+            agent.clone(),
+            ui.clone(),
+            composer_store.clone(),
+            session_turn.clone(),
+            opts.clock.clone(),
+        );
+        let permission_prompt = PermissionPrompt::new(
+            agent.clone(),
+            ui.clone(),
+            opts.clock.clone(),
+            interrupter.clone(),
+        );
+        let question_prompt =
+            QuestionPrompt::new(agent.clone(), ui.clone(), opts.clock.clone(), interrupter);
         let mut model = Self {
             app: Self::app_with_composer(composer, parts.listener_cfg)?,
             terminal: opts.terminal,
@@ -544,10 +555,6 @@ impl<T: MisoTerminal> Model<T> {
 
     fn request_quit(&mut self) {
         self.ui.borrow_mut().dispatch(UiAction::Quit(true));
-    }
-
-    fn disarm_exit(&mut self) {
-        self.ui.borrow_mut().dispatch(UiAction::DisarmExit);
     }
 
     /// The Activity Row's props as the Row selects them.
@@ -884,7 +891,6 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::Tick => {}
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
             UiMsg::CycleMode => self.cycle_mode(),
-            UiMsg::Interrupt(source) => self.interrupt(source),
             #[cfg(test)]
             UiMsg::Quit => self.request_quit(),
         }
@@ -944,15 +950,6 @@ impl<T: MisoTerminal> Model<T> {
             PromptKind::Question => self.question_prompt.borrow_mut().desired_height(width),
             PromptKind::Config => self.config_prompt.borrow_mut().desired_height(width),
         })
-    }
-
-    /// Whether a frame has drawn the approval or question on screen since it took the keyboard.
-    fn prompt_drawn(&self) -> bool {
-        match self.waiting_prompt() {
-            Some(PromptKind::Question) => self.question_prompt.borrow_mut().is_drawn(),
-            Some(_) => self.permission_prompt.borrow_mut().is_drawn(),
-            None => false,
-        }
     }
 
     /// The shown-prompt step: when the approval or question on screen moved, closes the picker
@@ -1187,67 +1184,12 @@ impl<T: MisoTerminal> Model<T> {
         (elapsed.as_millis() / PHASE_PERIOD.as_millis()) as usize
     }
 
-    fn interrupt(&mut self, source: InterruptSource) {
-        let head = prompt_head(self.agent.borrow().state());
-        let drawn = self.prompt_drawn();
-        match interrupt(head.as_ref(), drawn) {
-            Interrupt::NotMine => {}
-            Interrupt::Handled => return,
-            Interrupt::Cancel(session_id) => {
-                self.agent.borrow_mut().cancel(Some(session_id));
-                return;
-            }
-            Interrupt::Deny(ids) => {
-                for id in ids {
-                    self.agent
-                        .borrow_mut()
-                        .decide(id, Decision::Deny { note: None });
-                }
-                return;
-            }
-        }
-        let has_active_work = self.awaiting_any()
-            || self.root().is_some_and(|session| {
-                matches!(
-                    SessionTurn::of(&session).summary,
-                    TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
-                )
-            })
-            || matches!(
-                self.turn_summary(),
-                TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
-            );
-        if has_active_work && !agent_gone(self.agent.borrow().state()) {
-            self.agent.borrow_mut().cancel(None);
-            if agent_error(self.agent.borrow().state()).is_some() {
-                return;
-            }
-            self.dispatch_turn(TurnAction::Hold(Some(TurnState::hold_ordinal(
-                self.root().as_ref(),
-            ))));
-            self.write_turn(TurnSummary::Interrupted);
-            self.disarm_exit();
-        } else if !self.composer_store.borrow().draft().is_empty() {
-            self.composer_store.borrow_mut().clear();
-        } else if source == InterruptSource::CtrlC && !self.prompt_active() {
-            // While a prompt is on screen Ctrl-C belongs to the prompt or the composer
-            // (see the early returns above), so the exit confirmation is not armed here.
-            let now = self.now();
-            let draft = self.composer_store.borrow().draft().clone();
-            if self.ui.borrow().select(|ui| exit_armed(ui, now, &draft)) {
-                self.request_quit();
-            } else {
-                self.ui
-                    .borrow_mut()
-                    .dispatch(UiAction::ArmExit { at: now, draft });
-            }
-        }
-    }
-
     fn process_realm_messages(&mut self, messages: Vec<UiMsg>) {
         for msg in messages {
             self.update(msg);
         }
+        // A key may have written a summary (Ctrl-C) without sending a message.
+        self.probe_when_work_ends();
     }
 
     fn drain_background_messages(&mut self) -> usize {

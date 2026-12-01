@@ -111,7 +111,7 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
     assert_no_exception_in_status_bar(&model);
 
     model.write_turn(TurnSummary::Streaming);
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
     assert_eq!(activity_text(&model), "interrupted");
     assert!(model.activity_visible());
     assert_no_exception_in_status_bar(&model);
@@ -261,7 +261,7 @@ fn disconnect_after_submission_failure_keeps_draft_available() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("!".into()));
     assert_eq!(model.composer_text(), "keep me!");
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
     assert_eq!(model.composer_text(), "");
 }
 

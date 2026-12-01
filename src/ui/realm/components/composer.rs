@@ -1,9 +1,10 @@
 use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
 use crate::ui::realm::components::activity::activity_props;
-use crate::ui::realm::components::prompt::Clock;
+use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
+use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::slash::PickerKind;
-use crate::ui::realm::types::{InterruptSource, SubmissionSource, UiMsg};
+use crate::ui::realm::types::{SubmissionSource, UiMsg};
 use crate::ui::store::agent::{agent_gone, awaiting, composer_free};
 use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnInputs, TurnOverride, TurnSummary};
 use crate::ui::store::ui::{
@@ -85,6 +86,8 @@ pub struct Composer {
     theme_name: &'static str,
     /// The turn scan a submission reads to tell whether an interruption or error is on show.
     turn: Shared<SessionTurnMemo>,
+    /// Carries out an interrupt key.
+    interrupter: Interrupter,
     /// How many picker requests the cursor was last restarted for.
     picker_opens_seen: u64,
 }
@@ -139,11 +142,19 @@ impl Composer {
         turn: Shared<SessionTurnMemo>,
     ) -> Self {
         let ActiveTheme { name, theme } = ui.borrow().select(|ui| ui.theme.clone());
+        let interrupter = Interrupter::new(
+            agent.clone(),
+            ui.clone(),
+            store.clone(),
+            turn.clone(),
+            system_clock(),
+        );
         Self {
             editor: TextEditor::new(theme),
             agent,
             ui,
             store,
+            interrupter,
             // Never the store's draft, so the first key or draw loads it.
             synced: Arc::from(""),
             theme_name: name,
@@ -165,8 +176,15 @@ impl Composer {
 
     /// Reads time from `clock` instead of the wall clock.
     pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
+        self.interrupter = self.interrupter.with_clock(clock.clone());
         self.editor = self.editor.with_clock(clock);
         self
+    }
+
+    /// An interrupt key. The prompt owns the keys once it is drawn, so one that reaches the
+    /// Composer is never a drawn prompt's.
+    fn interrupt(&self, source: InterruptSource) {
+        self.interrupter.press(source, false);
     }
 
     /// Whether the Composer is locked: a submission awaits the Agent's answer, so it drops every
@@ -479,7 +497,10 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                 .as_keyboard()
                 .and_then(key_to_action)
                 .and_then(|action| match action {
-                    ComposerAction::Interrupt(source) => Some(UiMsg::Interrupt(source)),
+                    ComposerAction::Interrupt(source) => {
+                        self.interrupt(source);
+                        None
+                    }
                     _ => None,
                 });
         }
@@ -571,7 +592,10 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
 
         match action? {
             ComposerAction::Submit => self.submit(),
-            ComposerAction::Interrupt(source) => Some(UiMsg::Interrupt(source)),
+            ComposerAction::Interrupt(source) => {
+                self.interrupt(source);
+                None
+            }
             ComposerAction::CycleMode => Some(UiMsg::CycleMode),
             ComposerAction::Edit(edit) => {
                 let result = self.editor.edit(&edit);
