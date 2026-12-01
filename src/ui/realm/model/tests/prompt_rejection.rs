@@ -10,7 +10,7 @@ fn a_second_esc_on_a_child_prompt_sends_no_command_and_does_not_cancel_the_root_
     harness.model.write_turn(TurnSummary::Streaming);
     harness.frame();
 
-    harness.send(UiMsg::Interrupt(InterruptSource::Esc));
+    harness.esc();
     assert_eq!(
         harness.commands(),
         vec![Command::SessionCommand {
@@ -23,7 +23,7 @@ fn a_second_esc_on_a_child_prompt_sends_no_command_and_does_not_cancel_the_root_
     );
 
     // The denial is still on its way: nothing is sent again, and the root's turn is left alone.
-    harness.send(UiMsg::Interrupt(InterruptSource::Esc));
+    harness.esc();
     assert_eq!(harness.commands(), vec![]);
     assert_eq!(harness.model.turn_summary(), TurnSummary::Streaming);
 }

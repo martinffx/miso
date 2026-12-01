@@ -195,7 +195,7 @@ fn ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change() {
     });
     assert_eq!(activity_text(&model), "error: boom");
 
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
     assert_eq!(activity_text(&model), "interrupted");
 
     // A child's progress is no turn input: the interruption stays.
@@ -215,7 +215,7 @@ fn ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change() {
 fn after_the_hold_is_released_a_later_turn_at_the_same_ordinal_shows_the_spinner() {
     let (mut model, _rx) = drained_model();
     model.publish(streaming_root());
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
     assert_eq!(activity_text(&model), "interrupted");
 
     // The cancelled turn settles: the hold is released.

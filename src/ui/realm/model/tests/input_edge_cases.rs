@@ -8,8 +8,8 @@ fn ctrl_c_under_an_approval_overlay_neither_arms_nor_quits() {
         vec![simple_call(uuid::Uuid::new_v4(), "early call")],
     ));
 
-    model.update(ctrl_c());
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
+    ctrl_c(&mut model);
 
     assert!(!model.quit(), "a prompt on screen owns Ctrl-C");
     assert_eq!(

@@ -109,26 +109,34 @@ fn plain_enter_ignores_empty_text() {
 }
 
 #[test]
-fn escape_uses_interrupt_semantics() {
-    let mut composer = Composer::detached();
+fn escape_cancels_active_work() {
+    let (mut composer, mut rx) = sending_composer();
+    composer
+        .agent
+        .borrow_mut()
+        .submit("hi".into(), SubmissionSource::Picker)
+        .unwrap();
+    let _submitted = rx.try_recv().unwrap();
 
-    assert_eq!(
-        composer.on(&key(Key::Esc)),
-        Some(UiMsg::Interrupt(InterruptSource::Esc))
-    );
+    assert_eq!(composer.on(&key(Key::Esc)), None);
+
+    assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
 }
 
 #[test]
-fn control_c_requests_interrupt() {
+fn control_c_clears_the_draft() {
     let mut composer = Composer::detached();
+    load(&mut composer, "keep");
 
     assert_eq!(
         composer.on(&key_with_modifiers(
             Key::Char('c'),
             KeyModifiers::CONTROL | KeyModifiers::SHIFT,
         )),
-        Some(UiMsg::Interrupt(InterruptSource::CtrlC))
+        None
     );
+
+    assert!(draft(&composer).is_empty());
 }
 
 #[test]

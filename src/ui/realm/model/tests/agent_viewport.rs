@@ -7,7 +7,7 @@ fn root_approval_interrupt_sends_session_scoped_cancel() {
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
     harness.frame();
 
-    harness.send(UiMsg::Interrupt(InterruptSource::CtrlC));
+    harness.ctrl_c();
 
     // An interrupt on the root's own approval cancels the root session,
     // routed through `SessionCommand` like every other approval command,

@@ -12,8 +12,9 @@ use super::prompt::{
 };
 use crate::agent::protocol::Decision;
 use crate::agent::types::{ApprovalNote, ItemId};
+use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::prompts::{ApprovalCall, ItemState, Owner};
-use crate::ui::realm::types::{InterruptSource, UiMsg};
+use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{prompt_head, session_label, sessions_waiting};
 use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
@@ -70,6 +71,7 @@ type Pushed = (Owner, Vec<(ApprovalCall, ItemState)>, usize);
 pub(crate) struct PermissionPrompt {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
+    interrupter: Interrupter,
     panel: PromptPanel<ItemId>,
     /// The head `sync` last turned into tabs, so a republish of the same head changes nothing.
     pushed: Option<Pushed>,
@@ -86,6 +88,7 @@ impl PermissionPrompt {
         agent: Shared<AgentStore>,
         ui: Shared<UiStore>,
         clock: super::prompt::Clock,
+        interrupter: Interrupter,
     ) -> Self {
         let (theme_name, active) = ui
             .borrow()
@@ -93,6 +96,7 @@ impl PermissionPrompt {
         Self {
             agent,
             ui,
+            interrupter,
             panel: PromptPanel::new(active, clock),
             pushed: None,
             theme_name,
@@ -323,7 +327,8 @@ impl PermissionPrompt {
                 } else {
                     InterruptSource::CtrlC
                 };
-                Some(PromptEvent::Msg(UiMsg::Interrupt(source)))
+                self.interrupter.press(source, self.panel.is_drawn());
+                None
             }
         }
     }
@@ -355,12 +360,6 @@ impl PermissionPrompt {
     pub(crate) fn desired_height(&mut self, width: u16) -> u16 {
         self.sync();
         self.panel.desired_height(width)
-    }
-
-    /// Whether a frame has drawn the selected tab since it took the keyboard.
-    pub(crate) fn is_drawn(&mut self) -> bool {
-        self.sync();
-        self.panel.is_drawn()
     }
 
     #[cfg(test)]

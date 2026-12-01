@@ -39,19 +39,11 @@ pub enum Id {
     AgentInspector,
 }
 
-/// Which key asked to interrupt. Only Ctrl-C may open or confirm the Exit Confirmation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InterruptSource {
-    CtrlC,
-    Esc,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiMsg {
     /// A theme chosen in the Config Prompt: show it now. The prompt saves it itself.
     ApplyTheme(String),
     CycleMode,
-    Interrupt(InterruptSource),
     Tick,
     /// A background git probe finished. `None` means it failed or timed out, and the
     /// previous Git Snapshot stays on screen.

@@ -34,7 +34,7 @@ fn idle_model_with_clock() -> (Model<RealmTerminal>, FakeClock) {
 #[test]
 fn ticks_inside_the_window_keep_the_exit_prompt() {
     let (mut model, clock) = idle_model_with_clock();
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     clock.advance(Duration::from_millis(1499));
     model.update(UiMsg::Tick);
@@ -45,7 +45,7 @@ fn ticks_inside_the_window_keep_the_exit_prompt() {
 #[test]
 fn ticks_past_the_window_restore_the_mode_line() {
     let (mut model, clock) = idle_model_with_clock();
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     clock.advance(Duration::from_millis(1500));
     model.update(UiMsg::Tick);
@@ -59,10 +59,10 @@ fn ticks_past_the_window_restore_the_mode_line() {
 #[test]
 fn a_second_press_inside_the_window_quits() {
     let (mut model, clock) = idle_model_with_clock();
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     clock.advance(Duration::from_millis(1499));
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     assert!(model.quit());
 }
@@ -70,10 +70,10 @@ fn a_second_press_inside_the_window_quits() {
 #[test]
 fn a_press_after_the_window_arms_again_instead_of_quitting() {
     let (mut model, clock) = idle_model_with_clock();
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     clock.advance(Duration::from_millis(1500));
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     assert!(!model.quit());
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
@@ -82,7 +82,7 @@ fn a_press_after_the_window_arms_again_instead_of_quitting() {
 #[test]
 fn editing_the_composer_disarms_the_exit_prompt() {
     let mut model = idle_model();
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     send_key(&mut model, tuirealm::event::Key::Char('x'));
     send_key(&mut model, tuirealm::event::Key::Backspace);
@@ -91,7 +91,7 @@ fn editing_the_composer_disarms_the_exit_prompt() {
         mode_line_text(&model),
         "  ⏵⏵ code mode (shift+tab to cycle)"
     );
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
     assert!(!model.quit(), "the next press must arm again, not quit");
 }
 
@@ -102,7 +102,7 @@ fn running_a_built_in_from_the_command_picker_disarms_the_exit_prompt() {
         ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
     .unwrap();
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
 
     send_key(&mut model, tuirealm::event::Key::Char('/'));
@@ -119,7 +119,7 @@ fn clearing_the_draft_with_ctrl_c_leaves_no_exit_prompt() {
     let mut model = idle_model();
     send_key(&mut model, tuirealm::event::Key::Char('x'));
 
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     assert_eq!(model.composer_text(), "");
     assert_eq!(
@@ -131,7 +131,7 @@ fn clearing_the_draft_with_ctrl_c_leaves_no_exit_prompt() {
 #[test]
 fn submitting_disarms_the_exit_prompt() {
     let mut model = idle_model();
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     model.submit_composer("hello".to_string());
 
@@ -144,7 +144,7 @@ fn submitting_disarms_the_exit_prompt() {
 #[test]
 fn a_mode_change_while_armed_shows_once_the_window_ends() {
     let (mut model, clock) = idle_model_with_clock();
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     model.update_published(|session| session.live_mut().set_mode("plan"));
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
@@ -162,7 +162,7 @@ fn interrupt_while_streaming_does_not_arm_the_exit_prompt() {
     let mut model = idle_model();
     start_work(&mut model);
 
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     assert_eq!(
         mode_line_text(&model),
@@ -179,14 +179,14 @@ fn interrupt_with_a_non_empty_composer_does_not_arm_the_exit_prompt() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("draft".into()));
 
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     assert_eq!(model.composer_text(), "");
     assert_eq!(
         mode_line_text(&model),
         "  ⏵⏵ code mode (shift+tab to cycle)"
     );
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
     assert!(!model.quit());
 }
@@ -232,16 +232,12 @@ fn input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick() {
     assert!(model.activity_visible());
 }
 
-fn esc() -> UiMsg {
-    UiMsg::Interrupt(InterruptSource::Esc)
-}
-
 #[test]
 fn esc_on_an_idle_empty_composer_neither_arms_nor_quits() {
     let mut model = idle_model();
 
-    model.update(esc());
-    model.update(esc());
+    esc(&mut model);
+    esc(&mut model);
 
     assert!(!model.quit());
     assert_eq!(
@@ -253,13 +249,13 @@ fn esc_on_an_idle_empty_composer_neither_arms_nor_quits() {
 #[test]
 fn esc_inside_the_exit_window_does_not_confirm_the_exit() {
     let mut model = idle_model();
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
-    model.update(esc());
+    esc(&mut model);
 
     assert!(!model.quit());
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
     assert!(model.quit());
 }
 
@@ -272,7 +268,7 @@ fn esc_still_cancels_active_work() {
     .unwrap();
     start_work(&mut model);
 
-    model.update(esc());
+    esc(&mut model);
 
     assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
     assert_eq!(activity_text(&model), "interrupted");
@@ -287,7 +283,7 @@ fn esc_still_clears_a_draft() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("draft".into()));
 
-    model.update(esc());
+    esc(&mut model);
 
     assert_eq!(model.composer_text(), "");
     assert!(!model.quit());

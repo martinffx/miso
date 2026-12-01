@@ -493,7 +493,7 @@ fn escape_before_the_prompt_was_drawn_is_the_composers_interrupt() {
 
     // The child's prompt just took the keyboard and no frame has shown it: this Esc was meant
     // to stop the root's turn, so it must not deny calls nobody has seen.
-    harness.send(UiMsg::Interrupt(InterruptSource::Esc));
+    harness.esc();
 
     let sent = harness.commands();
     assert!(

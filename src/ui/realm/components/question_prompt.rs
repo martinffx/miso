@@ -15,8 +15,9 @@ use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::question::{QuestionReply, QuestionSelection, ValidatedQuestionRequest};
 use crate::agent::types::Session;
 use crate::agent::types::normalize_note;
+use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::prompts::{ItemState, WaitingQuestion};
-use crate::ui::realm::types::{InterruptSource, UiMsg};
+use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{
     AGENT_COMMAND_CHANNEL_CLOSED_ERROR, ReplyOutcome, prompt_head, question_failure,
 };
@@ -38,6 +39,7 @@ const NONE_OF_THE_ABOVE: &str = "None of the above";
 pub(crate) struct QuestionPrompt {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
+    interrupter: Interrupter,
     panel: PromptPanel<usize>,
     /// The question `sync` last turned into tabs, so a republish of it changes nothing.
     pushed: Option<(WaitingQuestion, ItemState)>,
@@ -70,6 +72,7 @@ impl QuestionPrompt {
         agent: Shared<AgentStore>,
         ui: Shared<UiStore>,
         clock: super::prompt::Clock,
+        interrupter: Interrupter,
     ) -> Self {
         let (theme_name, active) = ui
             .borrow()
@@ -77,6 +80,7 @@ impl QuestionPrompt {
         Self {
             agent,
             ui,
+            interrupter,
             panel: PromptPanel::new(active, clock),
             pushed: None,
             failure_seen: None,
@@ -261,7 +265,8 @@ impl QuestionPrompt {
                 } else {
                     InterruptSource::CtrlC
                 };
-                Some(PromptEvent::Msg(UiMsg::Interrupt(source)))
+                self.interrupter.press(source, false);
+                None
             }
             PanelOutcome::Interrupt => self.decline(),
         }
@@ -343,12 +348,6 @@ impl QuestionPrompt {
     pub(crate) fn desired_height(&mut self, width: u16) -> u16 {
         self.sync();
         self.panel.desired_height(width)
-    }
-
-    /// Whether a frame has drawn the selected tab since it took the keyboard.
-    pub(crate) fn is_drawn(&mut self) -> bool {
-        self.sync();
-        self.panel.is_drawn()
     }
 
     #[cfg(test)]

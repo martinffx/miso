@@ -6,7 +6,7 @@ use crate::agent::types::ApprovalNote;
 use crate::agent::types::Session;
 use crate::tool::{ApprovalRequest, ShellApproval};
 use crate::ui::realm::components::prompt::test_support::{self, shows};
-use crate::ui::realm::types::{InterruptSource, UiMsg};
+use crate::ui::realm::interrupt::Interrupter;
 use crate::ui::store::test_support::LiveFixture;
 use crate::ui::store::ui::{ActiveTheme, UiAction};
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
@@ -43,10 +43,14 @@ fn open(calls: &[ApprovalCall]) -> Vec<(ApprovalCall, ItemState)> {
 
 /// A prompt with no Agent behind it: tests give it tabs with `set_calls`.
 fn bare() -> PermissionPrompt {
+    let agent = Shared::new(AgentStore::detached());
+    let ui = Shared::default();
+    let interrupter = Interrupter::for_test(&agent, &ui);
     PermissionPrompt::new(
-        Shared::new(AgentStore::detached()),
-        Shared::default(),
+        agent,
+        ui,
         crate::ui::realm::components::prompt::system_clock(),
+        interrupter,
     )
     .without_dwell()
 }
@@ -112,6 +116,7 @@ fn waiting_undrawn(calls: &[ApprovalCall]) -> Waiting {
         agent.clone(),
         ui.clone(),
         crate::ui::realm::components::prompt::system_clock(),
+        Interrupter::for_test(&agent, &ui),
     )
     .without_dwell();
     Waiting {
@@ -439,19 +444,35 @@ fn a_commit_moves_on_to_the_next_call_and_waits_until_it_is_drawn() {
 }
 
 #[test]
-fn escape_and_ctrl_c_interrupt_with_their_source() {
-    let mut prompt = prompt_for(&[shell_call("pwd", &[])]);
+fn escape_and_ctrl_c_cancel_the_root_turn_of_a_drawn_approval() {
+    let mut waiting = waiting(&[shell_call("pwd", &[])]);
+    let root = waiting.agent.borrow().root().unwrap().id();
+
+    assert_eq!(waiting.tap(Key::Esc), None);
     assert_eq!(
-        tap(&mut prompt, Key::Esc),
-        Some(PromptEvent::Msg(UiMsg::Interrupt(InterruptSource::Esc)))
-    );
-    assert_eq!(
-        prompt.on_key(&KeyEvent {
+        waiting.prompt.on_key(&KeyEvent {
             code: Key::Char('c'),
             modifiers: KeyModifiers::CONTROL
         }),
-        Some(PromptEvent::Msg(UiMsg::Interrupt(InterruptSource::CtrlC)))
+        None
     );
+
+    let cancel = Command::SessionCommand {
+        session_id: root,
+        command: Box::new(Command::Cancel),
+    };
+    let sent: Vec<Command> = std::iter::from_fn(|| waiting.commands.try_recv().ok()).collect();
+    assert_eq!(sent, vec![cancel.clone(), cancel]);
+}
+
+#[test]
+fn an_interrupt_before_the_approval_was_drawn_is_the_composers_cancel_of_the_work() {
+    let mut waiting = waiting_undrawn(&[shell_call("pwd", &[])]);
+
+    assert_eq!(waiting.tap(Key::Esc), None);
+
+    let sent: Vec<Command> = std::iter::from_fn(|| waiting.commands.try_recv().ok()).collect();
+    assert_eq!(sent, vec![Command::Cancel]);
 }
 
 #[test]

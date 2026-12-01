@@ -114,7 +114,7 @@ fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
         .on(&tuirealm::event::Event::Paste("newer".into()));
     assert_eq!(activity_text(&model), "Reading files...");
     assert!(model.activity_visible());
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
     assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
     assert_eq!(model.composer_text(), "newer");
 }
@@ -252,7 +252,7 @@ fn interrupt_sends_cancel_when_work_is_active() {
     .unwrap();
     model.write_turn(TurnSummary::Streaming);
 
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
 
     assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
     assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
@@ -267,7 +267,7 @@ fn interrupt_sends_cancel_when_waiting_for_tool_response() {
     .unwrap();
     model.write_turn(TurnSummary::AwaitingToolResponse);
 
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
 
     assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
     assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
@@ -281,14 +281,14 @@ fn interrupt_idle_empty_prompts_then_quits_on_second_press() {
     )
     .unwrap();
 
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
 
     assert!(rx.try_recv().is_err());
     assert_eq!(model.turn_summary(), TurnSummary::Idle);
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
     assert!(!model.quit());
 
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
 
     assert!(model.quit());
 }
@@ -312,13 +312,13 @@ fn a_ready_turn_retained_after_a_provider_failure_does_not_block_exit() {
             .set_error(crate::agent::protocol::AgentError::Other("provider".into()))
     });
 
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     assert!(rx.try_recv().is_err());
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
     assert!(!model.quit());
 
-    model.update(ctrl_c());
+    ctrl_c(&mut model);
 
     assert!(model.quit());
 }
@@ -336,7 +336,7 @@ fn interrupt_idle_non_empty_composer_clears_text() {
         },
     ));
 
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
 
     assert_eq!(model.composer_text(), "");
     assert!(!model.quit());

@@ -55,7 +55,7 @@ fn an_interrupted_turn_stays_interrupted_when_a_publish_changes_nothing() {
     model.publish(Session::default());
     model.write_turn(TurnSummary::Streaming);
 
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
     assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
 
     model.update_published(|_| {});
@@ -74,7 +74,7 @@ fn ctrl_c_while_awaiting_with_an_idle_root_survives_a_child_publish() {
     let (mut model, mut rx) = drained_model();
     model.publish(Session::default());
     submit_pasted(&mut model, &mut rx, "hello");
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    ctrl_c(&mut model);
     assert_eq!(activity_text(&model), "interrupted");
 
     model.publish_child(Session::default());
