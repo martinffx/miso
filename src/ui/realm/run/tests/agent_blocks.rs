@@ -25,10 +25,10 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
     let child = viewport_child(&root, "general");
     model.publish_child(child.clone());
 
-    sync_agent_blocks(&mut model, 80);
+    observe_agent_blocks(&mut model, 80);
     let first = agent_blocks_view(&mut model).rendered_for_test(child.id());
     let first = first.expect("a running child is rendered");
-    sync_agent_blocks(&mut model, 80);
+    observe_agent_blocks(&mut model, 80);
     let second = agent_blocks_view(&mut model).rendered_for_test(child.id());
     assert!(
         Arc::ptr_eq(&first, &second.unwrap()),
@@ -41,7 +41,7 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
     updated.append_response_text("distinctive marker text");
     model.publish_child(updated);
 
-    sync_agent_blocks(&mut model, 80);
+    observe_agent_blocks(&mut model, 80);
     let third = agent_blocks_view(&mut model).rendered_for_test(child.id());
     assert!(!Arc::ptr_eq(&first, &third.unwrap()));
     let lines = agent_viewport_lines(&mut model, 80, 10);
@@ -64,7 +64,7 @@ fn opening_and_closing_the_inspector_keeps_the_agent_blocks_projection() {
         .push(assistant_turn("first turn", TurnStatus::Finalized));
     harness.model.publish_child(child.clone());
     let model = &mut harness.model;
-    sync_agent_blocks(model, 80);
+    observe_agent_blocks(model, 80);
     let before = agent_blocks_view(model)
         .rendered_for_test(child.id())
         .unwrap();
@@ -81,7 +81,7 @@ fn opening_and_closing_the_inspector_keeps_the_agent_blocks_projection() {
         .turns_mut_for_test()
         .push(assistant_turn("second turn", TurnStatus::Streaming));
     model.publish_child(updated);
-    sync_agent_blocks(model, 80);
+    observe_agent_blocks(model, 80);
     let after = agent_blocks_view(model)
         .rendered_for_test(child.id())
         .unwrap();

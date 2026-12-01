@@ -133,7 +133,7 @@ fn the_prompt_keeps_its_rows_when_subagent_blocks_compete_for_them() {
         harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "another call")]);
     }
 
-    sync_agent_blocks(&mut harness.model, 80);
+    observe_agent_blocks(&mut harness.model, 80);
     let metrics = harness.model.layout_at(80, 34);
     let wanted = harness.model.prompt_rows(80).unwrap();
     assert!(metrics.agents_height > 0, "{metrics:?}");

@@ -170,7 +170,7 @@ pub(crate) fn session_label(state: &AgentState, id: Uuid) -> Option<&str> {
 
 impl AgentStore {
     /// Reads the children the pinned root lists.
-    pub(crate) fn sync_children(&mut self) {
+    pub(crate) fn observe_children(&mut self) {
         let AgentState { root, children, .. } = &mut self.state;
         if let Some(root) = root {
             children.sync(root.live().children());
@@ -231,7 +231,7 @@ mod tests {
         assert!(publish_child(&mut fixture, &mut store, child));
         assert!(has_children(store.state()));
         let before = children_slice(store.state());
-        store.sync_children();
+        store.observe_children();
         assert!(
             Arc::ptr_eq(&before, &children_slice(store.state())),
             "an unchanged Session runs no update"
@@ -245,7 +245,7 @@ mod tests {
         publish_child(&mut fixture, &mut store, child.clone());
         let before = children_slice(store.state());
 
-        store.sync_children();
+        store.observe_children();
         store.record_delivered_results();
         assert!(Arc::ptr_eq(&before, &children_slice(store.state())));
 

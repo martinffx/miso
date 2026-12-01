@@ -71,7 +71,7 @@ pub(crate) fn question_failure(state: &AgentState, id: ItemId) -> Option<&str> {
 
 impl AgentStore {
     /// Reads what waits from the pinned root and its children. Idempotent.
-    pub(crate) fn sync_prompts(&mut self) {
+    pub(crate) fn observe_prompts(&mut self) {
         let AgentState { root, prompts, .. } = &mut self.state;
         let waiting = root
             .as_ref()
@@ -302,7 +302,7 @@ mod tests {
             }
         });
         store.pin_root();
-        store.sync_prompts();
+        store.observe_prompts();
         waiting(store) != before
     }
 

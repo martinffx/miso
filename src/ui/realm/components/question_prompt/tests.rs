@@ -136,7 +136,7 @@ impl Asking {
         self.live.live.update(|root| *root = session);
         let mut agent = self.agent.borrow_mut();
         agent.pin_root();
-        agent.sync_prompts();
+        agent.observe_prompts();
     }
 
     /// The questions of the head, in call order.

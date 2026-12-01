@@ -31,7 +31,7 @@ Follows the P3 refactor (bd `miso-7zfa.7`, merged to main), which extracted `Ban
 
 - **US-1 (must) Components own their state.** As a developer, I want each component to select from the stores and dispatch its own actions, so that changing a component never means editing a root object.
   - Given the Composer, the Picker, the Approval, Question and Config prompts, and the Inspector, when they draw, then they read only stores and their own local state.
-  - `set_calls`, `set_question`, `set_theme`, `write_composer`, `replace_composer`, `restyle_prompts_and_composer` and `render_picker_*` no longer exist.
+  - No root, step or store calls a mounted component's setters; a component may drive private helpers and owned sub-widgets (PromptPanel, TextEditor) from its own selectors. `write_composer`, `replace_composer`, `restyle_prompts_and_composer` and `render_picker_*` no longer exist.
 - **US-2 (must) The Agent Store is the agent client.** As a developer, I want all Agent traffic and in-flight state behind the Agent Store, so that the ADR-0015 client swap changes only that store.
   - `submit`, `cancel`, `decide`, `reply`, `set_mode`, `set_model` and `ack_restoration` are Agent Store actions; nothing else builds and sends a `Command`. (The Permissions panel's rule Commands and Config's `SetSetting` become Agent Store actions too.)
   - Awaiting submission, pending model, waiting prompts, the sent set and child agents live in the Agent Store.

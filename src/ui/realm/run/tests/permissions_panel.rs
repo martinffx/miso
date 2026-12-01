@@ -67,7 +67,7 @@ fn a_question_pre_empts_the_config_prompt_and_it_returns_with_its_state() {
     assert!(harness.frame().contains("── Question "));
 
     harness.model.agent.borrow_mut().clear_prompts();
-    harness.model.sync_focus(false);
+    harness.model.focus_keys(false);
 
     assert_eq!(
         harness.model.screen().keys,

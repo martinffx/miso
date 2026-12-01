@@ -118,7 +118,7 @@ fn waiting_undrawn(calls: &[ApprovalCall]) -> Waiting {
     let mut live = live;
     live.live.update(|root| *root = session);
     store.pin_root();
-    store.sync_prompts();
+    store.observe_prompts();
     let agent = Shared::new(store);
     let ui = Shared::<UiStore>::default();
     let prompt = PermissionPrompt::new(
@@ -487,7 +487,7 @@ fn republish(waiting: &mut Waiting) {
     let mut agent = waiting.agent.borrow_mut();
     agent.pin_root();
     let before = prompt_head(agent.state());
-    agent.sync_prompts();
+    agent.observe_prompts();
     assert_eq!(prompt_head(agent.state()), before);
 }
 

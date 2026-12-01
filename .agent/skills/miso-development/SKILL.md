@@ -10,7 +10,7 @@ Miso is a minimal, terminal-only, plugin-free coding agent (ADR-0007). Binding d
 ## Repo map
 
 1. Agent (`src/agent/`): owns the Session through `LiveSession`, runs the loop (`agent_loop.rs`), receives `Command`s, publishes Sessions.
-2. UI (`src/ui/`): a 16 ms frame tick over tuirealm components. `component/` miso-free kit (`Memo`, `ScrollList`), `store/` Agent Store, UI Store, Screen, `views/` typed props, `realm/` Model and components.
+2. UI (`src/ui/`): a 16 ms frame tick over tuirealm components. `component/` miso-free kit (`Memo`, `ScrollList`), `store/` Agent Store, UI Store, Screen, `views/` typed props, `realm/` Runtime, App view, steps and components.
 3. Provider and Auth (`src/provider/`, `src/auth/`): models behind `trait Provider`; credentials and OAuth.
 4. Tools and storage (`src/tool/`, `src/agent/tools/`, `src/session_store.rs`): `trait Tool`, scheduler, Session Records.
 5. Composition root `src/app.rs` (`MisoApp`) wires channels, Agent, UI and provider; `src/main.rs` and `src/cli.rs` are the entry points.

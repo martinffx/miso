@@ -28,14 +28,14 @@ ADR-0008 says `update` is the one place UI state changes, but a draw also record
 - Idle CPU runs at the frame rate: the loop wakes 60 times a second even when nothing changed.
 - An unchanged draw is not free: ratatui writes no cells, but each draw still writes about 25 bytes (SGR reset, cursor hide) and flushes the tty, so an idle Miso writes to the terminal about 60 times a second (before this ADR, about 4). Accepted.
 - Component handlers are no longer pure: state changes in `on`, in the frame steps and in a component's own draw.
-- Layout depends on state lifted into the UI Store (checklist expansion, the frame phase, the inspected child), and the open picker is to move there; today a root object still holds the pickers. The amendment commits to the Screen reading the stores only, with no component or root object holding state for it, delivered across the four stacked PRs of the spec.
+- Layout depends on state lifted into the UI Store (checklist expansion, the frame phase, the inspected child), and the open picker lives there too. The Screen reads the stores only, with no component or root object holding state for it (delivered by the amendment below).
 - A keypress or a publish shows up to one frame (16 ms) later; each event is still handled fully, one per `app.tick`, before the next.
-- A component acts on the stores it holds and returns no message for state it can reach; `UiMsg` narrows to `Tick` and background results only (see the 2026-11-28 amendment), delivered across the four stacked PRs of the spec.
+- A component acts on the stores it holds and returns no message for state it can reach; `UiMsg` narrows to `Tick` and background results only (see the 2026-11-28 amendment).
 - Resolves miso-tksp by ownership, not by rule: the prompt's arming (`Arming` in `src/ui/realm/components/prompt.rs`) is the prompt component's own state.
 
 ## Amendment 2026-11-28: leaf stores and no root Model
 
-Refines the Decision; the spec is [`docs/specs/2026-11-27-model-god-object/design.md`](../specs/2026-11-27-model-god-object/design.md). `src/ui/realm/model.rs` had become the hub this ADR rejected: it held the Composer, the prompt band, the pickers, the Stream Section and `AgentViews`, and pushed state into components. It is being deleted, across the four stacked PRs of the spec.
+Refines the Decision; the spec is [`docs/specs/2026-11-27-model-god-object/design.md`](../specs/2026-11-27-model-god-object/design.md). `src/ui/realm/model.rs` had become the hub this ADR rejected: it held the Composer, the prompt band, the pickers, the Stream Section and `AgentViews`, and pushed state into components. It was deleted across the four stacked PRs of the spec.
 
 - **Stores never call stores.** Every store is a leaf: none holds or calls another, so a `Shared` (`RefCell`) double borrow cannot be written. A component, a step or the Runtime that changes two stores calls each in turn (submit is an Agent Store call, then a Composer Store call).
 - **Store or local.** State goes in a store only if someone besides its owner reads it: the layout, the Screen, a step or another component. Otherwise it is component-local (picker query and rows, prompt tabs and arming, the Inspector's scroll).
@@ -43,5 +43,5 @@ Refines the Decision; the spec is [`docs/specs/2026-11-27-model-god-object/desig
 - **The Composer is a controlled input.** Its draft, cursor, history and argument hint live in a Composer Store. The Composer edits its plain text editor, dispatches `edit`, and resets the editor when the store's draft is no longer the one it last synced, so other writers write the store directly.
 - **The Agent Store is the agent client.** It holds everything the UI knows about the Agent: the pinned Session, awaiting submission, pending model, waiting prompts and child agents. Prompts select their payloads and dispatch `decide` and `reply`.
 - **`AgentViews` is reversed** (miso-n7i6.45): it is deleted. Child agents and delivered results move to the Agent Store; hidden and inspected children to the UI Store; scroll to the Inspector.
-- **`UiMsg` narrows** to `Tick` and background results. Components no longer return intent messages and `Model::handle` goes.
+- **`UiMsg` narrows** to `Tick` and background results. Components no longer return intent messages and `Model::handle` is gone.
 - **Pickers.** A Picker is a component driven by a UI Store open request. Modal pickers take focus; inline pickers (`/`, `@`) leave it with the Composer, which forwards navigation keys through the UI Store.

@@ -74,7 +74,7 @@ pub(crate) fn publish_child(
     fixture.live.update(|root| root.live_mut().put_child(child));
     store.pin_root();
     let before = children_slice(store.state());
-    store.sync_children();
+    store.observe_children();
     !Arc::ptr_eq(&before, &children_slice(store.state()))
 }
 
