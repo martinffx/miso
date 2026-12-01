@@ -439,7 +439,7 @@ fn startup_runs_one_probe() {
         calls.clone(),
         Some(git_snapshot(Some("main"), Some((0, 0)))),
     ));
-    model.update(UiMsg::Quit);
+    model.request_quit();
 
     model.run().unwrap();
     // The run's own frame may already have drained the result, so frame until it shows.

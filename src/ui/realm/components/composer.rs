@@ -4,9 +4,10 @@ use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::layout::Measure;
+use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::types::{SubmissionSource, UiMsg};
-use crate::ui::store::agent::{agent_gone, awaiting, composer_free};
+use crate::ui::store::agent::{agent_gone, awaiting, composer_free, mode};
 use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnInputs, TurnOverride, TurnSummary};
 use crate::ui::store::ui::{
     ActiveTheme, PickerKey, PickerRequest, UiAction, modal_picker_open, picker_open, picker_opens,
@@ -91,6 +92,9 @@ pub struct Composer {
     interrupter: Interrupter,
     /// How many picker requests the cursor was last restarted for.
     picker_opens_seen: u64,
+    /// The modes Shift-Tab cycles through, and the mode in force until a Session says otherwise.
+    modes: Vec<ModeCatalogEntry>,
+    startup_mode: String,
 }
 
 /// Sends `text` to the Agent unchanged and records the submission as awaiting its answer. The
@@ -161,6 +165,8 @@ impl Composer {
             theme_name: name,
             turn,
             picker_opens_seen: 0,
+            modes: Vec::new(),
+            startup_mode: String::new(),
         }
     }
 
@@ -175,11 +181,35 @@ impl Composer {
         )
     }
 
+    /// Shift-Tab cycles through `modes`, starting from `startup_mode` until a Session carries one.
+    pub(crate) fn with_modes(mut self, modes: Vec<ModeCatalogEntry>, startup_mode: String) -> Self {
+        self.modes = modes;
+        self.startup_mode = startup_mode;
+        self
+    }
+
     /// Reads time from `clock` instead of the wall clock.
     pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
         self.interrupter = self.interrupter.with_clock(clock.clone());
         self.editor = self.editor.with_clock(clock);
         self
+    }
+
+    /// Sends the next mode, without submitting the draft. Ignored while a Modal picker is open
+    /// or no modes are known.
+    fn cycle_mode(&self) {
+        if self.ui.borrow().select(modal_picker_open) || self.modes.is_empty() {
+            return;
+        }
+        let current = mode(&self.agent.borrow(), &self.startup_mode);
+        let next = self
+            .modes
+            .iter()
+            .position(|candidate| candidate.id == current)
+            .map_or(0, |index| (index + 1) % self.modes.len());
+        self.agent
+            .borrow_mut()
+            .set_mode(self.modes[next].id.clone());
     }
 
     /// An interrupt key. The prompt owns the keys once it is drawn, so one that reaches the
@@ -604,7 +634,10 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                 self.interrupt(source);
                 None
             }
-            ComposerAction::CycleMode => Some(UiMsg::CycleMode),
+            ComposerAction::CycleMode => {
+                self.cycle_mode();
+                None
+            }
             ComposerAction::Edit(edit) => {
                 let result = self.editor.edit(&edit);
                 self.edited(result);

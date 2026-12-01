@@ -114,21 +114,6 @@ pub(crate) enum PanelOutcome<K> {
     Interrupt,
 }
 
-/// The message for one key press a mounted prompt took.
-pub(crate) fn prompt_msg(
-    key: &KeyEvent,
-    event: impl FnOnce(&KeyEvent) -> Option<PromptEvent>,
-) -> Option<crate::ui::realm::types::UiMsg> {
-    let PromptEvent::Msg(msg) = event(key)?;
-    Some(msg)
-}
-
-/// What an adapter hands the model after a key press.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum PromptEvent {
-    Msg(crate::ui::realm::types::UiMsg),
-}
-
 /// What the user has entered on one tab.
 #[derive(Debug, Default, Clone)]
 struct Draft {

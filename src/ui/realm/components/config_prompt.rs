@@ -13,8 +13,7 @@ use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 
 use super::prompt::{
-    BodyLine, Clock, PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState,
-    prompt_msg,
+    BodyLine, Clock, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState,
 };
 use crate::agent::protocol::ProviderEntry;
 use crate::agent::shell_permissions::PermissionRule;
@@ -25,7 +24,7 @@ use crate::config::{
 };
 use crate::ui::realm::slash::{ModeCatalogEntry, theme_catalog};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{UiAction, config_opening, theme};
+use crate::ui::store::ui::{ActiveTheme, UiAction, config_opening, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use ratatui::{Frame, layout::Rect};
@@ -540,7 +539,7 @@ impl ConfigPrompt {
 
     // --- keys -------------------------------------------------------------------------------
 
-    pub(crate) fn on_key(&mut self, key: &KeyEvent) -> Option<PromptEvent> {
+    pub(crate) fn on_key(&mut self, key: &KeyEvent) {
         self.sync();
         // A typed key clears the error hung under the editor.
         if let Some(tab) = self.panel.selected()
@@ -558,9 +557,10 @@ impl ConfigPrompt {
             self.views.remove(&tab);
             self.panel.close_editor();
         }
-        match outcome? {
-            PanelOutcome::Commit { key, option, note } => self.commit(key, option, &note),
-            PanelOutcome::Interrupt => self.back(),
+        match outcome {
+            Some(PanelOutcome::Commit { key, option, note }) => self.commit(key, option, &note),
+            Some(PanelOutcome::Interrupt) => self.back(),
+            None => {}
         }
     }
 
@@ -573,27 +573,24 @@ impl ConfigPrompt {
     }
 
     /// Esc: one step back, or close from a form.
-    fn back(&mut self) -> Option<PromptEvent> {
-        let tab = self.panel.selected()?;
+    fn back(&mut self) {
+        let Some(tab) = self.panel.selected() else {
+            return;
+        };
         match self.views.remove(&tab) {
-            None | Some(View::Form) => {
-                self.ui.borrow_mut().dispatch(UiAction::CloseConfig);
-                None
-            }
+            None | Some(View::Form) => self.ui.borrow_mut().dispatch(UiAction::CloseConfig),
             Some(View::Values(values)) => {
                 self.refresh();
                 self.panel.set_draft(tab, values.back, String::new());
-                None
             }
-            Some(View::Editing(_)) => {
-                self.panel.close_editor();
-                None
-            }
+            Some(View::Editing(_)) => self.panel.close_editor(),
         }
     }
 
-    fn commit(&mut self, tab: TabKey, option: usize, note: &str) -> Option<PromptEvent> {
-        let config = self.config.clone()?;
+    fn commit(&mut self, tab: TabKey, option: usize, note: &str) {
+        let Some(config) = self.config.clone() else {
+            return;
+        };
         match self.view_of(tab).clone() {
             View::Form => self.commit_form(tab, option, &config),
             View::Values(values) => self.commit_value(tab, &values, option, &config),
@@ -601,20 +598,17 @@ impl ConfigPrompt {
         }
     }
 
-    fn commit_form(
-        &mut self,
-        tab: TabKey,
-        option: usize,
-        config: &ConfigState,
-    ) -> Option<PromptEvent> {
-        let field = *self.fields.get(&tab)?.get(option)?;
+    fn commit_form(&mut self, tab: TabKey, option: usize, config: &ConfigState) {
+        let Some(&field) = self.fields.get(&tab).and_then(|fields| fields.get(option)) else {
+            return;
+        };
         let locked = match field {
             Field::Setting(key) => config.env_locks.contains_key(&key),
             Field::Provider => config.env_locks.contains_key(&SettingKey::Model),
             Field::Item(..) | Field::Add(_) => false,
         };
         if locked {
-            return None;
+            return;
         }
         let edit = match field {
             Field::Setting(
@@ -629,11 +623,11 @@ impl ConfigPrompt {
             self.views.insert(tab, View::Editing(edit));
             self.panel.set_editor(self.editor_label(tab), None);
             self.panel.open_editor(tab, option, text);
-            return None;
+            return;
         }
-        let values = self.values_for(field, option, config)?;
-        self.show_values(tab, values);
-        None
+        if let Some(values) = self.values_for(field, option, config) {
+            self.show_values(tab, values);
+        }
     }
 
     fn show_values(&mut self, tab: TabKey, values: Values) {
@@ -643,19 +637,15 @@ impl ConfigPrompt {
         self.panel.set_draft(tab, highlight, String::new());
     }
 
-    fn commit_value(
-        &mut self,
-        tab: TabKey,
-        values: &Values,
-        option: usize,
-        config: &ConfigState,
-    ) -> Option<PromptEvent> {
-        let choice = values.choices.get(option)?;
+    fn commit_value(&mut self, tab: TabKey, values: &Values, option: usize, config: &ConfigState) {
+        let Some(choice) = values.choices.get(option) else {
+            return;
+        };
         let setting = match &choice.action {
             Action::ShowModels(provider) => {
                 let models = models_values(*provider, &config.saved.model, values.back);
                 self.show_values(tab, models);
-                return None;
+                return;
             }
             Action::Save(setting) => setting.clone(),
             Action::Remove(list, at) => {
@@ -677,7 +667,7 @@ impl ConfigPrompt {
         option: usize,
         text: &str,
         config: &ConfigState,
-    ) -> Option<PromptEvent> {
+    ) {
         let parsed = match edit {
             Edit::Number(key) => parse_number(key, text),
             Edit::Add(list) => parse_item(list, text).map(|item| {
@@ -693,7 +683,6 @@ impl ConfigPrompt {
             }
             Err(message) => {
                 self.panel.set_editor(self.editor_label(tab), Some(message));
-                None
             }
         }
     }
@@ -705,14 +694,19 @@ impl ConfigPrompt {
         self.panel.set_draft(tab, highlight, String::new());
     }
 
-    /// Sends the setting to the Agent. A theme also asks the Model to show it at once.
-    fn save(&mut self, setting: Setting) -> Option<PromptEvent> {
+    /// Sends the setting to the Agent. A theme is also shown at once, through the UI Store.
+    fn save(&mut self, setting: Setting) {
         let theme = match &setting {
             Setting::Theme(name) => Some(name.clone()),
             _ => None,
         };
         self.agent.borrow_mut().set_setting(setting);
-        theme.map(|name| PromptEvent::Msg(UiMsg::ApplyTheme(name)))
+        if let Some(name) = theme {
+            let active = ActiveTheme::named(&name);
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::Theme(Box::new(active)));
+        }
     }
 
     pub(crate) fn view(&mut self, frame: &mut Frame, area: Rect) {
@@ -883,7 +877,8 @@ impl Component for ConfigMount {
 impl AppComponent<UiMsg, NoUserEvent> for ConfigMount {
     fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
         let key = event.as_keyboard()?;
-        prompt_msg(key, |key| self.0.borrow_mut().on_key(key))
+        self.0.borrow_mut().on_key(key);
+        None
     }
 }
 

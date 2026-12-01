@@ -387,6 +387,36 @@ impl<T> ModelOpts<T> {
 }
 
 impl<T: MisoTerminal> Model<T> {
+    /// Makes `name` the active theme, as the Config Prompt does when one is chosen.
+    pub(super) fn apply_theme(&mut self, name: &str) {
+        let active = ActiveTheme::named(name);
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::Theme(Box::new(active)));
+    }
+
+    pub(super) fn close_picker(&mut self) {
+        self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
+    }
+
+    pub(super) fn permissions_open(&self) -> bool {
+        self.ui
+            .borrow()
+            .select(crate::ui::store::ui::permissions_open)
+    }
+
+    pub(super) fn awaiting_any(&self) -> bool {
+        crate::ui::store::agent::awaiting(self.agent.borrow().state()).is_some()
+    }
+
+    pub(super) fn waiting_prompt(&self) -> Option<PromptKind> {
+        steps::waiting_prompt_kind(&self.agent)
+    }
+
+    pub(super) fn prompt_active(&self) -> bool {
+        self.waiting_prompt().is_some()
+    }
+
     pub(super) fn new_test(opts: ModelOpts<T>) -> ApplicationResult<Self> {
         let parts = ModelParts {
             listener_cfg: EventListenerCfg::default(),

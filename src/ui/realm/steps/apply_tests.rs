@@ -1,0 +1,415 @@
+//! The steps driven through real stores and a real Live Session: what a publish does to the
+//! stores and the Commands it sends. Asserted through selectors, never private fields.
+
+use super::*;
+use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, Command, UiPicker};
+use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus, UserMessage};
+use crate::ui::realm::types::SubmissionSource;
+use crate::ui::store::agent::{awaiting, pending_model};
+use crate::ui::store::test_support::LiveFixture;
+use crate::ui::store::turn::TurnAction;
+use crate::ui::store::ui::{PickerRequest, UiAction, permissions_open, picker_open, quit};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+struct Rig {
+    fixture: LiveFixture,
+    agent: Shared<AgentStore>,
+    ui: Shared<UiStore>,
+    composer: Shared<ComposerStore>,
+    cursors: Cursors,
+    observed: Option<Session>,
+    sent: UnboundedReceiver<Command>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let fixture = LiveFixture::new();
+        let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+        let agent = Shared::new(AgentStore::new(fixture.view.clone(), tx));
+        Self {
+            fixture,
+            agent,
+            ui: Shared::default(),
+            composer: Shared::new(ComposerStore::new(Arc::default())),
+            cursors: Cursors::default(),
+            observed: None,
+            sent,
+        }
+    }
+
+    /// The Agent changes its Session, the UI pins it and runs the steps once; returns whether
+    /// the keyboard is to be given again.
+    fn publish(&mut self, change: impl FnOnce(&mut Session)) -> bool {
+        self.fixture.live.update(change);
+        self.observe()
+    }
+
+    /// The Agent starts another Session.
+    fn publish_new_session(&mut self) -> bool {
+        let fresh = Session::default();
+        self.fixture
+            .live
+            .update(|current| current.live_mut().reset_for_new_session());
+        self.fixture.live.publish(&fresh);
+        self.observe()
+    }
+
+    /// What a frame does with the Session: the steps, then the shown-prompt step that follows
+    /// them when the keys are derived.
+    fn observe(&mut self) -> bool {
+        self.agent.borrow_mut().pin_root();
+        let session = self.agent.borrow().select(Session::clone).unwrap();
+        let previous = self.observed.replace(session.clone());
+        let refocus = apply(
+            previous.as_ref(),
+            &session,
+            &self.agent,
+            &self.ui,
+            &self.composer,
+            &mut self.cursors,
+        );
+        shown_prompt(&mut self.cursors, &self.agent, &self.ui);
+        refocus
+    }
+
+    /// Types `text` and submits it as the Composer does; returns the submission id.
+    fn submit(&mut self, text: &str) -> uuid::Uuid {
+        self.composer.borrow_mut().edit(text, text.len());
+        let source = SubmissionSource::Composer { draft: text.into() };
+        let id = self.agent.borrow_mut().submit(text.into(), source).unwrap();
+        self.sent.try_recv().unwrap();
+        id
+    }
+
+    fn draft(&self) -> String {
+        self.composer.borrow().draft().to_string()
+    }
+
+    fn notice(&self) -> Option<String> {
+        self.ui.borrow().select(|state| state.turn.notice.clone())
+    }
+
+    fn dispatch(&self, action: UiAction) {
+        self.ui.borrow_mut().dispatch(action);
+    }
+
+    fn sent(&mut self) -> Vec<Command> {
+        std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
+    }
+}
+
+fn rejected_turn(session: &mut Session, text: &str) {
+    let id = session
+        .create_pending_user_turn(UserMessage::new(text))
+        .unwrap();
+    session.reject_user_turn(id).unwrap();
+}
+
+fn asking(session: &mut Session) {
+    let input = serde_json::json!({"questions":[{"id":"a","question":"Pick","options":[{"label":"Rust"}]}]}).to_string();
+    let item = Item::Tool(ToolItem::fixture_asked(input).with_id(uuid::Uuid::new_v4()));
+    session
+        .turns_mut_for_test()
+        .push(Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::AwaitingToolResponse,
+            chrono::Utc::now(),
+            vec![item],
+        )));
+}
+
+#[test]
+fn an_unchanged_session_runs_no_step() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    rig.dispatch(UiAction::Turn(TurnAction::Notice(Some("kept".into()))));
+    rig.composer.borrow_mut().edit("typing", 6);
+
+    let refocus = rig.observe();
+
+    assert!(!refocus);
+    assert_eq!(rig.notice().as_deref(), Some("kept"));
+    assert_eq!(rig.draft(), "typing");
+    assert_eq!(rig.sent(), vec![]);
+}
+
+#[test]
+fn a_new_session_forgets_what_the_last_one_showed_and_asks_for_the_keyboard() {
+    let mut rig = Rig::new();
+    assert!(!rig.publish(|_| {}), "a first Session replaces nothing");
+    rig.dispatch(UiAction::Turn(TurnAction::Notice(Some("old".into()))));
+    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
+
+    assert!(rig.publish_new_session());
+
+    assert_eq!(rig.notice(), None);
+    assert_eq!(rig.ui.borrow().select(|state| state.turn.hold), None);
+}
+
+#[test]
+fn an_accepted_turn_clears_the_unchanged_draft_once_and_records_history() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let id = rig.submit("hello");
+
+    let refocus = rig.publish(|session| {
+        session
+            .live_mut()
+            .set_submission(id, Ok(AcceptedSubmission::UserTurn))
+    });
+
+    assert!(refocus);
+    assert_eq!(rig.draft(), "");
+    assert!(rig.composer.borrow_mut().older(), "the draft is in history");
+    assert!(awaiting(rig.agent.borrow().state()).is_none());
+}
+
+#[test]
+fn an_edited_draft_survives_the_acceptance_of_what_was_sent() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let id = rig.submit("hello");
+    rig.composer.borrow_mut().edit("hello again", 11);
+
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_submission(id, Ok(AcceptedSubmission::UserTurn))
+    });
+
+    assert_eq!(rig.draft(), "hello again");
+}
+
+#[test]
+fn a_rejected_submission_shows_the_failure_and_keeps_the_draft() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let id = rig.submit("hello");
+
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_submission(id, Err(AgentError::Other("no".into())))
+    });
+
+    assert_eq!(rig.draft(), "hello");
+    assert!(rig.notice().unwrap().contains("no"));
+}
+
+#[test]
+fn a_builtin_outcome_opens_a_picker_the_permissions_panel_or_quits() {
+    for (builtin, check) in [
+        (
+            Builtin::OpenPicker(UiPicker::Themes),
+            (|rig: &Rig| rig.ui.borrow().select(picker_open).is_some()) as fn(&Rig) -> bool,
+        ),
+        (Builtin::OpenPermissions, |rig| {
+            rig.ui.borrow().select(permissions_open)
+        }),
+        (Builtin::Exit, |rig| rig.ui.borrow().select(quit)),
+    ] {
+        let mut rig = Rig::new();
+        rig.publish(|_| {});
+        let id = rig.submit("/builtin");
+        let refocus = rig.publish(|session| {
+            session
+                .live_mut()
+                .set_submission(id, Ok(AcceptedSubmission::Builtin(builtin.clone())))
+        });
+        assert!(check(&rig), "{builtin:?}");
+        assert!(refocus, "{builtin:?}");
+    }
+}
+
+#[test]
+fn a_builtin_does_not_open_over_a_prompt_that_arrived_meanwhile() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let id = rig.submit("/theme");
+
+    rig.publish(|session| {
+        asking(session);
+        session.live_mut().set_submission(
+            id,
+            Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(
+                UiPicker::Themes,
+            ))),
+        )
+    });
+
+    assert_eq!(rig.ui.borrow().select(picker_open), None);
+}
+
+#[test]
+fn restored_turns_land_ahead_of_the_draft_and_are_acknowledged_once() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    rig.composer.borrow_mut().edit("next", 4);
+
+    rig.publish(|session| rejected_turn(session, "old"));
+
+    assert_eq!(rig.draft(), "old\n\nnext");
+    let acks = rig
+        .sent()
+        .into_iter()
+        .filter(|command| matches!(command, Command::AcknowledgeRestoration { .. }))
+        .count();
+    assert_eq!(acks, 1);
+    rig.publish(|_| {});
+    assert_eq!(rig.draft(), "old\n\nnext");
+}
+
+#[test]
+fn a_settling_publish_clears_the_draft_before_its_restorations_land() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let id = rig.submit("hello");
+
+    rig.publish(|session| {
+        rejected_turn(session, "old");
+        session
+            .live_mut()
+            .set_submission(id, Ok(AcceptedSubmission::UserTurn));
+    });
+
+    assert_eq!(rig.draft(), "old", "settle first, then restore");
+}
+
+#[test]
+fn restorations_wait_while_a_submission_awaits_and_land_after_it_settles() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let id = rig.submit("hello");
+
+    rig.publish(|session| rejected_turn(session, "old"));
+    assert_eq!(rig.draft(), "hello", "held while awaiting");
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_submission(id, Ok(AcceptedSubmission::UserTurn))
+    });
+
+    assert_eq!(rig.draft(), "old");
+}
+
+#[test]
+fn a_prompt_appearing_closes_the_picker_once() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    rig.dispatch(UiAction::OpenPicker(PickerRequest::Themes));
+
+    rig.publish(asking);
+    assert_eq!(rig.ui.borrow().select(picker_open), None);
+
+    // The prompt on screen is not a new appearance: a picker asked for now stays.
+    rig.dispatch(UiAction::OpenPicker(PickerRequest::Themes));
+    rig.publish(|session| session.set_model("openai/other".parse().unwrap()));
+    assert!(rig.ui.borrow().select(picker_open).is_some());
+}
+
+#[test]
+fn a_preparation_failure_is_shown_once_per_batch_and_an_agent_error_shows_over_it() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let failures = || {
+        vec![crate::agent::protocol::PreparationFailure {
+            token: "@missing".into(),
+            reason: crate::agent::protocol::PreparationFailureReason::MissingFile,
+        }]
+    };
+
+    rig.publish(|session| session.live_mut().set_preparation_failures(failures()));
+    assert_eq!(rig.notice().as_deref(), Some("@missing: file not found"));
+
+    rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
+    rig.publish(|session| session.set_model("openai/other".parse().unwrap()));
+    assert_eq!(rig.notice(), None, "the same batch is not reported again");
+
+    rig.publish(|session| session.live_mut().set_preparation_failures(failures()));
+    assert_eq!(rig.notice().as_deref(), Some("@missing: file not found"));
+}
+
+#[test]
+fn an_agent_error_drops_the_pending_model_once_and_a_later_pick_survives_it() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let other: crate::config::ModelId = "openai/other".parse().unwrap();
+    let startup = Some(other.provider());
+    rig.agent.borrow_mut().set_model(other.clone(), startup);
+    rig.sent();
+    assert!(pending_model(rig.agent.borrow().state()).is_some());
+
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_error(AgentError::Other("rejected".into()))
+    });
+    assert!(pending_model(rig.agent.borrow().state()).is_none());
+
+    rig.agent.borrow_mut().set_model(other, startup);
+    rig.publish(|session| session.live_mut().set_mode("plan"));
+    assert!(
+        pending_model(rig.agent.borrow().state()).is_some(),
+        "the handled error does not clear a newer pick"
+    );
+}
+
+#[test]
+fn the_interrupted_hold_is_released_once_the_cancelled_turn_settles() {
+    let turn =
+        |status| Turn::Assistant(AssistantTurn::for_test(status, chrono::Utc::now(), vec![]));
+    let mut rig = Rig::new();
+    rig.publish(|session| {
+        session
+            .turns_mut_for_test()
+            .push(turn(TurnStatus::Streaming))
+    });
+    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
+    let hold = |rig: &Rig| rig.ui.borrow().select(|state| state.turn.hold);
+
+    // The Agent drains the cancelled stream: the turn inputs move, the turn is still open.
+    rig.publish(|session| {
+        session.turns_mut_for_test().clear();
+        session
+            .turns_mut_for_test()
+            .push(turn(TurnStatus::Streaming));
+    });
+    assert_eq!(hold(&rig), Some(0));
+
+    // A publish that moves no turn input does not release it either.
+    rig.publish(|session| session.live_mut().set_mode("plan"));
+    assert_eq!(hold(&rig), Some(0));
+
+    rig.publish(|session| {
+        session.turns_mut_for_test().clear();
+        session
+            .turns_mut_for_test()
+            .push(turn(TurnStatus::Finalized));
+    });
+    assert_eq!(hold(&rig), None);
+}
+
+#[test]
+fn the_root_and_each_child_report_their_own_preparation_batch_once() {
+    let batch = |token: &str| {
+        vec![crate::agent::protocol::PreparationFailure {
+            token: token.into(),
+            reason: crate::agent::protocol::PreparationFailureReason::MissingFile,
+        }]
+    };
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    assert_eq!(rig.notice(), None, "an empty batch reports nothing");
+
+    rig.publish(|session| {
+        session.live_mut().set_preparation_failures(batch("@root"));
+        let mut child = Session::default();
+        child.live_mut().set_preparation_failures(batch("@child"));
+        session.live_mut().put_child(child);
+    });
+    // Both are reported; the child's, listed after the root's, is the one left on show.
+    assert_eq!(rig.notice().as_deref(), Some("@child: file not found"));
+
+    rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
+    rig.publish(|session| session.live_mut().set_mode("plan"));
+    assert_eq!(rig.notice(), None);
+}

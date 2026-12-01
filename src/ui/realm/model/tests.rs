@@ -1,9 +1,9 @@
 use super::*;
-use crate::agent::protocol::{Command, Decision, ProviderEntry};
+use crate::agent::protocol::{Command, Decision, DecisionRejection, ProviderEntry};
 use crate::agent::types::{
-    AssistantTurn, AssistantTurnStatus, CallSettings, Item, ReasoningItem, ReasoningItemStatus,
-    ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
-    UserTurnStatus,
+    AssistantTurn, AssistantTurnStatus, CallSettings, Item, PromptFailure, ReasoningItem,
+    ReasoningItemStatus, ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
+    UserMessage, UserTurn, UserTurnStatus,
 };
 use crate::auth::CredentialStatus;
 use crate::ui::realm::components::activity::ActivityRow;
@@ -14,7 +14,7 @@ use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::file_reference::FileReference;
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::slash::PickerKind;
-use crate::ui::realm::types::{Id, UiMsg};
+use crate::ui::realm::types::{Id, SubmissionSource, UiMsg};
 use crate::ui::store::ui::modal_picker_open;
 use crate::ui::views::projection::render_session_lines_with_style;
 use chrono::{DateTime, Utc};

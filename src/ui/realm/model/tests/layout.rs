@@ -29,7 +29,8 @@ fn process_realm_messages_updates_model_without_old_msg_channel() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.process_realm_messages(vec![UiMsg::Tick, UiMsg::Quit]);
+    model.process_realm_messages(vec![UiMsg::Tick]);
+    model.request_quit();
 
     assert!(model.quit());
 }

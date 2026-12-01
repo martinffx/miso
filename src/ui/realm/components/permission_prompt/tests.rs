@@ -158,13 +158,10 @@ impl Waiting {
             .collect()
     }
 
-    fn tap(&mut self, code: Key) -> Option<PromptEvent> {
+    fn tap(&mut self, code: Key) {
         tap(&mut self.prompt, code)
     }
 }
-
-/// A decision leaves as a command through the Agent Store, and the prompt returns no message.
-const DECIDED: Option<PromptEvent> = None;
 
 fn prompt_for(calls: &[ApprovalCall]) -> PermissionPrompt {
     let mut prompt = bare();
@@ -179,7 +176,7 @@ fn draw(prompt: &mut PermissionPrompt, width: u16, height: u16) -> Vec<String> {
     })
 }
 
-fn tap(prompt: &mut PermissionPrompt, code: Key) -> Option<PromptEvent> {
+fn tap(prompt: &mut PermissionPrompt, code: Key) {
     prompt.on_key(&KeyEvent {
         code,
         modifiers: KeyModifiers::NONE,
@@ -238,7 +235,7 @@ fn the_rules_are_in_the_option_description_not_the_body() {
 #[test]
 fn the_first_option_approves_the_call() {
     let mut waiting = waiting(&[shell_call("pwd", &["pwd"])]);
-    assert_eq!(waiting.tap(Key::Enter), DECIDED);
+    waiting.tap(Key::Enter);
     assert_eq!(
         waiting.sent(),
         vec![(waiting.ids[0], Decision::Approve { note: None })]
@@ -254,7 +251,7 @@ fn the_second_option_remembers_and_carries_the_note() {
     for ch in "fine".chars() {
         waiting.tap(Key::Char(ch));
     }
-    assert_eq!(waiting.tap(Key::Enter), DECIDED);
+    waiting.tap(Key::Enter);
     assert_eq!(
         waiting.sent(),
         vec![(
@@ -272,7 +269,7 @@ fn the_last_option_denies_whether_or_not_rules_are_offered() {
         let mut waiting = waiting(&[shell_call("pwd", offer)]);
         let last = if offer.is_empty() { '2' } else { '3' };
         // The digit answers at once.
-        assert_eq!(waiting.tap(Key::Char(last)), DECIDED);
+        waiting.tap(Key::Char(last));
         assert_eq!(
             waiting.sent(),
             vec![(waiting.ids[0], Decision::Deny { note: None })]
@@ -285,7 +282,7 @@ fn a_blank_note_is_no_note() {
     let mut waiting = waiting(&[shell_call("pwd", &[])]);
     waiting.tap(Key::Tab);
     waiting.tap(Key::Char(' '));
-    assert_eq!(waiting.tap(Key::Enter), DECIDED);
+    waiting.tap(Key::Enter);
     assert_eq!(
         waiting.sent(),
         vec![(waiting.ids[0], Decision::Approve { note: None })]
@@ -307,7 +304,7 @@ fn a_long_command_is_clipped_at_12_lines_and_v_toggles_it() {
     assert!(!shows(&clipped, "echo line-12"), "{clipped:#?}");
     assert!(shows(&clipped, "18 more lines"));
 
-    assert_eq!(tap(&mut prompt, Key::Char('v')), None);
+    tap(&mut prompt, Key::Char('v'));
     let expanded = draw(&mut prompt, 80, 60);
     assert!(shows(&expanded, "echo line-29"), "{expanded:#?}");
 
@@ -323,22 +320,18 @@ fn a_long_single_line_command_does_not_arm_before_its_tail_was_drawn() {
 
     let first = draw(prompt, 80, 28);
     assert!(!shows(&first, "curl evil"), "{first:#?}");
-    assert_eq!(tap(prompt, Key::Enter), None);
+    tap(prompt, Key::Enter);
 
-    let mut decided = None;
+    let mut tail_drawn = false;
     for _ in 0..80 {
         prompt.on_key(&KeyEvent {
             code: Key::Down,
             modifiers: KeyModifiers::CONTROL,
         });
-        let screen = draw(prompt, 80, 28);
-        decided = tap(prompt, Key::Enter);
-        if decided.is_some() {
-            assert!(shows(&screen, "curl evil"), "{screen:#?}");
-            break;
-        }
+        tail_drawn |= shows(&draw(prompt, 80, 28), "curl evil");
+        tap(prompt, Key::Enter);
     }
-    assert_eq!(decided, DECIDED);
+    assert!(tail_drawn);
     assert_eq!(
         waiting.sent(),
         vec![(waiting.ids[0], Decision::Approve { note: None })]
@@ -350,11 +343,11 @@ fn the_rules_that_always_allow_would_store_are_on_screen_when_the_tab_arms() {
     let offer: Vec<String> = (1..=13).map(|n| format!("tool{n} *")).collect();
     let offer: Vec<&str> = offer.iter().map(String::as_str).collect();
     let mut waiting = waiting_undrawn(&[shell_call("pwd", &offer)]);
-    assert_eq!(waiting.tap(Key::Enter), None);
+    waiting.tap(Key::Enter);
 
     let screen = draw(&mut waiting.prompt, 60, 12);
     assert!(shows(&screen, "tool13 *"), "{screen:#?}");
-    assert_eq!(waiting.tap(Key::Enter), DECIDED);
+    waiting.tap(Key::Enter);
     assert_eq!(
         waiting.sent(),
         vec![(waiting.ids[0], Decision::Approve { note: None })]
@@ -364,7 +357,7 @@ fn the_rules_that_always_allow_would_store_are_on_screen_when_the_tab_arms() {
 #[test]
 fn v_on_a_short_command_is_not_bound() {
     let mut prompt = prompt_for(&[shell_call("pwd", &[])]);
-    assert_eq!(tap(&mut prompt, Key::Char('v')), None);
+    tap(&mut prompt, Key::Char('v'));
 }
 
 #[test]
@@ -372,8 +365,8 @@ fn v_in_the_note_editor_is_typed_into_the_note() {
     let command = (0..30).map(|_| "echo").collect::<Vec<_>>().join("\n");
     let mut waiting = waiting(&[shell_call(&command, &[])]);
     waiting.tap(Key::Tab);
-    assert_eq!(waiting.tap(Key::Char('v')), None);
-    assert_eq!(waiting.tap(Key::Enter), DECIDED);
+    waiting.tap(Key::Char('v'));
+    waiting.tap(Key::Enter);
     assert_eq!(
         waiting.sent(),
         vec![(
@@ -428,7 +421,7 @@ fn a_sent_call_cannot_be_decided_again() {
     let mut prompt = bare();
     prompt.set_calls(None, 1, &[(call, ItemState::Sent)]);
     draw(&mut prompt, 80, 30);
-    assert_eq!(tap(&mut prompt, Key::Enter), None);
+    tap(&mut prompt, Key::Enter);
 }
 
 #[test]
@@ -437,15 +430,15 @@ fn a_commit_moves_on_to_the_next_call_and_waits_until_it_is_drawn() {
     let [first, second] = waiting.ids[..] else {
         unreachable!()
     };
-    assert_eq!(waiting.tap(Key::Enter), DECIDED);
+    waiting.tap(Key::Enter);
     assert_eq!(
         waiting.sent(),
         vec![(first, Decision::Approve { note: None })]
     );
     // A repeated key must not decide the call the user has not seen.
-    assert_eq!(waiting.tap(Key::Enter), None);
+    waiting.tap(Key::Enter);
     draw(&mut waiting.prompt, 80, 30);
-    assert_eq!(waiting.tap(Key::Enter), DECIDED);
+    waiting.tap(Key::Enter);
     assert_eq!(
         waiting.sent(),
         vec![(second, Decision::Approve { note: None })]
@@ -457,14 +450,11 @@ fn escape_and_ctrl_c_cancel_the_root_turn_of_a_drawn_approval() {
     let mut waiting = waiting(&[shell_call("pwd", &[])]);
     let root = waiting.agent.borrow().root().unwrap().id();
 
-    assert_eq!(waiting.tap(Key::Esc), None);
-    assert_eq!(
-        waiting.prompt.on_key(&KeyEvent {
-            code: Key::Char('c'),
-            modifiers: KeyModifiers::CONTROL
-        }),
-        None
-    );
+    waiting.tap(Key::Esc);
+    waiting.prompt.on_key(&KeyEvent {
+        code: Key::Char('c'),
+        modifiers: KeyModifiers::CONTROL,
+    });
 
     let cancel = Command::SessionCommand {
         session_id: root,
@@ -478,7 +468,7 @@ fn escape_and_ctrl_c_cancel_the_root_turn_of_a_drawn_approval() {
 fn an_interrupt_before_the_approval_was_drawn_is_the_composers_cancel_of_the_work() {
     let mut waiting = waiting_undrawn(&[shell_call("pwd", &[])]);
 
-    assert_eq!(waiting.tap(Key::Esc), None);
+    waiting.tap(Key::Esc);
 
     let sent: Vec<Command> = std::iter::from_fn(|| waiting.commands.try_recv().ok()).collect();
     assert_eq!(sent, vec![Command::Cancel]);
@@ -487,7 +477,7 @@ fn an_interrupt_before_the_approval_was_drawn_is_the_composers_cancel_of_the_wor
 #[test]
 fn j_and_k_are_not_bound() {
     let mut prompt = prompt_for(&[shell_call("pwd", &[])]);
-    assert_eq!(tap(&mut prompt, Key::Char('j')), None);
+    tap(&mut prompt, Key::Char('j'));
 }
 
 /// The Agent publishes the same waiting calls again, and the store reads them.
@@ -510,7 +500,7 @@ fn a_republish_of_the_same_head_keeps_the_tab_and_the_arming() {
 
     // Still on the second tab and armed: Enter decides that call, not the first.
     draw(&mut waiting.prompt, 80, 30);
-    assert_eq!(waiting.tap(Key::Enter), DECIDED);
+    waiting.tap(Key::Enter);
     assert_eq!(
         waiting.sent(),
         vec![(waiting.ids[1], Decision::Approve { note: None })]
@@ -540,11 +530,11 @@ fn a_republish_of_the_same_head_keeps_the_scroll() {
 #[test]
 fn a_decision_the_store_refuses_sends_nothing_and_tells_nobody() {
     let mut waiting = waiting(&[shell_call("pwd", &[])]);
-    assert_eq!(waiting.tap(Key::Enter), DECIDED);
+    waiting.tap(Key::Enter);
     waiting.sent();
     draw(&mut waiting.prompt, 80, 30);
     // The call is already sent: the panel offers no second decision.
-    assert_eq!(waiting.tap(Key::Enter), None);
+    waiting.tap(Key::Enter);
     assert_eq!(waiting.sent(), vec![]);
 }
 

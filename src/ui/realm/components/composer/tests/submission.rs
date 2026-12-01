@@ -44,12 +44,47 @@ fn plain_tab_inserts_indentation_text() {
     assert_eq!(draft(&composer), "    ");
 }
 
-#[test]
-fn backtab_cycles_mode_when_picker_is_inactive() {
-    let mut composer = Composer::detached();
+fn mode_composer(startup: &str) -> (Composer, UnboundedReceiver<Command>) {
+    let (composer, rx) = sending_composer();
+    let modes = vec![
+        ModeCatalogEntry::new("code", "Code"),
+        ModeCatalogEntry::new("plan", "Plan"),
+    ];
+    (composer.with_modes(modes, startup.into()), rx)
+}
 
-    assert_eq!(composer.on(&key(Key::BackTab)), Some(UiMsg::CycleMode));
-    assert!(draft(&composer).is_empty());
+#[test]
+fn backtab_sends_the_next_mode_without_submitting_the_draft() {
+    let (mut composer, mut rx) = mode_composer("code");
+    composer.on(&key(Key::Char('h')));
+
+    assert_eq!(composer.on(&key(Key::BackTab)), None);
+
+    assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".into()));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(draft(&composer), "h");
+}
+
+#[test]
+fn backtab_wraps_around_to_the_first_mode() {
+    let (mut composer, mut rx) = mode_composer("plan");
+
+    composer.on(&key(Key::BackTab));
+
+    assert_eq!(rx.try_recv().unwrap(), Command::SetMode("code".into()));
+}
+
+#[test]
+fn backtab_is_ignored_while_a_modal_picker_is_open() {
+    let (mut composer, mut rx) = mode_composer("code");
+    composer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenPicker(PickerRequest::Modes));
+
+    composer.on(&key(Key::BackTab));
+
+    assert!(rx.try_recv().is_err());
 }
 
 #[test]

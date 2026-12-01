@@ -167,7 +167,7 @@ fn draw(prompt: &mut QuestionPrompt, width: u16, height: u16) -> Vec<String> {
     })
 }
 
-fn tap(prompt: &mut QuestionPrompt, code: Key) -> Option<PromptEvent> {
+fn tap(prompt: &mut QuestionPrompt, code: Key) {
     prompt.on_key(&KeyEvent {
         code,
         modifiers: KeyModifiers::NONE,
@@ -197,12 +197,12 @@ fn answered(pairs: [(&str, QuestionSelection); 2]) -> QuestionReply {
 }
 
 /// Answers tab "a" with its second option and a note, then tab "b" with "None of the above".
-fn answer_both(prompt: &mut QuestionPrompt) -> Option<PromptEvent> {
+fn answer_both(prompt: &mut QuestionPrompt) {
     tap(prompt, Key::Down);
     tap(prompt, Key::Tab);
     type_text(prompt, "because");
     tap(prompt, Key::Tab);
-    assert_eq!(tap(prompt, Key::Char('2')), None);
+    tap(prompt, Key::Char('2'));
     draw(prompt, 80, 24);
     tap(prompt, Key::Char('3'))
 }
@@ -211,7 +211,7 @@ fn answer_both(prompt: &mut QuestionPrompt) -> Option<PromptEvent> {
 fn answering_the_last_tab_sends_one_reply_with_every_selection() {
     let mut asking = asking(1);
     let question = asking.questions().remove(0);
-    assert_eq!(answer_both(&mut asking.prompt), None);
+    answer_both(&mut asking.prompt);
     assert_eq!(
         asking.sent(),
         vec![response(
@@ -235,16 +235,16 @@ fn an_answered_tab_can_be_revised_before_the_reply_goes_out() {
     let mut asking = asking(1);
     let question = asking.questions().remove(0);
     let prompt = &mut asking.prompt;
-    assert_eq!(tap(prompt, Key::Enter), None);
+    tap(prompt, Key::Enter);
     draw(prompt, 80, 24);
 
     // Back to the first tab and pick the second option instead.
     tap(prompt, Key::Left);
     draw(prompt, 80, 24);
-    assert_eq!(tap(prompt, Key::Char('2')), None);
+    tap(prompt, Key::Char('2'));
     draw(prompt, 80, 24);
 
-    assert_eq!(tap(prompt, Key::Enter), None);
+    tap(prompt, Key::Enter);
     assert_eq!(
         asking.sent(),
         vec![response(
@@ -273,13 +273,13 @@ fn an_answered_tab_can_be_revised_before_the_reply_goes_out() {
 fn a_tab_left_unanswered_blocks_the_reply() {
     let question = waiting();
     let mut prompt = prompt_for(&question);
-    assert_eq!(tap(&mut prompt, Key::Enter), None);
+    tap(&mut prompt, Key::Enter);
     draw(&mut prompt, 80, 24);
 
     // Back on the answered tab nothing is sent, and the unanswered one stays open.
     tap(&mut prompt, Key::Left);
     draw(&mut prompt, 80, 24);
-    assert_eq!(tap(&mut prompt, Key::Enter), None);
+    tap(&mut prompt, Key::Enter);
     let screen = draw(&mut prompt, 80, 24);
     assert!(shows(&screen, "□ Header b"), "{screen:#?}");
     assert!(shows(&screen, "✔ Header a"));
@@ -289,9 +289,9 @@ fn a_tab_left_unanswered_blocks_the_reply() {
 fn escape_declines_the_whole_call() {
     let mut asking = asking(1);
     let question = asking.questions().remove(0);
-    assert_eq!(tap(&mut asking.prompt, Key::Enter), None);
+    tap(&mut asking.prompt, Key::Enter);
     draw(&mut asking.prompt, 80, 24);
-    assert_eq!(tap(&mut asking.prompt, Key::Esc), None);
+    tap(&mut asking.prompt, Key::Esc);
     assert_eq!(
         asking.sent(),
         vec![response(&question, QuestionReply::Declined {})]
@@ -305,8 +305,8 @@ fn nothing_is_sent_while_the_reply_is_in_flight() {
     answer_both(&mut prompt);
     prompt.set_question(&question, ItemState::Sent);
     draw(&mut prompt, 80, 24);
-    assert_eq!(tap(&mut prompt, Key::Enter), None);
-    assert_eq!(tap(&mut prompt, Key::Esc), None);
+    tap(&mut prompt, Key::Enter);
+    tap(&mut prompt, Key::Esc);
 }
 
 #[test]
@@ -326,7 +326,7 @@ fn a_failure_reopens_the_prompt_with_the_error_and_keeps_the_drafts() {
     assert!(shows(&screen, "could not save the answer"), "{screen:#?}");
 
     // The same answers go out again without being retyped.
-    assert_eq!(tap(&mut asking.prompt, Key::Enter), None);
+    tap(&mut asking.prompt, Key::Enter);
     assert_eq!(asking.sent(), first);
 }
 
@@ -396,7 +396,7 @@ fn model_text_is_sanitized() {
 fn an_answered_tab_marks_the_recorded_answer_apart_from_the_highlight() {
     let question = waiting();
     let mut prompt = prompt_for(&question);
-    assert_eq!(tap(&mut prompt, Key::Char('2')), None);
+    tap(&mut prompt, Key::Char('2'));
     draw(&mut prompt, 80, 24);
 
     tap(&mut prompt, Key::Left);
@@ -417,7 +417,7 @@ fn an_answered_tab_marks_the_recorded_answer_apart_from_the_highlight() {
 fn escape_before_the_question_was_drawn_is_the_composers_interrupt() {
     let mut asking = asking_undrawn(1);
 
-    assert_eq!(tap(&mut asking.prompt, Key::Esc), None);
+    tap(&mut asking.prompt, Key::Esc);
 
     // The question is not declined: the work waiting on it is cancelled, as the Composer would.
     let sent: Vec<Command> = std::iter::from_fn(|| asking.commands.try_recv().ok()).collect();
@@ -428,13 +428,10 @@ fn escape_before_the_question_was_drawn_is_the_composers_interrupt() {
 fn ctrl_c_declines_like_escape() {
     let mut asking = asking(1);
     let question = asking.questions().remove(0);
-    assert_eq!(
-        asking.prompt.on_key(&KeyEvent {
-            code: Key::Char('c'),
-            modifiers: KeyModifiers::CONTROL
-        }),
-        None
-    );
+    asking.prompt.on_key(&KeyEvent {
+        code: Key::Char('c'),
+        modifiers: KeyModifiers::CONTROL,
+    });
     assert_eq!(
         asking.sent(),
         vec![response(&question, QuestionReply::Declined {})]
@@ -445,7 +442,7 @@ fn ctrl_c_declines_like_escape() {
 fn a_refused_decline_reopens_with_the_error() {
     let mut asking = asking(1);
     let question = asking.questions().remove(0);
-    assert_eq!(tap(&mut asking.prompt, Key::Esc), None);
+    tap(&mut asking.prompt, Key::Esc);
     asking
         .agent
         .borrow_mut()
@@ -458,7 +455,7 @@ fn a_refused_decline_reopens_with_the_error() {
 fn answers_survive_switching_to_another_question_and_back() {
     let (first, second) = (waiting(), waiting());
     let mut prompt = prompt_for(&first);
-    assert_eq!(tap(&mut prompt, Key::Enter), None);
+    tap(&mut prompt, Key::Enter);
 
     prompt.set_question(&second, ItemState::Open);
     assert!(!shows(&draw(&mut prompt, 80, 24), "✔"));
@@ -477,7 +474,7 @@ fn a_question_offered_again_repeats_the_reply_that_was_refused() {
     tap(prompt, Key::Tab);
     tap(prompt, Key::Char('2'));
     draw(prompt, 80, 24);
-    assert_eq!(tap(prompt, Key::Char('3')), None);
+    tap(prompt, Key::Char('3'));
     let original = asking.sent();
     assert_eq!(original.len(), 1);
 
@@ -493,7 +490,7 @@ fn a_question_offered_again_repeats_the_reply_that_was_refused() {
     let rows = draw(&mut asking.prompt, 80, 24);
     assert!(shows(&rows, "disk full"), "{rows:#?}");
 
-    assert_eq!(tap(&mut asking.prompt, Key::Enter), None);
+    tap(&mut asking.prompt, Key::Enter);
     assert_eq!(asking.sent(), original);
 }
 
@@ -503,10 +500,10 @@ fn forgetting_other_sessions_keeps_only_the_answers_of_the_one_given() {
     let new_session = uuid::Uuid::new_v4();
     kept.id.session_id = new_session;
     let mut prompt = prompt_for(&old);
-    assert_eq!(tap(&mut prompt, Key::Enter), None);
+    tap(&mut prompt, Key::Enter);
     prompt.set_question(&kept, ItemState::Open);
     draw(&mut prompt, 80, 24);
-    assert_eq!(tap(&mut prompt, Key::Enter), None);
+    tap(&mut prompt, Key::Enter);
 
     prompt.forget_other_sessions(new_session);
 
@@ -531,7 +528,7 @@ fn a_new_root_session_drops_the_drafts_of_the_one_before_it() {
     let old_id = old.id();
     asking.publish(old.clone());
     draw(&mut asking.prompt, 80, 24);
-    assert_eq!(tap(&mut asking.prompt, Key::Enter), None);
+    tap(&mut asking.prompt, Key::Enter);
     let rows = draw(&mut asking.prompt, 80, 24);
     assert!(shows(&rows, "✔ Header a"), "{rows:#?}");
 
@@ -554,7 +551,7 @@ fn a_republish_of_the_same_question_keeps_the_tab_and_the_drafts() {
     let session = asked(1);
     asking.publish(session.clone());
     draw(&mut asking.prompt, 80, 24);
-    assert_eq!(tap(&mut asking.prompt, Key::Enter), None);
+    tap(&mut asking.prompt, Key::Enter);
     draw(&mut asking.prompt, 80, 24);
 
     asking.publish(session);
@@ -567,7 +564,7 @@ fn a_republish_of_the_same_question_keeps_the_tab_and_the_drafts() {
 fn it_shows_the_failure_text_the_store_holds_for_its_question() {
     let mut asking = asking(1);
     let question = asking.questions().remove(0);
-    assert_eq!(tap(&mut asking.prompt, Key::Enter), None);
+    tap(&mut asking.prompt, Key::Enter);
     draw(&mut asking.prompt, 80, 24);
 
     asking
@@ -612,7 +609,7 @@ fn a_reply_that_cannot_reach_the_agent_is_offered_again_with_its_error() {
         &mut asking.commands,
         tokio::sync::mpsc::unbounded_channel().1,
     ));
-    assert_eq!(answer_both(&mut asking.prompt), None);
+    answer_both(&mut asking.prompt);
     let rows = draw(&mut asking.prompt, 80, 24);
     assert!(shows(&rows, "agent command channel closed"), "{rows:#?}");
 }
@@ -625,7 +622,7 @@ fn a_decline_that_cannot_reach_the_agent_hides_the_question_and_shows_the_error_
         &mut asking.commands,
         tokio::sync::mpsc::unbounded_channel().1,
     ));
-    assert_eq!(tap(&mut asking.prompt, Key::Esc), None);
+    tap(&mut asking.prompt, Key::Esc);
 
     let head = prompt_head(asking.agent.borrow().state());
     assert_eq!(
