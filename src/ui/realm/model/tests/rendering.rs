@@ -116,7 +116,7 @@ pub(super) fn rendered_picker(model: &mut Model<FakeTerminal>) -> Vec<String> {
     // height input here would feed a shrunk height back into the same
     // metrics call and compute the wrong areas.
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let metrics = model.measure_layout(width, height, model.stream.borrow().live_line_count());
+    let metrics = model.measure_layout(width, height, model.ui.borrow().live_line_count());
     let areas = metrics.areas(ratatui::layout::Rect::new(
         0,
         0,
@@ -160,14 +160,14 @@ pub(super) fn draws(harness: &UiHarness) -> usize {
 
 /// The text of the live tail the Stream Section would show at the current layout.
 pub(super) fn live_text<T: MisoTerminal>(model: &Model<T>) -> String {
-    let remaining = model.stream.borrow().live_line_count();
+    let remaining = model.ui.borrow().live_line_count();
     let height = model.terminal.as_ref().map_or(u16::MAX, |terminal| {
         let (width, height) = terminal.size().unwrap_or((80, 24));
         model.measure_layout(width, height, remaining).stream_height
     });
     let tail = crate::ui::views::projection::visible_tail(
-        model.stream.borrow().rendered(),
-        model.stream.borrow().committed_line_cursor(),
+        model.ui.borrow().transcript().rendered(),
+        model.ui.borrow().transcript().committed_line_cursor(),
         height,
     );
     let text = tail
