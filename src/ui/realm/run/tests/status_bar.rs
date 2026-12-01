@@ -31,28 +31,6 @@ fn spaced_tick(model: &mut Runtime<FakeTerminal>, clock: &FakeClock) {
 // --- Status Bar, git refresh, Mode Line and Exit Confirmation -------------------------------
 
 #[test]
-fn status_bar_starts_with_the_model_only() {
-    let model = idle_model();
-
-    assert_eq!(status_text(&model), "  Model: openai/gpt-5.5");
-}
-
-#[test]
-fn git_snapshot_message_shows_branch_and_diff_in_the_status_bar() {
-    let mut model = idle_model();
-
-    model.handle_event(vec![UiMsg::GitProbeFinished(Some(git_snapshot(
-        Some("main"),
-        Some((3, 1)),
-    )))]);
-
-    assert_eq!(
-        status_text(&model),
-        "  Model: openai/gpt-5.5   ⎇ main  (+3,-1)"
-    );
-}
-
-#[test]
 fn a_later_failed_probe_keeps_the_previous_snapshot() {
     let mut model = idle_model();
     model.handle_event(vec![UiMsg::GitProbeFinished(Some(git_snapshot(
@@ -66,21 +44,6 @@ fn a_later_failed_probe_keeps_the_previous_snapshot() {
         status_text(&model),
         "  Model: openai/gpt-5.5   ⎇ main  (+3,-1)"
     );
-}
-
-#[test]
-fn a_newer_snapshot_replaces_the_previous_one() {
-    let mut model = idle_model();
-    model.handle_event(vec![UiMsg::GitProbeFinished(Some(git_snapshot(
-        Some("main"),
-        Some((3, 1)),
-    )))]);
-
-    model.handle_event(vec![
-        (UiMsg::GitProbeFinished(Some(git_snapshot(None, None)))),
-    ]);
-
-    assert_eq!(status_text(&model), "  Model: openai/gpt-5.5");
 }
 
 #[test]
@@ -101,22 +64,6 @@ fn model_switch_updates_the_status_bar() {
     send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert_eq!(status_text(&model), "  Model: openai/gpt-5.6-luna   ⎇ main");
-}
-
-#[test]
-fn theme_change_keeps_the_status_text() {
-    let mut model = idle_model();
-    model.handle_event(vec![UiMsg::GitProbeFinished(Some(git_snapshot(
-        Some("main"),
-        Some((0, 0)),
-    )))]);
-
-    model.apply_theme("catppuccin");
-
-    assert_eq!(
-        status_text(&model),
-        "  Model: openai/gpt-5.5   ⎇ main  (+0,-0)"
-    );
 }
 
 #[test]
@@ -165,20 +112,6 @@ fn a_probe_result_reaches_the_status_bar_at_the_start_of_the_next_frame() {
         status_text(&model),
         "  Model: openai/gpt-5.5   ⎇ feature  (+2,-0)"
     );
-}
-
-#[test]
-fn a_publish_updates_the_frame() {
-    let mut harness = UiHarness::new();
-    let mut session = Session::default();
-    session.turns_mut_for_test().push(assistant_turn(
-        "fresh from the agent",
-        TurnStatus::Streaming,
-    ));
-
-    harness.root(session);
-
-    assert!(harness.frame().contains("fresh from the agent"));
 }
 
 #[test]

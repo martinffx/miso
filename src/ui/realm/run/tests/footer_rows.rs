@@ -2,25 +2,6 @@ use super::*;
 use crate::agent::types::{apply_certain_decider, apply_decider};
 use crate::agent::types::{apply_response_text, apply_start_assistant_turn};
 
-#[test]
-fn selecting_the_current_model_leaves_no_pending_model() {
-    let (mut model, mut rx) = provider_picker_model(provider_entries(CredentialStatus::Available));
-    model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
-
-    send_key(&mut model, tuirealm::event::Key::Enter);
-    send_key(&mut model, tuirealm::event::Key::Enter);
-
-    assert_eq!(
-        rx.try_recv().unwrap(),
-        Command::SetModel("openai/gpt-6.1-sol".parse().unwrap())
-    );
-    assert_eq!(
-        crate::ui::store::agent::pending_model(model.agent.borrow().state()).cloned(),
-        None
-    );
-    assert_eq!(status_text(&model), "  Model: openai/gpt-6.1-sol");
-}
-
 /// The content the Status Bar, Mode Line and Activity Row hold for the stores as they are now.
 /// Content built again is a new `Arc`.
 type FooterContent = (Arc<Line<'static>>, Arc<Line<'static>>, Arc<str>);
@@ -212,31 +193,4 @@ fn an_open_agents_picker_empties_when_a_new_session_clears_the_children() {
     tick_picker(&mut model);
 
     assert!(!agents_picker_shows(&mut model, "Reviewer"));
-}
-
-#[test]
-fn picking_the_current_model_after_an_in_flight_pick_shows_the_current_model() {
-    let (mut model, _rx) = sink_model();
-    model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
-
-    model
-        .agent
-        .borrow_mut()
-        .set_model("openai/gpt-5.5".parse().unwrap(), None);
-    model
-        .agent
-        .borrow_mut()
-        .set_model("openai/gpt-6.1-sol".parse().unwrap(), None);
-    assert_eq!(status_text(&model), "  Model: openai/gpt-6.1-sol");
-
-    // The Agent publishes the earlier pick first; the status must not flash it.
-    model.publish(snapshot_with_model("openai/gpt-5.5"));
-    assert_eq!(status_text(&model), "  Model: openai/gpt-6.1-sol");
-
-    model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
-    assert_eq!(
-        crate::ui::store::agent::pending_model(model.agent.borrow().state()).cloned(),
-        None
-    );
-    assert_eq!(status_text(&model), "  Model: openai/gpt-6.1-sol");
 }

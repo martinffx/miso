@@ -22,61 +22,6 @@ fn streaming_snapshot_updates_live_projection_without_committed_history() {
 }
 
 #[test]
-fn streaming_snapshot_renders_thinking_items_in_live_projection() {
-    let mut session = Session::default();
-    session
-        .turns_mut_for_test()
-        .push(assistant_turn_with_thinking(
-            "I think",
-            "answer",
-            TurnStatus::Streaming,
-        ));
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-
-    model.publish(session);
-
-    assert_eq!(live_text(&mut model), "⏺ Thought: I think\n\n⏺ answer");
-}
-
-#[test]
-fn streaming_snapshot_sanitizes_live_projection() {
-    let mut session = Session::default();
-    session.turns_mut_for_test().push(assistant_turn(
-        "safe\u{1b}[31munsafe",
-        TurnStatus::Streaming,
-    ));
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-
-    model.publish(session);
-
-    assert_eq!(
-        normalize_rendered_text(&live_text(&mut model)),
-        "⏺ safeunsafe"
-    );
-}
-
-#[test]
-fn finalized_assistant_snapshot_without_terminal_commits_stable_projection() {
-    let mut session = Session::default();
-    session.turns_mut_for_test().push(user_turn("hello"));
-    session
-        .turns_mut_for_test()
-        .push(assistant_turn("hi\nthere", TurnStatus::Finalized));
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-
-    model.publish(session);
-
-    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 4);
-    assert_eq!(live_text(&mut model), "");
-}
-
-#[test]
 fn finalized_snapshot_commits_history_through_terminal() {
     let terminal = FakeTerminal::default();
     let mut session = Session::default();
@@ -294,52 +239,4 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
         .collect();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].trim(), "> ok");
-}
-
-#[test]
-fn finalized_snapshot_does_not_advance_commit_when_terminal_insert_fails() {
-    let terminal = FakeTerminal {
-        fail_insert: true,
-        screen_height: Some(12),
-        ..FakeTerminal::default()
-    };
-    let mut session = Session::default();
-    session
-        .turns_mut_for_test()
-        .push(assistant_turn("hi", TurnStatus::Finalized));
-    let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
-    )
-    .unwrap();
-
-    model.publish(session);
-
-    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 0);
-    assert_eq!(normalize_rendered_text(&live_text(&mut model)), "⏺ hi");
-    model.draw();
-    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 0);
-    model.terminal.as_mut().unwrap().fail_insert = false;
-    model.draw();
-    model.draw();
-    assert_eq!(model.terminal.as_ref().unwrap().inserted.len(), 1);
-    assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 1);
-}
-
-#[test]
-fn snapshot_handling_uses_terminal_width_for_stream_lines() {
-    let terminal = FakeTerminal {
-        width: 10,
-        last_height: 24,
-        ..FakeTerminal::default()
-    };
-    let mut session = Session::default();
-    session.turns_mut_for_test().push(user_turn("hello"));
-    let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
-    )
-    .unwrap();
-
-    model.publish(session);
-
-    assert_eq!(live_text(&mut model), "");
 }

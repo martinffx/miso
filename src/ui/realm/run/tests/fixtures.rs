@@ -208,73 +208,6 @@ pub(super) fn rendered_todos(model: &mut Runtime<FakeTerminal>) -> Vec<String> {
         .collect()
 }
 
-/// A shell call waiting for approval, as a snapshot carries it.
-pub(super) fn awaiting_item(
-    id: uuid::Uuid,
-    title: &str,
-    details: serde_json::Value,
-    shell: Option<crate::tool::ShellApproval>,
-) -> Item {
-    Item::Tool(
-        ToolItem::fixture_gated(
-            "shell",
-            "{}",
-            ToolItemStatus::AwaitingApproval,
-            serde_json::json!({}),
-            crate::tool::ApprovalRequest {
-                shell,
-                title: title.into(),
-                details,
-            },
-        )
-        .with_id(id),
-    )
-}
-
-pub(super) fn simple_call(id: uuid::Uuid, title: &str) -> Item {
-    awaiting_item(id, title, serde_json::json!({}), None)
-}
-
-/// `session` with a completed response whose `items` wait for the user.
-pub(super) fn session_awaiting(mut session: Session, items: Vec<Item>) -> Session {
-    session.turns_mut_for_test().push(assistant_turn_with_items(
-        TurnStatus::AwaitingToolResponse,
-        items,
-    ));
-    session
-}
-
-pub(super) fn viewport_child(root: &Session, name: &str) -> Session {
-    viewport_child_labeled(
-        root,
-        name,
-        Some(crate::agent::types::AgentColor::Purple),
-        "Reviewing Authentication".into(),
-    )
-}
-
-pub(super) fn viewport_child_labeled(
-    root: &Session,
-    name: &str,
-    color: Option<crate::agent::types::AgentColor>,
-    label: String,
-) -> Session {
-    Session::delegated(
-        Default::default(),
-        crate::agent::types::DelegationMetadata::new(
-            root.id(),
-            "spawn".into(),
-            name.into(),
-            color,
-            crate::agent::types::DelegatedAssignment {
-                provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
-                text: "Assignment banner must not appear".into(),
-            },
-            label,
-        ),
-    )
-}
-
 /// Has the agent blocks select their props for a `width`-column terminal, as the layout does.
 pub(super) fn observe_agent_blocks<T: MisoTerminal>(model: &mut Runtime<T>, width: u16) {
     model
@@ -291,78 +224,6 @@ pub(super) fn agent_blocks_view<T: MisoTerminal>(
         .component_mut::<AgentBlocks>(Id::AgentBlocks)
         .unwrap()
         .view_for_test()
-}
-
-pub(super) fn proposing_batch(item: uuid::Uuid, propose: &[&str]) -> Vec<Item> {
-    vec![awaiting_item(
-        item,
-        "Run shell command",
-        serde_json::json!({
-            "command": "cargo publish --dry-run",
-            "timeout_ms": 1000,
-            "workspace_root": "/workspace",
-            "shell": "/bin/sh",
-        }),
-        Some(crate::tool::ShellApproval {
-            command: "cargo publish --dry-run".into(),
-            offer: propose.iter().map(|text| permission_rule(text)).collect(),
-        }),
-    )]
-}
-
-pub(super) fn permission_rule(text: &str) -> crate::agent::shell_permissions::PermissionRule {
-    crate::agent::shell_permissions::PermissionRule::try_from(text.to_owned()).unwrap()
-}
-
-pub(super) fn user_turn(text: &str) -> Turn {
-    Turn::User(UserTurn::for_test(
-        uuid::Uuid::new_v4(),
-        timestamp(),
-        &[text],
-        UserTurnStatus::Done,
-    ))
-}
-
-pub(super) fn assistant_turn(text: &str, status: TurnStatus) -> Turn {
-    assistant_turn_with_items(status, vec![Item::Response(ResponseItem::for_test(text))])
-}
-
-pub(super) fn assistant_turn_with_items(status: TurnStatus, items: Vec<Item>) -> Turn {
-    Turn::Assistant(AssistantTurn::for_test(status, timestamp(), items))
-}
-
-pub(super) fn assistant_turn_with_thinking(
-    thinking: &str,
-    response: &str,
-    status: TurnStatus,
-) -> Turn {
-    assistant_turn_with_items(
-        status,
-        vec![
-            Item::Reasoning(ReasoningItem::new(thinking, ReasoningItemStatus::Running)),
-            Item::Response(ResponseItem::for_test(response)),
-        ],
-    )
-}
-
-pub(super) fn timestamp() -> DateTime<Utc> {
-    DateTime::from_timestamp(1_700_000_000, 0).unwrap()
-}
-
-pub(super) fn todo_session(count: usize) -> Session {
-    use crate::agent::todo::{TodoItem, TodoStatus};
-    Session::with_todos_for_test(
-        (0..count)
-            .map(|index| TodoItem {
-                content: format!("Task {index:02}: {}", "description ".repeat(10)),
-                status: if index == 0 {
-                    TodoStatus::InProgress
-                } else {
-                    TodoStatus::Todo
-                },
-            })
-            .collect(),
-    )
 }
 
 pub(super) fn todo_model() -> Runtime<FakeTerminal> {
@@ -432,12 +293,6 @@ pub(super) fn test_model() -> Runtime<FakeTerminal> {
         }),
     )
     .unwrap()
-}
-
-/// A `question` call waiting for the user's answer.
-pub(super) fn asked_item(tool_item_id: uuid::Uuid) -> Item {
-    let input = serde_json::json!({"questions":[{"id":"a","question":"Choose language", "options":[{"label":"Rust"}]}]}).to_string();
-    Item::Tool(ToolItem::fixture_asked(input).with_id(tool_item_id))
 }
 
 pub(super) fn scrollback_model(width: u16) -> Runtime<FakeTerminal> {
@@ -575,25 +430,6 @@ pub(super) fn ctrl_c<T: MisoTerminal>(model: &mut Runtime<T>) {
     );
 }
 
-/// Esc reaches whoever has the keys.
-pub(super) fn esc<T: MisoTerminal>(model: &mut Runtime<T>) {
-    press_focused(
-        model,
-        tuirealm::event::Key::Esc,
-        tuirealm::event::KeyModifiers::NONE,
-    );
-}
-
-/// A `question` call with two questions, "a" and "b", waiting for the user's answer.
-pub(super) fn asked_two_questions(tool_item_id: uuid::Uuid) -> Item {
-    let input = serde_json::json!({"questions":[
-        {"id":"a","question":"Choose language","options":[{"label":"Rust"},{"label":"Go"}]},
-        {"id":"b","question":"Choose editor","options":[{"label":"Vim"}]},
-    ]})
-    .to_string();
-    Item::Tool(ToolItem::fixture_asked(input).with_id(tool_item_id))
-}
-
 pub(super) fn drained_model() -> (
     Runtime<FakeTerminal>,
     tokio::sync::mpsc::UnboundedReceiver<Command>,
@@ -625,51 +461,6 @@ pub(super) fn publish_unrelated_change<T: MisoTerminal>(model: &mut Runtime<T>) 
     });
 }
 
-pub(super) fn provider_entries(openrouter: CredentialStatus) -> Vec<ProviderEntry> {
-    vec![
-        ProviderEntry {
-            provider: crate::config::ProviderKind::OpenAi,
-            status: CredentialStatus::Available,
-            current: true,
-        },
-        ProviderEntry {
-            provider: crate::config::ProviderKind::OpenRouter,
-            status: openrouter,
-            current: false,
-        },
-    ]
-}
-
-/// A model whose Agent answered `/provider` with `entries`; the Provider Picker is open.
-pub(super) fn provider_picker_model(
-    entries: Vec<ProviderEntry>,
-) -> (
-    Runtime<FakeTerminal>,
-    tokio::sync::mpsc::UnboundedReceiver<Command>,
-) {
-    use crate::agent::protocol::{AcceptedSubmission, Builtin, UiPicker};
-    let (mut model, mut rx) = sink_model();
-    let id = submit_pasted(&mut model, &mut rx, "/provider");
-    accept(
-        &mut model,
-        id,
-        AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Providers(entries))),
-    );
-    (model, rx)
-}
-
-pub(super) fn snapshot_with_model(id: &str) -> Session {
-    Session::with_settings(CallSettings::with_model(id.parse().unwrap()))
-}
-
-pub(super) fn streaming_root() -> Session {
-    let mut session = Session::default();
-    session
-        .turns_mut_for_test()
-        .push(assistant_turn("par", TurnStatus::Streaming));
-    session
-}
-
 pub(super) fn append_assistant_turn<T: MisoTerminal>(model: &mut Runtime<T>, text: &str) {
     let text = text.to_owned();
     model.update_published(|session| {
@@ -687,39 +478,4 @@ pub(super) fn replace_turns<T: MisoTerminal>(model: &mut Runtime<T>, turns: Vec<
             slot.push(turn);
         }
     });
-}
-
-pub(super) use crate::ui::realm::layout::{
-    ACTIVITY_HEIGHT, MIN_COMPOSER_HEIGHT, MIN_STREAM_HEIGHT, STATUS_HEIGHT,
-};
-use crate::ui::realm::layout::{Layout, LayoutInputs, PickerFooter};
-
-/// The layout of a `height`-row terminal with a draft of `composer_lines`, no stream, no
-/// checklist and no prompt, through the one entry point `layout::measure`.
-pub(super) fn measured(
-    height: u16,
-    composer_lines: u16,
-    activity_visible: bool,
-    picker: Option<PickerFooter>,
-) -> Layout {
-    crate::ui::realm::layout::measure(
-        LayoutInputs {
-            terminal_height: height,
-            composer_lines,
-            stream_lines: 0,
-            activity_visible,
-            picker,
-            todo_rows: 0,
-            prompt_rows: None,
-        },
-        |_| 0,
-    )
-}
-
-/// A non-modal picker with `items` rows, like the Command Picker.
-pub(super) fn picker_of(items: usize) -> PickerFooter {
-    PickerFooter {
-        modal: false,
-        body_rows: u16::try_from(items.max(1)).unwrap(),
-    }
 }

@@ -110,23 +110,6 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
 }
 
 #[test]
-fn error_text_in_the_activity_row_is_sanitized() {
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-
-    model.update_published(|session| {
-        session
-            .live_mut()
-            .set_error(crate::agent::protocol::AgentError::Other(
-                "bo\u{1b}[31mom".to_string(),
-            ))
-    });
-
-    assert_eq!(activity_text(&model), "error: boom");
-}
-
-#[test]
 fn activity_row_hides_after_the_next_submit() {
     let mut model =
         Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
@@ -166,93 +149,4 @@ fn activity_text_spins_while_streaming() {
     assert_eq!(first, "⠋ working...");
     assert_eq!(inside, "⠋ working...");
     assert_eq!(second, "⠙ working...");
-}
-
-#[test]
-fn model_dispatches_existing_agent_command_protocol() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let model = Runtime::<RealmTerminal>::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
-    )
-    .unwrap();
-
-    let id = model
-        .agent
-        .borrow_mut()
-        .submit("hello".into(), SubmissionSource::Picker)
-        .unwrap();
-    model.agent.borrow_mut().cancel(None);
-
-    assert_eq!(
-        rx.try_recv().unwrap(),
-        Command::SubmitComposer {
-            submission_id: id,
-            text: "hello".into(),
-        }
-    );
-    assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
-}
-
-#[test]
-fn observe_agent_updates_model_from_the_published_session() {
-    let mut session = Session::default();
-    session
-        .turns_mut_for_test()
-        .push(assistant_turn("", TurnStatus::Streaming));
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-    model.publish_unsynced(session.clone());
-
-    model.observe_agent();
-
-    assert_eq!(live_text(&mut model), "");
-    assert_eq!(activity_text(&model), "⠋ working...");
-}
-
-#[test]
-fn disconnect_after_submission_failure_keeps_draft_available() {
-    let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Runtime::<RealmTerminal>::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(command_tx),
-    )
-    .unwrap();
-    model
-        .app
-        .get_component_mut(&Id::Composer)
-        .unwrap()
-        .on(&tuirealm::event::Event::Paste("keep me".into()));
-    model.submit_composer("keep me".into());
-    let Command::SubmitComposer { submission_id, .. } = command_rx.try_recv().unwrap() else {
-        panic!("expected SubmitComposer");
-    };
-    model.fail_published(
-        submission_id,
-        crate::agent::protocol::AgentError::Other("disk full".into()),
-    );
-    model.disconnect_agent();
-    drop(command_rx);
-    model.observe_agent();
-    assert!(!model.quit());
-    assert_eq!(model.composer_text(), "keep me");
-    assert_eq!(activity_text(&model), "error: disk full");
-    model
-        .app
-        .get_component_mut(&Id::Composer)
-        .unwrap()
-        .on(&tuirealm::event::Event::Paste("!".into()));
-    assert_eq!(model.composer_text(), "keep me!");
-    ctrl_c(&mut model);
-    assert_eq!(model.composer_text(), "");
-}
-
-#[test]
-fn agent_closed_quits_when_the_agent_is_gone() {
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-
-    model.disconnect_agent();
-
-    assert!(model.quit());
 }

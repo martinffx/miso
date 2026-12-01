@@ -1,10 +1,9 @@
 use super::build::{RuntimeOpts, RuntimeParts};
 use super::*;
-use crate::agent::protocol::{Command, Decision, ProviderEntry};
+use crate::agent::protocol::{Command, Decision};
 use crate::agent::types::{
-    AssistantTurn, AssistantTurnStatus, CallSettings, Item, ReasoningItem, ReasoningItemStatus,
-    ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
-    UserTurnStatus,
+    AssistantTurn, AssistantTurnStatus, Item, ReasoningItem, ReasoningItemStatus, ResponseItem,
+    Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn, UserTurnStatus,
 };
 use crate::auth::CredentialStatus;
 use crate::ui::realm::components::Composer;
@@ -17,6 +16,7 @@ use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::file_reference::FileReference;
 use crate::ui::realm::layout::Layout;
 use crate::ui::realm::layout::Measure;
+use crate::ui::realm::layout::{MIN_COMPOSER_HEIGHT, MIN_STREAM_HEIGHT, STATUS_HEIGHT};
 use crate::ui::realm::types::{Id, UiMsg};
 use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::WaitingKind;
@@ -48,7 +48,6 @@ mod file_reference;
 mod footer_rows;
 mod frame_tick;
 mod interrupt_hold;
-mod layout;
 mod live_tool_progress;
 mod mode_line;
 mod model_theme_picker;
@@ -60,8 +59,8 @@ mod published_state;
 mod question_panel;
 mod runtime_lifecycle;
 mod scrollback;
+mod scrollback_resize;
 mod shell_approval;
-mod short_terminal;
 mod status_bar;
 mod stream_projection;
 mod stream_replanning;
@@ -72,10 +71,13 @@ mod view_render;
 mod fixtures;
 mod harness;
 mod rendering;
+mod runtime_ext;
+mod session_fixtures;
 mod terminals;
 use fixtures::*;
 use harness::*;
 use rendering::*;
+use session_fixtures::*;
 use terminals::*;
 
 /// A Session with one tool of `name` in a Streaming turn (Running) or a Finalized one (Completed).

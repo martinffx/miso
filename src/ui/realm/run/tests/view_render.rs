@@ -81,27 +81,6 @@ fn view_height_caps_at_terminal_height() {
 }
 
 #[test]
-fn render_smoke_test_exercises_view_path() {
-    let terminal = TestBackendTerminal::new(80, 24);
-    let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
-    )
-    .unwrap();
-
-    model.submit_composer("hello".to_string());
-    model.draw();
-
-    // The terminal backend should have rendered something; we verify by
-    // checking the backend buffer is not empty.
-    let terminal = model.terminal.as_ref().unwrap();
-    let buffer = &terminal.terminal.backend().buffer();
-    assert!(
-        !buffer.content().is_empty(),
-        "render buffer should contain rendered output"
-    );
-}
-
-#[test]
 fn a_signal_quits_the_run_loop_despite_an_unsent_draft_and_an_open_question() {
     let (mut model, _rx) = sink_model();
     paste_text(&mut model, "a draft the signal must not wait for");
@@ -266,31 +245,6 @@ fn theme_picker_renders_inline_list_rows() {
 }
 
 #[test]
-fn picker_view_grows_status_area_height() {
-    let terminal = TestBackendTerminal::new(80, 24);
-    let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
-    )
-    .unwrap();
-    open_command_picker(&mut model);
-
-    model.draw();
-
-    let terminal = model.terminal.as_ref().unwrap();
-    // One row per builtin command (10 with /provider), the picker chrome and the Mode Line.
-    assert_eq!(terminal.last_height, 16);
-}
-
-#[test]
-fn status_area_height_is_capped_and_clamped_by_terminal_space() {
-    assert_eq!(
-        measured(24, 1, false, Some(picker_of(20))).status_height,
-        10
-    );
-    assert_eq!(measured(5, 1, false, Some(picker_of(20))).status_height, 1);
-}
-
-#[test]
 fn active_picker_hides_status_text_rendering() {
     let terminal = TestBackendTerminal::new(80, 24);
     let mut model = Runtime::new_test(
@@ -328,24 +282,6 @@ fn rendered_rows(model: &Runtime<TestBackendTerminal>) -> Vec<String> {
 }
 
 #[test]
-fn mode_line_is_the_bottom_row() {
-    let terminal = TestBackendTerminal::new(80, 24);
-    let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
-    )
-    .unwrap();
-
-    model.draw();
-
-    let rows = rendered_rows(&model);
-    assert!(
-        rows.last()
-            .unwrap()
-            .contains("code mode (shift+tab to cycle)")
-    );
-}
-
-#[test]
 fn mode_line_stays_visible_with_a_picker_open() {
     let terminal = TestBackendTerminal::new(80, 24);
     let mut model = Runtime::new_test(
@@ -363,27 +299,4 @@ fn mode_line_stays_visible_with_a_picker_open() {
             .contains("code mode (shift+tab to cycle)")
     );
     assert!(rows.iter().any(|row| row.contains("/help")));
-}
-
-#[test]
-fn composer_height_cap_reserves_the_mode_line() {
-    let metrics = measured(10, 30, false, None);
-
-    assert_eq!(metrics.mode_line_height, 1);
-    assert_eq!(
-        metrics.stream_height
-            + metrics.stream_composer_gap_height
-            + metrics.composer_height
-            + metrics.status_height
-            + metrics.mode_line_height,
-        10
-    );
-}
-
-#[test]
-fn picker_height_leaves_room_for_the_composer_gap_and_mode_line() {
-    // 8 rows: stream 1 + gap 1 + Composer 3 + Mode Line 1 leaves 2 for the picker.
-    assert_eq!(measured(8, 1, false, Some(picker_of(20))).status_height, 2);
-    // 6 rows: too short for the Mode Line, which gives way; stream + gap + Composer leave 1.
-    assert_eq!(measured(6, 1, false, Some(picker_of(20))).status_height, 1);
 }
