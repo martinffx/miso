@@ -10,7 +10,9 @@ use tuirealm::state::StateValue;
 use crate::agent::protocol::Command;
 use crate::ui::store::agent::is_awaiting;
 use crate::ui::store::composer::CursorPlacement;
-use crate::ui::store::ui::{ActiveTheme, PickerKey, UiAction, picker_open, picker_requests};
+use crate::ui::store::ui::{
+    ActiveTheme, PickerKey, PickerRequest, UiAction, picker_open, picker_requests,
+};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// A Composer with a Modal picker open (the Picker has the keys), which it must leave alone.
@@ -19,7 +21,7 @@ fn composer_beside_modal() -> Composer {
     composer
         .ui
         .borrow_mut()
-        .dispatch(UiAction::OpenPicker(PickerKind::Models));
+        .dispatch(UiAction::OpenPicker(PickerRequest::Models));
     composer
 }
 

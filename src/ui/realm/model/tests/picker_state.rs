@@ -44,7 +44,7 @@ fn picker_marks_exactly_one_current_entry_for_the_default_model_of_each_provider
         (Config::default().model, "openai/gpt-6.1-sol"),
         (openrouter, "moonshotai/kimi-k2.6"),
     ] {
-        let current = StartupSelectionMetadata::picker_model_name(&configured);
+        let current = crate::ui::realm::slash::catalog::picker_model_name(&configured);
         assert_eq!(current, expected);
 
         let catalog = model_catalog(&configured.provider().to_string(), &current);
@@ -59,7 +59,7 @@ fn picker_marks_exactly_one_current_entry_for_the_default_model_of_each_provider
     assert_eq!(
         model_catalog(
             &provider,
-            &StartupSelectionMetadata::picker_model_name(&default)
+            &crate::ui::realm::slash::catalog::picker_model_name(&default)
         )
         .len(),
         model_catalog(&provider, "").len(),

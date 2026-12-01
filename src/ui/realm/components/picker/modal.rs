@@ -10,15 +10,15 @@
 use super::{Open, Picker};
 use crate::agent::protocol::ProviderEntry;
 use crate::auth::CredentialStatus;
-use crate::config::{ModelId, OPENAI_OAUTH_PROVIDER, ProviderKind};
+use crate::config::{ModelId, ProviderKind};
+use crate::ui::realm::StartupSelectionMetadata;
 use crate::ui::realm::agents::{picker_items, toggle_hidden};
 use crate::ui::realm::slash::catalog::picker_model_name;
 use crate::ui::realm::slash::{
     ModeCatalogEntry, PickerItem, PickerKind, PickerState, mode_catalog, model_catalog,
     theme_catalog,
 };
-use crate::ui::store::agent::{awaiting, mode, model_name, prompt_head};
-use crate::ui::store::screen::waiting_prompt;
+use crate::ui::store::agent::{mode, model_name};
 use crate::ui::store::turn::{TurnAction, TurnInputs, TurnOverride, TurnSummary};
 use crate::ui::store::ui::{ActiveTheme, UiAction, picker_providers};
 use std::sync::Arc;
@@ -34,17 +34,21 @@ pub(crate) struct ModalStartup {
     pub modes: Vec<ModeCatalogEntry>,
 }
 
+impl From<&StartupSelectionMetadata> for ModalStartup {
+    fn from(metadata: &StartupSelectionMetadata) -> Self {
+        Self {
+            provider_profile: metadata.provider_profile.clone(),
+            current_model: metadata.current_model.clone(),
+            current_mode: metadata.current_mode.clone(),
+            modes: metadata.modes.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
 impl Default for ModalStartup {
     fn default() -> Self {
-        Self {
-            provider_profile: OPENAI_OAUTH_PROVIDER.to_string(),
-            current_model: "openai/gpt-5.5".to_string(),
-            current_mode: "code".to_string(),
-            modes: vec![
-                ModeCatalogEntry::new("code", "Code"),
-                ModeCatalogEntry::new("plan", "Plan"),
-            ],
-        }
+        Self::from(&StartupSelectionMetadata::default())
     }
 }
 
@@ -101,25 +105,9 @@ impl Modal {
             move_selection(self.state_mut());
         }
     }
-
-    /// The rows the Modal takes from the layout: Help has a fixed body, the others a row per match.
-    pub(super) fn rows(&self) -> u16 {
-        match self.state().kind() {
-            PickerKind::Help => 3,
-            _ => u16::try_from(self.state().visible_items().len().max(1)).unwrap_or(u16::MAX),
-        }
-    }
 }
 
 impl Picker {
-    /// Whether a submission awaits an answer or a prompt waits: the prompt owns the keys, and a
-    /// picker opened now would sit under it or hide it.
-    pub(super) fn blocked(&self) -> bool {
-        let agent = self.agent.borrow();
-        awaiting(agent.state()).is_some()
-            || waiting_prompt(prompt_head(agent.state()).as_ref()).is_some()
-    }
-
     /// Opens the Modal `kind`, replacing any picker open. Nothing opens for Agents with no
     /// children (an empty list) and for Providers with no list.
     pub(super) fn open_modal(&mut self, kind: PickerKind) {
@@ -216,7 +204,7 @@ impl Picker {
                     self.refresh_agents();
                 }
             }
-            // (h) The filter works at the input limit: the Composer no longer pre-filters it.
+            // The filter works at the input limit: the Composer no longer pre-filters it.
             _ => modal.state_mut().append_query(ch),
         }
     }

@@ -52,9 +52,6 @@ pub fn command_catalog(skills: &crate::skills::SkillCatalog) -> CommandCatalog {
     CommandCatalog { items, builtins }
 }
 
-/// The Model Picker rows for `provider`. A row's value is the full Model ID, so a pick is parsed
-/// back with `FromStr`; its label is the model as the picker shows it. `active_model` is the
-/// current model as the picker spells it, added when it is not one of the provider's models.
 /// The model as the picker catalog spells it: OpenAI entries carry their `openai/` prefix,
 /// OpenRouter entries are the model as typed.
 pub fn picker_model_name(model: &ModelId) -> String {
@@ -64,6 +61,9 @@ pub fn picker_model_name(model: &ModelId) -> String {
     }
 }
 
+/// The Model Picker rows for `provider`. A row's value is the full Model ID, so a pick is parsed
+/// back with `FromStr`; its label is the model as the picker shows it. `active_model` is the
+/// current model as the picker spells it, added when it is not one of the provider's models.
 pub fn model_catalog(provider: &str, active_model: &str) -> Vec<PickerItem> {
     let mut models = models_for_provider(provider)
         .iter()

@@ -452,10 +452,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub(super) fn validation_app() -> ApplicationResult<RealmApp> {
-        Self::app_with_composer(
-            Shared::new(Composer::detached()),
-            EventListenerCfg::default(),
-        )
+        Self::app_with_composer(Composer::detached(), EventListenerCfg::default())
     }
 
     pub(super) fn with_git_probe(mut self, probe: GitProbeFn) -> Self {

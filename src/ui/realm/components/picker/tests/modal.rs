@@ -13,7 +13,8 @@ use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 impl Fixture {
     /// Something asks for `kind`, as the Composer does for `?` or the Agent does for `/model`.
     fn asks_for(&mut self, kind: PickerKind) {
-        self.ui.borrow_mut().dispatch(UiAction::OpenPicker(kind));
+        let request = kind.try_into().expect("a kind with no providers to list");
+        self.ui.borrow_mut().dispatch(UiAction::OpenPicker(request));
         self.event();
         self.screen_gives_the_keys();
     }
@@ -28,7 +29,9 @@ impl Fixture {
     fn asks_for_providers(&mut self, entries: Vec<ProviderEntry>) {
         self.ui
             .borrow_mut()
-            .dispatch(UiAction::OpenProviders(entries));
+            .dispatch(UiAction::OpenPicker(PickerRequest::Providers(Arc::new(
+                entries,
+            ))));
         self.event();
         self.screen_gives_the_keys();
     }
@@ -256,7 +259,7 @@ fn the_key_that_asked_for_a_modal_is_not_the_modals() {
     fixture
         .ui
         .borrow_mut()
-        .dispatch(UiAction::OpenPicker(PickerKind::Help));
+        .dispatch(UiAction::OpenPicker(PickerRequest::Help));
     fixture.presses(Key::Char('?'));
 
     assert!(fixture.is_open());
@@ -476,14 +479,6 @@ fn a_provider_without_a_credential_says_why_and_ends_the_chain() {
         fixture.turn_summary(),
         TurnSummary::Error("openrouter has no credential: set OPENROUTER_API_KEY".to_string())
     );
-}
-
-#[test]
-fn a_providers_request_without_a_list_opens_nothing() {
-    let mut fixture = fixture();
-    fixture.asks_for(PickerKind::Providers);
-
-    assert!(!fixture.is_open());
 }
 
 #[test]

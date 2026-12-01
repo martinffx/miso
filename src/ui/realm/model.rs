@@ -6,15 +6,13 @@ use std::time::{Duration, Instant};
 use super::steps;
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
+use crate::agent::protocol::ProviderEntry;
 use crate::agent::protocol::QuestionId;
 use crate::agent::protocol::{Decision, DecisionRejection};
-use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::agent::types::{PromptFailure, Session};
-use crate::config::ModelId;
 use crate::identity::Same;
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
-use crate::ui::realm::components::composer::ComposerMount;
 use crate::ui::realm::components::config_prompt::{ConfigMount, ConfigPrompt};
 use crate::ui::realm::components::inspector::AgentInspector;
 use crate::ui::realm::components::mode_line::ModeLine;
@@ -100,14 +98,6 @@ pub struct StartupSelectionMetadata {
     pub current_mode: String,
     pub file_reference_git_timeout_ms: u64,
     pub permissions: PermissionsOverview,
-}
-
-impl StartupSelectionMetadata {
-    /// The model as the picker catalog spells it: OpenAI entries carry their `openai/` prefix,
-    /// OpenRouter entries are the model as typed.
-    pub fn picker_model_name(model: &ModelId) -> String {
-        crate::ui::realm::slash::catalog::picker_model_name(model)
-    }
 }
 
 impl Default for StartupSelectionMetadata {
@@ -264,15 +254,13 @@ impl<T: MisoTerminal> Model<T> {
         let composer_store =
             Shared::new(ComposerStore::new(opts.selection_metadata.skills.clone()));
         let session_turn = Shared::default();
-        let composer = Shared::new(
-            Composer::new(
-                agent.clone(),
-                ui.clone(),
-                composer_store.clone(),
-                session_turn.clone(),
-            )
-            .with_clock(opts.clock.clone()),
-        );
+        let composer = Composer::new(
+            agent.clone(),
+            ui.clone(),
+            composer_store.clone(),
+            session_turn.clone(),
+        )
+        .with_clock(opts.clock.clone());
         let config_prompt = ConfigPrompt::new(
             agent.clone(),
             ui.clone(),
@@ -400,13 +388,8 @@ impl<T: MisoTerminal> Model<T> {
                     self.composer_store.clone(),
                     self.session_turn.clone(),
                     self.selection_metadata.skills.clone(),
+                    ModalStartup::from(&self.selection_metadata),
                 )
-                .with_startup(ModalStartup {
-                    provider_profile: self.selection_metadata.provider_profile.clone(),
-                    current_model: self.selection_metadata.current_model.clone(),
-                    current_mode: self.selection_metadata.current_mode.clone(),
-                    modes: self.selection_metadata.modes.clone(),
-                })
                 .with_file_search(
                     PathBuf::from(&self.selection_metadata.current_working_directory),
                     Duration::from_millis(self.selection_metadata.file_reference_git_timeout_ms),
@@ -447,11 +430,11 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn app_with_composer(
-        composer: Shared<Composer>,
+        composer: Composer,
         listener_cfg: EventListenerCfg<NoUserEvent>,
     ) -> ApplicationResult<RealmApp> {
         let mut app: RealmApp = Application::init(listener_cfg);
-        app.mount(Id::Composer, Box::new(ComposerMount(composer)), vec![])?;
+        app.mount(Id::Composer, Box::new(composer), vec![])?;
         app.mount(
             Id::GlobalEvents,
             Box::new(GlobalEvents),
@@ -1059,10 +1042,9 @@ impl<T: MisoTerminal> Model<T> {
                 // A Question or Approval that arrived while the built-in was in
                 // flight owns the keys; a picker opened now would hide it.
                 if !self.prompt_active() {
-                    self.ui.borrow_mut().dispatch(match picker {
-                        UiPicker::Providers(entries) => UiAction::OpenProviders(entries),
-                        picker => UiAction::OpenPicker(picker.into()),
-                    });
+                    self.ui
+                        .borrow_mut()
+                        .dispatch(UiAction::OpenPicker(picker.into()));
                 }
             }
             AcceptedSubmission::Builtin(Builtin::OpenConfig(providers)) => {
@@ -1473,7 +1455,7 @@ impl<T: MisoTerminal> Model<T> {
             metrics.viewport_height
         };
 
-        // Field borrows, so the open picker is read in place beside the mutable app and terminal.
+        // Field borrows, so the app and the terminal are borrowed mutably side by side for the draw.
         let app = &mut self.app;
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());

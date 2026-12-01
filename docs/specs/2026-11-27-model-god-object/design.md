@@ -50,6 +50,15 @@ Follows the P3 refactor (bd `miso-7zfa.7`, merged to main), which extracted `Ban
   - Built-ins open Config, Permissions or a picker, or quit.
   - Agent blocks, hiding a child, and the inspector.
   - A pending model pick survives a handled error; preparation-failure and error notices; hold release; Tick merging.
+  - Accepted differences:
+    - While browsing the Command Picker, the cursor sits before the separator space, and no extra space is added before a rest that already starts with whitespace.
+    - An over-limit @ insert shows no limit line.
+    - A restoration landing while a picker is open is dropped at once.
+    - Newlines pasted after @ are ignored.
+    - A modal filter works at the input limit.
+    - Opening / on a recalled history entry leaves browsing.
+    - A picker requested by a bare / submission opens on the next event.
+    - A key in the frame after an unopenable modal request is dropped.
 - **US-5 (must) No Model.** `src/ui/realm/model.rs` is deleted and removed from `scripts/file-size-allowlist`. Each new file should be under 500 lines.
 - **US-6 (should) Four stacked PRs.** Each piece is its own PR, based on the previous piece's branch and merged in order, green on `make lint` and `make test`.
 
