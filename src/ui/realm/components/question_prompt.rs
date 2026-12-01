@@ -92,32 +92,35 @@ impl QuestionPrompt {
     fn sync(&mut self) {
         let active = self.ui.borrow().select(theme);
         self.panel.follow_theme(active);
-        let agent = self.agent.clone();
-        let agent = agent.borrow();
-        let root = agent.select(Session::id);
+        let (root, shown) = {
+            let agent = self.agent.borrow();
+            let shown = prompt_head(agent.state()).and_then(|head| head.shown_question().cloned());
+            (agent.select(Session::id), shown)
+        };
         if root != self.root {
             self.root = root;
             if let Some(id) = root {
                 self.forget_other_sessions(id);
             }
         }
-        let state = agent.state();
-        if let Some(shown) = prompt_head(state).and_then(|head| head.shown_question().cloned())
+        if let Some(shown) = shown
             && self.pushed.as_ref() != Some(&shown)
         {
             self.set_question(&shown.0, shown.1);
             self.pushed = Some(shown);
         }
-        let failure = self
-            .current
-            .as_ref()
-            .and_then(|(id, _)| question_failure(state, id.tool_item_id).map(|error| (*id, error)));
+        let failure = {
+            let agent = self.agent.borrow();
+            self.current.as_ref().and_then(|(id, _)| {
+                question_failure(agent.state(), id.tool_item_id)
+                    .map(|error| (*id, error.to_owned()))
+            })
+        };
         let seen = self
             .failure_seen
             .as_ref()
             .map(|(id, error)| (*id, error.as_str()));
-        if failure != seen {
-            let failure = failure.map(|(id, error)| (id, error.to_owned()));
+        if failure.as_ref().map(|(id, error)| (*id, error.as_str())) != seen {
             if let Some((id, error)) = &failure {
                 self.fail(id, error);
             }

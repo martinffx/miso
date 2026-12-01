@@ -31,14 +31,14 @@ fn view_height_grows_with_composer_lines() {
                 modifiers: tuirealm::event::KeyModifiers::NONE,
             }),
         );
-        model.process_realm_messages(msg.into_iter().collect());
+        model.handle_event(msg.into_iter().collect());
         let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
             &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
                 code: tuirealm::event::Key::Enter,
                 modifiers: tuirealm::event::KeyModifiers::SHIFT,
             }),
         );
-        model.process_realm_messages(msg.into_iter().collect());
+        model.handle_event(msg.into_iter().collect());
     }
 
     model.draw();
@@ -64,14 +64,14 @@ fn view_height_caps_at_terminal_height() {
                 modifiers: tuirealm::event::KeyModifiers::NONE,
             }),
         );
-        model.process_realm_messages(msg.into_iter().collect());
+        model.handle_event(msg.into_iter().collect());
         let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
             &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
                 code: tuirealm::event::Key::Enter,
                 modifiers: tuirealm::event::KeyModifiers::SHIFT,
             }),
         );
-        model.process_realm_messages(msg.into_iter().collect());
+        model.handle_event(msg.into_iter().collect());
     }
 
     model.draw();

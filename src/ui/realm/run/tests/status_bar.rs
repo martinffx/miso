@@ -40,10 +40,10 @@ fn status_bar_starts_with_the_model_only() {
 fn git_snapshot_message_shows_branch_and_diff_in_the_status_bar() {
     let mut model = idle_model();
 
-    model.update(UiMsg::GitProbeFinished(Some(git_snapshot(
+    model.handle_event(vec![UiMsg::GitProbeFinished(Some(git_snapshot(
         Some("main"),
         Some((3, 1)),
-    ))));
+    )))]);
 
     assert_eq!(
         status_text(&model),
@@ -54,12 +54,12 @@ fn git_snapshot_message_shows_branch_and_diff_in_the_status_bar() {
 #[test]
 fn a_later_failed_probe_keeps_the_previous_snapshot() {
     let mut model = idle_model();
-    model.update(UiMsg::GitProbeFinished(Some(git_snapshot(
+    model.handle_event(vec![UiMsg::GitProbeFinished(Some(git_snapshot(
         Some("main"),
         Some((3, 1)),
-    ))));
+    )))]);
 
-    model.update(UiMsg::GitProbeFinished(None));
+    model.handle_event(vec![(UiMsg::GitProbeFinished(None))]);
 
     assert_eq!(
         status_text(&model),
@@ -70,12 +70,14 @@ fn a_later_failed_probe_keeps_the_previous_snapshot() {
 #[test]
 fn a_newer_snapshot_replaces_the_previous_one() {
     let mut model = idle_model();
-    model.update(UiMsg::GitProbeFinished(Some(git_snapshot(
+    model.handle_event(vec![UiMsg::GitProbeFinished(Some(git_snapshot(
         Some("main"),
         Some((3, 1)),
-    ))));
+    )))]);
 
-    model.update(UiMsg::GitProbeFinished(Some(git_snapshot(None, None))));
+    model.handle_event(vec![
+        (UiMsg::GitProbeFinished(Some(git_snapshot(None, None)))),
+    ]);
 
     assert_eq!(status_text(&model), "  Model: openai/gpt-5.5");
 }
@@ -87,10 +89,10 @@ fn model_switch_updates_the_status_bar() {
     opts.selection_metadata.provider_profile = crate::config::OPENAI_OAUTH_PROVIDER.to_string();
     opts.selection_metadata.current_model = "custom/model".to_string();
     let mut model = Runtime::<RealmTerminal>::new_test(opts).unwrap();
-    model.update(UiMsg::GitProbeFinished(Some(git_snapshot(
+    model.handle_event(vec![UiMsg::GitProbeFinished(Some(git_snapshot(
         Some("main"),
         None,
-    ))));
+    )))]);
     assert_eq!(status_text(&model), "  Model: custom/model   ⎇ main");
 
     open_picker(&mut model, PickerKind::Models);
@@ -103,10 +105,10 @@ fn model_switch_updates_the_status_bar() {
 #[test]
 fn theme_change_keeps_the_status_text() {
     let mut model = idle_model();
-    model.update(UiMsg::GitProbeFinished(Some(git_snapshot(
+    model.handle_event(vec![UiMsg::GitProbeFinished(Some(git_snapshot(
         Some("main"),
         Some((0, 0)),
-    ))));
+    )))]);
 
     model.apply_theme("catppuccin");
 

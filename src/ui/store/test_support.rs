@@ -6,6 +6,8 @@ use crate::agent::types::{
     Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
 };
 use crate::ui::store::AgentStore;
+use crate::ui::store::agent::children_slice;
+use std::sync::Arc;
 
 pub(crate) struct LiveFixture {
     pub live: LiveSession,
@@ -63,7 +65,7 @@ pub(crate) fn with_outcome(session: &Session, outcome: Option<RunOutcome>) -> Se
 }
 
 /// Plays the Agent: lists `child` in the root's live state and publishes, then has `store` pin
-/// the root and read its children. Reports whether the store's children changed.
+/// the root and read its children. Reports whether the children slice moved, read through `children_slice`.
 pub(crate) fn publish_child(
     fixture: &mut LiveFixture,
     store: &mut AgentStore,
@@ -71,11 +73,13 @@ pub(crate) fn publish_child(
 ) -> bool {
     fixture.live.update(|root| root.live_mut().put_child(child));
     store.pin_root();
-    store.sync_children()
+    let before = children_slice(store.state());
+    store.sync_children();
+    !Arc::ptr_eq(&before, &children_slice(store.state()))
 }
 
 /// Plays the Agent: the root's turns now carry `settled`'s result, published; `store` pins the
-/// root and reconciles its children. Reports whether the store's children changed.
+/// root and reconciles its children. Reports whether the children slice moved, read through `children_slice`.
 pub(crate) fn deliver(
     fixture: &mut LiveFixture,
     store: &mut AgentStore,
@@ -87,7 +91,9 @@ pub(crate) fn deliver(
             .update(|root| root.import_child_result(settled))
     );
     store.pin_root();
-    store.record_delivered_results()
+    let before = children_slice(store.state());
+    store.record_delivered_results();
+    !Arc::ptr_eq(&before, &children_slice(store.state()))
 }
 
 /// An assistant turn still streaming, with one running shell call `item_id`.

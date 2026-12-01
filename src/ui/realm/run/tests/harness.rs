@@ -109,7 +109,7 @@ impl UiHarness {
 
     /// Handles `msg`, which the Picker then sees as the event that follows it.
     pub(super) fn send(&mut self, msg: UiMsg) {
-        self.model.update(msg);
+        self.model.handle_event(vec![msg]);
         self.model.forward_to_picker(&tuirealm::event::Event::Tick);
     }
 
@@ -146,9 +146,7 @@ impl UiHarness {
         let event = tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent { code, modifiers });
         let msg = self.model.app.get_component_mut(&id).unwrap().on(&event);
         self.model.forward_to_picker(&event);
-        self.model.process_realm_messages(msg.into_iter().collect());
-        // As `frame_or_wake` does: a key that sent no message may still have moved the Screen.
-        self.model.sync_focus(false);
+        self.model.handle_event(msg.into_iter().collect());
     }
 
     /// Decides the call the approval prompt has selected, the way the user does.
@@ -451,7 +449,7 @@ impl<T: MisoTerminal> Runtime<T> {
                     modifiers: tuirealm::event::KeyModifiers::NONE,
                 },
             ));
-        self.process_realm_messages(msg.into_iter().collect());
+        self.handle_event(msg.into_iter().collect());
     }
 
     /// Submits `text` as the user does: it is the draft, and Enter is pressed in the Composer.

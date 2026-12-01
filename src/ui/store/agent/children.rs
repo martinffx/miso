@@ -67,10 +67,9 @@ impl std::ops::Deref for Children {
 }
 
 impl Children {
-    /// Reads the children nested in the root Session and reports whether any child's state
-    /// changed. A known child whose Session is unchanged keeps its place.
-    fn sync(&mut self, listed: &imbl::Vector<(Uuid, Session)>) -> bool {
-        let mut changed = false;
+    /// Reads the children nested in the root Session. A known child whose Session is unchanged
+    /// keeps its place.
+    fn sync(&mut self, listed: &imbl::Vector<(Uuid, Session)>) {
         for (owner, session) in listed {
             // Only a delegated session is a child's: one without delegation metadata, or listed
             // under another id, is dropped here rather than trusted by every reader.
@@ -102,17 +101,13 @@ impl Children {
                     delivered_outcome,
                 },
             );
-            changed = true;
         }
-        changed
     }
 
     /// Marks delivered each child the root's `DelegatedResult` turns name (possibly straight from
     /// running, when the root's turn is seen before the child's settling version) and keeps the
-    /// child's outcome even if a later compaction removes the turn. Reports whether anything
-    /// changed.
-    fn record_delivered_results(&mut self, root: &Session) -> bool {
-        let mut changed = false;
+    /// child's outcome even if a later compaction removes the turn.
+    fn record_delivered_results(&mut self, root: &Session) {
         for turn in root.turns() {
             if let Turn::DelegatedResult(delegated) = &**turn {
                 let result = delegated.attribution();
@@ -131,10 +126,8 @@ impl Children {
                 if outcome_moved && let Some(view) = data.views.get_mut(&id) {
                     view.delivered_outcome = Some(result.outcome.clone());
                 }
-                changed = true;
             }
         }
-        changed
     }
 }
 
@@ -176,29 +169,27 @@ pub(crate) fn session_label(state: &AgentState, id: Uuid) -> Option<&str> {
 }
 
 impl AgentStore {
-    /// Reads the children the pinned root lists; false when none changed.
-    pub(crate) fn sync_children(&mut self) -> bool {
+    /// Reads the children the pinned root lists.
+    pub(crate) fn sync_children(&mut self) {
         let AgentState { root, children, .. } = &mut self.state;
-        root.as_ref()
-            .is_some_and(|root| children.sync(root.live().children()))
+        if let Some(root) = root {
+            children.sync(root.live().children());
+        }
     }
 
-    /// Reconciles the children against the `DelegatedResult` turns of the pinned root; false when
-    /// nothing changed.
-    pub(crate) fn record_delivered_results(&mut self) -> bool {
+    /// Reconciles the children against the `DelegatedResult` turns of the pinned root.
+    pub(crate) fn record_delivered_results(&mut self) {
         let AgentState { root, children, .. } = &mut self.state;
-        root.as_ref()
-            .is_some_and(|root| children.record_delivered_results(root))
+        if let Some(root) = root {
+            children.record_delivered_results(root);
+        }
     }
 
-    /// Forgets every child, as a new Session starts; launch order starts again from zero. Returns
-    /// whether any were known.
-    pub(crate) fn clear_children(&mut self) -> bool {
-        let had_children = has_children(&self.state);
-        if had_children {
+    /// Forgets every child, as a new Session starts; launch order starts again from zero.
+    pub(crate) fn clear_children(&mut self) {
+        if has_children(&self.state) {
             self.state.children = Children::default();
         }
-        had_children
     }
 }
 
@@ -239,8 +230,10 @@ mod tests {
 
         assert!(publish_child(&mut fixture, &mut store, child));
         assert!(has_children(store.state()));
+        let before = children_slice(store.state());
+        store.sync_children();
         assert!(
-            !store.sync_children(),
+            Arc::ptr_eq(&before, &children_slice(store.state())),
             "an unchanged Session runs no update"
         );
     }
@@ -252,8 +245,8 @@ mod tests {
         publish_child(&mut fixture, &mut store, child.clone());
         let before = children_slice(store.state());
 
-        assert!(!store.sync_children());
-        assert!(!store.record_delivered_results());
+        store.sync_children();
+        store.record_delivered_results();
         assert!(Arc::ptr_eq(&before, &children_slice(store.state())));
 
         let second = child_with_outcome(fixture.live.session(), "second", None);
@@ -271,8 +264,8 @@ mod tests {
         let mut children = Children::default();
         let child = child_with_outcome(fixture.live.session(), "general", None);
         let listed: imbl::Vector<_> = [(Uuid::new_v4(), child)].into_iter().collect();
-        assert!(!children.sync(&listed));
-        assert!(!children.sync(&imbl::Vector::new()));
+        children.sync(&listed);
+        children.sync(&imbl::Vector::new());
         assert!(children.views.is_empty());
     }
 
@@ -443,11 +436,13 @@ mod tests {
         let (mut store, mut fixture) = store();
         let first = child_with_outcome(fixture.live.session(), "first-agent", None);
         publish_child(&mut fixture, &mut store, first.clone());
-        assert!(store.clear_children());
+        assert!(has_children(store.state()));
+        store.clear_children();
 
         assert!(!has_children(store.state()));
         assert!(delivered(store.state()).is_empty());
-        assert!(!store.clear_children(), "nothing left to clear");
+        store.clear_children();
+        assert!(!has_children(store.state()), "nothing left to clear");
     }
 
     #[test]

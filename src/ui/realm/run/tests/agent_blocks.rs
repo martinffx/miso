@@ -12,7 +12,7 @@ fn send_focused_key<T: MisoTerminal>(model: &mut Runtime<T>, code: tuirealm::eve
                 modifiers: tuirealm::event::KeyModifiers::NONE,
             },
         ));
-    model.process_realm_messages(msg.into_iter().collect());
+    model.handle_event(msg.into_iter().collect());
 }
 
 #[test]
