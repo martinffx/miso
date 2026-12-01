@@ -118,7 +118,7 @@ impl AppComponent<UiMsg, NoUserEvent> for ActivityRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::realm::types::SubmissionSource;
+    use crate::ui::store::agent::SubmissionSource;
     use crate::ui::store::ui::UiAction;
 
     /// The row the Activity Row draws.

@@ -124,7 +124,7 @@ State goes in a store only if someone besides its owner reads it: the layout, th
 | Component | Selects | Dispatches | Local state |
 |---|---|---|---|
 | Composer (controlled input) | Composer Store (draft, cursor, hint); Agent Store (awaiting → locked); UI Store (theme) | Composer Store `edit`; Agent Store `submit` then Composer Store (on Enter); UI Store (open picker, checklist); Agent Store `set_mode` | plain text editor, blink, the draft `Arc` it last synced |
-| Picker (new) | UI Store (picker, hidden, theme); Agent Store (model, mode, children) | UI Store (close, hidden, inspected); Composer Store (`write` for preview, insert, restore); Agent Store (`set_model`, `set_mode`) | query (read from the draft token for inline pickers), selection, rows, `FileSearch` worker and receiver |
+| Picker (new) | UI Store (picker, hidden, theme); Agent Store (model, mode, children) | UI Store (close, hidden, inspected); Composer Store (`write` for preview, insert, restore); Agent Store (`set_model`, `set_mode`, and `send_submission` for built-ins and submits) | query (read from the draft token for inline pickers), selection, rows, `FileSearch` worker and receiver |
 | Approval, Question | Agent Store (waiting prompts); UI Store (theme) | Agent Store (`decide`, `reply`, `cancel`) | tabs, notes editors, arming |
 | Config | Agent Store (settings); UI Store (theme) | Agent Store (setting); UI Store (theme, close) | panel drafts |
 | StreamSection | UI Store `stream_section.live_tail` | — | — |

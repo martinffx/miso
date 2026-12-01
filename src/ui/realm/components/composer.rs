@@ -7,7 +7,8 @@ use crate::ui::realm::layout::Measure;
 use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::submit::send_submission;
-use crate::ui::realm::types::{SubmissionSource, UiMsg};
+use crate::ui::realm::types::UiMsg;
+use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::{awaiting, composer_free, mode};
 use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{
@@ -154,6 +155,7 @@ impl Composer {
 
     /// Reads time from `clock` instead of the wall clock.
     pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
+        self.interrupter = self.interrupter.with_clock(clock.clone());
         self.editor = self.editor.with_clock(clock);
         self
     }
@@ -204,6 +206,8 @@ impl Composer {
     /// Tells the store the editor's text and cursor, as after a keystroke.
     fn dispatch_edit(&mut self) {
         let text = self.editor.text();
+        // The editor loses its cursor after Up/Down in multi-line text; end of
+        // text is the fallback the pickers and history can live with.
         let cursor = self.editor.cursor().unwrap_or_else(|| text.chars().count());
         let mut store = self.store.borrow_mut();
         store.edit(&text, cursor);
@@ -229,24 +233,33 @@ impl Composer {
     /// A Checklist key: Ctrl-T toggles it, but only when there are todos; a page is the UI
     /// Store's to ignore while the Checklist is compact. Returns whether the key was one.
     fn checklist_key(&self, key: &KeyEvent) -> bool {
+        /// What a Checklist key asks for.
+        enum ChecklistKey {
+            Toggle,
+            Page { down: bool },
+        }
         let action = match key {
             KeyEvent {
                 code: Key::Char('t' | 'T'),
                 modifiers: KeyModifiers::CONTROL,
-            } => None,
+            } => ChecklistKey::Toggle,
             KeyEvent {
                 code: Key::PageUp,
                 modifiers,
-            } if modifiers.is_empty() => Some(UiAction::PageChecklist { down: false }),
+            } if modifiers.is_empty() => ChecklistKey::Page { down: false },
             KeyEvent {
                 code: Key::PageDown,
                 modifiers,
-            } if modifiers.is_empty() => Some(UiAction::PageChecklist { down: true }),
+            } if modifiers.is_empty() => ChecklistKey::Page { down: true },
             _ => return false,
         };
         match action {
-            Some(page) => self.ui.borrow_mut().dispatch(page),
-            None => {
+            ChecklistKey::Page { down } => {
+                self.ui
+                    .borrow_mut()
+                    .dispatch(UiAction::PageChecklist { down });
+            }
+            ChecklistKey::Toggle => {
                 if self
                     .agent
                     .borrow()

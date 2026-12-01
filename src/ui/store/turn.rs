@@ -11,7 +11,7 @@ use crate::agent::types::{
     PromptFailure, PromptKey, Session, SubmissionOutcome, Turn, TurnStatus, UserTurnStatus,
 };
 use crate::identity::{Same, same_map, same_vec_by};
-use crate::ui::store::screen::PromptKind;
+use crate::ui::store::agent::WaitingKind;
 use crate::ui::store::ui::UiAction;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use std::collections::HashMap;
@@ -128,7 +128,7 @@ pub(crate) struct TurnState {
     /// an error shown over it still probes.
     pub last_own: TurnSummary,
     /// The approval or question the shown-prompt step last acted on.
-    pub shown_prompt: Option<PromptKind>,
+    pub shown_prompt: Option<WaitingKind>,
     /// The last preparation epoch reported, by owning Session. Each batch has its own epoch, so
     /// an identical batch after a resubmit is reported again and a skipped version loses nothing.
     pub preparation: HashMap<Uuid, u64>,
@@ -150,7 +150,7 @@ pub(crate) enum TurnAction {
         own: TurnSummary,
     },
     /// The shown-prompt step acted on this approval or question, or on none.
-    PromptShown(Option<PromptKind>),
+    PromptShown(Option<WaitingKind>),
     /// The preparation failures of `owner` were reported at this epoch.
     PreparationReported { owner: Uuid, epoch: u64 },
 }

@@ -1,7 +1,7 @@
 //! Sending a submission to the Agent, shared by the Composer and the Picker.
 
 use crate::ui::realm::components::activity::activity_props;
-use crate::ui::realm::types::SubmissionSource;
+use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::{agent_gone, composer_free};
 use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnSummary, write_turn};
 use crate::ui::store::ui::UiAction;

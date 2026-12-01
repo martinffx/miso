@@ -626,9 +626,8 @@ fn a_decline_that_cannot_reach_the_agent_hides_the_question_and_shows_the_error_
     ));
     tap(&mut asking.prompt, Key::Esc);
 
-    let head = prompt_head(asking.agent.borrow().state());
     assert_eq!(
-        crate::ui::store::screen::waiting_prompt(head.as_ref()),
+        crate::ui::store::agent::waiting_kind(asking.agent.borrow().state()),
         None
     );
     let summary = asking

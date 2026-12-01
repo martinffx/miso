@@ -25,7 +25,7 @@ use crate::ui::store::screen::{Base, Keys, Screen};
 use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn};
 #[cfg(test)]
 use crate::ui::store::turn::{TurnSummary, write_turn};
-use crate::ui::store::ui::{UiAction, quit, terminal_size};
+use crate::ui::store::ui::{UiAction, modal_picker_open, quit, terminal_size};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 #[cfg(test)]
 use crate::ui::views::ActivityProps;
@@ -422,11 +422,14 @@ impl<T: MisoTerminal> Runtime<T> {
     /// scroll).
     fn view(&mut self) -> io::Result<()> {
         let screen = self.screen();
-        let size = self.ui.borrow().select(terminal_size);
+        let (size, modal) = self
+            .ui
+            .borrow()
+            .select(|ui| (terminal_size(ui), modal_picker_open(ui)));
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
-        app::view(&mut self.app, terminal, &screen, size)
+        app::view(&mut self.app, terminal, &screen, modal, size)
     }
 
     /// Reads the terminal's size, the one read of it, and dispatches `Resized`. A terminal that

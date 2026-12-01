@@ -5,6 +5,8 @@ use super::*;
 use crate::agent::protocol::ProviderEntry;
 use crate::auth::CredentialStatus;
 use crate::config::ProviderKind;
+use crate::ui::realm::submit::send_submission;
+use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
 use crate::ui::store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
 use crate::ui::store::ui::{hidden_children, inspected, modal_picker_open};
@@ -229,7 +231,7 @@ fn a_modal_is_drawn_with_its_title_and_close_hint_and_hides_the_composer() {
     let drawn = fixture.drawn();
     assert!(drawn.contains("Themes"), "{drawn}");
     assert!(drawn.contains("Esc to close"), "{drawn}");
-    assert!(fixture.picker.is_modal());
+    assert!(fixture.ui.borrow().select(modal_picker_open));
     assert_eq!(fixture.picker.desired_height(80), 5, "a row per theme");
 }
 
@@ -343,7 +345,7 @@ fn a_close_requested_elsewhere_closes_the_modal() {
     fixture.ui.borrow_mut().dispatch(UiAction::ClosePicker);
     fixture.event();
 
-    assert!(!fixture.picker.is_modal());
+    assert!(!fixture.ui.borrow().select(modal_picker_open));
     assert_eq!(fixture.picker.desired_height(80), 0);
 }
 

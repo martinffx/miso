@@ -15,11 +15,11 @@ use crate::agent::question::{QuestionReply, QuestionSelection, ValidatedQuestion
 use crate::agent::types::Session;
 use crate::agent::types::normalize_note;
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
-use crate::ui::realm::prompts::{ItemState, WaitingQuestion};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{
     AGENT_COMMAND_CHANNEL_CLOSED_ERROR, ReplyOutcome, prompt_head, question_failure,
 };
+use crate::ui::store::agent::{ItemState, WaitingQuestion};
 use crate::ui::store::turn::{TurnSummary, write_turn};
 use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
@@ -90,7 +90,7 @@ impl QuestionPrompt {
     /// the head shows when it differs from the last one, and the failure text of the Agent's
     /// refusal of it when that is new. A head with no question leaves the tabs as they are.
     fn sync(&mut self) {
-        let active = self.ui.borrow().select(theme);
+        let active = self.ui.borrow().select(|ui| ui.theme.clone());
         self.panel.follow_theme(active);
         let (root, shown) = {
             let agent = self.agent.borrow();

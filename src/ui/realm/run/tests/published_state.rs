@@ -508,7 +508,7 @@ fn the_shown_prompt_is_measured_at_the_frames_width() {
     harness.clear_waiting(root);
     harness.waiting(root, vec![asked_two_questions(uuid::Uuid::new_v4())]);
     harness.frame();
-    assert_eq!(harness.model.waiting_prompt(), Some(PromptKind::Question));
+    assert_eq!(harness.model.waiting_prompt(), Some(WaitingKind::Question));
     let question = harness.model.prompt_rows(30).unwrap();
     assert_eq!(laid_out_prompt_rows(&mut harness.model, 30), question);
     assert_ne!(question, narrow, "a question wants rows of its own");

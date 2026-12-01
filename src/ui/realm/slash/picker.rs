@@ -1,22 +1,4 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PickerKind {
-    Agents,
-    Commands,
-    Help,
-    Files,
-    Models,
-    Modes,
-    Providers,
-    Themes,
-}
-
-impl PickerKind {
-    /// Whether the picker takes the keys and hides the Composer. The Command and File Reference
-    /// pickers leave both with the Composer.
-    pub fn is_modal(self) -> bool {
-        !matches!(self, Self::Commands | Self::Files)
-    }
-}
+pub use crate::ui::store::ui::PickerKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerItem {

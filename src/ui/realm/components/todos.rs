@@ -1,11 +1,12 @@
 use crate::agent::todo::{TodoItem, TodoStatus};
-use crate::agent::types::{Item, Session, ToolItemStatus, Turn};
-use crate::identity::same_vec_by;
+use crate::agent::types::{Item, ToolItemStatus, Turn};
+use crate::ui::component::Memo;
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::{ChecklistScroll, checklist_expanded, checklist_scroll, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
+use crate::ui::views::agent_header::SessionTurns;
 use crate::ui::views::{ChecklistProps, ChecklistView, lines_over};
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
@@ -19,9 +20,8 @@ use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
 /// How many `todo` tool calls have settled.
-fn settled_todo_calls(session: &Session) -> usize {
-    session
-        .turns()
+fn settled_todo_calls(turns: &imbl::Vector<Arc<Turn>>) -> usize {
+    turns
         .iter()
         .filter_map(|turn| match &**turn {
             Turn::Assistant(assistant) => Some(assistant.items()),
@@ -116,9 +116,8 @@ pub(crate) struct Checklist {
     applied: ChecklistScroll,
     /// What the todos were at the last draw: the list and how many `todo` calls had settled.
     todos_seen: Option<(imbl::Vector<TodoItem>, usize)>,
-    /// The turns the settled count was taken from, so the transcript is walked only when they
-    /// moved.
-    settled: Option<(imbl::Vector<Arc<Turn>>, usize)>,
+    /// The settled count, counted again only when the turns moved.
+    settled: Memo<SessionTurns, usize>,
 }
 
 impl Checklist {
@@ -130,25 +129,18 @@ impl Checklist {
             state: ChecklistState::default(),
             applied: ChecklistScroll::default(),
             todos_seen: None,
-            settled: None,
+            settled: Memo::new(),
         }
     }
 
     /// How many `todo` calls have settled, counted again only when the turns moved.
     fn settled_calls(&mut self) -> usize {
-        let turns = self
-            .agent
-            .borrow()
-            .select(|session| session.turns().clone())
-            .unwrap_or_default();
-        match &self.settled {
-            Some((seen, count)) if same_vec_by(seen, &turns, Arc::ptr_eq) => *count,
-            _ => {
-                let count = self.agent.borrow().select(settled_todo_calls).unwrap_or(0);
-                self.settled = Some((turns, count));
-                count
-            }
-        }
+        let Some(turns) = self.agent.borrow().select(SessionTurns::of) else {
+            return 0;
+        };
+        *self
+            .settled
+            .get(turns, |turns| settled_todo_calls(turns.turns()))
     }
 
     /// Scrolls for what changed since the last draw: back to the top when the todos or the settled
