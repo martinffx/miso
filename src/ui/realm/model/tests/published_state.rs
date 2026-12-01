@@ -461,7 +461,7 @@ fn todos_rebuilt_with_the_same_content_keep_the_checklist_scroll_and_replaced_on
 
 /// The rows the layout gives the prompt on screen at `width`, in a terminal tall enough not to
 /// cap it.
-fn laid_out_prompt_rows<T: MisoTerminal>(model: &Model<T>, width: u16) -> u16 {
+fn laid_out_prompt_rows<T: MisoTerminal>(model: &mut Model<T>, width: u16) -> u16 {
     model.measure_layout(width, 40, 0).prompt_height
 }
 
@@ -474,15 +474,15 @@ fn the_shown_prompt_is_measured_at_the_frames_width() {
     harness.waiting(root, vec![first.clone()]);
     harness.frame();
     let wide = harness.model.prompt_rows(80).unwrap();
-    assert_eq!(laid_out_prompt_rows(&harness.model, 80), wide);
+    assert_eq!(laid_out_prompt_rows(&mut harness.model, 80), wide);
 
     // A resize is wrapped at the new width in the very next frame.
     harness.model.terminal.as_mut().unwrap().width = 30;
     harness.frame();
     let narrow = harness.model.prompt_rows(30).unwrap();
     assert!(narrow > wide, "{narrow} rows at 30 columns, {wide} at 80");
-    assert_eq!(laid_out_prompt_rows(&harness.model, 30), narrow);
-    assert_ne!(laid_out_prompt_rows(&harness.model, 30), wide);
+    assert_eq!(laid_out_prompt_rows(&mut harness.model, 30), narrow);
+    assert_ne!(laid_out_prompt_rows(&mut harness.model, 30), wide);
 
     // A second call on the prompt changes its body, and the layout follows.
     harness.waiting(
@@ -497,7 +497,7 @@ fn the_shown_prompt_is_measured_at_the_frames_width() {
     );
     harness.frame();
     let two_calls = harness.model.prompt_rows(30).unwrap();
-    assert_eq!(laid_out_prompt_rows(&harness.model, 30), two_calls);
+    assert_eq!(laid_out_prompt_rows(&mut harness.model, 30), two_calls);
 
     // A question replaces the approval with a prompt of another kind.
     harness.clear_waiting(root);
@@ -505,7 +505,7 @@ fn the_shown_prompt_is_measured_at_the_frames_width() {
     harness.frame();
     assert_eq!(harness.model.waiting_prompt(), Some(PromptKind::Question));
     let question = harness.model.prompt_rows(30).unwrap();
-    assert_eq!(laid_out_prompt_rows(&harness.model, 30), question);
+    assert_eq!(laid_out_prompt_rows(&mut harness.model, 30), question);
     assert_ne!(question, narrow, "a question wants rows of its own");
 }
 

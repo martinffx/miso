@@ -12,6 +12,18 @@ fn textarea_has_no_status_bar() {
 }
 
 #[test]
+fn it_measures_the_lines_of_the_draft() {
+    let mut composer = Composer::detached();
+    assert_eq!(
+        composer.desired_height(80, 24),
+        1,
+        "an empty draft is a line"
+    );
+    load(&mut composer, "one\ntwo\nthree");
+    assert_eq!(composer.desired_height(80, 24), 3);
+}
+
+#[test]
 fn input_limit_error_takes_priority_over_skill_hint_and_clear_resets_both() {
     let mut composer = skill_composer();
     load(&mut composer, "/review ");

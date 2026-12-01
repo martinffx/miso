@@ -19,6 +19,7 @@ use crate::input_limits::input_fits;
 use crate::skills::SkillCatalog;
 use crate::ui::realm::components::composer::send_submission;
 use crate::ui::realm::file_reference::{FileReference, FileSearch, rank_file_references};
+use crate::ui::realm::layout::Measure;
 use crate::ui::realm::slash::catalog::command_catalog;
 use crate::ui::realm::slash::{PickerItem, PickerKind, PickerState, render_list, render_modal};
 use crate::ui::realm::types::{SubmissionSource, UiMsg};
@@ -335,21 +336,6 @@ impl Picker {
 
     pub(crate) fn set_agent_catalog(&mut self, catalog: Arc<AgentCatalog>) {
         self.catalog = Some(catalog);
-    }
-
-    /// Rows the picker wants: a row per match, at least one while it is open; none when closed.
-    /// Help has a fixed body.
-    pub(crate) fn desired_height(&self) -> u16 {
-        match self.shown() {
-            None => 0,
-            Some(open) => {
-                let rows = match open.state().kind() {
-                    PickerKind::Help => 3,
-                    _ => open.state().visible_items().len().max(1),
-                };
-                u16::try_from(rows).unwrap_or(u16::MAX)
-            }
-        }
     }
 
     /// Whether the open picker is a Modal, which hides the Composer.
@@ -693,6 +679,23 @@ impl Picker {
     #[cfg(test)]
     pub(crate) fn search_cancelled(&self) -> bool {
         self.search.is_cancelled()
+    }
+}
+
+impl Measure for Picker {
+    /// Rows the picker wants: a row per match, at least one while it is open; none when closed.
+    /// Help has a fixed body.
+    fn desired_height(&mut self, _width: u16, _budget: u16) -> u16 {
+        match self.shown() {
+            None => 0,
+            Some(open) => {
+                let rows = match open.state().kind() {
+                    PickerKind::Help => 3,
+                    _ => open.state().visible_items().len().max(1),
+                };
+                u16::try_from(rows).unwrap_or(u16::MAX)
+            }
+        }
     }
 }
 

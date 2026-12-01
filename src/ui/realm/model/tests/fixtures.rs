@@ -166,6 +166,14 @@ pub(super) fn picker<T: MisoTerminal>(model: &Model<T>) -> &Picker {
         .unwrap()
 }
 
+/// The rows the Picker asks the layout for.
+pub(super) fn picker_rows<T: MisoTerminal>(model: &mut Model<T>) -> u16 {
+    model
+        .component_mut::<Picker>(Id::Picker)
+        .unwrap()
+        .desired_height(80, 24)
+}
+
 /// A File Reference search numbered `generation` finds `files`; the next Tick takes them in.
 pub(super) fn deliver_file_search<T: MisoTerminal>(
     model: &mut Model<T>,
@@ -208,7 +216,7 @@ pub(super) fn finish_file_search<T: MisoTerminal>(model: &mut Model<T>, files: &
 pub(super) fn rendered_todos(model: &mut Model<FakeTerminal>) -> Vec<String> {
     model.draw();
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let metrics = model.measure_layout(width, height, model.ui.borrow().live_line_count());
+    let metrics = model.layout_at(width, height);
     let areas = metrics.areas(ratatui::layout::Rect::new(
         0,
         0,
@@ -291,14 +299,20 @@ pub(super) fn viewport_child_labeled(
 
 /// Has the agent blocks select their props for a `width`-column terminal, as the layout does.
 pub(super) fn sync_agent_blocks<T: MisoTerminal>(model: &mut Model<T>, width: u16) {
-    let props = crate::ui::realm::components::agent_blocks::agent_blocks_props(
-        &model.agent,
-        &model.ui,
-        model.phase(),
-        width,
-        &model.theme(),
-    );
-    model.agent_blocks.borrow_mut().desired_height(&props, 10);
+    model
+        .component_mut::<AgentBlocks>(Id::AgentBlocks)
+        .unwrap()
+        .desired_height(width, 10);
+}
+
+/// The agent blocks' projection cache, as the last measure left it.
+pub(super) fn agent_blocks_view<T: MisoTerminal>(
+    model: &mut Model<T>,
+) -> &crate::ui::views::AgentBlocksView {
+    model
+        .component_mut::<AgentBlocks>(Id::AgentBlocks)
+        .unwrap()
+        .view_for_test()
 }
 
 pub(super) fn proposing_batch(item: uuid::Uuid, propose: &[&str]) -> Vec<Item> {
@@ -695,10 +709,10 @@ pub(super) fn replace_turns<T: MisoTerminal>(model: &mut Model<T>, turns: Vec<Tu
     });
 }
 
-pub(super) use crate::ui::realm::model::layout::{
+pub(super) use crate::ui::realm::layout::{
     ACTIVITY_HEIGHT, MIN_COMPOSER_HEIGHT, MIN_STREAM_HEIGHT, STATUS_HEIGHT,
 };
-use crate::ui::realm::model::layout::{Layout, LayoutInputs, PickerFooter};
+use crate::ui::realm::layout::{Layout, LayoutInputs, PickerFooter};
 
 /// The layout of a `height`-row terminal with a draft of `composer_lines`, no stream, no
 /// checklist and no prompt, through the one entry point `layout::measure`.
@@ -708,7 +722,7 @@ pub(super) fn measured(
     activity_visible: bool,
     picker: Option<PickerFooter>,
 ) -> Layout {
-    crate::ui::realm::model::layout::measure(
+    crate::ui::realm::layout::measure(
         LayoutInputs {
             terminal_height: height,
             composer_lines,

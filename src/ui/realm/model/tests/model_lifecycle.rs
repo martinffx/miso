@@ -225,7 +225,7 @@ fn observe_agent_updates_model_from_the_published_session() {
 
     model.observe_agent();
 
-    assert_eq!(live_text(&model), "");
+    assert_eq!(live_text(&mut model), "");
     assert_eq!(activity_text(&model), "⠋ working...");
 }
 

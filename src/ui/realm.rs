@@ -1,9 +1,11 @@
 mod agents;
+mod app;
 mod components;
 mod file_reference;
 mod git_command;
 mod git_probe;
 mod interrupt;
+mod layout;
 mod model;
 pub(crate) mod prompts;
 pub(crate) mod slash;

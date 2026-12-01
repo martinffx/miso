@@ -205,19 +205,15 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
         .turns_mut_for_test()
         .push(assistant_turn("hello from stream", TurnStatus::Finalized));
     model.publish(session);
-    let before_projection = (
-        model.ui.borrow().transcript().committed_line_cursor(),
-        live_text(&model),
-    );
+    let text = live_text(&mut model);
+    let before_projection = (model.ui.borrow().transcript().committed_line_cursor(), text);
     open_command_picker(&mut model);
 
     model.draw();
 
+    let text = live_text(&mut model);
     assert_eq!(
-        (
-            model.ui.borrow().transcript().committed_line_cursor(),
-            live_text(&model)
-        ),
+        (model.ui.borrow().transcript().committed_line_cursor(), text),
         before_projection
     );
     let terminal = model.terminal.as_ref().unwrap();

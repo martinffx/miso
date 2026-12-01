@@ -3,6 +3,7 @@ use crate::ui::realm::components::activity::activity_props;
 use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
+use crate::ui::realm::layout::Measure;
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::types::{SubmissionSource, UiMsg};
 use crate::ui::store::agent::{agent_gone, awaiting, composer_free};
@@ -401,6 +402,13 @@ impl Composer {
         };
         let result = self.editor.edit(&edit);
         self.edited(result);
+    }
+}
+
+impl Measure for Composer {
+    /// Lines in the draft, never fewer than one; the layout adds the border.
+    fn desired_height(&mut self, _width: u16, _budget: u16) -> u16 {
+        u16::try_from(self.store.borrow().line_count()).unwrap_or(u16::MAX)
     }
 }
 

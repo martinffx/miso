@@ -1,6 +1,7 @@
 //! The Agent Blocks Component: a header and the last few lines of each child still running or
 //! awaiting delivery, below the stream.
 
+use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::delivered;
 use crate::ui::store::ui::{hidden_children, phase, terminal_size, theme};
@@ -39,22 +40,38 @@ pub(crate) fn agent_blocks_props(
     )
 }
 
-/// The Agent Blocks: selects its props from the stores in its draw. The view is shared with the
-/// Model, whose layout asks it for its height; each child's viewport cache lives in the view and
-/// is rebuilt only when the props are not `Same`.
+/// The Agent Blocks: selects its props from the stores in its draw and when measured. Each
+/// child's viewport cache lives in the view and is rebuilt only when the props are not `Same`.
 pub(crate) struct AgentBlocks {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
-    view: Shared<AgentBlocksView>,
+    view: AgentBlocksView,
 }
 
 impl AgentBlocks {
-    pub fn new(
-        agent: Shared<AgentStore>,
-        ui: Shared<UiStore>,
-        view: Shared<AgentBlocksView>,
-    ) -> Self {
-        Self { agent, ui, view }
+    pub fn new(agent: Shared<AgentStore>, ui: Shared<UiStore>) -> Self {
+        Self {
+            agent,
+            ui,
+            view: AgentBlocksView::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn view_for_test(&self) -> &AgentBlocksView {
+        &self.view
+    }
+}
+
+impl Measure for AgentBlocks {
+    /// Rows the blocks take within `budget`, 0 when there is nothing to show.
+    fn desired_height(&mut self, width: u16, budget: u16) -> u16 {
+        let (tick, theme) = {
+            let ui = self.ui.borrow();
+            (ui.select(phase), ui.select(theme))
+        };
+        let props = agent_blocks_props(&self.agent, &self.ui, tick, width, &theme);
+        self.view.desired_height(&props, budget)
     }
 }
 
@@ -65,7 +82,7 @@ impl Component for AgentBlocks {
             (ui.select(phase), ui.select(terminal_size), ui.select(theme))
         };
         let props = agent_blocks_props(&self.agent, &self.ui, tick, width, &theme);
-        self.view.borrow_mut().draw(&props, area, frame);
+        self.view.draw(&props, area, frame);
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -86,5 +103,19 @@ impl Component for AgentBlocks {
 impl AppComponent<UiMsg, NoUserEvent> for AgentBlocks {
     fn on(&mut self, _ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_no_children_it_wants_no_rows() {
+        let mut blocks = AgentBlocks::new(
+            Shared::new(AgentStore::detached()),
+            Shared::<UiStore>::default(),
+        );
+        assert_eq!(blocks.desired_height(80, 10), 0);
     }
 }

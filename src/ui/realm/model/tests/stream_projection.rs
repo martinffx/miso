@@ -14,7 +14,10 @@ fn streaming_snapshot_updates_live_projection_without_committed_history() {
     model.publish(session);
 
     assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 1);
-    assert_eq!(normalize_rendered_text(&live_text(&model)), "\n⏺ partial");
+    assert_eq!(
+        normalize_rendered_text(&live_text(&mut model)),
+        "\n⏺ partial"
+    );
 }
 
 #[test]
@@ -33,7 +36,7 @@ fn streaming_snapshot_renders_thinking_items_in_live_projection() {
 
     model.publish(session);
 
-    assert_eq!(live_text(&model), "⏺ Thought: I think\n\n⏺ answer");
+    assert_eq!(live_text(&mut model), "⏺ Thought: I think\n\n⏺ answer");
 }
 
 #[test]
@@ -49,7 +52,10 @@ fn streaming_snapshot_sanitizes_live_projection() {
 
     model.publish(session);
 
-    assert_eq!(normalize_rendered_text(&live_text(&model)), "⏺ safeunsafe");
+    assert_eq!(
+        normalize_rendered_text(&live_text(&mut model)),
+        "⏺ safeunsafe"
+    );
 }
 
 #[test]
@@ -66,7 +72,7 @@ fn finalized_assistant_snapshot_without_terminal_commits_stable_projection() {
     model.publish(session);
 
     assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 4);
-    assert_eq!(live_text(&model), "");
+    assert_eq!(live_text(&mut model), "");
 }
 
 #[test]
@@ -112,7 +118,7 @@ fn new_session_snapshot_resets_stale_committed_cursor_state() {
     model.publish(session);
 
     assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 1);
-    assert_eq!(live_text(&model), "");
+    assert_eq!(live_text(&mut model), "");
 }
 
 #[test]
@@ -130,7 +136,7 @@ fn empty_new_session_clears_previous_stream_content() {
     model.publish(new_session);
 
     assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 0);
-    assert_eq!(live_text(&model), "");
+    assert_eq!(live_text(&mut model), "");
 }
 
 #[test]
@@ -256,14 +262,14 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
     model.terminal.as_mut().unwrap().width = 20;
     model.draw();
     assert!(model.terminal.as_ref().unwrap().last_height > wide_height);
-    assert!(live_text(&model).contains("> last"));
+    assert!(live_text(&mut model).contains("> last"));
 
     model.terminal.as_mut().unwrap().screen_height = Some(12);
     set_composer_lines(&mut model, 3);
     open_picker(&mut model, PickerKind::Help);
     model.draw();
     assert_eq!(model.terminal.as_ref().unwrap().last_height, 12);
-    assert!(live_text(&model).contains("> last"));
+    assert!(live_text(&mut model).contains("> last"));
     assert!(activity_text(&model).contains("Reading files"));
     assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 1);
 
@@ -273,7 +279,7 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
     model.publish(session);
     model.draw();
     assert!(model.terminal.as_ref().unwrap().last_height < 12);
-    assert!(live_text(&model).is_empty());
+    assert!(live_text(&mut model).is_empty());
     assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 1);
     let history: Vec<_> = model
         .terminal
@@ -306,7 +312,7 @@ fn finalized_snapshot_does_not_advance_commit_when_terminal_insert_fails() {
     model.publish(session);
 
     assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 0);
-    assert_eq!(normalize_rendered_text(&live_text(&model)), "⏺ hi");
+    assert_eq!(normalize_rendered_text(&live_text(&mut model)), "⏺ hi");
     model.draw();
     assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 0);
     model.terminal.as_mut().unwrap().fail_insert = false;
@@ -331,5 +337,5 @@ fn snapshot_handling_uses_terminal_width_for_stream_lines() {
 
     model.publish(session);
 
-    assert_eq!(live_text(&model), "");
+    assert_eq!(live_text(&mut model), "");
 }

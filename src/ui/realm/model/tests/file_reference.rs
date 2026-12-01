@@ -192,19 +192,15 @@ fn picker_state_changes_do_not_affect_projection_state() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
     model.publish(session);
-    let before_projection = (
-        model.ui.borrow().transcript().committed_line_cursor(),
-        live_text(&model),
-    );
+    let text = live_text(&mut model);
+    let before_projection = (model.ui.borrow().transcript().committed_line_cursor(), text);
 
     type_text(&mut model, "/");
     send_key(&mut model, tuirealm::event::Key::Esc);
 
+    let text = live_text(&mut model);
     assert_eq!(
-        (
-            model.ui.borrow().transcript().committed_line_cursor(),
-            live_text(&model)
-        ),
+        (model.ui.borrow().transcript().committed_line_cursor(), text),
         before_projection
     );
 }

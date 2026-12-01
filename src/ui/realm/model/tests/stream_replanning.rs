@@ -27,7 +27,7 @@ fn streaming_text_tick_updates_activity_without_replanning_projection() {
     .unwrap();
 
     model.publish(session);
-    let live_text_before = live_text(&model);
+    let live_text_before = live_text(&mut model);
     let committed_before = model.ui.borrow().transcript().committed_line_cursor();
     model.prepare_frame();
     let rendered_before = Arc::clone(model.ui.borrow().transcript().rendered());
@@ -41,7 +41,7 @@ fn streaming_text_tick_updates_activity_without_replanning_projection() {
         "a tick with streaming text keeps the plan"
     );
     assert_eq!(activity_text(&model), "⠙ working...");
-    assert_eq!(live_text(&model), live_text_before);
+    assert_eq!(live_text(&mut model), live_text_before);
     assert_eq!(
         model.ui.borrow().transcript().committed_line_cursor(),
         committed_before
@@ -85,7 +85,7 @@ fn running_thinking_replans_the_projection_on_every_phase() {
         );
         previous = Arc::clone(model.ui.borrow().transcript().rendered());
     }
-    assert!(live_text(&model).contains("checking files"));
+    assert!(live_text(&mut model).contains("checking files"));
 }
 
 #[test]
@@ -320,7 +320,7 @@ fn composer_changed_does_not_commit_streaming_partial_tail() {
     model.composer_store.borrow_mut().edit("a\nb\nc", 0);
 
     assert_eq!(model.ui.borrow().transcript().committed_line_cursor(), 1);
-    assert_eq!(normalize_rendered_text(&live_text(&model)), "  partial");
+    assert_eq!(normalize_rendered_text(&live_text(&mut model)), "  partial");
 }
 
 #[test]

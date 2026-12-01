@@ -116,7 +116,7 @@ pub(super) fn rendered_picker(model: &mut Model<FakeTerminal>) -> Vec<String> {
     // height input here would feed a shrunk height back into the same
     // metrics call and compute the wrong areas.
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let metrics = model.measure_layout(width, height, model.ui.borrow().live_line_count());
+    let metrics = model.layout_at(width, height);
     let areas = metrics.areas(ratatui::layout::Rect::new(
         0,
         0,
@@ -140,7 +140,7 @@ pub(super) fn agent_viewport_lines<T: MisoTerminal>(
     height: u16,
 ) -> Vec<ratatui::text::Line<'static>> {
     sync_agent_blocks(model, width);
-    model.agent_blocks.borrow().lines(height)
+    agent_blocks_view(model).lines(height)
 }
 
 /// Whether the frame shows the composer's cursor: the cell drawn with the accent, reversed.
@@ -159,10 +159,13 @@ pub(super) fn draws(harness: &UiHarness) -> usize {
 }
 
 /// The text of the live tail the Stream Section would show at the current layout.
-pub(super) fn live_text<T: MisoTerminal>(model: &Model<T>) -> String {
+pub(super) fn live_text<T: MisoTerminal>(model: &mut Model<T>) -> String {
     let remaining = model.ui.borrow().live_line_count();
-    let height = model.terminal.as_ref().map_or(u16::MAX, |terminal| {
-        let (width, height) = terminal.size().unwrap_or((80, 24));
+    let size = model
+        .terminal
+        .as_ref()
+        .map(|terminal| terminal.size().unwrap_or((80, 24)));
+    let height = size.map_or(u16::MAX, |(width, height)| {
         model.measure_layout(width, height, remaining).stream_height
     });
     let tail = crate::ui::views::projection::visible_tail(
