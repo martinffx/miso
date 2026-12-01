@@ -143,7 +143,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 
 ### `Command`
 
-- One envelope (qk46.38): `Command::Request{request_id, session_id, reply, action: Action}`. `Action` has no `Request` or `Shutdown`, so nesting is unrepresentable; `SessionCommand` is deleted. The in-process `ReplySender` is not serialised; on the wire the JSON-RPC id stands in for it.
+- One envelope (qk46.38): `Command` is `Request{request_id, session_id, reply, action: Action}` or the in-process `Shutdown`. `Action` holds every other Agent Command and has no `Request` or `Shutdown`, so nesting is unrepresentable; `SessionCommand` and `Command::unenveloped` are deleted. `session_id: Uuid` is required: root actions name the root's id, which the Agent Store reads from its pinned root (or its view before the first pin). Every request gets one reply, including one that changes nothing. The in-process `ReplySender` is not serialised; on the wire the JSON-RPC id stands in for it.
 - `Cancel{turn_id}` names the turn it stops (on the root or a child Session) and is `Rejected{TurnMoved}` if that turn has moved on (ADR-0015 targeted requests).
 - `SubmitComposer` is sent only for text the Agent acts on. Pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, a bare `/`) resolve in the Client.
 - `Shutdown` stays in-process only.
@@ -151,7 +151,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 ### `Reply`
 
 - `Accepted{seqs, outcome?}`, where `outcome` is `UserTurn`, `NewSession{session_id}`, `Exit`, `Providers([ProviderStatus])` (`/provider`), `Config([ProviderStatus])` (`/config`) or `Restored{turn_ids}` (a Cancel that restored input; only its sender inserts it). Restorations from crash recovery carry no request and go to the first Client that acknowledges them.
-- `Rejected{reason: Rejection}`. `Rejection` gains every qk46.39 case: unknown mode, config locked or missing, not idle, input too large, provider unavailable, switch in progress, child not waiting, turn moved, question refused or failed. Prompt failures are these `Rejected` replies to `ToolApproval` and `QuestionResponse`.
+- `Rejected{reason: Rejection}`. `Rejection` gains every qk46.39 case: unknown mode, config locked or missing, not idle, input too large, provider unavailable, switch in progress, child not waiting, turn moved, question refused or failed, unknown session (a request naming a Session the loop does not own changes nothing). Prompt failures are these `Rejected` replies to `ToolApproval` and `QuestionResponse`.
 - `Failed{message}`.
 - `UiPicker` and `ProviderEntry` are deleted; `ProviderStatus` is plain data (kind, credential status, current).
 
