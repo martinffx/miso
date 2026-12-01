@@ -442,6 +442,24 @@ mod tests {
     }
 
     #[test]
+    fn a_live_error_stops_showing_once_the_agent_clears_it() {
+        let state = TurnState::default();
+        let errored = with_error(&Session::default(), "boom");
+        assert_eq!(
+            shown_summary(&state, Some(&errored), TurnSummary::Idle),
+            TurnSummary::Error("boom".into())
+        );
+
+        let mut cleared = errored.clone();
+        cleared.live_mut().clear_error();
+
+        assert_eq!(
+            shown_summary(&state, Some(&cleared), TurnSummary::Idle),
+            TurnSummary::Idle
+        );
+    }
+
+    #[test]
     fn an_error_beats_the_notice_which_beats_the_hold_which_beats_the_session() {
         let session = Session::default();
         let state = TurnState::default()
