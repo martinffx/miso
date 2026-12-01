@@ -11,18 +11,16 @@ use crate::agent::protocol::Command;
 use crate::ui::store::agent::is_awaiting;
 use crate::ui::store::composer::CursorPlacement;
 use crate::ui::store::ui::{ActiveTheme, PickerKey, UiAction, picker_open, picker_requests};
-use std::cell::Cell;
-use std::rc::Rc;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-/// A composer that reads its picker route from the returned cell, as it reads the Model's.
-fn composer_with_route() -> (Composer, Rc<Cell<PickerRoute>>) {
-    let route = Rc::new(Cell::new(PickerRoute::Closed));
-    let reader = route.clone();
-    (
-        Composer::detached().with_picker_route(move || reader.get()),
-        route,
-    )
+/// A Composer with a Modal picker open (the Picker has the keys), which it must leave alone.
+fn composer_beside_modal() -> Composer {
+    let composer = Composer::detached();
+    composer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenPicker(PickerKind::Models));
+    composer
 }
 
 /// A Composer whose Agent takes the Commands it sends, which the test reads from the receiver.

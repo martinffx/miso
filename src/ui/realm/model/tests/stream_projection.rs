@@ -253,7 +253,7 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
 
     model.terminal.as_mut().unwrap().screen_height = Some(12);
     set_composer_lines(&mut model, 3);
-    model.open_picker(PickerKind::Help);
+    open_picker(&mut model, PickerKind::Help);
     model.draw();
     assert_eq!(model.terminal.as_ref().unwrap().last_height, 12);
     assert!(live_text(&model).contains("> last"));

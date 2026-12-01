@@ -229,9 +229,10 @@ fn typing_slash_after_home_then_delete_still_opens_command_picker() {
 fn typing_question_mark_from_empty_opens_help() {
     let mut composer = Composer::detached();
 
+    assert_eq!(composer.on(&key(Key::Char('?'))), None);
     assert_eq!(
-        composer.on(&key(Key::Char('?'))),
-        Some(UiMsg::OpenPicker(PickerKind::Help))
+        composer.ui.borrow().select(picker_open),
+        Some(PickerKind::Help)
     );
     assert!(composer_text(&composer).is_empty());
 }
@@ -248,30 +249,29 @@ fn typing_question_mark_in_ordinary_text_remains_normal_input() {
 }
 
 #[test]
-fn active_picker_consumes_filter_and_navigation_keys() {
-    let (mut composer, route) = composer_with_route();
+fn a_modal_picker_has_the_keys_so_the_composer_drops_them() {
+    let mut composer = composer_beside_modal();
     remember(&composer, "earlier");
-    route.set(PickerRoute::Open);
 
-    assert_eq!(
-        composer.on(&key(Key::Char('m'))),
-        Some(UiMsg::PickerAppend('m'))
-    );
-    assert_eq!(composer.on(&key(Key::Down)), Some(UiMsg::PickerMoveNext));
-    assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::PickerMovePrevious));
+    for event in [
+        key(Key::Char('m')),
+        key(Key::Down),
+        key(Key::Up),
+        key(Key::Backspace),
+        key(Key::Enter),
+        key(Key::Esc),
+        key(Key::BackTab),
+        ctrl_key(Key::Char('c')),
+    ] {
+        assert_eq!(composer.on(&event), None, "{event:?}");
+    }
     assert_eq!(
         draft(&composer),
         "",
         "history is not recalled behind a picker"
     );
-    assert_eq!(
-        composer.on(&key(Key::Backspace)),
-        Some(UiMsg::PickerBackspace)
-    );
-    assert_eq!(composer.on(&key(Key::Enter)), Some(UiMsg::PickerSelect));
-    assert_eq!(composer.on(&key(Key::Esc)), Some(UiMsg::PickerClose));
-    assert_eq!(composer.on(&key(Key::BackTab)), None);
     assert!(composer_text(&composer).is_empty());
+    assert!(forwarded(&composer).is_empty());
 }
 
 /// A Composer beside an open File Reference picker: `@` was typed and the Picker is asked for.
@@ -350,17 +350,6 @@ fn the_file_picker_ignores_other_keys() {
     assert_eq!(composer_text(&composer), "@");
     assert_eq!(composer.store.borrow().cursor(), 1);
     assert!(forwarded(&composer).is_empty());
-}
-
-#[test]
-fn active_picker_treats_ctrl_c_as_close_only() {
-    let (mut composer, route) = composer_with_route();
-    route.set(PickerRoute::Open);
-
-    assert_eq!(
-        composer.on(&ctrl_key(Key::Char('c'))),
-        Some(UiMsg::PickerClose)
-    );
 }
 
 #[test]

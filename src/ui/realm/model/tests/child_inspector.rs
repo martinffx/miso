@@ -158,7 +158,7 @@ fn child_inspector_root_transition_restores_composer_without_history_leak() {
     let root_id = harness.root(root.clone());
     let child = viewport_child(&root, "Reviewer");
     harness.child(root_id, child);
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     let inspecting = harness.frame();
@@ -187,7 +187,7 @@ fn the_inspector_follows_a_child_publish_and_ignores_a_root_only_publish() {
         .turns_mut_for_test()
         .push(assistant_turn("first words", TurnStatus::Finalized));
     let child_id = harness.child(root_id, child);
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     let before = harness.frame();
@@ -223,7 +223,7 @@ fn inspector_on_a_long_transcript(height: u16) -> UiHarness {
         .turns_mut_for_test()
         .push(assistant_turn(&transcript, TurnStatus::Finalized));
     harness.child(root_id, child);
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     harness
@@ -326,7 +326,7 @@ fn reopening_the_inspector_starts_at_the_top() {
 
     // Closing and reopening the inspector starts at the top, not where it was left.
     harness.key(Key::Esc);
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
     let reopened = inspector_body(&harness.frame());
     assert!(
@@ -502,7 +502,7 @@ fn child_inspector_renders_owned_live_tool_progress() {
     ));
     let child_id = harness.child(root_id, child);
 
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
 
@@ -523,7 +523,7 @@ fn child_inspector_renders_owned_live_tool_progress() {
     assert!(viewport.contains("child live output"));
 
     // Reopening the inspector on the same child shows it there too.
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
     let inspector = harness.frame();
     assert!(inspector.contains("child live output"));
@@ -547,7 +547,7 @@ fn child_inspector_resize_does_not_recommit_existing_root_history() {
     harness.child(root_id, child);
     let before = harness.model.terminal.as_ref().unwrap().inserted.clone();
 
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     harness.model.terminal.as_mut().unwrap().width = 20;

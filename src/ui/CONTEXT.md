@@ -32,7 +32,7 @@ The Store of the draft the user is writing: its text and cursor, the hint for a 
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, and the keys the Composer forwarded to it), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. Each fact has one owner and is written by the event that changes it, never copied in from the Model. It changes only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. Each fact has one owner and is written by the event that changes it, never copied in from the Model. It changes only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -48,7 +48,7 @@ One named part of a Frame that applies one slice of the published Session to the
 _Avoid_: Effect, reconcile, sync.
 
 **Screen**:
-What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. A prompt band has the keys and replaces the Composer while shown, over any base. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), else the Config Prompt when it is open.
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), else the Config Prompt when it is open.
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
@@ -193,7 +193,7 @@ The shared catalog of slash-command names, aliases, and descriptions (`src/comma
 _Avoid_: Divergent command picker and dispatcher definitions.
 
 **Picker**:
-The Component that draws a picker and holds its query, selection and rows. It is set up by an open request in the UI Store, when it next sees one. With a Composer Picker the Composer keeps the keyboard and edits the draft; the Picker reads its query from the draft token at the Composer Store's cursor (what follows the `@` for a File Reference), and takes the keys the Composer forwards (Up, Down, Enter, Esc, Ctrl-N, Ctrl-P) from the UI Store. It writes what it is browsing, or the chosen File Reference, into the draft through the Composer Store. It also holds the File Reference search and takes its results in as events arrive.
+The Component that draws a picker and holds its query, selection and rows. It is set up by an open request in the UI Store, when it next sees one. With a Composer Picker the Composer keeps the keyboard and edits the draft; the Picker reads its query from the draft token at the Composer Store's cursor (what follows the `@` for a File Reference), and takes the keys the Composer forwards (Up, Down, Enter, Esc, Ctrl-N, Ctrl-P) from the UI Store. It writes what it is browsing, or the chosen File Reference, into the draft through the Composer Store. It also holds the File Reference search and takes its results in as events arrive. A Modal takes the keys from the Screen instead: the Picker reads them itself, never touches the draft, and acts on the stores, sending the chosen model or mode to the Agent and writing the theme, the hidden children or the inspected child to the UI Store. Asking for a picker while a submission awaits an answer or a prompt is shown opens nothing.
 _Avoid_: Popup, dropdown.
 
 **Composer Picker**:

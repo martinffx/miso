@@ -19,6 +19,12 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+    fixture_over(AgentStore::detached().with_sink(tx), sent)
+}
+
+/// A Picker over `agent`, whose Commands arrive on `sent`.
+fn fixture_over(agent: AgentStore, sent: UnboundedReceiver<Command>) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     for (name, hint) in [("review", "argument-hint: <path>\n"), ("help", "")] {
         let package = root.path().join(".agents/skills").join(name);
@@ -35,8 +41,7 @@ fn fixture() -> Fixture {
         None,
         &crate::config::ToolLimits::default(),
     ));
-    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
-    let agent = Shared::new(AgentStore::detached().with_sink(tx));
+    let agent = Shared::new(agent);
     let ui = Shared::new(UiStore::default());
     let composer = Shared::new(ComposerStore::new(skills.clone()));
     let picker = Picker::new(
@@ -656,3 +661,5 @@ fn a_dot_slash_query_names_files_only() {
     fixture.forwards(PickerKey::Select);
     assert_eq!(fixture.draft(), "@./general ");
 }
+
+mod modal;

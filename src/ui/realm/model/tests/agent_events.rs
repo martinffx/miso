@@ -317,7 +317,7 @@ fn attributed_progress_and_errors_are_isolated_and_stale_events_ignored() {
     ));
     let child_id = harness.child(root_id, child.clone());
 
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
 
@@ -347,7 +347,7 @@ fn attributed_progress_and_errors_are_isolated_and_stale_events_ignored() {
     // A brand-new root session starts with no children.
     harness.root(Session::default());
     let before_reopen = harness.frame();
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
     assert_eq!(
         harness.frame(),
         before_reopen,
@@ -364,7 +364,7 @@ fn child_errors_clear_on_next_advancing_snapshot_for_that_child() {
     let child = viewport_child(&root, "general");
     let child_id = harness.child(root_id, child.clone());
 
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
     harness.update_child(child_id, |child| {
         child
@@ -419,7 +419,7 @@ fn agents_sort_by_launch_order_not_uuid() {
         "test fixture must not already be UUID-sorted"
     );
 
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
     let rows = harness.picker();
     let positions: Vec<_> = names
         .iter()
@@ -447,7 +447,7 @@ fn empty_agents_picker_does_not_open() {
     model.publish(Session::default());
     let before = frame_text(&mut model);
 
-    model.update(UiMsg::OpenPicker(PickerKind::Agents));
+    open_picker(&mut model, PickerKind::Agents);
 
     assert_eq!(
         frame_text(&mut model),

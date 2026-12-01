@@ -488,7 +488,7 @@ fn todo_picker_precedence_and_resize_preserve_usable_layout() {
     let compact = rendered_todos(&mut model);
     assert!(!compact[0].contains("Full"), "{compact:?}");
 
-    model.update(UiMsg::OpenPicker(PickerKind::Help));
+    open_picker(&mut model, PickerKind::Help);
     send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
     assert_eq!(
         rendered_todos(&mut model),

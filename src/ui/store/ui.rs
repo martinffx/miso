@@ -78,6 +78,8 @@ pub(crate) struct PickerRequests {
     pub opens: u64,
     /// Forwarded keys not yet handled, oldest first.
     pub keys: Vec<PickerKey>,
+    /// The Agent's providers, for the Providers picker; none for any other kind.
+    pub providers: Option<Vec<ProviderEntry>>,
 }
 
 /// What the UI Store knows.
@@ -185,6 +187,8 @@ pub(crate) enum UiAction {
     ClosePermissions,
     /// A picker of this kind is asked for.
     OpenPicker(PickerKind),
+    /// The Providers picker is asked for, listing these providers.
+    OpenProviders(Vec<ProviderEntry>),
     /// The picker is closed, or no picker is wanted.
     ClosePicker,
     /// The Composer forwards a key to the open picker; ignored when none is open.
@@ -242,6 +246,16 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
                 open: Some(kind),
                 opens: state.picker.opens + 1,
                 keys: Vec::new(),
+                providers: None,
+            },
+            ..state
+        },
+        UiAction::OpenProviders(providers) => UiState {
+            picker: PickerRequests {
+                open: Some(PickerKind::Providers),
+                opens: state.picker.opens + 1,
+                keys: Vec::new(),
+                providers: Some(providers),
             },
             ..state
         },
@@ -249,6 +263,7 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             picker: PickerRequests {
                 open: None,
                 keys: Vec::new(),
+                providers: None,
                 ..state.picker
             },
             ..state
@@ -377,6 +392,12 @@ pub(crate) fn permissions_opens(state: &UiState) -> u64 {
 /// Selector: the kind of the picker asked for and not yet closed.
 pub(crate) fn picker_open(state: &UiState) -> Option<PickerKind> {
     state.picker.open
+}
+
+/// Selector: whether a Modal picker is asked for and not yet closed. A Modal takes the keys from
+/// the Composer and hides it.
+pub(crate) fn modal_picker_open(state: &UiState) -> bool {
+    state.picker.open.is_some_and(PickerKind::is_modal)
 }
 
 /// Selector: what was asked of the pickers.
@@ -593,6 +614,37 @@ mod tests {
         store.dispatch(UiAction::ClosePicker);
         assert_eq!(store.select(picker_open), None);
         assert_eq!(store.select(picker_requests).opens, 2);
+    }
+
+    #[test]
+    fn only_the_modal_kinds_are_modal_and_the_providers_ride_with_their_request() {
+        let mut store = UiStore::default();
+        assert!(!store.select(modal_picker_open));
+        for (kind, modal) in [
+            (PickerKind::Commands, false),
+            (PickerKind::Files, false),
+            (PickerKind::Help, true),
+            (PickerKind::Agents, true),
+            (PickerKind::Models, true),
+            (PickerKind::Modes, true),
+            (PickerKind::Themes, true),
+        ] {
+            store.dispatch(UiAction::OpenPicker(kind));
+            assert_eq!(store.select(modal_picker_open), modal, "{kind:?}");
+        }
+
+        store.dispatch(UiAction::OpenProviders(Vec::new()));
+        assert!(store.select(modal_picker_open));
+        assert_eq!(store.select(picker_open), Some(PickerKind::Providers));
+        assert_eq!(store.select(picker_requests).providers, Some(Vec::new()));
+        assert_eq!(store.select(picker_requests).opens, 8);
+
+        store.dispatch(UiAction::OpenPicker(PickerKind::Models));
+        assert_eq!(store.select(picker_requests).providers, None);
+        store.dispatch(UiAction::OpenProviders(Vec::new()));
+        store.dispatch(UiAction::ClosePicker);
+        assert_eq!(store.select(picker_requests).providers, None);
+        assert!(!store.select(modal_picker_open));
     }
 
     #[test]

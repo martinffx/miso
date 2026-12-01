@@ -69,7 +69,7 @@ fn current_theme_name_tracks_configured_theme() {
     })
     .unwrap();
 
-    assert_eq!(model.current_theme_name(), "dracula");
+    assert_eq!(model.ui.borrow().select(|ui| ui.theme.name), "dracula");
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn apply_theme_updates_current_theme_name() {
 
     model.apply_theme("solarized");
 
-    assert_eq!(model.current_theme_name(), "solarized");
+    assert_eq!(model.ui.borrow().select(|ui| ui.theme.name), "solarized");
 }
 
 #[test]

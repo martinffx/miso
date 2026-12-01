@@ -241,3 +241,33 @@ fn submitting_shows_the_cursor_and_restarts_its_blink() {
 
     assert!(cursor_shown(&mut composer));
 }
+
+#[test]
+fn coming_back_from_a_modal_picker_shows_the_cursor_and_restarts_its_blink() {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    let now = Arc::new(Mutex::new(Instant::now()));
+    let reader = now.clone();
+    let mut composer = Composer::detached().with_clock(Arc::new(move || *reader.lock().unwrap()));
+    composer.attr(Attribute::Focus, AttrValue::Flag(true));
+    composer.on(&key(Key::Char('h')));
+    let cursor_shown = |composer: &mut Composer| {
+        let buffer = render_composer_buffer(composer, 12, 3);
+        buffer[(3, 1)]
+            .style()
+            .add_modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    };
+    assert!(cursor_shown(&mut composer));
+    *now.lock().unwrap() += Duration::from_millis(500);
+    assert!(!cursor_shown(&mut composer), "the blink hid the cursor");
+
+    // A Modal was asked for and closed while the Composer was hidden; it draws again.
+    composer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenPicker(PickerKind::Themes));
+    composer.ui.borrow_mut().dispatch(UiAction::ClosePicker);
+
+    assert!(cursor_shown(&mut composer));
+}

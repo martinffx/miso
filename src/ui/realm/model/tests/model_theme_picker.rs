@@ -28,9 +28,9 @@ fn model_selection_sends_set_model() {
     })
     .unwrap();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Models));
-    model.update(UiMsg::PickerMovePrevious);
-    model.update(UiMsg::PickerSelect);
+    open_picker(&mut model, PickerKind::Models);
+    send_key(&mut model, tuirealm::event::Key::Up);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert_eq!(
         rx.try_recv().unwrap(),
@@ -55,9 +55,9 @@ fn theme_selection_changes_live_theme_state() {
     )
     .unwrap();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Themes));
-    model.update(UiMsg::PickerMoveNext);
-    model.update(UiMsg::PickerSelect);
+    open_picker(&mut model, PickerKind::Themes);
+    send_key(&mut model, tuirealm::event::Key::Down);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert_eq!(model.theme(), crate::ui::theme::resolve("catppuccin"));
     assert!(
@@ -79,7 +79,7 @@ fn current_selection_marker_appears_in_model_and_theme_row_data() {
         "openrouter/custom/model".parse().unwrap(),
     )));
 
-    model.update(UiMsg::OpenPicker(PickerKind::Models));
+    open_picker(&mut model, PickerKind::Models);
     let models = rendered_picker(&mut model);
     assert!(
         models
@@ -89,7 +89,7 @@ fn current_selection_marker_appears_in_model_and_theme_row_data() {
     );
 
     model.apply_theme("catppuccin");
-    model.update(UiMsg::OpenPicker(PickerKind::Themes));
+    open_picker(&mut model, PickerKind::Themes);
     let themes = rendered_picker(&mut model);
     assert!(
         themes
@@ -107,9 +107,9 @@ fn theme_selection_does_not_send_an_agent_command() {
     )
     .unwrap();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Themes));
-    model.update(UiMsg::PickerMoveNext);
-    model.update(UiMsg::PickerSelect);
+    open_picker(&mut model, PickerKind::Themes);
+    send_key(&mut model, tuirealm::event::Key::Down);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert!(rx.try_recv().is_err());
     assert_eq!(model.theme(), crate::ui::theme::resolve("catppuccin"));
@@ -121,9 +121,9 @@ fn theme_selection_updates_live_component_styles() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Themes));
-    model.update(UiMsg::PickerMoveNext);
-    model.update(UiMsg::PickerSelect);
+    open_picker(&mut model, PickerKind::Themes);
+    send_key(&mut model, tuirealm::event::Key::Down);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     // The Composer takes the active theme in its draw.
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 3)).unwrap();
@@ -181,8 +181,8 @@ fn model_picker_select_preserves_current_selection_by_default() {
     })
     .unwrap();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Models));
-    model.update(UiMsg::PickerSelect);
+    open_picker(&mut model, PickerKind::Models);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert_eq!(
         rx.try_recv().unwrap(),
@@ -196,8 +196,8 @@ fn theme_picker_select_preserves_current_selection_by_default() {
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::resolve("catppuccin")))
             .unwrap();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Themes));
-    model.update(UiMsg::PickerSelect);
+    open_picker(&mut model, PickerKind::Themes);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert_eq!(model.theme(), crate::ui::theme::resolve("catppuccin"));
 }
@@ -230,10 +230,10 @@ fn reopening_model_picker_before_snapshot_uses_pending_selection() {
     })
     .unwrap();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Models));
-    model.update(UiMsg::PickerMovePrevious);
-    model.update(UiMsg::PickerSelect);
-    model.update(UiMsg::OpenPicker(PickerKind::Models));
+    open_picker(&mut model, PickerKind::Models);
+    send_key(&mut model, tuirealm::event::Key::Up);
+    send_key(&mut model, tuirealm::event::Key::Enter);
+    open_picker(&mut model, PickerKind::Models);
 
     let rows = rendered_picker(&mut model);
     let current_row = rows
@@ -279,10 +279,10 @@ fn failed_model_send_does_not_set_pending_selection() {
     })
     .unwrap();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Models));
-    model.update(UiMsg::PickerMovePrevious);
-    model.update(UiMsg::PickerSelect);
-    model.update(UiMsg::OpenPicker(PickerKind::Models));
+    open_picker(&mut model, PickerKind::Models);
+    send_key(&mut model, tuirealm::event::Key::Up);
+    send_key(&mut model, tuirealm::event::Key::Enter);
+    open_picker(&mut model, PickerKind::Models);
 
     let rows = rendered_picker(&mut model);
     assert!(
@@ -290,4 +290,38 @@ fn failed_model_send_does_not_set_pending_selection() {
             .any(|row| row.contains("custom/model") && row.contains("[current]")),
         "a failed send must not change which model is marked current:\n{rows:?}"
     );
+}
+
+#[test]
+fn a_modal_picker_takes_focus_from_the_screen_and_gives_it_back_on_close() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
+    assert_eq!(harness.focus(), Some(Id::Composer));
+
+    harness.open_picker(PickerKind::Themes);
+    assert_eq!(harness.focus(), Some(Id::Picker));
+    harness.key(Key::Char('x'));
+    assert_eq!(
+        harness.model.composer_text(),
+        "",
+        "the filter, not the draft"
+    );
+
+    harness.key(Key::Esc);
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    harness.key(Key::Char('x'));
+    assert_eq!(harness.model.composer_text(), "x");
+}
+
+#[test]
+fn the_down_key_on_an_empty_draft_opens_the_agents_picker_over_real_children() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.child(root, viewport_child(&Session::default(), "Reviewer"));
+
+    harness.key(Key::Down);
+
+    assert_eq!(harness.focus(), Some(Id::Picker));
+    assert!(harness.frame().contains("Reviewer"), "{}", harness.frame());
 }

@@ -1,9 +1,13 @@
 //! The Screen: what the UI shows and who receives keys, derived from the published Session and
-//! the stores (the permissions panel, the inspector, the shown prompt), never stored. A prompt on
-//! screen has the keys and replaces the Composer.
+//! the stores (the permissions panel, the inspector, the shown prompt, a Modal picker), never
+//! stored. A prompt on screen has the keys and replaces the Composer; a Modal picker has the keys
+//! and hides it.
 
 use crate::agent::types::Session;
 use crate::ui::realm::prompts::PromptHead;
+use crate::ui::store::AgentStore;
+use crate::ui::store::agent::prompt_head;
+use crate::ui::store::ui::{UiState, config_open, inspected, modal_picker_open, permissions_open};
 
 /// Which prompt is on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +34,8 @@ pub(crate) enum Keys {
     Composer,
     Inspector,
     Permissions,
+    /// A Modal picker: Help, Agents, Models, Modes, Themes or Providers.
+    Picker,
     Prompt(PromptKind),
 }
 
@@ -67,13 +73,14 @@ pub(crate) fn shown_prompt(head: Option<&PromptHead>, config_open: bool) -> Opti
 }
 
 /// Selector: the Screen for the published Session (`None` before the first publish), the child
-/// the inspector views, whether the permissions panel is open and the shown prompt. An inspector
-/// whose child the Session no longer lists is the root.
+/// the inspector views, whether the permissions panel is open, the shown prompt and whether a
+/// Modal picker is open. An inspector whose child the Session no longer lists is the root.
 pub(crate) fn screen(
     session: Option<&Session>,
     inspecting: Option<uuid::Uuid>,
     permissions_open: bool,
     prompt: Option<PromptKind>,
+    modal_picker: bool,
 ) -> Screen {
     let base = match inspecting {
         Some(child) if lists_child(session, child) => Base::Inspector(child),
@@ -82,11 +89,24 @@ pub(crate) fn screen(
     };
     let keys = match (prompt, base) {
         (Some(kind), _) => Keys::Prompt(kind),
+        (None, _) if modal_picker => Keys::Picker,
         (None, Base::Permissions) => Keys::Permissions,
         (None, Base::Inspector(_)) => Keys::Inspector,
         (None, Base::Root) => Keys::Composer,
     };
     Screen { base, prompt, keys }
+}
+
+/// Selector: the Screen the Agent Store's pinned Session and the UI Store's facts make.
+pub(crate) fn current(agent: &AgentStore, ui: &UiState) -> Screen {
+    let prompt = shown_prompt(prompt_head(agent.state()).as_ref(), config_open(ui));
+    screen(
+        agent.root(),
+        inspected(ui),
+        permissions_open(ui),
+        prompt,
+        modal_picker_open(ui),
+    )
 }
 
 fn lists_child(session: Option<&Session>, child: uuid::Uuid) -> bool {
@@ -168,7 +188,7 @@ mod tests {
 
     #[test]
     fn nothing_open_is_the_root_with_the_composer_keys() {
-        let screen = screen(None, None, false, None);
+        let screen = screen(None, None, false, None, false);
         assert_eq!(screen.base, Base::Root);
         assert_eq!(screen.prompt, None);
         assert_eq!(screen.keys, Keys::Composer);
@@ -178,23 +198,36 @@ mod tests {
     fn a_prompt_has_the_keys_over_any_base() {
         let approval = Some(PromptKind::Approval);
         assert_eq!(
-            screen(None, None, false, approval).keys,
+            screen(None, None, false, approval, false).keys,
             Keys::Prompt(PromptKind::Approval)
         );
-        assert_eq!(screen(None, None, false, None).keys, Keys::Composer);
+        assert_eq!(screen(None, None, false, None, false).keys, Keys::Composer);
     }
 
     #[test]
     fn a_question_over_an_open_permissions_panel_is_one_screen() {
-        let screen = screen(None, None, true, Some(PromptKind::Question));
+        let screen = screen(None, None, true, Some(PromptKind::Question), false);
         assert_eq!(screen.base, Base::Permissions);
         assert_eq!(screen.prompt, Some(PromptKind::Question));
         assert_eq!(screen.keys, Keys::Prompt(PromptKind::Question));
     }
 
     #[test]
+    fn a_modal_picker_has_the_keys_unless_a_prompt_does() {
+        let picker = screen(None, None, false, None, true);
+        assert_eq!(picker.base, Base::Root);
+        assert_eq!(picker.keys, Keys::Picker);
+
+        let prompt = Some(PromptKind::Approval);
+        assert_eq!(
+            screen(None, None, false, prompt, true).keys,
+            Keys::Prompt(PromptKind::Approval)
+        );
+    }
+
+    #[test]
     fn an_inspector_whose_child_is_not_listed_is_the_root() {
-        let screen = screen(None, Some(uuid::Uuid::new_v4()), false, None);
+        let screen = screen(None, Some(uuid::Uuid::new_v4()), false, None, false);
         assert_eq!(screen.base, Base::Root);
         assert_eq!(screen.keys, Keys::Composer);
     }
@@ -203,14 +236,14 @@ mod tests {
     fn a_prompt_over_the_root_fills_a_squeezed_frame() {
         for kind in [PromptKind::Approval, PromptKind::Question] {
             let prompt = Some(kind);
-            let root = screen(None, None, false, prompt);
+            let root = screen(None, None, false, prompt, false);
             assert!(root.prompt_fills_frame(3, 4, 8));
             assert!(!root.prompt_fills_frame(4, 4, 8));
             assert!(
-                !screen(None, None, true, prompt).prompt_fills_frame(0, 4, 8),
+                !screen(None, None, true, prompt, false).prompt_fills_frame(0, 4, 8),
                 "keeps its bottom band"
             );
         }
-        assert!(!screen(None, None, false, None).prompt_fills_frame(0, 4, 0));
+        assert!(!screen(None, None, false, None, false).prompt_fills_frame(0, 4, 0));
     }
 }

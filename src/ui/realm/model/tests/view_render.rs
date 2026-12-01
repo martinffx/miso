@@ -239,7 +239,7 @@ fn theme_picker_renders_inline_list_rows() {
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
-    model.update(UiMsg::OpenPicker(PickerKind::Themes));
+    open_picker(&mut model, PickerKind::Themes);
 
     model.draw();
 

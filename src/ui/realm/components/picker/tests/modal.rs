@@ -1,0 +1,504 @@
+//! The Modal pickers: Help, Agents, Models, Modes, Themes and Providers. They take the keys from
+//! the Screen, hide the Composer, and act on the stores themselves.
+
+use super::*;
+use crate::agent::protocol::ProviderEntry;
+use crate::auth::CredentialStatus;
+use crate::config::ProviderKind;
+use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
+use crate::ui::store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
+use crate::ui::store::ui::{hidden_children, inspected};
+use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+
+impl Fixture {
+    /// Something asks for `kind`, as the Composer does for `?` or the Agent does for `/model`.
+    fn asks_for(&mut self, kind: PickerKind) {
+        self.ui.borrow_mut().dispatch(UiAction::OpenPicker(kind));
+        self.event();
+    }
+
+    /// A key reaches the Picker, which has the keys.
+    fn presses(&mut self, code: Key) {
+        self.presses_with(code, KeyModifiers::NONE);
+    }
+
+    fn presses_with(&mut self, code: Key, modifiers: KeyModifiers) {
+        self.picker
+            .on(&Event::Keyboard(KeyEvent { code, modifiers }));
+    }
+
+    fn types(&mut self, text: &str) {
+        for ch in text.chars() {
+            self.presses(Key::Char(ch));
+        }
+    }
+
+    fn sent_commands(&mut self) -> Vec<Command> {
+        std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
+    }
+
+    fn theme_name(&self) -> &'static str {
+        self.ui.borrow().select(|ui| ui.theme.name)
+    }
+
+    fn turn_summary(&self) -> TurnSummary {
+        let agent = self.agent.borrow();
+        self.ui
+            .borrow()
+            .select(|ui| shown_turn(&agent, &ui.turn, &mut SessionTurnMemo::default()).summary)
+    }
+
+    fn requested(&self) -> Option<PickerKind> {
+        self.ui.borrow().select(picker_open)
+    }
+}
+
+fn providers(openrouter: CredentialStatus) -> Vec<ProviderEntry> {
+    vec![
+        ProviderEntry {
+            provider: ProviderKind::OpenAi,
+            status: CredentialStatus::Available,
+            current: true,
+        },
+        ProviderEntry {
+            provider: ProviderKind::OpenRouter,
+            status: openrouter,
+            current: false,
+        },
+    ]
+}
+
+/// A Picker over an Agent whose root lists one running child, `Reviewer`.
+fn with_a_running_child() -> (Fixture, LiveFixture, uuid::Uuid) {
+    let mut live = LiveFixture::new();
+    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+    let mut agent = AgentStore::new(live.view.clone(), tx);
+    let child = child_with_outcome(live.live.session(), "Reviewer", None);
+    publish_child(&mut live, &mut agent, child.clone());
+    (fixture_over(agent, sent), live, child.id())
+}
+
+#[test]
+fn selecting_a_model_sends_set_model_and_closes() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Models);
+    assert!(fixture.is_open());
+
+    fixture.presses(Key::Down);
+    fixture.presses(Key::Enter);
+
+    let Command::SetModel(_) = fixture.sent.try_recv().expect("a model was chosen") else {
+        panic!("expected SetModel");
+    };
+    assert!(!fixture.is_open());
+}
+
+#[test]
+fn selecting_a_mode_sends_set_mode_and_closes() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Modes);
+
+    fixture.presses(Key::Down);
+    fixture.presses(Key::Enter);
+
+    assert_eq!(fixture.sent_commands(), [Command::SetMode("plan".into())]);
+    assert!(!fixture.is_open());
+}
+
+#[test]
+fn selecting_a_theme_changes_it_in_the_ui_store_and_sends_nothing() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Themes);
+    assert_eq!(fixture.theme_name(), "default");
+
+    fixture.presses(Key::Down);
+    fixture.presses(Key::Enter);
+
+    assert_eq!(fixture.theme_name(), "catppuccin");
+    assert!(fixture.sent_commands().is_empty());
+    assert!(!fixture.is_open());
+}
+
+#[test]
+fn the_modals_start_on_the_current_row() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Modes);
+    fixture.presses(Key::Enter);
+    assert_eq!(
+        fixture.sent_commands(),
+        [Command::SetMode("code".into())],
+        "no key moved off the current mode"
+    );
+}
+
+#[test]
+fn escape_and_ctrl_c_close_a_modal_and_send_nothing() {
+    for close in [
+        (Key::Esc, KeyModifiers::NONE),
+        (Key::Char('c'), KeyModifiers::CONTROL),
+    ] {
+        let mut fixture = fixture();
+        fixture.asks_for(PickerKind::Models);
+
+        fixture.presses_with(close.0, close.1);
+
+        assert!(!fixture.is_open(), "{close:?}");
+        assert!(fixture.sent_commands().is_empty());
+        fixture.presses(Key::Enter);
+        assert!(
+            fixture.sent_commands().is_empty(),
+            "nothing is open to choose from"
+        );
+    }
+}
+
+#[test]
+fn up_down_and_ctrl_n_ctrl_p_move_the_highlight() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Themes);
+
+    fixture.presses_with(Key::Char('n'), KeyModifiers::CONTROL);
+    fixture.presses(Key::Down);
+    fixture.presses_with(Key::Char('p'), KeyModifiers::CONTROL);
+    fixture.presses(Key::Up);
+    fixture.presses(Key::Up);
+    fixture.presses(Key::Enter);
+
+    assert_eq!(
+        fixture.theme_name(),
+        "solarized",
+        "up from the first row wraps"
+    );
+}
+
+#[test]
+fn typing_filters_the_rows_and_backspace_widens_them() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Themes);
+
+    fixture.types("drac");
+    assert_eq!(fixture.picker.rows().len(), 1, "{}", fixture.drawn());
+    fixture.presses(Key::Backspace);
+    fixture.types("c");
+    assert!(
+        fixture.drawn().contains("drac"),
+        "the query is on the title row"
+    );
+    fixture.presses(Key::Backspace);
+    fixture.presses(Key::Backspace);
+    fixture.presses(Key::Backspace);
+    fixture.presses(Key::Backspace);
+    assert_eq!(
+        fixture.picker.rows().len(),
+        5,
+        "an empty query lists them all"
+    );
+    fixture.types("dracula");
+    fixture.presses(Key::Enter);
+
+    assert_eq!(fixture.theme_name(), "dracula");
+}
+
+#[test]
+fn a_modal_is_drawn_with_its_title_and_close_hint_and_hides_the_composer() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Themes);
+
+    let drawn = fixture.drawn();
+    assert!(drawn.contains("Themes"), "{drawn}");
+    assert!(drawn.contains("Esc to close"), "{drawn}");
+    assert!(fixture.picker.is_modal());
+    assert_eq!(fixture.picker.desired_height(), 5, "a row per theme");
+}
+
+#[test]
+fn help_closes_on_q_or_question_mark_and_has_nothing_to_filter() {
+    for dismiss in ['q', '?'] {
+        let mut fixture = fixture();
+        fixture.asks_for(PickerKind::Help);
+        assert_eq!(fixture.picker.desired_height(), 3, "a fixed body");
+
+        fixture.presses(Key::Char('x'));
+        fixture.presses(Key::Backspace);
+        fixture.presses(Key::Down);
+        assert!(fixture.is_open());
+        assert!(fixture.drawn().contains("? for help menu"));
+
+        fixture.presses(Key::Char(dismiss));
+        assert!(!fixture.is_open(), "{dismiss}");
+    }
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Help);
+    fixture.presses(Key::Enter);
+    assert!(!fixture.is_open(), "Enter dismisses it too");
+}
+
+#[test]
+fn the_key_that_asked_for_a_modal_is_not_the_modals() {
+    let mut fixture = fixture();
+    // `?` asked for Help; the Picker is handed the same event before it has seen the request.
+    fixture
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenPicker(PickerKind::Help));
+    fixture.presses(Key::Char('?'));
+
+    assert!(fixture.is_open());
+    fixture.presses(Key::Char('?'));
+    assert!(!fixture.is_open(), "the next one is");
+}
+
+#[test]
+fn a_modal_reads_no_keys_when_a_prompt_has_them() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Models);
+    fixture
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenConfig(Vec::new()));
+
+    fixture.presses(Key::Down);
+    fixture.presses(Key::Enter);
+
+    assert!(fixture.sent_commands().is_empty());
+}
+
+#[test]
+fn a_modal_does_not_open_while_a_submission_awaits() {
+    let mut fixture = fixture();
+    send_submission(
+        &fixture.agent,
+        &fixture.ui,
+        &Shared::default(),
+        "hello".to_string(),
+        SubmissionSource::Picker,
+    );
+    fixture.sent_commands();
+
+    fixture.asks_for(PickerKind::Models);
+
+    assert!(!fixture.is_open(), "the request is withdrawn");
+}
+
+#[test]
+fn enter_in_a_modal_waits_for_the_answer_to_a_submission() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Modes);
+    send_submission(
+        &fixture.agent,
+        &fixture.ui,
+        &Shared::default(),
+        "hello".to_string(),
+        SubmissionSource::Picker,
+    );
+    fixture.sent_commands();
+
+    fixture.presses(Key::Enter);
+
+    assert!(fixture.sent_commands().is_empty());
+    assert!(fixture.is_open());
+}
+
+#[test]
+fn asking_for_another_picker_replaces_the_modal() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Models);
+    fixture.asks_for(PickerKind::Themes);
+
+    assert!(fixture.drawn().contains("Themes"), "{}", fixture.drawn());
+}
+
+#[test]
+fn a_close_requested_elsewhere_closes_the_modal() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Models);
+
+    fixture.ui.borrow_mut().dispatch(UiAction::ClosePicker);
+    fixture.event();
+
+    assert!(!fixture.picker.is_modal());
+    assert_eq!(fixture.picker.desired_height(), 0);
+}
+
+#[test]
+fn keys_with_no_modal_open_do_nothing() {
+    let mut fixture = fixture();
+    fixture.presses(Key::Enter);
+    fixture.presses(Key::Esc);
+    assert!(fixture.sent_commands().is_empty());
+}
+
+#[test]
+fn agents_without_children_open_nothing() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Agents);
+
+    assert!(!fixture.is_open(), "the request is withdrawn");
+}
+
+#[test]
+fn enter_in_the_agents_picker_inspects_the_child_and_closes() {
+    let (mut fixture, _live, child) = with_a_running_child();
+    fixture.asks_for(PickerKind::Agents);
+    assert!(fixture.drawn().contains("Reviewer"), "{}", fixture.drawn());
+
+    fixture.presses(Key::Enter);
+
+    assert_eq!(fixture.ui.borrow().select(inspected), Some(child));
+    assert!(!fixture.is_open());
+}
+
+#[test]
+fn space_in_the_agents_picker_hides_and_shows_the_running_child() {
+    let (mut fixture, _live, child) = with_a_running_child();
+    fixture.asks_for(PickerKind::Agents);
+    assert!(fixture.drawn().contains("visible"), "{}", fixture.drawn());
+
+    fixture.presses(Key::Char(' '));
+    assert!(fixture.ui.borrow().select(hidden_children).contains(&child));
+    assert!(fixture.drawn().contains("hidden"), "{}", fixture.drawn());
+    assert_eq!(fixture.picker.rows().len(), 1);
+
+    fixture.presses(Key::Char(' '));
+    assert!(fixture.ui.borrow().select(hidden_children).is_empty());
+    assert!(fixture.drawn().contains("visible"), "{}", fixture.drawn());
+    assert_eq!(
+        fixture.ui.borrow().select(picker_open),
+        Some(PickerKind::Agents),
+        "Space does not close it"
+    );
+}
+
+#[test]
+fn the_agents_rows_follow_the_children_while_it_is_open() {
+    let (mut fixture, mut live, _child) = with_a_running_child();
+    fixture.asks_for(PickerKind::Agents);
+    assert_eq!(fixture.picker.rows().len(), 1);
+
+    let second = child_with_outcome(live.live.session(), "Second", None);
+    {
+        let mut agent = fixture.agent.borrow_mut();
+        publish_child(&mut live, &mut agent, second);
+    }
+    fixture.event();
+
+    assert_eq!(fixture.picker.rows().len(), 2);
+    assert!(fixture.drawn().contains("Second"), "{}", fixture.drawn());
+}
+
+#[test]
+fn the_providers_chain_picks_a_provider_then_one_of_its_models() {
+    let mut fixture = fixture();
+    fixture
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenProviders(providers(
+            CredentialStatus::Available,
+        )));
+    fixture.event();
+    let drawn = fixture.drawn();
+    assert!(drawn.contains("Providers"), "{drawn}");
+    assert!(drawn.contains("openrouter"), "{drawn}");
+
+    fixture.presses(Key::Down);
+    fixture.presses(Key::Enter);
+    assert!(
+        fixture.sent_commands().is_empty(),
+        "a provider is not a model"
+    );
+    let drawn = fixture.drawn();
+    assert!(drawn.contains("Models"), "{drawn}");
+    assert!(drawn.contains("moonshotai/kimi-k3.1-pro"), "{drawn}");
+    assert!(
+        !drawn.contains("gpt-6.1-sol"),
+        "only the chosen provider's: {drawn}"
+    );
+    assert_eq!(fixture.requested(), Some(PickerKind::Providers));
+
+    fixture.presses(Key::Enter);
+    assert_eq!(
+        fixture.sent_commands(),
+        ["openrouter/moonshotai/kimi-k3.1-pro"
+            .parse()
+            .map(Command::SetModel)
+            .unwrap()]
+    );
+    assert!(!fixture.is_open());
+}
+
+#[test]
+fn escape_drops_the_whole_providers_chain_at_either_step() {
+    for steps in [0, 1] {
+        let mut fixture = fixture();
+        fixture
+            .ui
+            .borrow_mut()
+            .dispatch(UiAction::OpenProviders(providers(
+                CredentialStatus::Available,
+            )));
+        fixture.event();
+        if steps == 1 {
+            fixture.presses(Key::Enter);
+        }
+
+        fixture.presses(Key::Esc);
+
+        assert!(!fixture.is_open(), "{steps}");
+        fixture.presses(Key::Enter);
+        assert!(fixture.sent_commands().is_empty(), "{steps}");
+    }
+}
+
+#[test]
+fn a_provider_without_a_credential_says_why_and_ends_the_chain() {
+    let mut fixture = fixture();
+    let missing = CredentialStatus::Missing {
+        hint: "set OPENROUTER_API_KEY".to_string(),
+    };
+    fixture
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenProviders(providers(missing)));
+    fixture.event();
+    assert!(fixture.drawn().contains("set OPENROUTER_API_KEY"));
+
+    fixture.presses(Key::Down);
+    fixture.presses(Key::Enter);
+
+    assert!(fixture.sent_commands().is_empty());
+    assert!(!fixture.is_open());
+    assert_eq!(
+        fixture.turn_summary(),
+        TurnSummary::Error("openrouter has no credential: set OPENROUTER_API_KEY".to_string())
+    );
+}
+
+#[test]
+fn a_providers_request_without_a_list_opens_nothing() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Providers);
+
+    assert!(!fixture.is_open());
+}
+
+#[test]
+fn only_the_current_providers_catalog_marks_a_current_model() {
+    let marked = |down: bool| {
+        let mut fixture = fixture();
+        fixture
+            .ui
+            .borrow_mut()
+            .dispatch(UiAction::OpenProviders(providers(
+                CredentialStatus::Available,
+            )));
+        fixture.event();
+        if down {
+            fixture.presses(Key::Down);
+        }
+        fixture.presses(Key::Enter);
+        fixture.picker.rows().iter().any(|item| item.current)
+    };
+    // The Picker's startup model belongs to OpenAI.
+    assert!(marked(false));
+    assert!(!marked(true));
+}

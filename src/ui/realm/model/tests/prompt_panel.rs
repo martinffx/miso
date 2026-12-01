@@ -308,7 +308,7 @@ fn a_call_waiting_behind_an_open_picker_does_not_take_its_keys() {
     let root = harness.root(Session::default());
     let child = viewport_child(&Session::default(), "Reviewer");
     harness.child(root, child);
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
 
     harness.waiting_child(proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]));
     harness.key(Key::Down);
@@ -324,11 +324,11 @@ fn a_question_arriving_over_an_open_picker_closes_it_and_takes_the_keys() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.child(root, viewport_child(&Session::default(), "Reviewer"));
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
-    assert!(harness.model.pickers.is_open());
+    harness.open_picker(PickerKind::Agents);
+    assert_eq!(harness.focus(), Some(Id::Picker));
 
     present_question(&mut harness.model);
-    assert!(!harness.model.pickers.is_open());
+    assert!(!harness.model.ui.borrow().select(modal_picker_open));
     harness.key(Key::Esc);
 
     // The Esc went to the question, not to a picker.
@@ -341,7 +341,7 @@ fn a_question_arriving_over_an_open_picker_closes_it_and_takes_the_keys() {
 fn an_approval_arriving_over_an_open_picker_closes_it_and_takes_the_frame() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
-    harness.send(UiMsg::OpenPicker(PickerKind::Commands));
+    harness.open_picker(PickerKind::Commands);
     assert!(harness.frame().contains("/help"));
     harness
         .model
@@ -476,9 +476,7 @@ fn a_picker_opened_by_a_message_queued_behind_the_prompt_does_not_appear_under_i
     harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
     assert_eq!(harness.focus(), Some(Id::Approval));
 
-    harness
-        .model
-        .process_realm_messages(vec![UiMsg::OpenPicker(PickerKind::Commands)]);
+    harness.open_picker(PickerKind::Commands);
 
     let frame = harness.frame();
     assert_eq!(harness.focus(), Some(Id::Approval));

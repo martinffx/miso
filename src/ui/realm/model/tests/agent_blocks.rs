@@ -156,7 +156,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
             .modifier
             .contains(Modifier::DIM)
     );
-    model.open_picker(PickerKind::Agents);
+    open_picker(&mut model, PickerKind::Agents);
     model.draw();
     assert!(
         model
@@ -224,7 +224,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     // Un-hide the child (through the same picker toggle used to hide it
     // above) so the emptiness check below is provably about delivered
     // attribution, not merely about the child still being hidden.
-    model.open_picker(PickerKind::Agents);
+    open_picker(&mut model, PickerKind::Agents);
     for ch in "Reviewer".chars() {
         send_focused_key(&mut model, Key::Char(ch));
     }
@@ -316,7 +316,7 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
                     .any(|cell| cell.bg == full_badge_background)
             );
         }
-        model.open_picker(PickerKind::Agents);
+        open_picker(&mut model, PickerKind::Agents);
         send_focused_key(&mut model, Key::Enter);
         model.draw();
         assert!(

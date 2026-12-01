@@ -108,19 +108,38 @@ pub(super) fn send_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::ev
     send_key_with_modifiers(model, code, tuirealm::event::KeyModifiers::NONE);
 }
 
+/// A key for whoever the Screen gives the keys to among the Composer and the Modal pickers (a
+/// prompt, the permissions panel and the inspector have their own helpers); then the subscribers
+/// see it and the Screen is re-derived, as `frame_or_wake` does.
 pub(super) fn send_key_with_modifiers<T: MisoTerminal>(
     model: &mut Model<T>,
     code: tuirealm::event::Key,
     modifiers: tuirealm::event::KeyModifiers,
 ) {
     let event = tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent { code, modifiers });
-    let msg = model
-        .app
-        .get_component_mut(&Id::Composer)
-        .unwrap()
-        .on(&event);
+    let target = match model.screen().keys {
+        crate::ui::store::screen::Keys::Picker => Id::Picker,
+        _ => Id::Composer,
+    };
+    let msg = model.app.get_component_mut(&target).unwrap().on(&event);
     model.forward_to_subscribers(&event);
     model.process_realm_messages(msg.into_iter().collect());
+    model.sync_focus(false);
+}
+
+/// Asks for the picker `kind` as the Composer or the Agent does, and lets the Picker act on it.
+pub(super) fn open_picker<T: MisoTerminal>(model: &mut Model<T>, kind: PickerKind) {
+    model
+        .ui
+        .borrow_mut()
+        .dispatch(crate::ui::store::ui::UiAction::OpenPicker(kind));
+    // The next event, whoever has the keys: the Picker is handed it either way.
+    model
+        .app
+        .get_component_mut(&Id::Picker)
+        .unwrap()
+        .on(&tuirealm::event::Event::Tick);
+    model.sync_focus(false);
 }
 
 /// Gives the Composer a draft of `lines` lines.

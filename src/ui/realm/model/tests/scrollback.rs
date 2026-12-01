@@ -103,7 +103,7 @@ fn scrollback_receives_each_stable_line_once_across_resize_theme_change_and_the_
     harness.model.apply_theme("catppuccin");
     harness.frame();
     check(&harness);
-    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     harness.model.terminal.as_mut().unwrap().width = 40;

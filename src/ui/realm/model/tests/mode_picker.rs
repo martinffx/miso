@@ -2,20 +2,17 @@ use super::*;
 
 #[test]
 fn mode_picker_includes_modes_and_starts_on_current_mode() {
-    let mut model = Model::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        }),
-    )
-    .unwrap();
-    model
-        .selection_metadata
+    let mut opts = ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    opts.selection_metadata
         .modes
         .push(ModeCatalogEntry::new("review", "Review"));
-    model.selection_metadata.current_mode = "plan".to_string();
+    opts.selection_metadata.current_mode = "plan".to_string();
+    let mut model = Model::new_test(opts).unwrap();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Modes));
+    open_picker(&mut model, PickerKind::Modes);
 
     let rows = rendered_picker(&mut model);
     let positions: Vec<_> = ["Code", "Plan", "Review"]
@@ -48,10 +45,10 @@ fn mode_selection_sends_set_mode_and_waits_for_acknowledgement() {
             }),
     )
     .unwrap();
-    model.update(UiMsg::OpenPicker(PickerKind::Modes));
-    model.update(UiMsg::PickerMoveNext);
+    open_picker(&mut model, PickerKind::Modes);
+    send_key(&mut model, tuirealm::event::Key::Down);
 
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".to_string()));
     assert!(
@@ -106,7 +103,7 @@ fn cycle_mode_is_ignored_while_picker_is_open() {
             }),
     )
     .unwrap();
-    model.update(UiMsg::OpenPicker(PickerKind::Modes));
+    open_picker(&mut model, PickerKind::Modes);
     let before = frame_text(&mut model);
 
     model.update(UiMsg::CycleMode);

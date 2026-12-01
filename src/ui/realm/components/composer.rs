@@ -6,7 +6,9 @@ use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::types::{InterruptSource, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{agent_gone, awaiting, composer_free};
 use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnInputs, TurnOverride, TurnSummary};
-use crate::ui::store::ui::{ActiveTheme, PickerKey, UiAction, picker_open};
+use crate::ui::store::ui::{
+    ActiveTheme, PickerKey, UiAction, modal_picker_open, picker_open, picker_requests,
+};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::Activity;
 use std::sync::Arc;
@@ -58,23 +60,6 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
     }
 }
 
-/// How the composer routes keys for the pickers the Model still holds: none open, or a Modal
-/// picker open (agents, help, models, modes, themes, providers). The composer does not hold
-/// this: it reads it from whoever owns the open picker, as keys arrive. The Command Picker and
-/// the File Reference picker are not here: the Composer reads them from the UI Store.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PickerRoute {
-    #[default]
-    Closed,
-    Open,
-}
-
-impl PickerRoute {
-    fn is_open(self) -> bool {
-        self != PickerRoute::Closed
-    }
-}
-
 /// A recall of Composer History: an Up or Down that would leave the draft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HistoryStep {
@@ -100,8 +85,8 @@ pub struct Composer {
     theme_name: &'static str,
     /// The turn scan a submission reads to tell whether an interruption or error is on show.
     turn: Shared<SessionTurnMemo>,
-    /// Reads the open picker's route from its owner.
-    picker_route: Box<dyn Fn() -> PickerRoute>,
+    /// How many picker requests the cursor was last restarted for.
+    picker_opens_seen: u64,
 }
 
 /// The mounted component: the Composer on screen. The Model keeps the other end of the shared
@@ -199,7 +184,7 @@ impl Composer {
             synced: Arc::from(""),
             theme_name: name,
             turn,
-            picker_route: Box::new(|| PickerRoute::Closed),
+            picker_opens_seen: 0,
         }
     }
 
@@ -217,12 +202,6 @@ impl Composer {
     /// Reads time from `clock` instead of the wall clock.
     pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
         self.editor = self.editor.with_clock(clock);
-        self
-    }
-
-    /// Reads whether a picker is open, and which, from `route` instead of assuming none is.
-    pub(crate) fn with_picker_route(mut self, route: impl Fn() -> PickerRoute + 'static) -> Self {
-        self.picker_route = Box::new(route);
         self
     }
 
@@ -305,11 +284,6 @@ impl Composer {
         true
     }
 
-    /// Shows the cursor and restarts its blink, as after a picker selection.
-    pub(crate) fn reset_cursor(&mut self) {
-        self.editor.reset_cursor();
-    }
-
     /// Sends the draft to the Agent. It stays until the Agent accepts it, unless it was blank or
     /// over the input limit, which the Composer refuses itself.
     fn submit(&mut self) -> Option<UiMsg> {
@@ -331,11 +305,11 @@ impl Composer {
     }
 
     /// Recalls Composer History, but only while the Composer is free: no submission awaits, and
-    /// no approval or question owns the keys. Down with nothing to recall on an empty draft opens
-    /// the Agents picker.
-    fn recall(&mut self, step: HistoryStep) -> Option<UiMsg> {
+    /// no approval or question owns the keys. Down with nothing to recall on an empty draft asks
+    /// for the Agents picker.
+    fn recall(&mut self, step: HistoryStep) {
         if !composer_free(self.agent.borrow().state()) {
-            return None;
+            return;
         }
         let opens_agents = match step {
             HistoryStep::Older => {
@@ -348,7 +322,11 @@ impl Composer {
             }
         };
         self.resync();
-        opens_agents.then_some(UiMsg::OpenPicker(PickerKind::Agents))
+        if opens_agents {
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::OpenPicker(PickerKind::Agents));
+        }
     }
 
     /// The history step for an Up or Down that would leave the draft.
@@ -453,44 +431,6 @@ impl Composer {
         let result = self.editor.edit(&edit);
         self.edited(result);
     }
-
-    fn picker_msg(&self, key: &KeyEvent) -> Option<UiMsg> {
-        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-
-        match key {
-            KeyEvent {
-                code: Key::Char('c' | 'C'),
-                ..
-            } if is_ctrl => Some(UiMsg::PickerClose),
-            KeyEvent {
-                code: Key::Enter, ..
-            } => Some(UiMsg::PickerSelect),
-            KeyEvent { code: Key::Esc, .. } => Some(UiMsg::PickerClose),
-            KeyEvent { code: Key::Up, .. } => Some(UiMsg::PickerMovePrevious),
-            KeyEvent {
-                code: Key::Char('p' | 'P'),
-                ..
-            } if is_ctrl => Some(UiMsg::PickerMovePrevious),
-            KeyEvent {
-                code: Key::Down, ..
-            } => Some(UiMsg::PickerMoveNext),
-            KeyEvent {
-                code: Key::Char('n' | 'N'),
-                ..
-            } if is_ctrl => Some(UiMsg::PickerMoveNext),
-            KeyEvent {
-                code: Key::Backspace,
-                ..
-            } => Some(UiMsg::PickerBackspace),
-            KeyEvent {
-                code: Key::Char(ch),
-                ..
-            } if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
-                Some(UiMsg::PickerAppend(*ch))
-            }
-            _ => None,
-        }
-    }
 }
 
 impl Component for Composer {
@@ -500,6 +440,13 @@ impl Component for Composer {
         }
         self.resync();
         self.restyle();
+        // A picker was asked for since the last draw (a Modal hid the Composer meanwhile): show
+        // the cursor as the Composer comes back.
+        let opens = self.ui.borrow().select(picker_requests).opens;
+        if opens != self.picker_opens_seen {
+            self.picker_opens_seen = opens;
+            self.editor.reset_cursor();
+        }
         self.editor.blink();
         let theme = self.editor.theme().clone();
         let argument_hint = self.store.borrow().argument_hint().to_string();
@@ -573,7 +520,7 @@ impl Component for Composer {
 impl AppComponent<UiMsg, NoUserEvent> for Composer {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         self.resync();
-        let picker = (self.picker_route)();
+        let modal = self.ui.borrow().select(modal_picker_open);
         if self.locked() {
             return ev
                 .as_keyboard()
@@ -588,7 +535,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             // The Command Picker reads its query from one typed token and a Modal hides the
             // Composer, so a paste there would be misread or land unseen. The File Reference
             // picker reads whatever was typed after its `@`, so a paste is its query.
-            if picker.is_open() || self.inline_picker() == Some(PickerKind::Commands) {
+            if modal || self.inline_picker() == Some(PickerKind::Commands) {
                 return None;
             }
             self.editor.paste(text)?;
@@ -597,6 +544,11 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         }
 
         let key = ev.as_keyboard()?;
+        // A Modal has the keys (the Screen gives them to the Picker), so one that still arrives
+        // here, such as the key that asked for it, is not the Composer's.
+        if modal {
+            return None;
+        }
         match self.inline_picker() {
             Some(PickerKind::Commands) => {
                 self.command_picker_key(key);
@@ -608,10 +560,9 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             }
             _ => {}
         }
-        if !picker.is_open()
-            && let Some(step) = self.history_step(key)
-        {
-            return self.recall(step);
+        if let Some(step) = self.history_step(key) {
+            self.recall(step);
+            return None;
         }
         let action = key_to_action(key);
         if let Some(ComposerAction::Edit(edit)) = &action
@@ -619,18 +570,6 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         {
             return None;
         }
-        if picker.is_open() {
-            let is_modified_enter = matches!(key.code, Key::Enter)
-                && key
-                    .modifiers
-                    .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
-            if is_modified_enter {
-                return None;
-            }
-
-            return self.picker_msg(key);
-        }
-
         if self.checklist_key(key) {
             return None;
         }
@@ -655,7 +594,10 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
             && self.editor.text().is_empty()
         {
-            return Some(UiMsg::OpenPicker(PickerKind::Help));
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::OpenPicker(PickerKind::Help));
+            return None;
         }
 
         if matches!(key.code, Key::Char('@'))
