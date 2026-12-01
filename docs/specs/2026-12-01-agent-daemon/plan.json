@@ -1,0 +1,1205 @@
+{
+  "feature": "agent-daemon",
+  "spec": "docs/specs/2026-12-01-agent-daemon/design.md",
+  "goal": "Run Miso as one Agent daemon that the TUI attaches to over a socket, with Miso's own messages as the wire protocol.",
+  "preserved_behavior": [
+    "Without the daemon feature Miso behaves as today: interrupt hold, turn overrides, restorations, built-ins, prompt precedence, /new",
+    "The Session Log format and spec 2 request-id semantics are unchanged",
+    "The UI never imports providers; stores never call stores; draws write nothing",
+    "Retries never act twice; recovery never executes a tool"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Replies and Live Changes (no feature gate; PR 1)",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "One request envelope with an Action payload (qk46.38)",
+          "depends_on": [],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md API Design: Command",
+            "src/agent/protocol.rs Command, unenveloped",
+            "root_subagents.rs route_command normalisation"
+          ],
+          "description": "Make Command::Request{request_id, session_id, reply, action: Action} the only envelope. Action carries every Session action but has no Request or Shutdown variant, so nesting is unrepresentable. Delete SessionCommand and the double-shape normalisation in route_command and cancels_stream. Switch every UI and test sender to the new envelope; until T2 the UI drops the reply receiver.",
+          "files": {
+            "reuse": [
+              "src/agent/live_session/requests.rs (begin_request, index)"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/agent/agent_loop.rs",
+              "src/ui/store/agent.rs",
+              "src/ui/store/agent/prompts.rs",
+              "src/ui/realm/components/inspector.rs",
+              "src/ui/realm/interrupt/tests.rs",
+              "src/ui/realm/run/tests/prompt_rejection.rs",
+              "src/ui/realm/run/tests/approval_queue.rs",
+              "src/ui/realm/run/tests/permissions_panel.rs",
+              "src/agent/agent_loop/rule_tests/",
+              "src/agent/agent_loop/root_subagent_tests/",
+              "tests/agent_loop/"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Action",
+              "requirement": "One envelope whose payload is the serde target without ReplySender",
+              "consumers": [
+                "agent loop routing",
+                "T14 wire serde"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a root-targeted request routes to the root and replies once",
+              "a child-targeted request routes to the child",
+              "a retried request id is answered from the index without acting"
+            ],
+            "acceptance": [
+              "SessionCommand no longer exists",
+              "Action has no Request or Shutdown variant",
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Pending replies in the Agent Store",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md Architecture 1 and 5",
+            "src/ui/store/turn.rs TurnInputs (:57-80), write_turn"
+          ],
+          "description": "Add PendingReplies to the Agent Store: each Session-changing action mints a Request Id, sends Request{id}, and keeps the reply receiver. A per-frame step drains settled replies into the store and bumps a replies-settled counter exposed by a selector. TurnInputs::of reads that counter alongside the Session so turn overrides and the interrupt hold lapse when a reply settles.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/store/agent.rs",
+              "src/ui/store/turn.rs",
+              "src/ui/realm/steps.rs",
+              "src/ui/store/test_support.rs",
+              "src/ui/realm/run/tests/harness.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "PendingReplies",
+              "requirement": "One-off outcomes arrive as replies",
+              "consumers": [
+                "T7 submission settle",
+                "T8 restorations",
+                "T10 prompt failures"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "each action sends Request{id} exactly once",
+              "a settled reply resolves its entry and moves the counter",
+              "a closed link fails every pending entry",
+              "a turn override lapses when a reply settles"
+            ],
+            "acceptance": [
+              "No store calls another store",
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Refusals are Rejected (qk46.39)",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "bd miso-qk46.39 site list",
+            "src/agent/types/event.rs Rejection"
+          ],
+          "description": "Extend Rejection with unknown mode, config locked or missing, not idle, input too large, provider unavailable, switch in progress, child not waiting, turn moved, question refused or failed. Every site that today reports a refusal only through live state (send_error callers, refuse_reply, send_question_failed, record_submission(Err), fail_child) also records the Rejection so the request's reply is Rejected.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/types/event.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/prompt_decisions.rs",
+              "src/agent/agent_loop/submission.rs",
+              "src/agent/agent_loop/active_choice.rs",
+              "src/agent/agent_loop/config_saves.rs",
+              "src/agent/agent_loop/root_subagents.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "one test per refusal class through run_agent_loop asserting Reply::Rejected{reason}",
+              "the rejection is indexed and answered the same after reopen"
+            ],
+            "acceptance": [
+              "No refusal replies Accepted with an empty range",
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "A retried suspended request is answered once (qk46.31)",
+          "depends_on": [],
+          "inputs": [
+            "src/agent/live_session/requests.rs suspend_request/resume_request"
+          ],
+          "description": "Track open and suspended request ids in the index so a retry of a suspended request joins the original instead of opening a second scope.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/live_session/requests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a retry arriving during a suspended model switch receives the single original reply"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Child-addressed requests reply on effect (qk46.36)",
+          "depends_on": [
+            "T1",
+            "T3"
+          ],
+          "inputs": [
+            "root_subagents.rs:298-337",
+            "src/agent/subagents.rs SubagentCoordinator::command"
+          ],
+          "description": "Carry the Request Id and ReplySender into the child loop so the child's LiveSession opens the request scope and the reply reflects the child's effect, not delivery.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/agent/subagents.rs",
+              "src/agent/agent_loop/prompt_decisions.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "an approval to a waiting child replies Accepted with the child's seqs",
+              "an approval to a non-waiting child replies Rejected{ChildNotWaiting}"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Targeted Cancel",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md API Design: Command (Cancel{turn_id})",
+            "ADR-0015 targeted requests"
+          ],
+          "description": "Action::Cancel names the turn it stops (on the root or a child Session). The loop interrupts it if it is still current and otherwise answers Rejected{TurnMoved} and changes nothing. The UI's cancel and interrupt paths pass the turn they mean.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/ui/store/agent.rs",
+              "src/ui/realm/interrupt.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "Cancel of the current turn interrupts it",
+              "Cancel naming an earlier turn is Rejected{TurnMoved} and changes nothing",
+              "Ctrl-C interrupt order is unchanged in run tests"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Submission outcome is the reply",
+          "depends_on": [
+            "T2",
+            "T3"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md API Design: Reply",
+            "steps.rs settle and built-in outcomes (:375-438)"
+          ],
+          "description": "Reply::Accepted carries an Outcome (UserTurn, NewSession, Exit, Providers, Config). Delete LiveState.submission and its id cursor; the settle and built-in steps read the reply from PendingReplies.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/agent_loop/submission.rs",
+              "src/agent/types/live.rs",
+              "src/ui/store/agent/submission.rs",
+              "src/ui/realm/steps.rs"
+            ],
+            "delete": [
+              "LiveState.submission and SubmissionOutcome"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "an accepted submit clears an unchanged draft and records history",
+              "built-in outcomes open Config, Permissions or quit",
+              "run/tests/submission.rs and run/tests/interrupt_hold.rs pass unchanged"
+            ],
+            "acceptance": [
+              "No UI code reads live().submission()",
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Restorations go to the requesting Client",
+          "depends_on": [
+            "T6",
+            "T7"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md User Stories US-5, API Design: Reply Restored",
+            "src/ui/store/agent/restorations.rs"
+          ],
+          "description": "The reply to a Cancel that restored input carries Outcome::Restored{turn_ids}; the restoration step inserts only restorations named by its own replies. Restorations without a request (crash recovery) go to the first Client that acknowledges them.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/ui/store/agent/restorations.rs",
+              "src/ui/realm/steps.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "two stores on one Session: only the one that cancelled inserts and acknowledges",
+              "a restoration from recovery is inserted once"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Pure-UI built-ins resolve in the Client",
+          "depends_on": [
+            "T7"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md API Design: Command, Reply",
+            "src/agent/command/submission.rs builtin_for"
+          ],
+          "description": "/help, /model, /theme, /mode, /agents, /permissions and a bare / open locally with no request. Delete UiPicker and ProviderEntry; /provider and /config replies carry ProviderStatus data.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/command/submission.rs",
+              "src/agent/protocol.rs",
+              "src/agent/agent_loop/active_choice.rs",
+              "src/ui/realm/submit.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/realm/components/picker/modal.rs",
+              "src/ui/realm/components/config_prompt.rs"
+            ],
+            "delete": [
+              "UiPicker",
+              "ProviderEntry"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "each pure-UI built-in opens its picker and sends nothing",
+              "/provider and /config still receive Providers and Config outcomes"
+            ],
+            "acceptance": [
+              "No terminal concept remains in the protocol types",
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Prompt failures are Rejected replies",
+          "depends_on": [
+            "T2",
+            "T3",
+            "T5"
+          ],
+          "inputs": [
+            "src/ui/store/agent/prompts.rs take_prompt_failures (:102-134)",
+            "steps.rs:463-498"
+          ],
+          "description": "Replies to ToolApproval and QuestionResponse carry the failure. Delete LiveState.prompt_failures and the Arc cursor; prompts re-open from the Rejected reply.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/types/live.rs",
+              "src/agent/agent_loop/prompt_decisions.rs",
+              "src/ui/store/agent/prompts.rs",
+              "src/ui/realm/steps.rs"
+            ],
+            "delete": [
+              "LiveState.prompt_failures"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a rejected decision re-opens its approval with the wording once",
+              "a failed question reply shows its failure",
+              "the first decision wins across two senders"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "LiveChange type; mode and config emit it",
+          "depends_on": [],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md Architecture 1, API Design: LiveChange",
+            "src/agent/types/live.rs, event.rs SessionDraft"
+          ],
+          "description": "Add LiveChange, SessionDraft::emit and Session::live. Convert the mode and config live_mut() writes to emitted Live Changes.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/types/event.rs",
+              "src/agent/types/live.rs",
+              "src/agent/agent_loop/active_choice.rs",
+              "src/agent/agent_loop/config_saves.rs",
+              "src/app.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "LiveChange",
+              "requirement": "Live state travels as messages",
+              "consumers": [
+                "in-process publish",
+                "T17 daemon feeds"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Session::live applies each variant and keeps structural sharing",
+              "mode line and Config prompt behave as today"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Error emits a Live Change",
+          "depends_on": [
+            "T11"
+          ],
+          "inputs": [
+            "live_mut().set_error call sites"
+          ],
+          "description": "Convert the error live_mut() writes to LiveChange::Error.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/work.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/agent/agent_loop/prompt_decisions.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "the error summary and the pending-model drop behave as today"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Preparation failures are a Live Change keyed by submission",
+          "depends_on": [
+            "T11",
+            "T7"
+          ],
+          "inputs": [
+            "agent_loop/work.rs:86",
+            "src/ui/store/turn.rs :54, :66, :78, :134"
+          ],
+          "description": "LiveChange::PreparationFailed{submission_id, failures}. Delete preparation_epoch; TurnState.preparation compares submission ids.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop/work.rs",
+              "src/agent/types/live.rs",
+              "src/ui/store/turn.rs",
+              "src/ui/realm/steps.rs",
+              "src/ui/realm/run/tests/interrupt_hold.rs",
+              "src/ui/realm/run/tests/publish_sync.rs",
+              "src/ui/realm/steps/apply_tests.rs",
+              "src/agent/types/same_tests.rs"
+            ],
+            "delete": [
+              "LiveState.preparation_epoch"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "an identical repeated batch for a new submission is reported again",
+              "a batch is reported once per submission"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Protocol and server, in-process (daemon; PR 2)",
+      "tasks": [
+        {
+          "id": "T14",
+          "name": "Wire serde for the internal messages",
+          "depends_on": [
+            "T7",
+            "T9",
+            "T10",
+            "T11",
+            "T12",
+            "T13"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md Context: Research (Wire serde)"
+          ],
+          "description": "Add Serialize/Deserialize to Action, Reply, Outcome, ProviderStatus, LiveDelta, ToolProgress, LiveChange, ConfigState, Setting, AgentError, PreparationFailure, Decision and QuestionResponse, with RFC 3339 times. Behind the daemon feature where only the wire needs it.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/types/event.rs",
+              "src/agent/types/live.rs",
+              "src/tool/context.rs",
+              "src/config/settings.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "round trip per type",
+              "unknown variants are rejected at parse"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T15",
+          "name": "Protocol module",
+          "depends_on": [
+            "T14"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md API Design"
+          ],
+          "description": "Create src/protocol/: JSON-RPC 2.0 envelope, NDJSON line codec, and typed ClientMessage/ServerMessage for hello, open, attach, detach, request, files, git and session/update (Committed, Delta, Live, Closed, Lagged). Enable tokio net and tokio-util codec.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/protocol.rs",
+              "src/protocol/"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "src/lib.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "protocol module",
+              "requirement": "Socket transport parsed once at the edge",
+              "consumers": [
+                "T19-T20 server",
+                "T23-T25 client"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a parse error and invalid params get JSON-RPC errors and the stream stays usable",
+              "each message round-trips through the codec"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "Process-wide host and per-Session reads (qk46.28)",
+          "depends_on": [
+            "T11"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md Context: Research (Startup, Env read in the daemon)",
+            "src/app.rs MisoAgent::new/spawn"
+          ],
+          "description": "Build config owner, auth, ProviderPool and mode registry once in a host. Extract root construction from MisoAgent so a root can be started from a ProjectContext. Per-Session reads (instructions fallback, ~ in read roots) take the Session's ClientEnv; credentials stay from the daemon env.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/daemon/host.rs"
+            ],
+            "modify": [
+              "src/startup.rs",
+              "src/app.rs",
+              "src/agent/agent_loop/config_saves.rs",
+              "src/instructions.rs",
+              "src/agent/workspace_scope.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Host",
+              "requirement": "Several roots share process-wide state",
+              "consumers": [
+                "T18 registry",
+                "in-process MisoApp"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a config save in one root is seen by another",
+              "~ and instructions resolve from the Session's ClientEnv"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T17",
+          "name": "Feeds reachable outside the loop; child start and end",
+          "depends_on": [
+            "T5",
+            "T11"
+          ],
+          "inputs": [
+            "src/agent/live_session/attach.rs",
+            "src/agent/subagents.rs task ownership"
+          ],
+          "description": "Each LiveSession creates a cloneable feed handle (snapshot source plus followers subscribe) so the server attaches without a loop command. RootSubagents hands out child feed handles. Add LiveChange::ChildStarted{session_id, delegation} and ChildEnded{session_id, outcome}, distinct from Closed.",
+          "files": {
+            "reuse": [
+              "LiveSession::attach",
+              "Followers"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/live_session.rs",
+              "src/agent/live_session/attach.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/agent/subagents.rs",
+              "src/agent/types/event.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "FeedHandle",
+              "requirement": "The server attaches to loop-owned Sessions",
+              "consumers": [
+                "T20 attach",
+                "child feeds"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "attach succeeds during a suspended model switch",
+              "a finishing child emits ChildEnded, not Closed"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T18",
+          "name": "Root registry",
+          "depends_on": [
+            "T16",
+            "T17"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md Architecture 3, User Stories US-1, US-3, US-5a"
+          ],
+          "description": "open{New|Continue|Resume} joins a live root by id or starts one. A root goes Live, Closing, gone under one lock; an open during Closing waits and reopens. The registry holds one SessionView per root as its liveness token and drops it when no Client is attached and nothing is executing. /new from a Client opens a fresh root for that Client only.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/daemon/sessions.rs"
+            ],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Sessions registry",
+              "requirement": "Several roots per daemon with shared attach",
+              "consumers": [
+                "T19 server",
+                "T32 catalogs"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "resume a running root from a second connection",
+              "last Client leaves mid-turn: the turn finishes, then the root stops",
+              "a root parked on an approval with no Client stops",
+              "/new with two Clients leaves the other on the old Session",
+              "open during close waits and reopens"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T19",
+          "name": "Server: requests and replies",
+          "depends_on": [
+            "T15",
+            "T18"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md API Design: request"
+          ],
+          "description": "One task per connection. request is routed to the root's command channel with the JSON-RPC id as the Request Id; the reply is written when settled.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/daemon/server.rs"
+            ],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "over tokio::io::duplex: submit receives Accepted{UserTurn}",
+              "a retry with the same id gets the same reply",
+              "the first decision wins across two connections"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T20",
+          "name": "Server: attach and updates",
+          "depends_on": [
+            "T19"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md API Design: attach, notifications"
+          ],
+          "description": "attach returns a snapshot of the root and every child it lists (finished children read from their logs), then streams Committed, Delta and Live; child feeds follow ChildStarted; Closed, ChildEnded and Lagged as specified.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/daemon/server.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a follower sees a turn to Finalized",
+              "reconnect after a child finished still lists it",
+              "a lagged follower gets Lagged and re-attaches"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Daemon process and TUI Client (daemon; PR 3)",
+      "tasks": [
+        {
+          "id": "T21",
+          "name": "Runtime paths and the shared lock",
+          "depends_on": [],
+          "inputs": [
+            "src/session_store/log.rs:637-691",
+            "src/session_store.rs:196-253",
+            "src/config.rs:825-856"
+          ],
+          "description": "Lift flock_exclusive, holds_path and the private-permission helpers out of session_store into a shared module; add the runtime-dir resolver ($XDG_RUNTIME_DIR/miso, else $XDG_STATE_HOME/miso, else ~/.local/state/miso).",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/fs_private.rs"
+            ],
+            "modify": [
+              "src/session_store/log.rs",
+              "src/session_store.rs",
+              "src/config.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "fs_private",
+              "requirement": "Locking and private files shared by the session log and the daemon",
+              "consumers": [
+                "SessionLog",
+                "T22 daemon lock"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "lock contention",
+              "symlink refusal",
+              "resolver fallbacks"
+            ],
+            "acceptance": [
+              "Session log tests unchanged",
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T22",
+          "name": "miso daemon",
+          "depends_on": [
+            "T20",
+            "T21"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md User Stories US-2, US-3"
+          ],
+          "description": "Clap Daemon subcommand: take the lock, remove a stale socket, bind daemon.sock, accept; SIGTERM/SIGHUP is a crash-only stop; idle exit stops accepting then exits after 5 minutes; log lines tagged role and pid.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/daemon.rs"
+            ],
+            "modify": [
+              "src/cli.rs",
+              "src/main.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a second daemon fails on the lock",
+              "a stale socket is replaced",
+              "idle exit with a short grace"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T23",
+          "name": "Client connect",
+          "depends_on": [
+            "T15",
+            "T21"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md Architecture 4"
+          ],
+          "description": "Connect to the socket, else spawn through an injected launcher and retry until a deadline; ENOENT and ECONNREFUSED mean not running; a reader thread feeds a channel.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/client.rs"
+            ],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Launcher",
+              "requirement": "Spawn the daemon, replaceable in tests",
+              "consumers": [
+                "Client connect",
+                "T29 end-to-end"
+              ]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "fake server and fake launcher: connects when running, spawns when not, gives up at the deadline"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T24",
+          "name": "Hello and version",
+          "depends_on": [
+            "T23"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md User Stories US-4"
+          ],
+          "description": "On first connect a version mismatch sends SIGTERM to the old pid, SIGKILL after 5 s, waits for the lock and respawns. On a reconnect a mismatch shows \"Miso was upgraded; restart\" and stops retrying.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/client.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "first-connect mismatch restarts",
+              "reconnect mismatch stops with the message"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T25",
+          "name": "Reconnect and retry",
+          "depends_on": [
+            "T24"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md User Stories US-6"
+          ],
+          "description": "Back off, send hello, attach for a snapshot, and retry pending requests with their ids.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/client.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a connection dropped mid-request gets the original reply once"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T26",
+          "name": "Agent Store remote transport: root",
+          "depends_on": [
+            "T2",
+            "T25"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md Architecture 5"
+          ],
+          "description": "The Agent Store's remote transport folds root updates with update, stream and live, and puts replies into PendingReplies; the Runtime drains the Client channel each frame.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/store/agent.rs",
+              "src/ui/realm/run.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "fake transport: snapshot, commit, delta, live change, closed, lagged"
+            ],
+            "acceptance": [
+              "Actions and selectors keep their signatures",
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T27",
+          "name": "Agent Store remote transport: children",
+          "depends_on": [
+            "T26",
+            "T20"
+          ],
+          "inputs": [
+            "src/ui/store/agent/children.rs"
+          ],
+          "description": "Child copies come from child feeds; ChildEnded keeps the settled child listed.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/store/agent/children.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "agent blocks and the inspector render from child feeds"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T28",
+          "name": "Daemon-build wiring",
+          "depends_on": [
+            "T26"
+          ],
+          "inputs": [
+            "src/main.rs run_app",
+            "src/app.rs MisoApp"
+          ],
+          "description": "On the daemon build main opens through the Client; MisoApp stays for the in-process build.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/main.rs",
+              "src/app.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "both builds start"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T29",
+          "name": "End-to-end smoke tests",
+          "depends_on": [
+            "T22",
+            "T27",
+            "T28"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md User Stories"
+          ],
+          "description": "tests/daemon.rs (cfg daemon) spawns CARGO_BIN_EXE_miso on a temp socket.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "tests/daemon.rs"
+            ],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a turn survives a killed Client and is resumed",
+              "two Clients on one Session",
+              "concurrent starts give one daemon",
+              "version restart recovers a cut-off turn as Interrupted",
+              "/new detaches only the caller"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Daemon services (daemon; PR 4)",
+      "tasks": [
+        {
+          "id": "T30",
+          "name": "File search over the daemon",
+          "depends_on": [
+            "T20",
+            "T26"
+          ],
+          "inputs": [
+            "src/ui/realm/file_reference.rs discover_file_references_with_git_timeout_until"
+          ],
+          "description": "files{session_id, query} scans the Session's root on the daemon; the Picker uses it on the daemon build; ranking stays in the Client.",
+          "files": {
+            "reuse": [
+              "discover_file_references_with_git_timeout_until",
+              "rank_file_references"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/file_reference.rs",
+              "src/ui/realm/components/picker.rs",
+              "src/daemon/server.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "results come from the Session's root, not the Client's cwd",
+              "the Picker shows ranked results"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T31",
+          "name": "Git status over the daemon",
+          "depends_on": [
+            "T20",
+            "T26"
+          ],
+          "inputs": [
+            "src/ui/realm/git_probe.rs probe"
+          ],
+          "description": "git{session_id} runs git_probe::probe on the Session's root; the Runtime's schedule sends it and lands the result on the background channel.",
+          "files": {
+            "reuse": [
+              "git_probe::probe",
+              "ProbeSchedule"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/git_probe.rs",
+              "src/ui/realm/run/git.rs",
+              "src/daemon/server.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "the status bar updates",
+              "one probe in flight"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        },
+        {
+          "id": "T32",
+          "name": "Startup catalogs from open",
+          "depends_on": [
+            "T18",
+            "T28"
+          ],
+          "inputs": [
+            "src/ui/realm/run/startup.rs StartupSelectionMetadata"
+          ],
+          "description": "Opened.catalogs carries skills, agents, modes, permission overview, provider profile and model; the Runtime builds StartupSelectionMetadata from it on the daemon build.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/run/startup.rs",
+              "src/app.rs",
+              "src/daemon/sessions.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "catalogs match the Session's Workspace Root, not the Client's cwd"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
