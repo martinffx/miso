@@ -12,7 +12,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | `Shared<S>` handle | `src/ui/store.rs` |
 | `Screen { base, prompt, keys }` | `src/ui/store/screen.rs` |
 | Derived turn summary (`shown_turn`, `TurnState`) | `src/ui/store/turn.rs` |
-| Frame steps (free functions gated on their slice; `steps::apply`, `Cursors`) | `src/ui/realm/steps.rs`, `steps/` |
+| Frame steps (free functions gated on their slice; `steps::apply`) | `src/ui/realm/steps.rs`, `steps/` |
 | Props and row-building over the Session, and the pure helpers they use (`projection/`, `text.rs`, `footer.rs`, `agent_header.rs`, `thinking_indicator.rs`); `views` imports nothing from `realm` | `src/ui/views/` (`checklist.rs` has the `Memo` example) |
 | Components and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_blocks_props`) | `src/ui/realm/components/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_blocks.rs`, `inspector.rs`, `config_prompt.rs`, `permissions.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`, `picker.rs`) |
 | Runtime: terminal, Application, store handles, clock, the 16 ms frame loop (`begin_frame`, `observe_agent`, `observe_session`, `prepare_frame`, `sync_focus`, `view`); startup metadata; mounting | `src/ui/realm/run.rs`, `run/build.rs`, `run/startup.rs` |
@@ -46,7 +46,7 @@ reads it too. The Runtime gets mount and frame wiring only.
 ## Checklist: add a Session-reacting step
 
 1. Add a free function to `src/ui/realm/steps.rs` that takes the previous root (`Option<&Session>`) and the new one and says whether the slice moved. Use `moved` with `Same`; use `PartialEq` for a reset key.
-2. Call it from `steps::apply` in the right order, and make the step idempotent. The step acts by dispatching to stores; if it must remember something between frames, add it to `Cursors`, not to the Runtime.
+2. Call it from `steps::apply` in the right order, and make the step idempotent. The step acts by dispatching to stores; if it must remember something between frames, add it to the UI Store's turn state (`TurnState`), not to the Runtime.
 3. Add a `UiHarness` test: publish, assert the step ran; publish an unrelated change and assert it did not run again.
 
 ## Checklist: add a key handler
@@ -60,7 +60,7 @@ reads it too. The Runtime gets mount and frame wiring only.
 
 UI prompt (a question or approval panel):
 
-1. Panels are components in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted as `ApprovalMount` and `QuestionMount`; `config_prompt.rs` is the Config Prompt (`ConfigPrompt`, mounted as `ConfigMount`): four `PromptTab`s of forms that send `Command::SetSetting`; `permissions.rs` is the `/permissions` panel). Ownership is in `src/ui/realm/prompts.rs` (`Owner`, `PromptQueue`).
+1. Panels are components in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted directly; `config_prompt.rs` is the Config Prompt (`ConfigPrompt`, also mounted directly): four `PromptTab`s of forms that send `Command::SetSetting`; `permissions.rs` is the `/permissions` panel). Ownership is in `src/ui/realm/prompts.rs` (`Owner`, `PromptQueue`).
 2. The prompt's arming and dwell are the prompt's own state, against the `Clock`.
 3. Who has the keys is `Screen::keys`, derived in `src/ui/store/screen.rs` (a prompt band, once shown, has the keys and replaces the Composer; there is no Ctrl-O handoff).
 4. Outcomes leave as `Command`s; test through `UiHarness` with a scripted Session.

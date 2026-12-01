@@ -95,12 +95,6 @@ impl StreamSection {
         &self.rendered
     }
 
-    /// How many leading lines are already in scrollback.
-    #[cfg(test)]
-    pub(crate) fn committed_line_cursor(&self) -> usize {
-        self.committed_line_cursor
-    }
-
     /// The lines not yet committed: what the layout reserves room for.
     pub(crate) fn live_line_count(&self) -> usize {
         self.rendered

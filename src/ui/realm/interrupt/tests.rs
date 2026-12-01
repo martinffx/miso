@@ -133,11 +133,16 @@ impl Scene {
             prompt_drawn,
             now: self.now + Duration::from_millis(10),
         };
+        let shown = crate::ui::store::turn::shown_turn(
+            &self.agent.borrow(),
+            &self.ui.borrow().select(|state| state.turn.clone()),
+            &mut self.turn.borrow_mut(),
+        );
         interrupt_action(
             &self.agent.borrow(),
             &self.ui.borrow(),
             &self.composer.borrow(),
-            &mut self.turn.borrow_mut(),
+            &shown,
             press,
         )
     }

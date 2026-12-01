@@ -408,7 +408,7 @@ fn after_a_clear_the_new_sessions_streamed_lines_reach_scrollback_and_the_old_on
         ));
     }
     model.publish(old.clone());
-    assert!(model.ui.borrow().transcript().committed_line_cursor() > 4);
+    assert!(model.ui.borrow().live_tail().committed_line_cursor > 4);
 
     // `/clear`: a new Session starts streaming, then settles.
     let mut fresh = Session::new();
@@ -462,7 +462,7 @@ fn todos_rebuilt_with_the_same_content_keep_the_checklist_scroll_and_replaced_on
 /// The rows the layout gives the prompt on screen at `width`, in a terminal tall enough not to
 /// cap it.
 fn laid_out_prompt_rows<T: MisoTerminal>(model: &mut Runtime<T>, width: u16) -> u16 {
-    model.measure_layout(width, 40, 0).prompt_height
+    model.layout_at(width, 40).prompt_height
 }
 
 #[test]
@@ -516,10 +516,7 @@ fn the_layout_sizes_the_prompt_from_the_rows_the_prompt_wants() {
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "a call")]);
     harness.frame();
     let wanted = harness.model.prompt_rows(80).unwrap();
-    assert_eq!(
-        harness.model.measure_layout(80, 40, 0).prompt_height,
-        wanted
-    );
+    assert_eq!(harness.model.layout_at(80, 40).prompt_height, wanted);
 
     // A prompt that wants more rows is given more: the layout asks the prompt, it keeps no copy.
     let long = format!("run {}", "a long command ".repeat(8));
@@ -530,5 +527,5 @@ fn the_layout_sizes_the_prompt_from_the_rows_the_prompt_wants() {
         more > wanted,
         "{more} rows for a long call, {wanted} for a short one"
     );
-    assert_eq!(harness.model.measure_layout(80, 40, 0).prompt_height, more);
+    assert_eq!(harness.model.layout_at(80, 40).prompt_height, more);
 }

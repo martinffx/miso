@@ -29,7 +29,7 @@ use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::text::Line;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tempfile::TempDir;
 use tuirealm::application::ApplicationResult;

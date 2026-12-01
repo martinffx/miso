@@ -99,7 +99,7 @@ pub(super) fn frame_text(model: &mut Runtime<FakeTerminal>) -> String {
 /// text, one row per line — the same area `render_list` draws to,
 /// and no more (the composer gutter and transcript print similar text
 /// elsewhere in the frame, so a whole-frame check would be ambiguous).
-/// Reuses `Runtime::measure_layout`/`Layout::areas`, the same layout math
+/// Reuses `Runtime::layout_at`/`Layout::areas`, the same layout math
 /// `Runtime::view` itself uses, instead of reimplementing it. A picker's kind
 /// is identified from its rows' content (`picker_title` is test-only and
 /// never rendered): `/help` for Commands, `? for help menu` for Help, file
@@ -110,7 +110,7 @@ pub(super) fn frame_text(model: &mut Runtime<FakeTerminal>) -> String {
 pub(super) fn rendered_picker(model: &mut Runtime<FakeTerminal>) -> Vec<String> {
     model.draw();
     // `terminal.size()` is the full terminal size `Runtime::view` itself feeds
-    // into `measure_layout` (here always the fixed `screen_height` a
+    // into `layout_at` (here always the fixed `screen_height` a
     // `FakeTerminal` is built with). The drawn buffer's own area is smaller
     // — it's sized to the *computed* `viewport_height` — so using it as the
     // height input here would feed a shrunk height back into the same
@@ -160,17 +160,16 @@ pub(super) fn draws(harness: &UiHarness) -> usize {
 
 /// The text of the live tail the Stream Section would show at the current layout.
 pub(super) fn live_text<T: MisoTerminal>(model: &mut Runtime<T>) -> String {
-    let remaining = model.ui.borrow().live_line_count();
     let size = model
         .terminal
         .as_ref()
         .map(|terminal| terminal.size().unwrap_or((80, 24)));
     let height = size.map_or(u16::MAX, |(width, height)| {
-        model.measure_layout(width, height, remaining).stream_height
+        model.layout_at(width, height).stream_height
     });
     let tail = crate::ui::views::projection::visible_tail(
-        model.ui.borrow().transcript().rendered(),
-        model.ui.borrow().transcript().committed_line_cursor(),
+        &model.ui.borrow().live_tail().rendered,
+        model.ui.borrow().live_tail().committed_line_cursor,
         height,
     );
     let text = tail

@@ -11,10 +11,10 @@ use ratatui::layout::Rect;
 
 use super::components::Composer;
 use super::components::agent_blocks::AgentBlocks;
-use super::components::config_prompt::ConfigMount;
-use super::components::permission_prompt::ApprovalMount;
+use super::components::config_prompt::ConfigPrompt;
+use super::components::permission_prompt::PermissionPrompt;
 use super::components::picker::Picker;
-use super::components::question_prompt::QuestionMount;
+use super::components::question_prompt::QuestionPrompt;
 use super::components::stream_section::Stream;
 use super::components::todos::Checklist;
 use super::layout::{self, Layout, LayoutInputs, Measure, PickerFooter};
@@ -54,19 +54,19 @@ pub(super) fn prompt_rows(
     width: u16,
 ) -> Option<u16> {
     Some(match prompt? {
-        PromptKind::Approval => rows_of::<ApprovalMount>(app, Id::Approval, width, 0),
-        PromptKind::Question => rows_of::<QuestionMount>(app, Id::Question, width, 0),
-        PromptKind::Config => rows_of::<ConfigMount>(app, Id::Config, width, 0),
+        PromptKind::Approval => rows_of::<PermissionPrompt>(app, Id::Approval, width, 0),
+        PromptKind::Question => rows_of::<QuestionPrompt>(app, Id::Question, width, 0),
+        PromptKind::Config => rows_of::<ConfigPrompt>(app, Id::Config, width, 0),
     })
 }
 
 /// What the open picker takes from the layout; a Modal also hides the Composer.
-fn picker_footer(app: &mut RealmApp) -> Option<PickerFooter> {
+fn picker_footer(app: &mut RealmApp, width: u16) -> Option<PickerFooter> {
     let picker = app
         .get_component_mut(&Id::Picker)?
         .as_any_mut()
         .downcast_mut::<Picker>()?;
-    let body_rows = picker.desired_height(0, 0);
+    let body_rows = picker.desired_height(width, 0);
     (body_rows > 0).then(|| PickerFooter {
         modal: picker.is_modal(),
         body_rows,
@@ -81,19 +81,8 @@ pub(super) fn measure(
     activity_visible: bool,
 ) -> Measured {
     let stream_lines = usize::from(rows_of::<Stream>(app, Id::Stream, width, height));
-    measure_with_stream(app, prompt, (width, height), activity_visible, stream_lines)
-}
-
-/// [`measure`] for a stream of `stream_lines` live lines.
-pub(super) fn measure_with_stream(
-    app: &mut RealmApp,
-    prompt: Option<PromptKind>,
-    (width, height): (u16, u16),
-    activity_visible: bool,
-    stream_lines: usize,
-) -> Measured {
     let prompt_wanted = prompt_rows(app, prompt, width);
-    let picker = picker_footer(app);
+    let picker = picker_footer(app, width);
     let inputs = LayoutInputs {
         terminal_height: height,
         composer_lines: usize::from(rows_of::<Composer>(app, Id::Composer, width, height)),

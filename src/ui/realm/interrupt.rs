@@ -4,11 +4,11 @@ use crate::agent::protocol::Decision;
 use crate::agent::types::ItemId;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::prompts::{self, Interrupt};
+use crate::ui::realm::steps;
 use crate::ui::store::agent::{agent_error, agent_gone, awaiting, prompt_head};
 use crate::ui::store::screen::waiting_prompt;
 use crate::ui::store::turn::{
-    SessionTurn, SessionTurnMemo, TurnAction, TurnInputs, TurnOverride, TurnState, TurnSummary,
-    shown_turn,
+    SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnState, TurnSummary, shown_turn,
 };
 use crate::ui::store::ui::{UiAction, exit_armed};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
@@ -47,7 +47,7 @@ pub(crate) fn interrupt_action(
     agent: &AgentStore,
     ui: &UiStore,
     composer: &ComposerStore,
-    turn: &mut SessionTurnMemo,
+    shown: &ShownTurn,
     press: Press,
 ) -> InterruptAction {
     let head = prompt_head(agent.state());
@@ -67,10 +67,7 @@ pub(crate) fn interrupt_action(
         || agent
             .root()
             .is_some_and(|session| active(&SessionTurn::of(session).summary))
-        || active(
-            &ui.select(|state| shown_turn(agent, &state.turn, turn))
-                .summary,
-        );
+        || active(&shown.summary);
     if has_active_work && !agent_gone(agent.state()) {
         InterruptAction::CancelWork
     } else if !composer.draft().is_empty() {
@@ -129,12 +126,6 @@ impl Interrupter {
         )
     }
 
-    /// Reads time from `clock`.
-    pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
-        self.clock = clock;
-        self
-    }
-
     /// Decides what the key means and does it.
     pub(crate) fn press(&self, source: InterruptSource, prompt_drawn: bool) {
         let now = (self.clock)();
@@ -143,11 +134,18 @@ impl Interrupter {
             prompt_drawn,
             now,
         };
+        let shown = self.ui.borrow().select(|state| {
+            shown_turn(
+                &self.agent.borrow(),
+                &state.turn,
+                &mut self.turn.borrow_mut(),
+            )
+        });
         let action = interrupt_action(
             &self.agent.borrow(),
             &self.ui.borrow(),
             &self.composer.borrow(),
-            &mut self.turn.borrow_mut(),
+            &shown,
             press,
         );
         self.carry_out(action, now);
@@ -185,20 +183,12 @@ impl Interrupter {
         if agent_error(self.agent.borrow().state()).is_some() {
             return;
         }
-        let (ordinal, inputs) = {
-            let agent = self.agent.borrow();
-            (
-                TurnState::hold_ordinal(agent.root()),
-                agent.select(TurnInputs::of),
-            )
-        };
-        let mut ui = self.ui.borrow_mut();
-        ui.dispatch(UiAction::Turn(TurnAction::Hold(Some(ordinal))));
-        ui.dispatch(UiAction::Turn(TurnAction::Override(TurnOverride {
-            summary: TurnSummary::Interrupted,
-            inputs,
-        })));
-        ui.dispatch(UiAction::DisarmExit);
+        let ordinal = TurnState::hold_ordinal(self.agent.borrow().root());
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::Turn(TurnAction::Hold(Some(ordinal))));
+        steps::write_turn(&self.agent, &self.ui, TurnSummary::Interrupted);
+        self.ui.borrow_mut().dispatch(UiAction::DisarmExit);
     }
 }
 

@@ -3,10 +3,10 @@
 //! frame loop. It holds no UI state: what the UI knows lives in the stores and the components.
 
 mod build;
+mod git;
 mod startup;
 
 use std::io;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,12 +17,9 @@ use crate::agent::protocol::QuestionId;
 use crate::agent::types::Session;
 use crate::identity::Same;
 use crate::ui::realm::components::activity::activity_props;
-use crate::ui::realm::components::config_prompt::ConfigPrompt;
-use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::picker::Picker;
 use crate::ui::realm::components::prompt::Clock;
-use crate::ui::realm::components::question_prompt::QuestionPrompt;
-use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
+use crate::ui::realm::git_probe::{GitProbeFn, ProbeSchedule};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp, UiMsg};
 use crate::ui::store::agent::AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
@@ -33,7 +30,6 @@ use crate::ui::store::ui::{UiAction, quit, terminal_size};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::ActivityProps;
 use crate::ui::views::banner;
-use crate::ui::views::footer::GitSnapshot;
 use tuirealm::application::PollStrategy;
 
 /// The frame clock: the Tick that draws.
@@ -52,15 +48,8 @@ pub struct Runtime<T: MisoTerminal = RealmTerminal> {
     #[cfg(test)]
     publisher: Option<crate::ui::store::test_support::LiveFixture>,
     /// The root the last `observe_session` applied: what each named step compares the new root
-    /// with (`steps`).
+    /// with (`steps`). It is the only step memory the Runtime keeps; the rest is in the UI Store.
     observed: Option<Session>,
-    /// The approval, question and Config prompts, shared with their mounted components so the
-    /// layout can ask each for its rows.
-    permission_prompt: Shared<PermissionPrompt>,
-    question_prompt: Shared<QuestionPrompt>,
-    config_prompt: Shared<ConfigPrompt>,
-    /// What the steps remember between frames: the prompt on screen and the failures reported.
-    cursors: steps::Cursors,
     /// The draft, its cursor and Composer History; the Composer edits it and the Runtime writes it
     /// for the pickers and restorations.
     composer_store: Shared<ComposerStore>,
@@ -126,66 +115,8 @@ impl<T: MisoTerminal> Runtime<T> {
         steps::write_turn(&self.agent, &self.ui, summary);
     }
 
-    /// Asks for a fresh Git Snapshot, once, when work ended: the summary shown went from active
-    /// to settled, or the Session's own summary did while no interruption is held. The second
-    /// covers work that ends under an error shown over it. The cursors are `last_shown` and
-    /// `last_own`; an interruption was probed when it was shown, so the cancelled run draining
-    /// afterwards probes nothing more.
-    fn probe_when_work_ends(&mut self) {
-        let ShownTurn { summary, own, .. } = self.shown_turn();
-        let (last_shown, last_own, held) = self.ui.borrow().select(|state| {
-            (
-                state.turn.last_shown.clone(),
-                state.turn.last_own.clone(),
-                state.turn.hold.is_some(),
-            )
-        });
-        if last_shown == summary && last_own == own {
-            return;
-        }
-        let drained = held || last_shown == TurnSummary::Interrupted;
-        let ended = last_shown.ends_work_when_replaced_by(&summary)
-            || (!drained && last_own.ends_work_when_replaced_by(&own));
-        self.dispatch_turn(TurnAction::Seen {
-            shown: summary,
-            own,
-        });
-        if ended {
-            self.request_git_probe();
-        }
-    }
-
     fn now(&self) -> Instant {
         (self.clock)()
-    }
-
-    /// Ask for a fresh Git Snapshot. At most one probe runs; requests made while
-    /// it runs collapse into a single rerun.
-    fn request_git_probe(&mut self) {
-        let Some(probe) = self.git_probe.clone() else {
-            return;
-        };
-        if self.git_schedule.request() {
-            self.spawn_git_probe(probe);
-        }
-    }
-
-    fn spawn_git_probe(&self, probe: GitProbeFn) {
-        let root = PathBuf::from(&self.selection_metadata.current_working_directory);
-        let timeout = Duration::from_millis(self.selection_metadata.file_reference_git_timeout_ms);
-        git_probe::spawn(probe, root, timeout, self.background_tx.clone());
-    }
-
-    fn git_probe_finished(&mut self, snapshot: Option<GitSnapshot>) {
-        // A failed or timed-out probe keeps the last snapshot on screen.
-        if let Some(snapshot) = snapshot {
-            self.ui.borrow_mut().dispatch(UiAction::Git(snapshot));
-        }
-        if self.git_schedule.finished()
-            && let Some(probe) = self.git_probe.clone()
-        {
-            self.spawn_git_probe(probe);
-        }
     }
 
     fn quit(&self) -> bool {
@@ -288,7 +219,6 @@ impl<T: MisoTerminal> Runtime<T> {
             &self.agent,
             &self.ui,
             &self.composer_store,
-            &mut self.cursors,
         );
         if refocus {
             self.sync_focus(true);
@@ -366,7 +296,7 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Runs the shown-prompt step, derives who has the keys and gives them the keyboard if they
     /// do not have it already. The one place the keyboard moves. `reassert` gives it again even then.
     fn sync_focus(&mut self, reassert: bool) {
-        let reassert = steps::shown_prompt(&mut self.cursors, &self.agent, &self.ui) || reassert;
+        let reassert = steps::shown_prompt(&self.agent, &self.ui) || reassert;
         let target = match self.screen().keys {
             Keys::Prompt(PromptKind::Question) => Id::Question,
             Keys::Prompt(PromptKind::Approval) => Id::Approval,

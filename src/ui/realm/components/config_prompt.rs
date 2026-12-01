@@ -708,18 +708,6 @@ impl ConfigPrompt {
                 .dispatch(UiAction::Theme(Box::new(active)));
         }
     }
-
-    pub(crate) fn view(&mut self, frame: &mut Frame, area: Rect) {
-        self.sync();
-        self.panel.view(frame, area);
-    }
-
-    /// The rows the prompt wants at `width`. A prompt opened since the last call is rebuilt first,
-    /// so the frame it opens in measures the fresh panel.
-    pub(crate) fn desired_height(&mut self, width: u16) -> u16 {
-        self.sync();
-        self.panel.desired_height(width)
-    }
 }
 
 fn tab(key: TabKey, body: Vec<BodyLine>, options: Vec<PromptOption>) -> PromptTab<TabKey> {
@@ -844,19 +832,19 @@ fn parse_item(list: List, text: &str) -> Result<String, String> {
     }
 }
 
-/// The mounted component: the prompt on screen. It draws itself and takes its own keys, and
-/// hands the Runtime a message for each; the Runtime reads the height back through the shared handle.
-pub(crate) struct ConfigMount(pub(crate) Shared<ConfigPrompt>);
-
-impl Measure for ConfigMount {
+impl Measure for ConfigPrompt {
+    /// A prompt opened since the last call is rebuilt first, so the frame it opens in measures
+    /// the fresh panel.
     fn desired_height(&mut self, width: u16, _budget: u16) -> u16 {
-        self.0.borrow_mut().desired_height(width)
+        self.sync();
+        self.panel.desired_height(width)
     }
 }
 
-impl Component for ConfigMount {
+impl Component for ConfigPrompt {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        self.0.borrow_mut().view(frame, area);
+        self.sync();
+        self.panel.view(frame, area);
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -874,10 +862,10 @@ impl Component for ConfigMount {
     }
 }
 
-impl AppComponent<UiMsg, NoUserEvent> for ConfigMount {
+impl AppComponent<UiMsg, NoUserEvent> for ConfigPrompt {
     fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
         let key = event.as_keyboard()?;
-        self.0.borrow_mut().on_key(key);
+        self.on_key(key);
         None
     }
 }

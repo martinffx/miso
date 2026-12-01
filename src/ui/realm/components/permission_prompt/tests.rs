@@ -37,7 +37,7 @@ fn shell_call(command: &str, offer: &[&str]) -> ApprovalCall {
 #[test]
 fn the_mounted_prompt_measures_its_rows_at_the_width() {
     let waiting = waiting(&[shell_call("pwd", &[])]);
-    let mut mount = ApprovalMount(Shared::new(waiting.prompt));
+    let mut mount = waiting.prompt;
     let wide = mount.desired_height(80, 24);
     assert!(wide > 0);
     assert!(mount.desired_height(30, 24) >= wide, "narrower wraps more");

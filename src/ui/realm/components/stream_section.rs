@@ -111,7 +111,6 @@ mod tests {
     use super::*;
     use crate::ui::store::ui::{ActiveTheme, UiAction};
     use crate::ui::theme::UiTheme;
-    use crate::ui::views::StreamSection;
     use crate::ui::views::projection::RenderedSession;
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -126,7 +125,7 @@ mod tests {
 
     fn component(rendered: Arc<RenderedSession>, cursor: usize, theme: UiTheme) -> Stream {
         let ui = Shared::<UiStore>::default();
-        *ui.borrow_mut().transcript_mut() = StreamSection::showing_for_test(rendered, cursor);
+        ui.borrow_mut().show_transcript_for_test(rendered, cursor);
         let mut component = Stream::new(ui);
         component.set_theme(theme);
         component
@@ -296,7 +295,6 @@ mod tests {
         component
             .ui
             .borrow_mut()
-            .transcript_mut()
             .set_committed_line_cursor_for_test(3);
         assert_eq!(
             rows(&draw_buffer(&mut component, 3)),

@@ -4,20 +4,18 @@
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
 use crate::agent::protocol::{ProviderEntry, UiPicker};
-use crate::agent::types::Session;
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
-use crate::ui::views::agent_header::{SessionTurns, TickReprojectionMemo};
+use crate::ui::views::StreamSection;
+use crate::ui::views::agent_header::TickReprojectionMemo;
 use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
-use crate::ui::views::projection::render_session_lines_with_style_and_tick;
-use crate::ui::views::{StreamProps, StreamSection, SyncInputs};
-use ratatui::text::Line;
-use std::io;
 use std::sync::Arc;
 use std::time::Instant;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use uuid::Uuid;
+
+mod transcript;
 
 /// The size used until the terminal has been read, and when it cannot be.
 pub(crate) const FALLBACK_TERMINAL_SIZE: (u16, u16) = (0, 24);
@@ -523,70 +521,6 @@ impl UiStore {
     pub(crate) fn dispatch(&mut self, action: UiAction) {
         self.state = reduce(std::mem::take(&mut self.state), action);
     }
-
-    /// Plans the transcript for `session` at the current width, theme and phase, and hands each
-    /// newly stable line to `insert` exactly once. Idempotent: repeating it with the same inputs
-    /// replans nothing. A failed `insert` leaves the lines live, and the next call retries.
-    pub(crate) fn commit(
-        &mut self,
-        session: &Session,
-        insert: impl FnOnce(Vec<Line<'static>>) -> io::Result<()>,
-    ) {
-        let thinking_tick = if *self.root_needs_tick.get(
-            SessionTurns::of(session),
-            SessionTurns::need_tick_reprojection,
-        ) {
-            self.state.phase
-        } else {
-            0
-        };
-        self.transcript.sync(
-            &SyncInputs {
-                session,
-                theme: &self.state.theme.theme,
-                width: self.state.size.0,
-                thinking_tick,
-            },
-            insert,
-        );
-    }
-
-    /// Commits every stable line of `session` not yet in scrollback, rendered as the live frame
-    /// is, for the final flush before exit.
-    pub(crate) fn flush_stable(
-        &mut self,
-        session: &Session,
-        insert: impl FnOnce(Vec<Line<'static>>) -> io::Result<()>,
-    ) {
-        let rendered = render_session_lines_with_style_and_tick(
-            session,
-            &self.state.theme.theme,
-            self.state.size.0,
-            self.state.phase,
-        );
-        self.transcript
-            .flush_stable(session.id(), &rendered, insert);
-    }
-
-    /// Selector: what the Stream Component cuts its tail from.
-    pub(crate) fn live_tail(&self) -> StreamProps {
-        self.transcript.props(&self.state.theme.theme)
-    }
-
-    /// Selector: the lines not yet committed, which the layout reserves room for.
-    pub(crate) fn live_line_count(&self) -> usize {
-        self.transcript.live_line_count()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn transcript(&self) -> &StreamSection {
-        &self.transcript
-    }
-
-    #[cfg(test)]
-    pub(crate) fn transcript_mut(&mut self) -> &mut StreamSection {
-        &mut self.transcript
-    }
 }
 
 #[cfg(test)]
@@ -854,115 +788,5 @@ mod tests {
         store.dispatch(UiAction::PickerKey(PickerKey::Close));
         store.dispatch(UiAction::ClosePicker);
         assert!(store.select(picker_keys).is_empty());
-    }
-
-    fn user_session(text: &str) -> crate::agent::types::Session {
-        use crate::agent::types::{Turn, UserTurn, UserTurnStatus};
-        let mut session = crate::agent::types::Session::default();
-        session
-            .turns_mut_for_test()
-            .push(Turn::User(UserTurn::for_test(
-                Uuid::new_v4(),
-                chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
-                &[text],
-                UserTurnStatus::Done,
-            )));
-        session
-    }
-
-    fn thinking_session() -> crate::agent::types::Session {
-        use crate::agent::types::{AssistantTurn, Item, ReasoningItem, ReasoningItemStatus};
-        use crate::agent::types::{Turn, TurnStatus};
-        let mut session = crate::agent::types::Session::default();
-        session
-            .turns_mut_for_test()
-            .push(Turn::Assistant(AssistantTurn::for_test(
-                TurnStatus::Streaming,
-                chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
-                vec![Item::Reasoning(ReasoningItem::new(
-                    "checking",
-                    ReasoningItemStatus::Running,
-                ))],
-            )));
-        session
-    }
-
-    /// Commits `session`, returning the lines handed to scrollback.
-    fn commit(store: &mut UiStore, session: &crate::agent::types::Session) -> Vec<String> {
-        let mut inserted = Vec::new();
-        store.commit(session, |lines| {
-            inserted.extend(lines.iter().map(|line| line.to_string()));
-            Ok(())
-        });
-        inserted
-    }
-
-    #[test]
-    fn commit_hands_each_stable_line_to_insert_once() {
-        let mut store = UiStore::default();
-        store.dispatch(UiAction::Resized(40, 24));
-        let session = user_session("hello");
-
-        let first = commit(&mut store, &session);
-        assert!(first.iter().any(|line| line.contains("hello")));
-        assert!(commit(&mut store, &session).is_empty(), "same inputs");
-        assert_eq!(store.live_line_count(), 0, "everything stable is committed");
-    }
-
-    #[test]
-    fn a_failed_insert_leaves_the_lines_live_and_is_retried() {
-        let mut store = UiStore::default();
-        store.dispatch(UiAction::Resized(40, 24));
-        let session = user_session("hello");
-        store.commit(&session, |_| Err(io::Error::other("closed")));
-        assert!(store.live_line_count() > 0);
-        assert!(!commit(&mut store, &session).is_empty());
-        assert_eq!(store.live_line_count(), 0);
-    }
-
-    #[test]
-    fn a_width_change_replans_without_committing_again() {
-        let mut store = UiStore::default();
-        store.dispatch(UiAction::Resized(80, 24));
-        let session = user_session("hello");
-        commit(&mut store, &session);
-        let before = store.live_tail().rendered;
-
-        store.dispatch(UiAction::Resized(30, 24));
-        assert!(commit(&mut store, &session).is_empty());
-        assert!(!Arc::ptr_eq(&before, &store.live_tail().rendered));
-    }
-
-    #[test]
-    fn the_phase_replans_only_while_something_is_thinking() {
-        let mut store = UiStore::default();
-        store.dispatch(UiAction::Resized(40, 24));
-        let idle = user_session("hello");
-        commit(&mut store, &idle);
-        let before = store.live_tail().rendered;
-        store.dispatch(UiAction::Phase(1));
-        commit(&mut store, &idle);
-        assert!(Arc::ptr_eq(&before, &store.live_tail().rendered));
-
-        let thinking = thinking_session();
-        commit(&mut store, &thinking);
-        let before = store.live_tail().rendered;
-        store.dispatch(UiAction::Phase(2));
-        commit(&mut store, &thinking);
-        assert!(!Arc::ptr_eq(&before, &store.live_tail().rendered));
-    }
-
-    #[test]
-    fn flush_stable_commits_what_the_last_frame_left_out() {
-        let mut store = UiStore::default();
-        store.dispatch(UiAction::Resized(40, 24));
-        let session = user_session("hello");
-        let mut flushed = Vec::new();
-        store.flush_stable(&session, |lines| {
-            flushed.extend(lines.iter().map(|line| line.to_string()));
-            Ok(())
-        });
-        assert!(flushed.iter().any(|line| line.contains("hello")));
-        assert!(commit(&mut store, &session).is_empty(), "already flushed");
     }
 }

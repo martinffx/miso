@@ -200,7 +200,7 @@ pub(super) fn finish_file_search<T: MisoTerminal>(model: &mut Runtime<T>, files:
 /// Renders one frame and returns the todo view's header row plus its first
 /// content row (or fewer, if the view is empty/hidden) — the same area
 /// `Runtime::view` draws `TodoView::lines()` into. Reuses
-/// `Runtime::measure_layout`/`Layout::areas` like `rendered_picker` does.
+/// `Runtime::layout_at`/`Layout::areas` like `rendered_picker` does.
 /// The header alone (`· Full · PgUp/PgDn` for the expanded view vs `· N
 /// hidden` for the compact one) distinguishes full/compact; the first
 /// content row is what "scrolled" vs "back at the top" looks like from

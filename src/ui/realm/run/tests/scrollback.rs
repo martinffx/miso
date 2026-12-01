@@ -11,7 +11,7 @@ fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
         .push(assistant_turn("Root answer", TurnStatus::Finalized));
     let root_id = harness.root(root.clone());
     let inserted_before = inserted_text(&harness.model);
-    let rendered_before = Arc::clone(harness.model.ui.borrow().transcript().rendered());
+    let rendered_before = harness.model.ui.borrow().live_tail().rendered;
     let live_before = live_text(&mut harness.model);
 
     harness.child(root_id, viewport_child(&root, "Reviewer"));
@@ -19,7 +19,7 @@ fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
     assert_eq!(inserted_text(&harness.model), inserted_before);
     assert!(Arc::ptr_eq(
         &rendered_before,
-        harness.model.ui.borrow().transcript().rendered()
+        &harness.model.ui.borrow().live_tail().rendered
     ));
     assert_eq!(live_text(&mut harness.model), live_before);
 }
@@ -27,9 +27,8 @@ fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
 /// The tail the Stream Component holds for the section and the area the frame gives it now. A
 /// tail cut again is a new `Arc`.
 fn stream_tail(model: &mut Runtime<FakeTerminal>) -> Arc<[Line<'static>]> {
-    let remaining = model.ui.borrow().live_line_count();
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let height = model.measure_layout(width, height, remaining).stream_height;
+    let height = model.layout_at(width, height).stream_height;
     model
         .component_mut::<Stream>(Id::Stream)
         .unwrap()
@@ -48,7 +47,7 @@ fn a_child_only_publish_does_not_re_plan_or_re_cut_the_root_stream_section() {
     let child = viewport_child(&root, "general");
     model.publish_child(child.clone());
     let before = frame_text(&mut model);
-    let rendered = Arc::clone(model.ui.borrow().transcript().rendered());
+    let rendered = model.ui.borrow().live_tail().rendered;
     let tail = stream_tail(&mut model);
 
     let mut updated = child;
@@ -60,7 +59,7 @@ fn a_child_only_publish_does_not_re_plan_or_re_cut_the_root_stream_section() {
     assert!(after.contains("distinctive marker text"), "{after}");
     assert!(Arc::ptr_eq(
         &rendered,
-        model.ui.borrow().transcript().rendered()
+        &model.ui.borrow().live_tail().rendered
     ));
     assert!(
         Arc::ptr_eq(&stream_tail(&mut model), &tail),
@@ -176,7 +175,7 @@ fn a_theme_change_re_renders_the_transcript_without_committing_it_again() {
         .push(assistant_turn("typing", TurnStatus::Streaming));
     model.publish(session);
     let inserted_before = inserted_text(&model);
-    let rendered_before = Arc::clone(model.ui.borrow().transcript().rendered());
+    let rendered_before = model.ui.borrow().live_tail().rendered;
     assert!(inserted_before.contains("done"));
 
     model.apply_theme("catppuccin");
@@ -184,7 +183,7 @@ fn a_theme_change_re_renders_the_transcript_without_committing_it_again() {
 
     assert!(!Arc::ptr_eq(
         &rendered_before,
-        model.ui.borrow().transcript().rendered()
+        &model.ui.borrow().live_tail().rendered
     ));
     assert_eq!(inserted_text(&model), inserted_before);
 }
@@ -200,20 +199,20 @@ fn view_does_not_replan_the_stream_section() {
         .turns_mut_for_test()
         .push(assistant_turn("hello", TurnStatus::Streaming));
     model.publish(session);
-    let rendered = Arc::clone(model.ui.borrow().transcript().rendered());
+    let rendered = model.ui.borrow().live_tail().rendered;
 
     model.terminal.as_mut().unwrap().width = 30;
     model.read_terminal_size();
     model.view().unwrap();
     assert!(Arc::ptr_eq(
         &rendered,
-        model.ui.borrow().transcript().rendered()
+        &model.ui.borrow().live_tail().rendered
     ));
 
     model.prepare_frame();
     assert!(!Arc::ptr_eq(
         &rendered,
-        model.ui.borrow().transcript().rendered()
+        &model.ui.borrow().live_tail().rendered
     ));
 }
 
