@@ -197,6 +197,19 @@ fn an_outside_write_places_the_cursor_where_the_store_says() {
 }
 
 #[test]
+fn an_outside_edit_in_a_multi_line_draft_puts_the_cursor_on_its_own_line() {
+    let mut composer = Composer::detached();
+
+    composer
+        .store
+        .borrow_mut()
+        .edit("line one @src/main.rs \nline two", 22);
+    composer.on(&key(Key::Char('X')));
+
+    assert_eq!(draft(&composer), "line one @src/main.rs X\nline two");
+}
+
+#[test]
 fn an_outside_write_is_shown_when_drawing_without_a_key() {
     let mut composer = Composer::detached();
 

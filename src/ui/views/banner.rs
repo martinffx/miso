@@ -60,3 +60,42 @@ pub(crate) fn lines(
     lines.push(Line::default());
     lines
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_skill_that_failed_to_load_is_named_in_the_banner() {
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join(".agents/skills/broken");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("SKILL.md"),
+            "---\nname: wrong\ndescription: Review code\n---\nBody",
+        )
+        .unwrap();
+        let skills = SkillCatalog::discover(
+            None,
+            root.path(),
+            None,
+            &crate::config::ToolLimits::default(),
+        );
+
+        let text: Vec<String> = lines("openai", "gpt", ".", "default", &skills)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+
+        assert!(
+            text.iter()
+                .any(|line| line.contains("Skill") && line.contains("broken")),
+            "{text:?}"
+        );
+    }
+}

@@ -64,6 +64,19 @@ fn fixture_over(agent: AgentStore, sent: UnboundedReceiver<Command>) -> Fixture 
 }
 
 impl Fixture {
+    /// The same Picker, its Modal catalogs starting from `startup`.
+    fn with_startup(mut self, startup: StartupSelectionMetadata) -> Self {
+        self.picker = Picker::new(
+            self.agent.clone(),
+            self.ui.clone(),
+            self.composer.clone(),
+            Shared::default(),
+            Arc::default(),
+            startup,
+        );
+        self
+    }
+
     /// What the Composer does for `@`: types it after `before` and asks for the picker.
     fn opens_files_after(&mut self, before: &str) {
         let text = format!("{before}@");

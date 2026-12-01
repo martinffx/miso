@@ -5,10 +5,12 @@ use super::*;
 use crate::agent::protocol::ProviderEntry;
 use crate::auth::CredentialStatus;
 use crate::config::ProviderKind;
+use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::submit::send_submission;
 use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
 use crate::ui::store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
+use crate::ui::store::ui::ActiveTheme;
 use crate::ui::store::ui::{hidden_children, inspected, modal_picker_open};
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
@@ -518,4 +520,161 @@ fn a_child_published_while_another_modal_is_open_changes_none_of_its_rows() {
     fixture.event();
 
     assert_eq!(fixture.drawn(), rows);
+}
+
+/// A startup selection whose model is `custom/model`, which no catalog lists.
+fn custom_model_startup() -> StartupSelectionMetadata {
+    StartupSelectionMetadata {
+        provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
+        current_model: "custom/model".to_string(),
+        modes: vec![
+            ModeCatalogEntry::new("code", "Code"),
+            ModeCatalogEntry::new("plan", "Plan"),
+        ],
+        current_mode: "code".to_string(),
+        ..StartupSelectionMetadata::default()
+    }
+}
+
+/// The drawn row marked `[current]`.
+fn current_row(drawn: &str) -> String {
+    drawn
+        .lines()
+        .find(|row| row.contains("[current]"))
+        .unwrap_or_else(|| panic!("a current row is shown:\n{drawn}"))
+        .to_string()
+}
+
+#[test]
+fn the_models_start_on_the_model_in_force_and_enter_sends_it_unchanged() {
+    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+    let mut fixture = fixture_over(AgentStore::detached().with_sink(tx), sent)
+        .with_startup(custom_model_startup());
+    fixture.asks_for(PickerKind::Models);
+
+    let drawn = fixture.drawn();
+    assert!(
+        drawn.contains("custom/model - Current session model [current]"),
+        "an unlisted model in force is added and marked:\n{drawn}"
+    );
+    fixture.presses(Key::Enter);
+
+    assert_eq!(
+        fixture.sent_commands(),
+        ["openai/custom/model"
+            .parse()
+            .map(Command::SetModel)
+            .unwrap()]
+    );
+}
+
+#[test]
+fn a_model_pick_is_pending_so_the_picker_reopens_on_it_before_any_session() {
+    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+    let mut fixture = fixture_over(AgentStore::detached().with_sink(tx), sent)
+        .with_startup(custom_model_startup());
+    fixture.asks_for(PickerKind::Models);
+
+    fixture.presses(Key::Up);
+    fixture.presses(Key::Enter);
+    assert_eq!(
+        fixture.sent_commands(),
+        ["openai/gpt-5.6-luna"
+            .parse()
+            .map(Command::SetModel)
+            .unwrap()]
+    );
+    assert!(!fixture.is_open());
+    fixture.asks_for(PickerKind::Models);
+
+    let row = current_row(&fixture.drawn());
+    assert!(row.contains("openai/gpt-5.6-luna"), "{row}");
+    assert!(
+        row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL),
+        "it reopens with the pending model highlighted: {row}"
+    );
+}
+
+#[test]
+fn a_model_the_agent_cannot_be_sent_is_not_marked_current() {
+    let (tx, gone) = tokio::sync::mpsc::unbounded_channel();
+    drop(gone);
+    let (_unused, sent) = tokio::sync::mpsc::unbounded_channel();
+    let mut fixture = fixture_over(AgentStore::detached().with_sink(tx), sent)
+        .with_startup(custom_model_startup());
+    fixture.asks_for(PickerKind::Models);
+
+    fixture.presses(Key::Up);
+    fixture.presses(Key::Enter);
+    fixture.asks_for(PickerKind::Models);
+
+    let row = current_row(&fixture.drawn());
+    assert!(row.contains("custom/model"), "{row}");
+}
+
+#[test]
+fn the_models_list_the_sessions_provider_and_the_themes_mark_the_one_in_force() {
+    let mut live = LiveFixture::new();
+    live.live.edit_for_test(|session| {
+        crate::agent::types::apply_model(session, "openrouter/moonshotai/kimi-k3".parse().unwrap())
+    });
+    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+    let mut agent = AgentStore::new(live.view.clone(), tx);
+    agent.pin_root();
+    let mut fixture = fixture_over(agent, sent);
+
+    fixture.asks_for(PickerKind::Models);
+    let drawn = fixture.drawn();
+    assert!(drawn.contains("anthropic/claude-opus-5.5"), "{drawn}");
+    assert!(
+        !drawn.contains("gpt-6.1-sol"),
+        "the provider's, not OpenAI's:\n{drawn}"
+    );
+
+    fixture
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("catppuccin"))));
+    fixture.asks_for(PickerKind::Themes);
+    let row = current_row(&fixture.drawn());
+    assert!(row.contains("Catppuccin Mocha theme"), "{row}");
+    fixture.presses(Key::Enter);
+    assert_eq!(
+        fixture.theme_name(),
+        "catppuccin",
+        "Enter on the current row keeps it"
+    );
+}
+
+#[test]
+fn the_providers_chain_reads_the_model_in_force_when_a_provider_is_chosen() {
+    let mut live = LiveFixture::new();
+    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+    let mut agent = AgentStore::new(live.view.clone(), tx);
+    agent.pin_root();
+    let mut fixture = fixture_over(agent, sent);
+    fixture.asks_for_providers(providers(CredentialStatus::Available));
+
+    live.live.edit_for_test(|session| {
+        crate::agent::types::apply_model(session, "openai/zz-custom".parse().unwrap())
+    });
+    fixture.agent.borrow_mut().pin_root();
+    fixture.presses(Key::Enter);
+
+    let row = current_row(&fixture.drawn());
+    assert!(row.contains("openai/zz-custom"), "{row}");
+}
+
+#[test]
+fn the_help_modal_lists_the_minimal_shortcuts_only() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Help);
+
+    let drawn = fixture.drawn();
+    for shown in ["/ for commands", "@ for file paths", "? for help menu"] {
+        assert!(drawn.contains(shown), "{shown}:\n{drawn}");
+    }
+    for hidden in ["! for bash mode", "/clear", "/model"] {
+        assert!(!drawn.contains(hidden), "{hidden}:\n{drawn}");
+    }
 }

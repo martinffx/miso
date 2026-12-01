@@ -440,3 +440,48 @@ fn a_question_on_screen_is_not_interrupted() {
     let head = calls_head(Owner::Root(uuid::Uuid::new_v4()), Vec::new());
     assert_eq!(prompt_interrupt(Some(&head), true), None);
 }
+
+/// A Session with one user turn, in `status`, over a Provider error.
+fn failed_over(status: Option<crate::agent::types::UserTurnStatus>) -> Session {
+    use crate::agent::types::{UserMessage, UserTurnStatus, apply_decider};
+    let mut session = Session::default();
+    let id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("@file"))
+    })
+    .unwrap();
+    match status {
+        Some(UserTurnStatus::Materializing) => {
+            let crate::agent::types::Turn::User(user) = &mut session.turns_mut_for_test()[0] else {
+                panic!("user");
+            };
+            user.set_status_for_test(UserTurnStatus::Materializing);
+        }
+        _ => apply_decider(&mut session, |s| s.mark_user_turn_ready(id)).unwrap(),
+    }
+    session
+        .live_mut()
+        .set_error(crate::agent::protocol::AgentError::Other("provider".into()));
+    session
+}
+
+#[test]
+fn preparation_still_reading_files_after_a_provider_error_is_work_to_cancel() {
+    let scene = Scene::over(failed_over(Some(
+        crate::agent::types::UserTurnStatus::Materializing,
+    )));
+    let shown = crate::ui::store::turn::shown_turn(
+        &scene.agent.borrow(),
+        &scene.ui.borrow().select(|state| state.turn.clone()),
+        &mut scene.turn.borrow_mut(),
+    );
+    assert!(shown.materializing);
+
+    assert_eq!(scene.press(CtrlC, false), CancelWork);
+}
+
+#[test]
+fn a_ready_turn_kept_after_a_provider_error_does_not_block_the_exit() {
+    let scene = Scene::over(failed_over(None));
+
+    assert_eq!(scene.press(CtrlC, false), ArmExit);
+}
