@@ -23,17 +23,18 @@ fn it_measures_the_lines_of_the_draft() {
 fn input_limit_error_takes_priority_over_skill_hint_and_clear_resets_both() {
     let mut composer = skill_composer();
     load(&mut composer, "/review ");
-    composer.editor.set_limit_error(true);
+    composer.on(&Event::Paste("x".repeat(32_000)));
     let buffer = render_composer_buffer(&mut composer, 60, 3);
     assert!(buffer_row_string(&buffer, 2).contains(INPUT_LIMIT_ERROR));
     assert!(!buffer_row_string(&buffer, 2).contains("<path>"));
-    composer.editor.set_limit_error(false);
+    composer.on(&key(Key::Backspace));
+    composer.on(&key(Key::Char(' ')));
     let buffer = render_composer_buffer(&mut composer, 60, 3);
     assert!(buffer_row_string(&buffer, 2).contains("<path>"));
-    composer.editor.set_limit_error(true);
+    composer.on(&Event::Paste("x".repeat(32_000)));
+    assert!(shows_limit_error(&mut composer));
     composer.store.borrow_mut().clear();
-    composer.resync();
-    assert!(!composer.editor.limit_error());
+    assert!(!shows_limit_error(&mut composer));
     assert!(composer.store.borrow().argument_hint().is_empty());
 }
 
@@ -45,7 +46,8 @@ fn argument_hint_renders_sanitized_without_changing_submission() {
     assert!(buffer_row_string(&buffer, 2).contains("<path> focus"));
     assert_eq!(composer_text(&composer), "/focus ");
     composer.store.borrow_mut().clear();
-    composer.resync();
+    let buffer = render_composer_buffer(&mut composer, 30, 3);
+    assert!(!buffer_row_string(&buffer, 2).contains("<path>"));
     assert!(composer.store.borrow().argument_hint().is_empty());
 }
 

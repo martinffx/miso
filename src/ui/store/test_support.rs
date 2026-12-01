@@ -109,3 +109,82 @@ pub(crate) fn running_tool_turn(item_id: uuid::Uuid) -> Turn {
         )],
     ))
 }
+
+/// The input of a question call asking one question.
+pub(crate) const QUESTION_INPUT: &str =
+    r#"{"questions":[{"id":"q","question":"Choose?","options":[{"label":"Yes"}]}]}"#;
+
+/// A gate request for `pwd`, waiting on approval.
+pub(crate) fn gate_request() -> crate::tool::GateRequest {
+    crate::tool::GateRequest {
+        arguments: serde_json::json!({"command": "pwd"}),
+        approval: Some(crate::tool::ApprovalRequest {
+            shell: None,
+            title: "Run shell command".into(),
+            details: serde_json::json!({"command": "pwd"}),
+        }),
+        exclusive_resource: None,
+    }
+}
+
+/// A Session whose response is complete with `calls` shell calls waiting for approval.
+pub(crate) fn approving(calls: usize) -> (Session, Vec<uuid::Uuid>) {
+    use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
+    let mut session = Session::default();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let ids = (0..calls)
+        .map(|index| {
+            let id = apply_decider(&mut session, |s| {
+                s.append_provider_tool_call(
+                    format!("fc_{index}"),
+                    format!("call_{index}"),
+                    "shell",
+                    r#"{"command":"pwd"}"#,
+                )
+            })
+            .unwrap();
+            apply_decider(&mut session, |s| {
+                s.prepare_provider_tool(id, gate_request())
+            })
+            .unwrap();
+            id
+        })
+        .collect();
+    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
+    (session, ids)
+}
+
+/// Appends an asked question call to the session's open turn.
+pub(crate) fn ask(session: &mut Session, index: usize) -> uuid::Uuid {
+    use crate::agent::types::apply_decider;
+    let id = apply_decider(session, |s| {
+        s.append_provider_tool_call(
+            format!("fq_{index}"),
+            format!("call_q{index}"),
+            "question",
+            QUESTION_INPUT,
+        )
+    })
+    .unwrap();
+    apply_decider(session, |s| s.ask_provider_question(id)).unwrap();
+    id
+}
+
+/// A Session whose response is complete with `questions` asked questions.
+pub(crate) fn asking(questions: usize) -> (Session, Vec<uuid::Uuid>) {
+    use crate::agent::types::{apply_certain_decider, apply_start_assistant_turn};
+    let mut session = Session::default();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let ids = (0..questions).map(|i| ask(&mut session, i)).collect();
+    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
+    (session, ids)
+}
+
+/// A delegated child of `root` running `definition`, waiting on one shell call's approval.
+pub(crate) fn waiting_child(root: &Session, definition: &str) -> Session {
+    let metadata = child_with_outcome(root, definition, None)
+        .delegation()
+        .expect("a delegated child")
+        .clone();
+    Session::delegated_from(approving(1).0, metadata)
+}

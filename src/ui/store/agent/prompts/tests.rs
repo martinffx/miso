@@ -2,13 +2,10 @@ use super::*;
 use crate::agent::protocol::AgentError;
 use crate::agent::protocol::DecisionRejection;
 use crate::agent::types::Session;
-use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
-use crate::ui::store::test_support::LiveFixture;
+use crate::agent::types::apply_decider;
+use crate::ui::store::test_support::{LiveFixture, approving, asking};
 use tokio::sync::mpsc::UnboundedReceiver;
 use uuid::Uuid;
-
-const QUESTION_INPUT: &str =
-    r#"{"questions":[{"id":"q","question":"Choose?","options":[{"label":"Yes"}]}]}"#;
 
 fn store() -> (AgentStore, UnboundedReceiver<Command>, LiveFixture) {
     let fixture = LiveFixture::new();
@@ -16,67 +13,6 @@ fn store() -> (AgentStore, UnboundedReceiver<Command>, LiveFixture) {
     let mut store = AgentStore::new(fixture.view.clone(), tx);
     store.pin_root();
     (store, rx, fixture)
-}
-
-fn gate_request() -> crate::tool::GateRequest {
-    crate::tool::GateRequest {
-        arguments: serde_json::json!({"command": "pwd"}),
-        approval: Some(crate::tool::ApprovalRequest {
-            shell: None,
-            title: "Run shell command".into(),
-            details: serde_json::json!({"command": "pwd"}),
-        }),
-        exclusive_resource: None,
-    }
-}
-
-/// A session whose response is complete with `calls` calls waiting for approval.
-fn approving(calls: usize) -> (Session, Vec<ItemId>) {
-    let mut session = Session::default();
-    apply_start_assistant_turn(&mut session).unwrap();
-    let ids = (0..calls)
-        .map(|index| {
-            let id = apply_decider(&mut session, |s| {
-                s.append_provider_tool_call(
-                    format!("fc_{index}"),
-                    format!("call_{index}"),
-                    "shell",
-                    r#"{"command":"pwd"}"#,
-                )
-            })
-            .unwrap();
-            apply_decider(&mut session, |s| {
-                s.prepare_provider_tool(id, gate_request())
-            })
-            .unwrap();
-            id
-        })
-        .collect();
-    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
-    (session, ids)
-}
-
-/// A session whose response is complete with `questions` asked questions.
-fn asking(questions: usize) -> (Session, Vec<ItemId>) {
-    let mut session = Session::default();
-    apply_start_assistant_turn(&mut session).unwrap();
-    let ids = (0..questions)
-        .map(|index| {
-            let id = apply_decider(&mut session, |s| {
-                s.append_provider_tool_call(
-                    format!("fq_{index}"),
-                    format!("call_q{index}"),
-                    "question",
-                    QUESTION_INPUT,
-                )
-            })
-            .unwrap();
-            apply_decider(&mut session, |s| s.ask_provider_question(id)).unwrap();
-            id
-        })
-        .collect();
-    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
-    (session, ids)
 }
 
 /// Plays the Agent: publishes `root` with each of `children` listed, then has `store` pin it

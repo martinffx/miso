@@ -1,9 +1,7 @@
 use super::*;
 use crate::agent::protocol::Command;
-use crate::agent::protocol::{QuestionId, QuestionResponse};
-use crate::agent::question::{
-    Question, QuestionOption, QuestionReply, QuestionRequest, QuestionSelection,
-};
+use crate::agent::protocol::QuestionResponse;
+use crate::agent::question::{QuestionReply, QuestionSelection};
 use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
 use crate::ui::realm::components::prompt::test_support::{self, shows};
 use crate::ui::realm::interrupt::Interrupter;
@@ -12,59 +10,6 @@ use crate::ui::store::test_support::LiveFixture;
 use crate::ui::store::ui::{ActiveTheme, UiAction};
 use std::collections::BTreeMap;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
-
-fn waiting() -> WaitingQuestion {
-    let request = QuestionRequest {
-        questions: ["a", "b"]
-            .into_iter()
-            .map(|id| Question {
-                id: id.into(),
-                header: Some(format!("Header {id}")),
-                question: format!("Choose {id}"),
-                options: vec![
-                    QuestionOption {
-                        label: format!("First {id}"),
-                        description: Some("the first".into()),
-                    },
-                    QuestionOption {
-                        label: format!("Second {id}"),
-                        description: None,
-                    },
-                ],
-            })
-            .collect(),
-    }
-    .validated()
-    .unwrap();
-    WaitingQuestion {
-        id: QuestionId {
-            session_id: uuid::Uuid::new_v4(),
-            tool_item_id: uuid::Uuid::new_v4(),
-        },
-        request,
-    }
-}
-
-/// A prompt with no Agent behind it: tests give it questions with `set_question`.
-fn bare() -> QuestionPrompt {
-    let agent = Shared::new(AgentStore::detached());
-    let ui = Shared::default();
-    let interrupter = Interrupter::for_test(&agent, &ui);
-    QuestionPrompt::new(
-        agent,
-        ui,
-        crate::ui::realm::components::prompt::system_clock(),
-        interrupter,
-    )
-    .without_dwell()
-}
-
-fn prompt_for(question: &WaitingQuestion) -> QuestionPrompt {
-    let mut prompt = bare();
-    prompt.set_question(question, ItemState::Open);
-    draw(&mut prompt, 80, 24);
-    prompt
-}
 
 /// The input of a question call asking what `waiting` shows.
 const ASKED: &str = r#"{"questions":[
@@ -75,6 +20,11 @@ const ASKED: &str = r#"{"questions":[
 
 /// A Session whose response is complete with `count` question calls asked.
 fn asked(count: usize) -> Session {
+    asked_with(ASKED, count)
+}
+
+/// As `asked`, with the question calls carrying `input`.
+fn asked_with(input: &str, count: usize) -> Session {
     let mut session = Session::default();
     apply_start_assistant_turn(&mut session).unwrap();
     for index in 0..count {
@@ -83,7 +33,7 @@ fn asked(count: usize) -> Session {
                 format!("fq_{index}"),
                 format!("call_q{index}"),
                 "question",
-                ASKED,
+                input,
             )
         })
         .unwrap();
@@ -110,6 +60,11 @@ fn asking(count: usize) -> Asking {
 }
 
 fn asking_undrawn(count: usize) -> Asking {
+    asking_over(asked(count))
+}
+
+/// As `asking_undrawn`, over `session`.
+fn asking_over(session: Session) -> Asking {
     let live = LiveFixture::new();
     let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
     let agent = Shared::new(AgentStore::new(live.view.clone(), tx));
@@ -128,7 +83,7 @@ fn asking_undrawn(count: usize) -> Asking {
         ui,
         live,
     };
-    asking.publish(asked(count));
+    asking.publish(session);
     asking
 }
 
@@ -273,18 +228,19 @@ fn an_answered_tab_can_be_revised_before_the_reply_goes_out() {
 
 #[test]
 fn a_tab_left_unanswered_blocks_the_reply() {
-    let question = waiting();
-    let mut prompt = prompt_for(&question);
-    tap(&mut prompt, Key::Enter);
-    draw(&mut prompt, 80, 24);
+    let mut asking = asking(1);
+    let prompt = &mut asking.prompt;
+    tap(prompt, Key::Enter);
+    draw(prompt, 80, 24);
 
     // Back on the answered tab nothing is sent, and the unanswered one stays open.
-    tap(&mut prompt, Key::Left);
-    draw(&mut prompt, 80, 24);
-    tap(&mut prompt, Key::Enter);
-    let screen = draw(&mut prompt, 80, 24);
+    tap(prompt, Key::Left);
+    draw(prompt, 80, 24);
+    tap(prompt, Key::Enter);
+    let screen = draw(prompt, 80, 24);
     assert!(shows(&screen, "□ Header b"), "{screen:#?}");
     assert!(shows(&screen, "✔ Header a"));
+    assert_eq!(asking.sent(), vec![]);
 }
 
 #[test]
@@ -302,13 +258,13 @@ fn escape_declines_the_whole_call() {
 
 #[test]
 fn nothing_is_sent_while_the_reply_is_in_flight() {
-    let question = waiting();
-    let mut prompt = prompt_for(&question);
-    answer_both(&mut prompt);
-    prompt.set_question(&question, ItemState::Sent);
-    draw(&mut prompt, 80, 24);
-    tap(&mut prompt, Key::Enter);
-    tap(&mut prompt, Key::Esc);
+    let mut asking = asking(1);
+    answer_both(&mut asking.prompt);
+    assert_eq!(asking.sent().len(), 1);
+    draw(&mut asking.prompt, 80, 24);
+    tap(&mut asking.prompt, Key::Enter);
+    tap(&mut asking.prompt, Key::Esc);
+    assert_eq!(asking.sent(), vec![]);
 }
 
 #[test]
@@ -334,19 +290,18 @@ fn a_failure_reopens_the_prompt_with_the_error_and_keeps_the_drafts() {
 
 #[test]
 fn a_different_question_starts_with_no_answers() {
-    let (one, two) = (waiting(), waiting());
-    let mut prompt = prompt_for(&one);
-    tap(&mut prompt, Key::Enter);
+    let mut asking = asking(2);
+    answer_both(&mut asking.prompt);
+    assert_eq!(asking.sent().len(), 1);
 
-    prompt.set_question(&two, ItemState::Open);
-    let screen = draw(&mut prompt, 80, 24);
+    // The second question is shown while the first is on its way.
+    let screen = draw(&mut asking.prompt, 80, 24);
     assert!(!shows(&screen, "✔"), "{screen:#?}");
 }
 
 #[test]
 fn model_options_and_none_of_the_above_are_numbered() {
-    let question = waiting();
-    let screen = draw(&mut prompt_for(&question), 80, 24);
+    let screen = draw(&mut asking(1).prompt, 80, 24);
     for text in [
         "Choose a",
         "1. First a",
@@ -360,8 +315,7 @@ fn model_options_and_none_of_the_above_are_numbered() {
 
 #[test]
 fn tab_labels_are_the_header_without_a_number() {
-    let question = waiting();
-    let screen = draw(&mut prompt_for(&question), 80, 24);
+    let screen = draw(&mut asking(1).prompt, 80, 24);
     assert!(shows(&screen, "□ Header a"), "{screen:#?}");
     assert!(shows(&screen, "□ Header b"), "{screen:#?}");
     assert!(!shows(&screen, "1. Header"), "{screen:#?}");
@@ -370,22 +324,16 @@ fn tab_labels_are_the_header_without_a_number() {
 
 #[test]
 fn model_text_is_sanitized() {
-    let mut question = waiting();
-    let request = QuestionRequest {
-        questions: vec![Question {
-            id: "a".into(),
-            header: Some("Head\u{1b}[2Jer".into()),
-            question: "Why\u{7}?".into(),
-            options: vec![QuestionOption {
-                label: "Yes\u{1b}[31m".into(),
-                description: None,
-            }],
-        }],
-    }
-    .validated()
-    .unwrap();
-    question.request = request;
-    let screen = draw(&mut prompt_for(&question), 80, 24);
+    let input = serde_json::json!({"questions": [{
+        "id": "a",
+        "header": "Head\u{1b}[2Jer",
+        "question": "Why\u{7}?",
+        "options": [{"label": "Yes\u{1b}[31m"}],
+    }]})
+    .to_string();
+    let mut asking = asking_over(asked_with(&input, 1));
+    draw(&mut asking.prompt, 80, 24);
+    let screen = draw(&mut asking.prompt, 80, 24);
     assert!(shows(&screen, "Why?"), "{screen:#?}");
     assert!(shows(&screen, "1. Yes"), "{screen:#?}");
     assert!(
@@ -396,15 +344,15 @@ fn model_text_is_sanitized() {
 
 #[test]
 fn an_answered_tab_marks_the_recorded_answer_apart_from_the_highlight() {
-    let question = waiting();
-    let mut prompt = prompt_for(&question);
-    tap(&mut prompt, Key::Char('2'));
-    draw(&mut prompt, 80, 24);
+    let mut asking = asking(1);
+    let prompt = &mut asking.prompt;
+    tap(prompt, Key::Char('2'));
+    draw(prompt, 80, 24);
 
-    tap(&mut prompt, Key::Left);
-    draw(&mut prompt, 80, 24);
-    tap(&mut prompt, Key::Up);
-    let screen = draw(&mut prompt, 80, 24);
+    tap(prompt, Key::Left);
+    draw(prompt, 80, 24);
+    tap(prompt, Key::Up);
+    let screen = draw(prompt, 80, 24);
 
     let recorded = screen.iter().find(|row| row.contains("Second a"));
     assert!(recorded.is_some_and(|row| row.contains('✔')), "{screen:#?}");
@@ -455,14 +403,15 @@ fn a_refused_decline_reopens_with_the_error() {
 
 #[test]
 fn answers_survive_switching_to_another_question_and_back() {
-    let (first, second) = (waiting(), waiting());
-    let mut prompt = prompt_for(&first);
-    tap(&mut prompt, Key::Enter);
+    let mut asking = asking(2);
+    let first = asking.questions().remove(0);
+    answer_both(&mut asking.prompt);
+    assert_eq!(asking.sent().len(), 1);
 
-    prompt.set_question(&second, ItemState::Open);
-    assert!(!shows(&draw(&mut prompt, 80, 24), "✔"));
-    prompt.set_question(&first, ItemState::Open);
-    let rows = draw(&mut prompt, 80, 24);
+    // The second question is shown while the first is on its way.
+    assert!(!shows(&draw(&mut asking.prompt, 80, 24), "✔"));
+    asking.agent.borrow_mut().fail_question(first.id, "refused");
+    let rows = draw(&mut asking.prompt, 80, 24);
     assert!(shows(&rows, "✔"), "{rows:#?}");
 }
 
@@ -494,33 +443,6 @@ fn a_question_offered_again_repeats_the_reply_that_was_refused() {
 
     tap(&mut asking.prompt, Key::Enter);
     assert_eq!(asking.sent(), original);
-}
-
-#[test]
-fn forgetting_other_sessions_keeps_only_the_answers_of_the_one_given() {
-    let (old, mut kept) = (waiting(), waiting());
-    let new_session = uuid::Uuid::new_v4();
-    kept.id.session_id = new_session;
-    let mut prompt = prompt_for(&old);
-    tap(&mut prompt, Key::Enter);
-    prompt.set_question(&kept, ItemState::Open);
-    draw(&mut prompt, 80, 24);
-    tap(&mut prompt, Key::Enter);
-
-    prompt.forget_other_sessions(new_session);
-
-    prompt.set_question(&old, ItemState::Open);
-    let rows = draw(&mut prompt, 80, 24);
-    assert!(
-        !shows(&rows, "✔"),
-        "the old session's answer is gone: {rows:#?}"
-    );
-    prompt.set_question(&kept, ItemState::Open);
-    let rows = draw(&mut prompt, 80, 24);
-    assert!(
-        shows(&rows, "✔"),
-        "the new session's answer is kept: {rows:#?}"
-    );
 }
 
 #[test]

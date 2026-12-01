@@ -2,7 +2,7 @@ use super::*;
 
 fn slash_edit(composer: &mut Composer, text: &str, cursor: usize) {
     preview_outside(composer, text, CursorPlacement::AfterToken(cursor));
-    composer.resync();
+    render_composer_buffer(composer, 80, 3);
 }
 
 #[test]

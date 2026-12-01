@@ -8,7 +8,7 @@ use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assi
 use crate::tool::{ApprovalRequest, ShellApproval};
 use crate::ui::realm::components::prompt::test_support::{self, shows};
 use crate::ui::realm::interrupt::Interrupter;
-use crate::ui::store::test_support::LiveFixture;
+use crate::ui::store::test_support::{LiveFixture, waiting_child};
 use crate::ui::store::ui::{ActiveTheme, UiAction};
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
@@ -42,27 +42,6 @@ fn the_mounted_prompt_measures_its_rows_at_the_width() {
     let wide = mount.desired_height(80);
     assert!(wide > 0);
     assert!(mount.desired_height(30) >= wide, "narrower wraps more");
-}
-
-fn open(calls: &[ApprovalCall]) -> Vec<(ApprovalCall, ItemState)> {
-    calls
-        .iter()
-        .map(|call| (call.clone(), ItemState::Open))
-        .collect()
-}
-
-/// A prompt with no Agent behind it: tests give it tabs with `set_calls`.
-fn bare() -> PermissionPrompt {
-    let agent = Shared::new(AgentStore::detached());
-    let ui = Shared::default();
-    let interrupter = Interrupter::for_test(&agent, &ui);
-    PermissionPrompt::new(
-        agent,
-        ui,
-        crate::ui::realm::components::prompt::system_clock(),
-        interrupter,
-    )
-    .without_dwell()
 }
 
 /// A prompt over an Agent Store whose Session waits on `calls`, with the commands the
@@ -114,12 +93,16 @@ fn waiting_undrawn(calls: &[ApprovalCall]) -> Waiting {
             id
         })
         .collect();
-    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
+    if !calls.is_empty() {
+        assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
+    }
     session.set_id_for_test(live.live.session().id());
     let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
     let mut store = AgentStore::new(live.view.clone(), tx);
     let mut live = live;
-    live.live.edit_for_test(|root| *root = session);
+    if !calls.is_empty() {
+        live.live.edit_for_test(|root| *root = session);
+    }
     store.pin_root();
     store.observe_prompts();
     let agent = Shared::new(store);
@@ -161,16 +144,22 @@ impl Waiting {
             .collect()
     }
 
+    /// The Agent lists `children` in the root's live state; the store reads what waits.
+    fn publish_children(&mut self, children: Vec<Session>) {
+        self.live.live.edit_for_test(|root| {
+            for child in children {
+                root.live_mut().put_child(child);
+            }
+        });
+        let mut agent = self.agent.borrow_mut();
+        agent.pin_root();
+        agent.observe_children();
+        agent.observe_prompts();
+    }
+
     fn tap(&mut self, code: Key) {
         tap(&mut self.prompt, code)
     }
-}
-
-fn prompt_for(calls: &[ApprovalCall]) -> PermissionPrompt {
-    let mut prompt = bare();
-    prompt.set_calls(None, 1, &open(calls));
-    draw(&mut prompt, 80, 30);
-    prompt
 }
 
 fn draw(prompt: &mut PermissionPrompt, width: u16, height: u16) -> Vec<String> {
@@ -189,13 +178,13 @@ fn tap(prompt: &mut PermissionPrompt, code: Key) {
 #[test]
 fn the_remember_option_appears_only_when_the_call_offers_rules() {
     let plain = shell_call("rm -rf build", &[]);
-    let screen = draw(&mut prompt_for(&[plain]), 80, 30);
+    let screen = draw(&mut waiting(&[plain]).prompt, 80, 30);
     assert!(shows(&screen, "1. Run once"), "{screen:#?}");
     assert!(shows(&screen, "2. Deny"));
     assert!(!shows(&screen, "always allow"));
 
     let offered = shell_call("git status", &["git status"]);
-    let screen = draw(&mut prompt_for(&[offered]), 80, 30);
+    let screen = draw(&mut waiting(&[offered]).prompt, 80, 30);
     assert!(shows(&screen, "2. Run and always allow"), "{screen:#?}");
     assert!(shows(&screen, "3. Deny"));
     assert!(shows(&screen, "Also allows git status"), "{screen:#?}");
@@ -205,7 +194,7 @@ fn the_remember_option_appears_only_when_the_call_offers_rules() {
 fn the_tab_is_labelled_by_the_command_cut_to_24_cells() {
     let long = "abcdefghijklmnopqrstuvwxyz0123";
     let calls = [shell_call("cargo build\nmore", &[]), shell_call(long, &[])];
-    let screen = draw(&mut prompt_for(&calls), 80, 30);
+    let screen = draw(&mut waiting(&calls).prompt, 80, 30);
     assert!(shows(&screen, "cargo build"), "{screen:#?}");
     assert!(!shows(&screen, "Shell command"), "{screen:#?}");
     assert!(shows(&screen, "abcdefghijklmnopqrstuvw…"), "{screen:#?}");
@@ -214,16 +203,16 @@ fn the_tab_is_labelled_by_the_command_cut_to_24_cells() {
 
 #[test]
 fn the_tabs_note_appears_only_for_a_command_with_a_tab() {
-    let plain = draw(&mut prompt_for(&[shell_call("echo hi", &[])]), 80, 30);
+    let plain = draw(&mut waiting(&[shell_call("echo hi", &[])]).prompt, 80, 30);
     assert!(!shows(&plain, "Tabs shown as spaces"), "{plain:#?}");
-    let tabbed = draw(&mut prompt_for(&[shell_call("echo\thi", &[])]), 80, 30);
+    let tabbed = draw(&mut waiting(&[shell_call("echo\thi", &[])]).prompt, 80, 30);
     assert!(shows(&tabbed, "Tabs shown as spaces"), "{tabbed:#?}");
 }
 
 #[test]
 fn the_rules_are_in_the_option_description_not_the_body() {
     let screen = draw(
-        &mut prompt_for(&[shell_call("git status", &["git status"])]),
+        &mut waiting(&[shell_call("git status", &["git status"])]).prompt,
         80,
         30,
     );
@@ -299,20 +288,20 @@ fn a_long_command_is_clipped_at_12_lines_and_v_toggles_it() {
         .collect::<Vec<_>>()
         .join("\n");
     let call = shell_call(&command, &[]);
-    let mut prompt = bare();
-    prompt.set_calls(None, 1, &open(&[call]));
+    let mut waiting = waiting_undrawn(&[call]);
+    let prompt = &mut waiting.prompt;
 
-    let clipped = draw(&mut prompt, 80, 60);
+    let clipped = draw(prompt, 80, 60);
     assert!(shows(&clipped, "echo line-11"));
     assert!(!shows(&clipped, "echo line-12"), "{clipped:#?}");
     assert!(shows(&clipped, "18 more lines"));
 
-    tap(&mut prompt, Key::Char('v'));
-    let expanded = draw(&mut prompt, 80, 60);
+    tap(prompt, Key::Char('v'));
+    let expanded = draw(prompt, 80, 60);
     assert!(shows(&expanded, "echo line-29"), "{expanded:#?}");
 
-    tap(&mut prompt, Key::Char('V'));
-    assert!(!shows(&draw(&mut prompt, 80, 60), "echo line-12"));
+    tap(prompt, Key::Char('V'));
+    assert!(!shows(&draw(prompt, 80, 60), "echo line-12"));
 }
 
 #[test]
@@ -360,8 +349,9 @@ fn the_rules_that_always_allow_would_store_are_on_screen_when_the_tab_arms() {
 
 #[test]
 fn v_on_a_short_command_is_not_bound() {
-    let mut prompt = prompt_for(&[shell_call("pwd", &[])]);
-    tap(&mut prompt, Key::Char('v'));
+    let mut waiting = waiting(&[shell_call("pwd", &[])]);
+    waiting.tap(Key::Char('v'));
+    assert_eq!(waiting.sent(), vec![]);
 }
 
 #[test]
@@ -385,7 +375,7 @@ fn v_in_the_note_editor_is_typed_into_the_note() {
 #[test]
 fn model_text_is_sanitized_in_the_rendered_tab() {
     let call = shell_call("echo \u{1b}[31mred\u{7}", &[]);
-    let screen = draw(&mut prompt_for(&[call]), 80, 30);
+    let screen = draw(&mut waiting(&[call]).prompt, 80, 30);
     assert!(shows(&screen, "echo red"), "{screen:#?}");
     assert!(!shows(&screen, "[31m"), "{screen:#?}");
 
@@ -393,39 +383,50 @@ fn model_text_is_sanitized_in_the_rendered_tab() {
     other.request.shell = None;
     other.request.details = serde_json::json!({"path": "a\u{1b}[2Jb"});
     other.request.title = "Write\u{1b}[2J file".into();
-    let screen = draw(&mut prompt_for(&[other]), 80, 30);
+    let screen = draw(&mut waiting(&[other]).prompt, 80, 30);
     assert!(shows(&screen, "Write file"), "{screen:#?}");
     assert!(!shows(&screen, "Write[2J"), "{screen:#?}");
 }
 
 #[test]
 fn the_chip_names_the_session_and_its_place_in_the_queue() {
-    let mut prompt = bare();
-    prompt.set_calls(None, 3, &open(&[shell_call("pwd", &[])]));
-    let screen = draw(&mut prompt, 80, 30);
+    let mut waiting = waiting(&[shell_call("pwd", &[])]);
+    let root = waiting.live.live.session().clone();
+    waiting.publish_children(vec![
+        waiting_child(&root, "Researcher"),
+        waiting_child(&root, "Reviewer"),
+    ]);
+    let screen = draw(&mut waiting.prompt, 80, 30);
     assert!(shows(&screen, "Approve"), "{screen:#?}");
-    assert!(shows(&screen, "1 of 3"));
+    assert!(shows(&screen, "1 of 3"), "{screen:#?}");
     assert!(!shows(&screen, "root"), "{screen:#?}");
+}
 
-    prompt.set_calls(None, 1, &open(&[shell_call("pwd", &[])]));
-    assert!(!shows(&draw(&mut prompt, 80, 30), "1 of 1"));
+#[test]
+fn a_lone_waiting_session_shows_no_place_in_the_queue() {
+    let mut waiting = waiting(&[shell_call("pwd", &[])]);
+    assert!(!shows(&draw(&mut waiting.prompt, 80, 30), "1 of 1"));
 }
 
 #[test]
 fn a_child_heading_names_the_subagent() {
-    let mut prompt = bare();
-    prompt.set_calls(Some("Researcher"), 1, &open(&[shell_call("pwd", &[])]));
-    let screen = draw(&mut prompt, 80, 30);
+    let mut waiting = waiting_undrawn(&[]);
+    let root = waiting.live.live.session().clone();
+    waiting.publish_children(vec![waiting_child(&root, "Researcher")]);
+    let screen = draw(&mut waiting.prompt, 80, 30);
     assert!(shows(&screen, "Approve · Researcher"), "{screen:#?}");
 }
 
 #[test]
 fn a_sent_call_cannot_be_decided_again() {
-    let call = shell_call("pwd", &[]);
-    let mut prompt = bare();
-    prompt.set_calls(None, 1, &[(call, ItemState::Sent)]);
-    draw(&mut prompt, 80, 30);
-    tap(&mut prompt, Key::Enter);
+    let mut waiting = waiting(&[shell_call("pwd", &[])]);
+    waiting.tap(Key::Enter);
+    draw(&mut waiting.prompt, 80, 30);
+    waiting.tap(Key::Enter);
+    assert_eq!(
+        waiting.sent(),
+        vec![(waiting.ids[0], Decision::Approve { note: None })]
+    );
 }
 
 #[test]
@@ -480,8 +481,10 @@ fn an_interrupt_before_the_approval_was_drawn_is_the_composers_cancel_of_the_wor
 
 #[test]
 fn j_and_k_are_not_bound() {
-    let mut prompt = prompt_for(&[shell_call("pwd", &[])]);
-    tap(&mut prompt, Key::Char('j'));
+    let mut waiting = waiting(&[shell_call("pwd", &[])]);
+    waiting.tap(Key::Char('j'));
+    waiting.tap(Key::Char('k'));
+    assert_eq!(waiting.sent(), vec![]);
 }
 
 /// The Agent publishes the same waiting calls again, and the store reads them.

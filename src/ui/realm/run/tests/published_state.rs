@@ -464,10 +464,18 @@ fn todos_rebuilt_with_the_same_content_keep_the_checklist_scroll_and_replaced_on
     assert_eq!(rendered_todos(&mut model), paged);
 }
 
-/// The rows the layout gives the prompt on screen at `width`, in a terminal tall enough not to
-/// cap it.
-fn laid_out_prompt_rows<T: MisoTerminal>(model: &mut Runtime<T>, width: u16) -> u16 {
-    model.layout_at(width, 40).prompt_height
+/// The rows the prompt shows in `frame`: from its heading to the separator above the Composer.
+fn prompt_rows_shown(frame: &str) -> usize {
+    let rows: Vec<&str> = frame.lines().collect();
+    let heading = rows
+        .iter()
+        .position(|row| row.starts_with("── Approve") || row.starts_with("── Question"))
+        .unwrap_or_else(|| panic!("no prompt on screen:\n{frame}"));
+    let separator = rows[heading + 1..]
+        .iter()
+        .position(|row| row.starts_with('─') && row.trim_matches('─').trim().is_empty())
+        .unwrap_or_else(|| panic!("the prompt has no end:\n{frame}"));
+    separator + 1
 }
 
 #[test]
@@ -477,19 +485,36 @@ fn the_shown_prompt_is_measured_at_the_frames_width() {
     let long = format!("run {}", "a long command ".repeat(8));
     let first = simple_call(uuid::Uuid::new_v4(), &long);
     harness.waiting(root, vec![first.clone()]);
-    harness.frame();
-    let wide = harness.model.prompt_rows(80).unwrap();
-    assert_eq!(laid_out_prompt_rows(&mut harness.model, 80), wide);
+    let wide = prompt_rows_shown(&harness.frame());
 
     // A resize is wrapped at the new width in the very next frame.
     harness.model.terminal.as_mut().unwrap().width = 30;
-    harness.frame();
-    let narrow = harness.model.prompt_rows(30).unwrap();
+    let narrow = prompt_rows_shown(&harness.frame());
     assert!(narrow > wide, "{narrow} rows at 30 columns, {wide} at 80");
-    assert_eq!(laid_out_prompt_rows(&mut harness.model, 30), narrow);
-    assert_ne!(laid_out_prompt_rows(&mut harness.model, 30), wide);
 
-    // A second call on the prompt changes its body, and the layout follows.
+    // A question replaces the approval with a prompt of another kind.
+    harness.clear_waiting(root);
+    harness.waiting(root, vec![asked_two_questions(uuid::Uuid::new_v4())]);
+    let frame = harness.frame();
+    assert_eq!(harness.model.waiting_prompt(), Some(WaitingKind::Question));
+    let question = prompt_rows_shown(&frame);
+    assert_ne!(question, narrow, "a question wants rows of its own");
+}
+
+#[test]
+fn a_second_call_changes_the_prompts_body_and_the_layout_follows() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.model.terminal.as_mut().unwrap().width = 30;
+    let first = simple_call(
+        uuid::Uuid::new_v4(),
+        &format!("run {}", "a long command ".repeat(8)),
+    );
+    harness.waiting(root, vec![first.clone()]);
+    let frame = harness.frame();
+    assert!(!frame.contains("←/→ call"), "{frame}");
+    let one_call = prompt_rows_shown(&frame);
+
     harness.waiting(
         root,
         vec![
@@ -500,37 +525,24 @@ fn the_shown_prompt_is_measured_at_the_frames_width() {
             ),
         ],
     );
-    harness.frame();
-    let two_calls = harness.model.prompt_rows(30).unwrap();
-    assert_eq!(laid_out_prompt_rows(&mut harness.model, 30), two_calls);
-
-    // A question replaces the approval with a prompt of another kind.
-    harness.clear_waiting(root);
-    harness.waiting(root, vec![asked_two_questions(uuid::Uuid::new_v4())]);
-    harness.frame();
-    assert_eq!(harness.model.waiting_prompt(), Some(WaitingKind::Question));
-    let question = harness.model.prompt_rows(30).unwrap();
-    assert_eq!(laid_out_prompt_rows(&mut harness.model, 30), question);
-    assert_ne!(question, narrow, "a question wants rows of its own");
+    let frame = harness.frame();
+    assert!(frame.contains("←/→ call"), "{frame}");
+    assert!(prompt_rows_shown(&frame) >= one_call, "{frame}");
 }
 
 #[test]
-fn the_layout_sizes_the_prompt_from_the_rows_the_prompt_wants() {
+fn the_prompt_gets_the_rows_it_wants() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "a call")]);
-    harness.frame();
-    let wanted = harness.model.prompt_rows(80).unwrap();
-    assert_eq!(harness.model.layout_at(80, 40).prompt_height, wanted);
+    let wanted = prompt_rows_shown(&harness.frame());
 
-    // A prompt that wants more rows is given more: the layout asks the prompt, it keeps no copy.
+    // A prompt that wants more rows is given more.
     let long = format!("run {}", "a long command ".repeat(8));
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), &long)]);
-    harness.frame();
-    let more = harness.model.prompt_rows(80).unwrap();
+    let more = prompt_rows_shown(&harness.frame());
     assert!(
         more > wanted,
         "{more} rows for a long call, {wanted} for a short one"
     );
-    assert_eq!(harness.model.layout_at(80, 40).prompt_height, more);
 }

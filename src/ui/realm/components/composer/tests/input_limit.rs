@@ -5,10 +5,10 @@ fn shared_composer_limit_rejects_edits_atomically() {
     let mut composer = Composer::detached();
     composer.on(&Event::Paste("é".repeat(32_000)));
     let before = composer_text(&composer);
-    let cursor = composer.editor.cursor();
+    let before_cursor = cursor(&composer);
     composer.on(&key(Key::Char('x')));
     assert_eq!(composer_text(&composer), before);
-    assert_eq!(composer.editor.cursor(), cursor);
+    assert_eq!(cursor(&composer), before_cursor);
     composer.on(&Event::Paste("overflow".into()));
     assert_eq!(composer_text(&composer), before);
     composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::ALT));
@@ -42,18 +42,18 @@ fn composer_limit_covers_sanitized_paste_and_tabs() {
     assert_eq!(composer_text(&composer).chars().count(), 32_000);
     composer.on(&key(Key::Tab));
     assert_eq!(composer_text(&composer).chars().count(), 32_000);
-    assert!(composer.editor.limit_error());
+    assert!(shows_limit_error(&mut composer));
 
     let wide_text = format!("{}界", "x".repeat(31_998));
     load(&mut composer, &wide_text);
     composer.on(&key(Key::Tab));
     assert!(composer_text(&composer) == wide_text);
-    assert!(composer.editor.limit_error());
+    assert!(shows_limit_error(&mut composer));
     load(&mut composer, &format!("{}\n界x", "a".repeat(31_995)));
     composer.on(&ctrl_key(Key::Char('a')));
     composer.on(&key(Key::Right));
     composer.on(&key(Key::Tab));
     assert_eq!(composer_text(&composer).chars().count(), 32_000);
     assert!(composer_text(&composer).ends_with("界  x"));
-    assert_eq!(composer.editor.cursor(), Some(31_999));
+    assert_eq!(cursor(&composer), 31_999);
 }
