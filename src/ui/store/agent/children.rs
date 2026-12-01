@@ -7,6 +7,7 @@ use super::{AgentState, AgentStore};
 use crate::agent::types::{RunOutcome, Session, Turn};
 use crate::identity::Same;
 use std::collections::HashMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// One child (delegated) session, as the UI has seen it.
@@ -38,9 +39,16 @@ impl ChildView {
     }
 }
 
-/// Every child known to the UI, keyed by session id.
+/// Every child known to the UI, keyed by session id. It is shared and changed copy-on-write, so
+/// an unchanged slice keeps its `Arc` and a reader detects a change by pointer.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Children {
+    data: Arc<ChildrenSlice>,
+}
+
+/// What the children slice holds; `children_slice` hands it out for change detection.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ChildrenSlice {
     views: HashMap<Uuid, ChildView>,
     /// Keeps counting up for the life of the Session, so every child that ever launched gets a
     /// distinct sequence number.
@@ -48,6 +56,14 @@ pub(super) struct Children {
     /// Children whose result the root has delivered, or that were first seen already settled. A
     /// delivered child drops out of the agent blocks but stays known (picker, inspector).
     delivered: imbl::HashSet<Uuid>,
+}
+
+impl std::ops::Deref for Children {
+    type Target = ChildrenSlice;
+
+    fn deref(&self) -> &ChildrenSlice {
+        &self.data
+    }
 }
 
 impl Children {
@@ -61,25 +77,24 @@ impl Children {
             if session.delegation().is_none() || session.id() != *owner {
                 continue;
             }
-            let existing = self.views.get(owner);
+            let existing = self.data.views.get(owner);
             if existing.is_some_and(|view| view.session.same(session)) {
                 continue;
             }
-            let launch_seq = existing.map_or_else(
-                || {
-                    let sequence = self.next_launch_seq;
-                    self.next_launch_seq += 1;
-                    sequence
-                },
-                |view| view.launch_seq,
-            );
-            let delivered_outcome = existing.and_then(|view| view.delivered_outcome.clone());
+            let known_is_new = existing.is_none();
+            let known = existing.map(|view| (view.launch_seq, view.delivered_outcome.clone()));
+            let data = Arc::make_mut(&mut self.data);
+            let (launch_seq, delivered_outcome) = known.unwrap_or_else(|| {
+                let sequence = data.next_launch_seq;
+                data.next_launch_seq += 1;
+                (sequence, None)
+            });
             // A brand-new child whose very first Session already carries an outcome (no prior
             // running observation) was never shown in the live viewport: it counts as delivered.
-            if existing.is_none() && session.delegation().is_some_and(|d| d.is_settled()) {
-                self.delivered.insert(*owner);
+            if known_is_new && session.delegation().is_some_and(|d| d.is_settled()) {
+                data.delivered.insert(*owner);
             }
-            self.views.insert(
+            data.views.insert(
                 *owner,
                 ChildView {
                     session: session.clone(),
@@ -101,13 +116,22 @@ impl Children {
         for turn in root.turns() {
             if let Turn::DelegatedResult(delegated) = &**turn {
                 let result = delegated.attribution();
-                if let Some(view) = self.views.get_mut(&result.child_session_id) {
-                    changed |= self.delivered.insert(result.child_session_id).is_none();
-                    if view.delivered_outcome.as_ref() != Some(&result.outcome) {
-                        view.delivered_outcome = Some(result.outcome.clone());
-                        changed = true;
-                    }
+                let id = result.child_session_id;
+                let Some(view) = self.data.views.get(&id) else {
+                    continue;
+                };
+                let newly_delivered = !self.data.delivered.contains(&id);
+                let outcome_moved = view.delivered_outcome.as_ref() != Some(&result.outcome);
+                if !newly_delivered && !outcome_moved {
+                    continue;
                 }
+                // Copy-on-write only when something moved, so an unchanged pass keeps the `Arc`.
+                let data = Arc::make_mut(&mut self.data);
+                data.delivered.insert(id);
+                if outcome_moved && let Some(view) = data.views.get_mut(&id) {
+                    view.delivered_outcome = Some(result.outcome.clone());
+                }
+                changed = true;
             }
         }
         changed
@@ -117,6 +141,12 @@ impl Children {
 /// Selector: the Agent has launched at least one child this Session.
 pub(crate) fn has_children(state: &AgentState) -> bool {
     !state.children.views.is_empty()
+}
+
+/// Selector: the children slice. Compare two with `Arc::ptr_eq`: the same `Arc` means the same
+/// children.
+pub(crate) fn children_slice(state: &AgentState) -> Arc<ChildrenSlice> {
+    Arc::clone(&state.children.data)
 }
 
 /// Selector: the child `id`, if the UI knows it.
@@ -165,7 +195,9 @@ impl AgentStore {
     /// whether any were known.
     pub(crate) fn clear_children(&mut self) -> bool {
         let had_children = has_children(&self.state);
-        self.state.children = Children::default();
+        if had_children {
+            self.state.children = Children::default();
+        }
         had_children
     }
 }
@@ -211,6 +243,22 @@ mod tests {
             !store.sync_children(),
             "an unchanged Session runs no update"
         );
+    }
+
+    #[test]
+    fn an_unchanged_sync_keeps_the_same_arc_and_a_change_replaces_it() {
+        let (mut store, mut fixture) = store();
+        let child = child_with_outcome(fixture.live.session(), "general", None);
+        publish_child(&mut fixture, &mut store, child.clone());
+        let before = children_slice(store.state());
+
+        assert!(!store.sync_children());
+        assert!(!store.record_delivered_results());
+        assert!(Arc::ptr_eq(&before, &children_slice(store.state())));
+
+        let second = child_with_outcome(fixture.live.session(), "second", None);
+        assert!(publish_child(&mut fixture, &mut store, second));
+        assert!(!Arc::ptr_eq(&before, &children_slice(store.state())));
     }
 
     #[test]

@@ -14,7 +14,10 @@ mod children;
 mod prompts;
 mod restorations;
 mod submission;
-pub(crate) use children::{ChildView, child, children_in_launch_order, delivered, session_label};
+pub(crate) use children::{
+    ChildView, ChildrenSlice, child, children_in_launch_order, children_slice, delivered,
+    session_label,
+};
 pub(crate) use prompts::{ReplyOutcome, prompt_head, question_failure, sessions_waiting};
 pub(crate) use submission::{awaiting, is_awaiting, pending_model};
 

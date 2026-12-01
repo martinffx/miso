@@ -11,7 +11,7 @@ use crate::agent::protocol::Command;
 use crate::ui::store::agent::is_awaiting;
 use crate::ui::store::composer::CursorPlacement;
 use crate::ui::store::ui::{
-    ActiveTheme, PickerKey, PickerRequest, UiAction, picker_open, picker_requests,
+    ActiveTheme, PickerKey, PickerRequest, UiAction, picker_keys, picker_open,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 

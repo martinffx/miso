@@ -328,19 +328,8 @@ impl Composer {
     /// Forwards the keys the open Composer Picker takes to it as UI Store requests: Up, Down,
     /// Enter, Esc, Ctrl-N, Ctrl-P and Ctrl-C. Returns whether `key` was one.
     fn forward_picker_key(&mut self, key: &KeyEvent) -> bool {
-        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let is_modified = key
-            .modifiers
-            .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
-        let forwarded = match key.code {
-            Key::Char('c' | 'C') if is_ctrl => PickerKey::Close,
-            Key::Enter if !is_modified => PickerKey::Select,
-            Key::Esc => PickerKey::Close,
-            Key::Up => PickerKey::Previous,
-            Key::Char('p' | 'P') if is_ctrl => PickerKey::Previous,
-            Key::Down => PickerKey::Next,
-            Key::Char('n' | 'N') if is_ctrl => PickerKey::Next,
-            _ => return false,
+        let Some(forwarded) = PickerKey::from_key(key) else {
+            return false;
         };
         if matches!(forwarded, PickerKey::Select | PickerKey::Close) {
             self.editor.reset_cursor();

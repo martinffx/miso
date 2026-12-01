@@ -167,12 +167,8 @@ fn each_footer_row_rebuilds_only_for_its_own_change() {
     );
 }
 
-fn agent_picker_descriptions(model: &Model<FakeTerminal>) -> Vec<String> {
-    picker(model)
-        .rows()
-        .into_iter()
-        .map(|item| item.description)
-        .collect()
+fn agents_picker_shows(model: &mut Model<FakeTerminal>, text: &str) -> bool {
+    shows(&rendered_picker(model), text)
 }
 
 #[test]
@@ -184,7 +180,7 @@ fn an_open_agents_picker_refreshes_when_the_root_delivers_a_childs_result() {
     let mut child = viewport_child(&root, "Reviewer");
     model.publish_child(child.clone());
     open_picker(&mut model, PickerKind::Agents);
-    assert!(agent_picker_descriptions(&model)[0].starts_with("running"));
+    assert!(agents_picker_shows(&mut model, "running · "));
 
     // The root shows the result before the child's own settled Session arrives.
     child
@@ -197,7 +193,7 @@ fn an_open_agents_picker_refreshes_when_the_root_delivers_a_childs_result() {
     });
     tick_picker(&mut model);
 
-    assert!(agent_picker_descriptions(&model)[0].starts_with("completed"));
+    assert!(agents_picker_shows(&mut model, "completed · "));
 }
 
 #[test]
@@ -207,12 +203,12 @@ fn an_open_agents_picker_empties_when_a_new_session_clears_the_children() {
     model.publish(root.clone());
     model.publish_child(viewport_child(&root, "Reviewer"));
     open_picker(&mut model, PickerKind::Agents);
-    assert_eq!(agent_picker_descriptions(&model).len(), 1);
+    assert!(agents_picker_shows(&mut model, "Reviewer"));
 
     model.publish(Session::new());
     tick_picker(&mut model);
 
-    assert!(agent_picker_descriptions(&model).is_empty());
+    assert!(!agents_picker_shows(&mut model, "Reviewer"));
 }
 
 #[test]
