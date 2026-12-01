@@ -46,12 +46,21 @@ pub(super) fn type_text<T: MisoTerminal>(model: &mut Model<T>, text: &str) {
 }
 
 pub(super) fn paste_text<T: MisoTerminal>(model: &mut Model<T>, text: &str) {
+    let event = tuirealm::event::Event::Paste(text.to_string());
     let msg = model
         .app
         .get_component_mut(&Id::Composer)
         .unwrap()
-        .on(&tuirealm::event::Event::Paste(text.to_string()));
+        .on(&event);
+    model.forward_to_subscribers(&event);
     model.process_realm_messages(msg.into_iter().collect());
+}
+
+/// Opens the Command Picker as a built-in does, then lets the Picker see the request on the
+/// next event, as the frame Tick does.
+pub(super) fn open_command_picker<T: MisoTerminal>(model: &mut Model<T>) {
+    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    model.forward_to_subscribers(&tuirealm::event::Event::Tick);
 }
 
 pub(super) fn line_texts(lines: &[Line<'static>]) -> Vec<String> {

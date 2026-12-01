@@ -167,17 +167,17 @@ fn closing_picker_clears_picker_state_and_redraws() {
         }),
     )
     .unwrap();
-    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    type_text(&mut model, "/");
     assert!(
         frame_text(&mut model).contains("/help"),
         "the Commands picker must be showing before it is closed"
     );
 
-    model.update(UiMsg::PickerClose);
+    send_key(&mut model, tuirealm::event::Key::Esc);
 
     assert!(
         !frame_text(&mut model).contains("/help"),
-        "PickerClose must clear the picker"
+        "Escape must clear the picker"
     );
 }
 
@@ -196,8 +196,8 @@ fn picker_state_changes_do_not_affect_projection_state() {
         live_text(&model),
     );
 
-    model.update(UiMsg::OpenPicker(PickerKind::Commands));
-    model.update(UiMsg::PickerClose);
+    type_text(&mut model, "/");
+    send_key(&mut model, tuirealm::event::Key::Esc);
 
     assert_eq!(
         (

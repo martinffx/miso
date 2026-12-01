@@ -1,5 +1,6 @@
-//! The open picker. A Composer Picker (`Commands`, `Files`) edits the draft in place and leaves
-//! the Composer visible; a Modal takes input without touching the draft and hides the Composer.
+//! The pickers the Model still holds. The Files picker edits the draft in place and leaves the
+//! Composer visible; a Modal takes input without touching the draft and hides the Composer. The
+//! Command Picker is the Picker component's (`components/picker.rs`).
 //!
 //! `Pickers` owns the open picker, the File Reference search that feeds the Files picker and the
 //! per-kind rules (Help `q`/`?`, the Agents Space toggle, the Files query replay, what Enter does).
@@ -10,7 +11,6 @@
 //! The open picker is the one copy of picker state: the Composer reads whether a picker is open
 //! (and whether it is the Files picker) through `Pickers::route`.
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,7 +25,6 @@ use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::ui::realm::components::composer::PickerRoute;
 use crate::ui::realm::file_reference::{FileReference, FileSearch, rank_file_references};
-use crate::ui::realm::slash::catalog::command_catalog;
 use crate::ui::realm::slash::{
     PickerItem, PickerKind, PickerState, mode_catalog, model_catalog, theme_catalog,
 };
@@ -34,11 +33,10 @@ use crate::ui::store::Shared;
 use std::cell::Ref;
 
 /// The pickers `open` can open. The Provider Picker needs the Agent's entries, so the Model
-/// opens it and it has no variant here.
+/// opens it and it has no variant here; the Command Picker is not held here at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenablePicker {
     Agents,
-    Commands,
     Help,
     Files,
     Models,
@@ -52,13 +50,12 @@ impl TryFrom<PickerKind> for OpenablePicker {
     fn try_from(kind: PickerKind) -> Result<Self, ()> {
         Ok(match kind {
             PickerKind::Agents => Self::Agents,
-            PickerKind::Commands => Self::Commands,
             PickerKind::Help => Self::Help,
             PickerKind::Files => Self::Files,
             PickerKind::Models => Self::Models,
             PickerKind::Modes => Self::Modes,
             PickerKind::Themes => Self::Themes,
-            PickerKind::Providers => return Err(()),
+            PickerKind::Commands | PickerKind::Providers => return Err(()),
         })
     }
 }
@@ -67,82 +64,12 @@ impl From<OpenablePicker> for PickerKind {
     fn from(kind: OpenablePicker) -> Self {
         match kind {
             OpenablePicker::Agents => Self::Agents,
-            OpenablePicker::Commands => Self::Commands,
             OpenablePicker::Help => Self::Help,
             OpenablePicker::Files => Self::Files,
             OpenablePicker::Models => Self::Models,
             OpenablePicker::Modes => Self::Modes,
             OpenablePicker::Themes => Self::Themes,
         }
-    }
-}
-
-/// What the Composer shows while the slash picker is browsing: the literal
-/// query being typed, or the row last moved to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CommandPreview {
-    Query,
-    Selection,
-}
-
-/// What Enter does in the slash picker. Built-ins take no arguments, so they
-/// run at once; Skills and unmatched queries become editable Composer text.
-enum CommandChoice {
-    RunBuiltin(String),
-    Insert(String),
-}
-
-/// The slash picker together with the Composer draft it edits. The draft
-/// exists only while the picker does, so it can always be restored. The
-/// Composer opens this picker only at the start of a single-line draft, so
-/// the command is inserted at index 0.
-struct CommandPicker {
-    state: PickerState,
-    draft: String,
-    preview: CommandPreview,
-    /// Values of the built-in rows; every other row is a Skill.
-    builtins: HashSet<String>,
-}
-
-impl CommandPicker {
-    /// The command text a selection commits: the highlighted row, or the
-    /// literal query when nothing matches.
-    fn committed_token(&self) -> String {
-        match self.state.selected_item() {
-            Some(item) => format!("/{} ", item.value),
-            None => format!("/{}", self.state.query()),
-        }
-    }
-
-    /// What committing the current selection does.
-    fn choice(&self) -> CommandChoice {
-        match self.state.selected_item() {
-            Some(item) if self.builtins.contains(&item.value) => {
-                CommandChoice::RunBuiltin(format!("/{}", item.value))
-            }
-            _ => CommandChoice::Insert(self.committed_token()),
-        }
-    }
-
-    /// The Composer text and cursor offset for the current browsing state.
-    fn preview_text(&self) -> (String, usize) {
-        let token = match self.preview {
-            CommandPreview::Query => format!("/{}", self.state.query()),
-            CommandPreview::Selection => self.committed_token(),
-        };
-        Self::compose(&token, &self.draft)
-    }
-
-    /// The command followed by the draft, separated by a space when needed,
-    /// with the cursor right after the command.
-    fn compose(token: &str, draft: &str) -> (String, usize) {
-        let separator = if draft.is_empty() || token.ends_with(char::is_whitespace) {
-            ""
-        } else {
-            " "
-        };
-        let cursor = token.chars().count() + separator.len();
-        (format!("{token}{separator}{draft}"), cursor)
     }
 }
 
@@ -160,7 +87,6 @@ enum ProviderPicker {
 
 /// The open picker. `Provider` is the `/provider` chain, shown as a Modal.
 enum ActivePicker {
-    Commands(CommandPicker),
     References(PickerState),
     Modal(PickerState),
     Provider(ProviderPicker),
@@ -169,7 +95,6 @@ enum ActivePicker {
 impl ActivePicker {
     fn state(&self) -> &PickerState {
         match self {
-            Self::Commands(command) => &command.state,
             Self::References(state) | Self::Modal(state) => state,
             Self::Provider(
                 ProviderPicker::ChooseProvider { state, .. }
@@ -180,7 +105,6 @@ impl ActivePicker {
 
     fn state_mut(&mut self) -> &mut PickerState {
         match self {
-            Self::Commands(command) => &mut command.state,
             Self::References(state) | Self::Modal(state) => state,
             Self::Provider(
                 ProviderPicker::ChooseProvider { state, .. }
@@ -213,8 +137,6 @@ pub(super) struct OpenSources<'a> {
     pub model: String,
     pub mode: String,
     pub theme: &'a str,
-    /// The Composer text; a slash picker puts it back on dismissal.
-    pub draft: String,
 }
 
 /// A key or paste for the open picker.
@@ -228,37 +150,16 @@ pub(super) enum PickerInput {
     Close,
 }
 
-/// The Composer text a slash picker shows while browsing, with the cursor offset after the token.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Preview {
-    pub text: String,
-    pub cursor: usize,
-}
-
-/// What the Model must do after a picker input. `Close`, `Insert`, `RunBuiltin` and
-/// `CredentialMissing` come back with the picker already gone (its File Reference search
-/// cancelled); the others leave it open, and the Model closes it when the effect succeeds.
+/// What the Model must do after a picker input. `Close` and `CredentialMissing` come back with
+/// the picker already gone (its File Reference search cancelled); the others leave it open, and
+/// the Model closes it when the effect succeeds.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PickerEffect {
     None,
     /// Open this provider's models, marking the Session's current model; see `open_models`.
     ChooseModels(ProviderKind),
-    /// Show the slash picker's browsing state in the Composer.
-    Preview(Preview),
-    /// Dismissed. A slash picker hands back the draft to restore.
-    Close {
-        restore: Option<String>,
-    },
-    /// A Skill or unmatched query chosen: the Composer text and the cursor offset after the token.
-    Insert {
-        text: String,
-        cursor: usize,
-    },
-    /// A built-in chosen: send `text` to the Agent and keep the user's `draft` in the Composer.
-    RunBuiltin {
-        text: String,
-        draft: String,
-    },
+    /// Dismissed.
+    Close,
     SetModel(ModelId),
     SetMode(String),
     ApplyTheme(String),
@@ -356,8 +257,8 @@ impl Pickers {
             .map(|active| active.state().kind())
     }
 
-    /// Opens `kind`, replacing any open picker. Nothing opens for the Provider Picker or for
-    /// Agents without children, which would be an empty list.
+    /// Opens `kind`, replacing any open picker. Nothing opens for the Provider Picker, the
+    /// Command Picker or Agents without children, which would be an empty list.
     pub(super) fn open(&mut self, kind: PickerKind, sources: OpenSources<'_>) -> PickerEffect {
         let Ok(kind) = OpenablePicker::try_from(kind) else {
             return PickerEffect::None;
@@ -365,13 +266,7 @@ impl Pickers {
         if kind == OpenablePicker::Agents && sources.agents.is_empty() {
             return PickerEffect::None;
         }
-        let mut builtins = HashSet::new();
         let items = match kind {
-            OpenablePicker::Commands => {
-                let catalog = command_catalog(&sources.metadata.skills);
-                builtins = catalog.builtins;
-                catalog.items
-            }
             OpenablePicker::Help => Vec::new(),
             OpenablePicker::Agents => sources.agents,
             OpenablePicker::Files => {
@@ -392,12 +287,6 @@ impl Pickers {
 
         let state = PickerState::new(kind.into(), items);
         *self.active.borrow_mut() = Some(match kind {
-            OpenablePicker::Commands => ActivePicker::Commands(CommandPicker {
-                state,
-                draft: sources.draft,
-                preview: CommandPreview::Query,
-                builtins,
-            }),
             OpenablePicker::Files => ActivePicker::References(state),
             OpenablePicker::Help
             | OpenablePicker::Agents
@@ -405,7 +294,7 @@ impl Pickers {
             | OpenablePicker::Modes
             | OpenablePicker::Themes => ActivePicker::Modal(state),
         });
-        self.preview_effect(CommandPreview::Query)
+        PickerEffect::None
     }
 
     pub(super) fn input(&mut self, input: PickerInput) -> PickerEffect {
@@ -494,34 +383,15 @@ impl Pickers {
             .unwrap_or_default()
     }
 
-    fn preview(&mut self, preview: CommandPreview) -> Option<Preview> {
-        let mut active = self.active.borrow_mut();
-        let Some(ActivePicker::Commands(command)) = active.as_mut() else {
-            return None;
-        };
-        command.preview = preview;
-        let (text, cursor) = command.preview_text();
-        Some(Preview { text, cursor })
-    }
-
-    fn preview_effect(&mut self, preview: CommandPreview) -> PickerEffect {
-        self.preview(preview)
-            .map_or(PickerEffect::None, PickerEffect::Preview)
-    }
-
     fn close(&mut self) -> PickerEffect {
         let taken = self.active.borrow_mut().take();
-        let restore = match taken {
-            Some(ActivePicker::Commands(command)) => Some(command.draft),
-            Some(other) => {
-                if other.state().kind() == PickerKind::Files {
-                    self.file_search.cancel();
-                }
-                None
-            }
-            None => None,
-        };
-        PickerEffect::Close { restore }
+        if taken
+            .as_ref()
+            .is_some_and(|picker| picker.state().kind() == PickerKind::Files)
+        {
+            self.file_search.cancel();
+        }
+        PickerEffect::Close
     }
 
     fn append(&mut self, ch: char) -> PickerEffect {
@@ -551,18 +421,10 @@ impl Pickers {
         if let Some(active) = self.active.borrow_mut().as_mut() {
             active.state_mut().append_query(ch);
         }
-        self.preview_effect(CommandPreview::Query)
+        PickerEffect::None
     }
 
     fn backspace(&mut self) -> PickerEffect {
-        let empty_command_query = matches!(
-            self.active.borrow().as_ref(),
-            Some(ActivePicker::Commands(command)) if command.state.query().is_empty()
-        );
-        if empty_command_query {
-            // Backspacing past the `/` cancels like Escape and restores the draft.
-            return self.close();
-        }
         match self.kind() {
             Some(PickerKind::Files) => {
                 let mut query = self.query();
@@ -575,7 +437,7 @@ impl Pickers {
                 if let Some(active) = self.active.borrow_mut().as_mut() {
                     active.state_mut().pop_query();
                 }
-                self.preview_effect(CommandPreview::Query)
+                PickerEffect::None
             }
         }
     }
@@ -595,7 +457,7 @@ impl Pickers {
         {
             move_selection(active.state_mut());
         }
-        self.preview_effect(CommandPreview::Selection)
+        PickerEffect::None
     }
 
     fn select(&mut self) -> PickerEffect {
@@ -603,7 +465,6 @@ impl Pickers {
         let kind = match self.active.borrow().as_ref() {
             None => return PickerEffect::None,
             Some(ActivePicker::Provider(_)) => None,
-            Some(ActivePicker::Commands(_)) => Some(OpenablePicker::Commands),
             Some(active) => match OpenablePicker::try_from(active.state().kind()) {
                 Ok(kind) => Some(kind),
                 Err(()) => return PickerEffect::None,
@@ -616,7 +477,6 @@ impl Pickers {
             (OpenablePicker::Agents, item) => item
                 .and_then(|item| item.value.parse().ok())
                 .map_or_else(|| self.close(), PickerEffect::Inspect),
-            (OpenablePicker::Commands, _) => self.commit_command(),
             (OpenablePicker::Models, Some(item)) => item
                 .value
                 .parse()
@@ -630,23 +490,6 @@ impl Pickers {
             (OpenablePicker::Models | OpenablePicker::Modes | OpenablePicker::Themes, None) => {
                 PickerEffect::None
             }
-        }
-    }
-
-    fn commit_command(&mut self) -> PickerEffect {
-        let taken = self.active.borrow_mut().take();
-        let Some(ActivePicker::Commands(command)) = taken else {
-            return PickerEffect::None;
-        };
-        match command.choice() {
-            CommandChoice::Insert(token) => {
-                let (text, cursor) = CommandPicker::compose(&token, &command.draft);
-                PickerEffect::Insert { text, cursor }
-            }
-            CommandChoice::RunBuiltin(text) => PickerEffect::RunBuiltin {
-                text,
-                draft: command.draft,
-            },
         }
     }
 

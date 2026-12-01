@@ -11,16 +11,14 @@ fn skill_picker_inserts_without_submitting_and_shows_hints_and_diagnostics() {
     opts.agent = AgentStore::detached().with_sink(tx);
     opts.selection_metadata.skills = test_skills(root.path());
     let mut model = Model::new_test(opts).unwrap();
-    model.open_picker(PickerKind::Commands);
+    type_text(&mut model, "/");
     // The ten built-ins fill the picker window, so narrow to the Skills first; every test
     // skill shares the description "Review code", so the negative checks can fail.
-    for ch in "review code".chars() {
-        model.update(UiMsg::PickerAppend(ch));
-    }
+    type_text(&mut model, "review code");
     let rows = rendered_picker(&mut model);
     let text = rows.join("\n");
     for _ in 0.."review code".len() {
-        model.update(UiMsg::PickerBackspace);
+        send_key(&mut model, tuirealm::event::Key::Backspace);
     }
     assert!(text.contains("/skill:help"), "{text}");
     assert!(
@@ -28,12 +26,10 @@ fn skill_picker_inserts_without_submitting_and_shows_hints_and_diagnostics() {
         "{text}"
     );
     // The built-ins and the first Skill fill the picker window; narrow to find the next.
-    for ch in "review".chars() {
-        model.update(UiMsg::PickerAppend(ch));
-    }
+    type_text(&mut model, "review");
     let rows = rendered_picker(&mut model);
     for _ in 0.."review".len() {
-        model.update(UiMsg::PickerBackspace);
+        send_key(&mut model, tuirealm::event::Key::Backspace);
     }
     let review_row = rows
         .iter()
@@ -41,10 +37,8 @@ fn skill_picker_inserts_without_submitting_and_shows_hints_and_diagnostics() {
         .expect("skill in picker");
     assert!(review_row.contains("Review code"), "{review_row}");
     assert!(review_row.contains("<path>"), "{review_row}");
-    for ch in "<path>".chars() {
-        model.update(UiMsg::PickerAppend(ch));
-    }
-    model.update(UiMsg::PickerSelect);
+    type_text(&mut model, "<path>");
+    send_key(&mut model, tuirealm::event::Key::Enter);
     assert_eq!(model.composer_text(), "/review ");
     assert!(
         !frame_text(&mut model).contains("/skill:help"),

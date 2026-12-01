@@ -145,6 +145,14 @@ impl PickerState {
         self.reset_selection();
     }
 
+    /// Replaces the query, as if it had been typed whole. The same query changes nothing.
+    pub fn set_query(&mut self, query: &str) {
+        if self.query != query {
+            self.query = query.to_string();
+            self.reset_selection();
+        }
+    }
+
     pub fn pop_query(&mut self) {
         self.query.pop();
         self.reset_selection();
@@ -267,6 +275,22 @@ mod tests {
 
         picker.pop_query();
         assert!(picker.selected() < picker.visible_items().len());
+    }
+
+    #[test]
+    fn set_query_filters_like_typing_and_the_same_query_keeps_the_selection() {
+        let mut picker = PickerState::new(PickerKind::Commands, items());
+        picker.set_query("e");
+        picker.select_next();
+        let moved = picker.selected();
+
+        picker.set_query("e");
+        assert_eq!(picker.selected(), moved);
+
+        picker.set_query("theme");
+        assert_eq!(picker.query(), "theme");
+        assert_eq!(picker.selected(), 0);
+        assert_eq!(picker.visible_items().len(), 1);
     }
 
     #[test]
