@@ -1,7 +1,7 @@
 use super::provider_call::ProviderCall;
 use super::{LoopEnv, SessionRuleChange, apply_session_rule_change, send_error};
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{AgentError, Command, DecisionRejection};
+use crate::agent::protocol::{Action, AgentError, Command, DecisionRejection};
 use crate::agent::shell_permissions::LoopRules;
 use crate::agent::subagents::{ChildEvent, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
@@ -202,10 +202,6 @@ impl RootSubagents {
     }
 }
 
-pub(super) fn root_scoped_command(command: Command) -> Option<Command> {
-    matches!(command, Command::Cancel | Command::ToolApproval { .. }).then_some(command)
-}
-
 pub(super) async fn drain_children(
     subagents: Option<&mut RootSubagents>,
     live: &mut LiveSession,
@@ -231,117 +227,90 @@ pub(super) async fn drain_children(
 /// Whether `cmd` is a Cancel for this Session that must drop the stream before it is handled. A
 /// retried request is answered from the index and changes nothing, so it leaves the stream alone.
 pub(super) fn cancels_stream(cmd: &Command, live: &LiveSession) -> bool {
-    if let Command::Request { request_id, .. } = cmd
-        && live.knows_request(*request_id)
-    {
-        return false;
-    }
-    match cmd.unenveloped() {
-        Command::Cancel => true,
-        Command::SessionCommand {
+    match cmd {
+        Command::Request {
+            request_id,
             session_id,
-            command,
-        } => *session_id == live.session().id() && matches!(**command, Command::Cancel),
+            action: Action::Cancel,
+            ..
+        } => !live.knows_request(*request_id) && *session_id == live.session().id(),
         _ => false,
     }
 }
 
+/// What the root loop handles after routing.
+pub(super) enum Routed {
+    Action(Action),
+    Shutdown,
+}
+
+/// Opens the request scope, then hands the root's own action to the loop. An action addressed to
+/// a child goes to that child and is answered here; a retried request is answered from the index.
 pub(super) async fn route_command(
     subagents: Option<&mut RootSubagents>,
     root: uuid::Uuid,
     command: Command,
     live: &mut LiveSession,
-) -> Option<Command> {
-    let command = match command {
+) -> Option<Routed> {
+    let (session_id, action) = match command {
         Command::Request {
             request_id,
+            session_id,
             reply,
-            command,
+            action,
         } => {
             if !live.begin_request(request_id, reply) {
                 return None;
             }
-            // One envelope deep: a request inside a request is ignored.
-            if matches!(*command, Command::Request { .. }) {
-                return None;
-            }
-            return Box::pin(route_command(subagents, root, *command, live)).await;
+            (session_id, action)
         }
-        // A request addressed to a Session is that request, around the addressed command.
-        Command::SessionCommand {
-            session_id,
-            command,
-        } if matches!(*command, Command::Request { .. }) => {
-            let Command::Request {
-                request_id,
-                reply,
-                command,
-            } = *command
-            else {
-                return None;
-            };
-            let addressed = Command::SessionCommand {
-                session_id,
-                command,
-            };
-            let request = Command::Request {
-                request_id,
-                reply,
-                command: Box::new(addressed),
-            };
-            return Box::pin(route_command(subagents, root, request, live)).await;
+        Command::Shutdown => {
+            cancel_children(subagents, live);
+            return Some(Routed::Shutdown);
         }
-        Command::SessionCommand {
-            session_id,
-            command,
-        } if session_id == root => root_scoped_command(*command)?,
-        Command::SessionCommand {
-            session_id,
-            command,
-        } => {
-            let rejected = match &*command {
-                Command::ToolApproval { tool_item_id, .. } => Some(*tool_item_id),
-                _ => None,
-            };
-            let result = if let Some(children) = subagents.as_deref() {
-                let owner = &children.owner;
-                if matches!(*command, Command::Cancel) {
-                    owner.handle().stop(session_id).await.map(|_| ())
-                } else {
-                    owner.command(session_id, *command).await
-                }
-            } else {
-                Err(AgentError::Other("unknown child Session".into()))
-            };
-            if let Err(error) = result {
-                // A refused decision is published against its call, under the child's session
-                // id, so the UI can offer it again.
-                match rejected {
-                    Some(tool_item_id) => {
-                        live.change(|draft| {
-                            draft.live_mut().fail_prompt(
-                                PromptKey {
-                                    session_id,
-                                    tool_item_id,
-                                },
-                                PromptFailure::Decision(DecisionRejection::NotWaiting),
-                            );
-                        });
-                        live.record_rejection(DecisionRejection::NotWaiting);
-                    }
-                    None => live.change(|draft| {
-                        draft.live_mut().fail_child(session_id, error);
-                    }),
-                }
-            }
-            return None;
-        }
-        command => command,
     };
-    if matches!(command, Command::Cancel | Command::Shutdown) {
-        cancel_children(subagents, live);
+    if session_id == root {
+        if matches!(action, Action::Cancel) {
+            cancel_children(subagents, live);
+        }
+        return Some(Routed::Action(action));
     }
-    Some(command)
+    let rejected = match &action {
+        Action::ToolApproval { tool_item_id, .. } => Some(*tool_item_id),
+        _ => None,
+    };
+    let result = if let Some(children) = subagents.as_deref() {
+        let owner = &children.owner;
+        if matches!(action, Action::Cancel) {
+            owner.handle().stop(session_id).await.map(|_| ())
+        } else {
+            owner.command(session_id, action).await
+        }
+    } else {
+        Err(AgentError::Other("unknown child Session".into()))
+    };
+    if let Err(error) = result {
+        // A refused decision is published against its call, under the child's session
+        // id, so the UI can offer it again.
+        match rejected {
+            Some(tool_item_id) => {
+                live.change(|draft| {
+                    draft.live_mut().fail_prompt(
+                        PromptKey {
+                            session_id,
+                            tool_item_id,
+                        },
+                        PromptFailure::Decision(DecisionRejection::NotWaiting),
+                    );
+                });
+                live.record_rejection(DecisionRejection::NotWaiting);
+            }
+            None => live.change(|draft| {
+                draft.live_mut().fail_child(session_id, error);
+            }),
+        }
+    }
+    None
 }
 
 /// Asks every running child to stop; a failure is recorded as the Session's error.

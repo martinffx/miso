@@ -14,14 +14,14 @@ fn attributed_approvals_queue_route_and_restore_focus() {
 
     harness.decide(Decision::Approve { note: None });
     assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: first,
-            command: Box::new(Command::ToolApproval {
+        harness.requests(),
+        vec![(
+            first,
+            Action::ToolApproval {
                 tool_item_id: item,
                 decision: Decision::Approve { note: None },
-            })
-        }]
+            }
+        )]
     );
     // The decision takes effect on its own: there is no confirm step. The first session keeps
     // its place at the head while its decision is on its way, so the next owner waits.
@@ -36,14 +36,14 @@ fn attributed_approvals_queue_route_and_restore_focus() {
     // than cancelling the child outright.
     harness.ctrl_c();
     assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: second,
-            command: Box::new(Command::ToolApproval {
+        harness.requests(),
+        vec![(
+            second,
+            Action::ToolApproval {
                 tool_item_id: other_item,
                 decision: Decision::Deny { note: None },
-            })
-        }]
+            }
+        )]
     );
     harness.clear_waiting(second);
     assert_eq!(harness.focus(), Some(Id::Composer));
@@ -68,41 +68,33 @@ fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling(
     // Ctrl-C and Esc both interrupt the approval; the source is irrelevant here.
     harness.ctrl_c();
 
-    let commands = harness.commands();
+    let commands = harness.requests();
     assert_eq!(
         commands.len(),
         2,
         "no Cancel or extra command sent: {commands:?}"
     );
     let mut denied = [false; 2];
-    for command in commands {
-        match command {
-            Command::SessionCommand {
-                session_id,
-                command,
+    for (session_id, action) in commands {
+        assert_eq!(
+            session_id, child,
+            "denial must target the child, not cancel it"
+        );
+        match action {
+            Action::ToolApproval {
+                tool_item_id,
+                decision,
             } => {
-                assert_eq!(
-                    session_id, child,
-                    "denial must target the child, not cancel it"
-                );
-                match *command {
-                    Command::ToolApproval {
-                        tool_item_id,
-                        decision,
-                    } => {
-                        assert_eq!(decision, Decision::Deny { note: None });
-                        if tool_item_id == first {
-                            denied[0] = true;
-                        } else if tool_item_id == second {
-                            denied[1] = true;
-                        } else {
-                            panic!("unexpected tool_item_id");
-                        }
-                    }
-                    other => panic!("expected a denial, got {other:?}"),
+                assert_eq!(decision, Decision::Deny { note: None });
+                if tool_item_id == first {
+                    denied[0] = true;
+                } else if tool_item_id == second {
+                    denied[1] = true;
+                } else {
+                    panic!("unexpected tool_item_id");
                 }
             }
-            other => panic!("expected a scoped denial, got {other:?}"),
+            other => panic!("expected a denial, got {other:?}"),
         }
     }
     assert_eq!(denied, [true, true]);
@@ -230,14 +222,14 @@ fn root_approval_queues_behind_a_displayed_child_without_misrouting() {
 
     harness.decide(Decision::Approve { note: None });
     assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: child,
-            command: Box::new(Command::ToolApproval {
+        harness.requests(),
+        vec![(
+            child,
+            Action::ToolApproval {
                 tool_item_id: child_item,
                 decision: Decision::Approve { note: None },
-            })
-        }]
+            }
+        )]
     );
 
     // Once the child's call is decided, the root's queued prompt becomes current.

@@ -20,7 +20,7 @@ async fn each_shell_decision_takes_effect_without_a_confirm_step() {
     );
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "run commands".into(),
         })
@@ -31,7 +31,7 @@ async fn each_shell_decision_takes_effect_without_a_confirm_step() {
     // Approving the first call runs it at once while its sibling still waits.
     agent
         .commands
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: waiting.calls[0].tool_item_id,
             decision: Decision::Approve { note: None },
         })
@@ -50,7 +50,7 @@ async fn each_shell_decision_takes_effect_without_a_confirm_step() {
     // The last decision settles the response, which continues without any further command.
     agent
         .commands
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: waiting.calls[1].tool_item_id,
             decision: Decision::Approve { note: None },
         })
@@ -98,7 +98,7 @@ async fn approval_and_denial_notes_reach_the_model_and_the_turn_continues() {
     );
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "run commands".into(),
         })
@@ -106,7 +106,7 @@ async fn approval_and_denial_notes_reach_the_model_and_the_turn_continues() {
     let waiting = wait_for_awaiting_approvals().await;
     agent
         .commands
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: waiting.calls[0].tool_item_id,
             decision: Decision::Approve {
                 note: Some(ApprovalNote::parse("looks fine").unwrap()),
@@ -115,7 +115,7 @@ async fn approval_and_denial_notes_reach_the_model_and_the_turn_continues() {
         .unwrap();
     agent
         .commands
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: waiting.calls[1].tool_item_id,
             decision: Decision::Deny {
                 note: Some(ApprovalNote::parse("too risky").unwrap()),
@@ -184,13 +184,13 @@ async fn shell_cancellation_revokes_the_authority_of_waiting_calls() {
     );
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "cancel commands".into(),
         })
         .unwrap();
     let waiting = wait_for_awaiting_approvals().await;
-    agent.commands.send(Command::Cancel).unwrap();
+    agent.commands.send(Action::Cancel).unwrap();
     let session = wait_for_snapshot(500, |session| {
         session
             .turns()
@@ -203,7 +203,7 @@ async fn shell_cancellation_revokes_the_authority_of_waiting_calls() {
     for call in &waiting.calls {
         agent
             .commands
-            .send(Command::ToolApproval {
+            .send(Action::ToolApproval {
                 tool_item_id: call.tool_item_id,
                 decision: Decision::Approve { note: None },
             })
@@ -321,7 +321,7 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         );
         agent
             .commands
-            .send(Command::ToolApproval {
+            .send(Action::ToolApproval {
                 tool_item_id,
                 decision: Decision::Approve { note: None },
             })

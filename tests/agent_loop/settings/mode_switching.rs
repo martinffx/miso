@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![ProviderEvent::Done {
@@ -15,6 +14,7 @@ async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
@@ -28,12 +28,10 @@ async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
         )
     }));
 
-    cmd_tx
-        .send(Command::SetMode("missing".to_string()))
-        .unwrap();
+    cmd_tx.send(Action::SetMode("missing".to_string())).unwrap();
     wait_for_error(500, |err| err.contains("unsupported mode 'missing'")).await;
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })
@@ -52,7 +50,6 @@ async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
 
 #[tokio::test]
 async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![
@@ -68,6 +65,7 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
@@ -82,7 +80,7 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })
@@ -97,15 +95,15 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
             == Some("partial")
     })
     .await;
-    cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
+    cmd_tx.send(Action::SetMode("plan".to_string())).unwrap();
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "second".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(500, |session| session.turns().len() == 3).await;
-    cmd_tx.send(Command::Cancel).unwrap();
+    cmd_tx.send(Action::Cancel).unwrap();
     let _ = wait_for_snapshot(500, |session| session.turns().len() == 4).await;
 
     drop(cmd_tx);
@@ -119,7 +117,6 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
 
 #[tokio::test]
 async fn new_session_keeps_current_runtime_mode_for_future_calls() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![ProviderEvent::Done {
@@ -132,6 +129,8 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let old_id = runtime.session().id();
+    let (cmd_tx, cmd_rx) = root_channel(old_id);
 
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
@@ -145,19 +144,25 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
         )
     }));
 
-    cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
+    cmd_tx.send(Action::SetMode("plan".to_string())).unwrap();
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "/clear".into(),
         })
         .unwrap();
-    let _ = wait_for_snapshot(500, |session| session.turns().is_empty()).await;
+    let fresh = wait_for_snapshot(500, |session| {
+        session.id() != old_id && session.turns().is_empty()
+    })
+    .await;
     cmd_tx
-        .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "first".into(),
-        })
+        .send_to(
+            fresh.id(),
+            Action::SubmitComposer {
+                submission_id: Uuid::new_v4(),
+                text: "first".into(),
+            },
+        )
         .unwrap();
     let _ = wait_for_snapshot(500, |session| session.turns().len() == 2).await;
 
@@ -176,11 +181,11 @@ fn start_mode_loop(
     startup: StartupSessionMode,
     provider: ScriptedProvider,
 ) -> (
-    tokio::sync::mpsc::UnboundedSender<Command>,
+    RootCommands,
     tokio::task::JoinHandle<Result<miso::agent::types::Session, miso::agent::protocol::AgentError>>,
 ) {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (runtime, _session) = start_runtime_with_settings(store, startup, CallSettings::default());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         prompt_modes: mode_registry(),
         ..workspace_config(
@@ -212,10 +217,10 @@ async fn published_mode_is_never_blank_and_survives_clear_and_resume() {
     let started = wait_for_published(500, |session| !session.live().mode().is_empty()).await;
     assert_eq!(started.live().mode(), "code");
 
-    cmd_tx.send(Command::SetMode("plan".into())).unwrap();
+    cmd_tx.send(Action::SetMode("plan".into())).unwrap();
     assert_eq!(wait_for_mode_changed(500).await, "plan");
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })
@@ -223,7 +228,7 @@ async fn published_mode_is_never_blank_and_survives_clear_and_resume() {
     let before = wait_for_snapshot(500, |session| session.turns().len() == 2).await;
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "/clear".into(),
         })
@@ -260,15 +265,15 @@ async fn published_error_stays_until_the_next_submit() {
     let (cmd_tx, handle) =
         start_mode_loop(session_store(dir.path()), StartupSessionMode::New, provider);
 
-    cmd_tx.send(Command::SetMode("missing".into())).unwrap();
+    cmd_tx.send(Action::SetMode("missing".into())).unwrap();
     wait_for_error(500, |err| err.contains("unsupported mode 'missing'")).await;
     // Other changes do not clear it.
-    cmd_tx.send(Command::SetMode("plan".into())).unwrap();
+    cmd_tx.send(Action::SetMode("plan".into())).unwrap();
     let still = wait_for_published(500, |session| session.live().mode() == "plan").await;
     assert!(still.live().error().is_some());
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })

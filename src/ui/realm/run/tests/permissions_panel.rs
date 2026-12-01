@@ -316,14 +316,14 @@ fn remember_on_a_child_approval_is_one_command_scoped_to_the_child() {
     // The rules are not in the command: the agent reads the call's own offer, and no separate
     // AddSessionShellRules is sent.
     assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: child,
-            command: Box::new(Command::ToolApproval {
+        harness.requests(),
+        vec![(
+            child,
+            Action::ToolApproval {
                 tool_item_id: item,
                 decision: Decision::Remember { note: None },
-            }),
-        }]
+            }
+        )]
     );
 }
 
@@ -341,12 +341,12 @@ fn rejected_command_approval_offers_no_remember() {
     harness.key(tuirealm::event::Key::Char('2'));
     harness.key(tuirealm::event::Key::Enter);
     let sent = harness.commands();
-    let [Command::SessionCommand { command, .. }] = sent.as_slice() else {
+    let [command] = sent.as_slice() else {
         panic!("expected one command, got {sent:?}");
     };
     assert_eq!(
-        **command,
-        Command::ToolApproval {
+        *command,
+        Action::ToolApproval {
             tool_item_id: item,
             decision: Decision::Deny { note: None },
         }
@@ -441,7 +441,7 @@ fn panel_add_and_remove_send_unscoped_root_commands() {
     harness.key(tuirealm::event::Key::Char('d'));
     assert_eq!(
         harness.commands(),
-        vec![Command::RemoveSessionShellRule(permission_rule(
+        vec![Action::RemoveSessionShellRule(permission_rule(
             "just build"
         ))]
     );
@@ -454,7 +454,7 @@ fn panel_add_and_remove_send_unscoped_root_commands() {
     harness.key(tuirealm::event::Key::Enter);
     assert_eq!(
         harness.commands(),
-        vec![Command::AddSessionShellRules(vec![permission_rule(
+        vec![Action::AddSessionShellRules(vec![permission_rule(
             "npm run *"
         )])]
     );
@@ -515,7 +515,7 @@ fn a_prompt_arriving_mid_rule_entry_takes_the_keys_and_the_entry_survives() {
     harness.key(tuirealm::event::Key::Enter);
     assert_eq!(
         harness.commands(),
-        vec![Command::AddSessionShellRules(vec![permission_rule("xy")])]
+        vec![Action::AddSessionShellRules(vec![permission_rule("xy")])]
     );
 }
 

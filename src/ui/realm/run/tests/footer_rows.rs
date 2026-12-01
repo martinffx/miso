@@ -12,7 +12,7 @@ fn selecting_the_current_model_leaves_no_pending_model() {
 
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::SetModel("openai/gpt-6.1-sol".parse().unwrap())
+        Action::SetModel("openai/gpt-6.1-sol".parse().unwrap())
     );
     assert_eq!(
         crate::ui::store::agent::pending_model(model.agent.borrow().state()).cloned(),

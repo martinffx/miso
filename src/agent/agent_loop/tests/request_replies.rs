@@ -9,17 +9,19 @@ use crate::provider::types::StopReason;
 use crate::session_store::log::{LogLine, read_log};
 use tokio::sync::oneshot;
 
-/// Sends `command` as request `request_id` and returns the receiver of its reply.
+/// Sends `action` to the loop's Session as request `request_id` and returns the receiver of its
+/// reply.
 fn send_request(
     harness: &LoopHarness,
     request_id: RequestId,
-    command: Command,
+    action: Action,
 ) -> oneshot::Receiver<Reply> {
     let (reply, receiver) = ReplySender::channel();
-    harness.send(Command::Request {
+    harness.send_command(Command::Request {
         request_id,
+        session_id: harness.id,
         reply,
-        command: Box::new(command),
+        action,
     });
     receiver
 }
@@ -31,8 +33,8 @@ async fn reply_of(receiver: oneshot::Receiver<Reply>) -> Reply {
         .expect("the reply is sent")
 }
 
-fn submit(text: &str) -> Command {
-    Command::SubmitComposer {
+fn submit(text: &str) -> Action {
+    Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: text.into(),
     }
@@ -81,7 +83,7 @@ async fn a_submit_retried_with_the_same_id_returns_the_original_reply_and_adds_n
     let marker = send_request(
         &harness,
         uuid::Uuid::new_v4(),
-        Command::SetMode("plan".into()),
+        Action::SetMode("plan".into()),
     );
     reply_of(marker).await;
     assert_eq!(user_turns(&harness.view().observe()), 1);
@@ -97,7 +99,7 @@ async fn a_rejected_approval_retried_returns_the_same_rejection() {
         vec![shell as Arc<dyn crate::tool::Tool>],
     );
     let (_call, shell_id) = open_stream_awaiting_shell_approval(&mut harness, &mut calls).await;
-    let approval = || Command::ToolApproval {
+    let approval = || Action::ToolApproval {
         tool_item_id: shell_id,
         decision: Decision::Approve { note: None },
     };
@@ -136,7 +138,7 @@ async fn after_reopening_the_log_a_retry_still_returns_the_original_reply() {
     let id = uuid::Uuid::new_v4();
     let original = reply_of(send_request(&first_run, id, submit("hello"))).await;
     assert!(matches!(original, Reply::Accepted { .. }), "{original:?}");
-    first_run.send(Command::Shutdown);
+    first_run.send_command(Command::Shutdown);
     first_run.run_ended().await.unwrap();
     drop(first_run);
 
@@ -181,7 +183,7 @@ async fn a_rejection_on_disk_is_answered_again_after_reopening() {
             reason: Rejection::Blank
         }
     );
-    first_run.send(Command::Shutdown);
+    first_run.send_command(Command::Shutdown);
     first_run.run_ended().await.unwrap();
     drop(first_run);
 
@@ -238,15 +240,20 @@ async fn an_enveloped_command_commits_one_batch_carrying_its_request_id() {
 }
 
 #[tokio::test]
-async fn commands_without_an_envelope_log_no_request_id() {
+async fn only_the_requests_own_lines_carry_its_id() {
     let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
     harness.send(submit("hello"));
     harness.session_until(|s| user_turns(s) == 1).await;
 
     let lines = log_of(&harness).await;
 
-    assert!(!lines.is_empty());
-    assert!(lines.iter().all(|line| line.request_id.is_none()));
+    // What the loop then writes on its own is outside any request.
+    let own = lines
+        .iter()
+        .take_while(|line| line.request_id.is_some())
+        .count();
+    assert!(own > 0);
+    assert!(lines[own..].iter().all(|line| line.request_id.is_none()));
 }
 
 /// The event channel of the provider call the loop makes next.
@@ -281,7 +288,7 @@ async fn a_cancel_retried_after_a_new_turn_started_leaves_that_turn_streaming() 
         .session_until(|s| last_assistant_status(s) == Some(TurnStatus::Streaming))
         .await;
     let id = uuid::Uuid::new_v4();
-    let original = reply_of(send_request(&harness, id, Command::Cancel)).await;
+    let original = reply_of(send_request(&harness, id, Action::Cancel)).await;
 
     harness.send(submit("second"));
     let second = next_stream(&mut calls).await;
@@ -291,7 +298,7 @@ async fn a_cancel_retried_after_a_new_turn_started_leaves_that_turn_streaming() 
             user_turns(s) == 2 && last_assistant_status(s) == Some(TurnStatus::Streaming)
         })
         .await;
-    let retried = reply_of(send_request(&harness, id, Command::Cancel)).await;
+    let retried = reply_of(send_request(&harness, id, Action::Cancel)).await;
 
     assert_eq!(retried, original);
     second
@@ -307,17 +314,7 @@ async fn a_cancel_retried_after_a_new_turn_started_leaves_that_turn_streaming() 
 #[tokio::test]
 async fn a_request_addressed_to_the_root_session_is_answered() {
     let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
-    let (reply, receiver) = ReplySender::channel();
-    harness.send(Command::SessionCommand {
-        session_id: harness.id,
-        command: Box::new(Command::Request {
-            request_id: uuid::Uuid::new_v4(),
-            reply,
-            command: Box::new(Command::Cancel),
-        }),
-    });
-
-    let answered = reply_of(receiver).await;
+    let answered = reply_of(send_request(&harness, uuid::Uuid::new_v4(), Action::Cancel)).await;
 
     assert!(matches!(answered, Reply::Accepted { .. }), "{answered:?}");
 }
@@ -333,8 +330,8 @@ mod provider_switch {
         Box::leak(Box::new(tokio::sync::Notify::new()))
     }
 
-    fn approval() -> Command {
-        Command::ToolApproval {
+    fn approval() -> Action {
+        Action::ToolApproval {
             tool_item_id: uuid::Uuid::new_v4(),
             decision: Decision::Approve { note: None },
         }
@@ -353,7 +350,7 @@ mod provider_switch {
         let switch = send_request(
             &s.harness,
             uuid::Uuid::new_v4(),
-            Command::SetModel(picked.clone()),
+            Action::SetModel(picked.clone()),
         );
         resolution_started(&s).await;
 
@@ -382,7 +379,7 @@ mod provider_switch {
         let mut switch = send_request(
             &s.harness,
             uuid::Uuid::new_v4(),
-            Command::SetModel(picked.clone()),
+            Action::SetModel(picked.clone()),
         );
         resolution_started(&s).await;
 

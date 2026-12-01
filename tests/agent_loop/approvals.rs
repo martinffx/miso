@@ -1,7 +1,7 @@
 use crate::common::*;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{Command, Decision, DecisionRejection};
+use miso::agent::protocol::{Action, Command, Decision, DecisionRejection};
 use miso::agent::types::{ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
 use miso::provider::types::{ProviderEvent, StopReason};
@@ -82,7 +82,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
         ],
         observations.clone(),
     );
-    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (commands, command_rx) = root_channel(runtime.session().id());
     let task = tokio::spawn(run_agent_loop(LoopConfig::new(
         command_rx,
         provider,
@@ -90,7 +90,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
         Arc::new(registry),
     )));
     commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "lookup".into(),
         })
@@ -116,7 +116,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
         observations.tool_names.lock().unwrap()[0],
         ["runtime_lookup"]
     );
-    commands.send(Command::Shutdown).unwrap();
+    commands.send_command(Command::Shutdown).unwrap();
     task.await.unwrap().unwrap();
     flush_store(&store).await;
     let stored = store.read(session_id).unwrap().session;
@@ -134,7 +134,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
     assert_eq!(recovered.turns(), stored.turns());
     let replay = ProviderObservations::default();
     let provider = ScriptedProvider::new(vec![StreamScript::Hanging(vec![])], replay.clone());
-    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (commands, command_rx) = root_channel(runtime.session().id());
     let task = tokio::spawn(run_agent_loop(LoopConfig::new(
         command_rx,
         provider,
@@ -142,7 +142,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
         Arc::new(ToolRegistry::default()),
     )));
     commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "continue".into(),
         })
@@ -165,7 +165,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
         assert!(replayed.contains(turn));
     }
     assert_eq!(executions.load(std::sync::atomic::Ordering::SeqCst), 1);
-    commands.send(Command::Shutdown).unwrap();
+    commands.send_command(Command::Shutdown).unwrap();
     task.await.unwrap().unwrap();
 }
 
@@ -273,7 +273,7 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
             ],
             observations.clone(),
         );
-        let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (commands, command_rx) = root_channel(runtime.session().id());
         let task = tokio::spawn(run_agent_loop(LoopConfig {
             limits: ToolLimits {
                 concurrent_tools: NonZeroUsize::new(1).unwrap(),
@@ -282,7 +282,7 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
             ..LoopConfig::new(command_rx, provider, runtime, Arc::new(registry))
         }));
         commands
-            .send(Command::SubmitComposer {
+            .send(Action::SubmitComposer {
                 submission_id: Uuid::new_v4(),
                 text: "run actions".into(),
             })
@@ -306,7 +306,7 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
         for (index, call) in waiting.calls.iter().enumerate() {
             assert_eq!(call.request.details["index"], index);
             commands
-                .send(Command::ToolApproval {
+                .send(Action::ToolApproval {
                     tool_item_id: call.tool_item_id,
                     decision: if !deny_all && index != 1 {
                         Decision::Approve { note: None }
@@ -363,7 +363,7 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
         assert!(prompts[1].iter().all(
         |turn| !matches!(turn, PromptTurn::ToolOutput { output, .. } if output.contains("ui-only"))
     ));
-        commands.send(Command::Shutdown).unwrap();
+        commands.send_command(Command::Shutdown).unwrap();
         task.await.unwrap().unwrap();
     }
 }
@@ -398,7 +398,7 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
     );
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "change @context.txt".into(),
         })
@@ -406,7 +406,7 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
     let waiting = wait_for_awaiting_approvals().await;
     agent
         .commands
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: waiting.calls[0].tool_item_id,
             decision: Decision::Approve { note: None },
         })
@@ -433,7 +433,7 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
     assert_ne!(before.source_sha256, after.source_sha256);
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "read again @context.txt".into(),
         })
@@ -540,7 +540,7 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
         vec![StreamScript::Finite(provider_events)],
         ProviderObservations::default(),
     );
-    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (commands, command_rx) = root_channel(runtime.session().id());
     let task = tokio::spawn(run_agent_loop(LoopConfig {
         limits: ToolLimits {
             concurrent_tools: NonZeroUsize::new(1).unwrap(),
@@ -549,7 +549,7 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
         ..LoopConfig::new(command_rx, provider, runtime, Arc::new(registry))
     }));
     commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "run both".into(),
         })
@@ -570,7 +570,7 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
 
     // Approving starts the call, but the slot is taken, so it queues as Approved.
     commands
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: gated,
             decision: Decision::Approve { note: None },
         })
@@ -582,13 +582,13 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
     assert_eq!(*executions.lock().unwrap(), [0]);
 
     // Cancelling frees the slot. The queued call must not start into it.
-    commands.send(Command::Cancel).unwrap();
+    commands.send(Action::Cancel).unwrap();
     let settled = wait_for_snapshot(5000, |session| {
         session.tool_item_status(gated) == Some(ToolItemStatus::Cancelled)
             && !session.has_open_tool_item()
     })
     .await;
-    commands.send(Command::Shutdown).unwrap();
+    commands.send_command(Command::Shutdown).unwrap();
     task.await.unwrap().unwrap();
 
     assert_eq!(
@@ -620,7 +620,7 @@ async fn a_refused_decision_is_correlated_to_its_call_not_reported_as_a_plain_er
     );
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "run it".into(),
         })
@@ -632,7 +632,7 @@ async fn a_refused_decision_is_correlated_to_its_call_not_reported_as_a_plain_er
     let unknown = Uuid::new_v4();
     agent
         .commands
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: unknown,
             decision: Decision::Deny { note: None },
         })
@@ -645,14 +645,14 @@ async fn a_refused_decision_is_correlated_to_its_call_not_reported_as_a_plain_er
     // Approve it, then try to deny it after it started: the denial is refused.
     agent
         .commands
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: call,
             decision: Decision::Approve { note: None },
         })
         .unwrap();
     agent
         .commands
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: call,
             decision: Decision::Deny { note: None },
         })

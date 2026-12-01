@@ -5,7 +5,7 @@
 //! prompts or the prompt failures moved; the new-Session step clears it.
 
 use super::{AgentState, AgentStore, agent_gone};
-use crate::agent::protocol::{Command, Decision, QuestionId, QuestionResponse};
+use crate::agent::protocol::{Action, Decision, QuestionId, QuestionResponse};
 use crate::agent::question::QuestionReply;
 use crate::agent::types::{ItemId, PromptFailure, PromptKey};
 use crate::ui::realm::prompts::{ItemState, Owner, PromptHead, PromptQueue, waiting_sessions};
@@ -147,14 +147,14 @@ impl AgentStore {
         if !open {
             return false;
         }
-        let command = scoped_to(
-            head.owner,
-            Command::ToolApproval {
+        let (Owner::Root(session_id) | Owner::Child(session_id)) = head.owner;
+        let sent = self.dispatch_to(
+            session_id,
+            Action::ToolApproval {
                 tool_item_id: id,
                 decision,
             },
         );
-        let sent = self.dispatch(command);
         if sent {
             self.state.prompts.queue.mark_sent(id);
         }
@@ -178,7 +178,7 @@ impl AgentStore {
             self.state.prompts.silenced = true;
             return ReplyOutcome::Dismissed;
         }
-        if self.dispatch(Command::QuestionResponse(response)) {
+        if self.dispatch(Action::QuestionResponse(response)) {
             self.state.prompts.queue.mark_sent(id.tool_item_id);
             self.state.prompts.failures.remove(&id.tool_item_id);
             return ReplyOutcome::Sent;
@@ -198,15 +198,6 @@ impl AgentStore {
     }
 }
 
-/// Wraps `command` so it reaches the loop of the session that owns the prompt.
-fn scoped_to(owner: Owner, command: Command) -> Command {
-    let (Owner::Root(session_id) | Owner::Child(session_id)) = owner;
-    Command::SessionCommand {
-        session_id,
-        command: Box::new(command),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,15 +206,18 @@ mod tests {
     use crate::agent::types::Session;
     use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
     use crate::ui::store::test_support::LiveFixture;
-    use tokio::sync::mpsc::UnboundedReceiver;
     use uuid::Uuid;
 
     const QUESTION_INPUT: &str =
         r#"{"questions":[{"id":"q","question":"Choose?","options":[{"label":"Yes"}]}]}"#;
 
-    fn store() -> (AgentStore, UnboundedReceiver<Command>, LiveFixture) {
+    fn store() -> (
+        AgentStore,
+        crate::ui::store::test_support::ActionReceiver,
+        LiveFixture,
+    ) {
         let fixture = LiveFixture::new();
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = crate::ui::store::test_support::command_channel();
         let mut store = AgentStore::new(fixture.view.clone(), tx);
         store.pin_root();
         (store, rx, fixture)
@@ -392,14 +386,14 @@ mod tests {
 
         assert!(store.decide(ids[0], approve()));
         assert_eq!(
-            rx.try_recv().unwrap(),
-            Command::SessionCommand {
-                session_id: root.id(),
-                command: Box::new(Command::ToolApproval {
+            rx.try_recv_to().unwrap(),
+            (
+                root.id(),
+                Action::ToolApproval {
                     tool_item_id: ids[0],
                     decision: approve()
-                })
-            }
+                }
+            )
         );
         assert_eq!(
             head_items(&store).unwrap().1,
@@ -476,9 +470,7 @@ mod tests {
 
         // The head's own call is scoped to the child that owns it.
         assert!(store.decide(child_ids[0], deny()));
-        let Command::SessionCommand { session_id, .. } = rx.try_recv().unwrap() else {
-            panic!("a child's decision is scoped to the child");
-        };
+        let (session_id, _) = rx.try_recv_to().unwrap();
         assert_eq!(session_id, child.id());
     }
 
@@ -524,7 +516,7 @@ mod tests {
         );
         assert!(matches!(
             rx.try_recv().unwrap(),
-            Command::QuestionResponse(_)
+            Action::QuestionResponse(_)
         ));
         // Sent, so it is no longer the open one; the next question is shown.
         assert_eq!(
@@ -603,7 +595,7 @@ mod tests {
         publish(&mut fixture, &mut store, &root, &[]);
         drop(rx);
         // The first send finds the Agent gone.
-        store.dispatch(Command::Cancel);
+        store.dispatch(Action::Cancel);
         assert!(agent_gone(store.state()));
 
         let outcome = store.reply(answer(&root, ids[0], QuestionReply::Declined {}));
@@ -628,7 +620,7 @@ mod tests {
         let (child, _) = approving(1);
         publish(&mut fixture, &mut store, &root, &[&child]);
         drop(rx);
-        store.dispatch(Command::Cancel);
+        store.dispatch(Action::Cancel);
 
         let outcome = store.reply(answer(&root, ids[0], QuestionReply::Declined {}));
 

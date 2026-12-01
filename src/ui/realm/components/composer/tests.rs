@@ -7,13 +7,12 @@ use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use tuirealm::props::Attribute;
 use tuirealm::state::StateValue;
 
-use crate::agent::protocol::Command;
+use crate::agent::protocol::Action;
 use crate::ui::store::agent::is_awaiting;
 use crate::ui::store::composer::CursorPlacement;
 use crate::ui::store::ui::{
     ActiveTheme, PickerKey, PickerRequest, UiAction, picker_keys, picker_open,
 };
-use tokio::sync::mpsc::UnboundedReceiver;
 
 /// A Composer with a Modal picker open (the Picker has the keys), which it must leave alone.
 fn composer_beside_modal() -> Composer {
@@ -26,8 +25,8 @@ fn composer_beside_modal() -> Composer {
 }
 
 /// A Composer whose Agent takes the Commands it sends, which the test reads from the receiver.
-fn sending_composer() -> (Composer, UnboundedReceiver<Command>) {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+fn sending_composer() -> (Composer, crate::ui::store::test_support::ActionReceiver) {
+    let (tx, rx) = crate::ui::store::test_support::command_channel();
     let composer = Composer::over(
         AgentStore::detached().with_sink(tx),
         ComposerStore::new(Arc::default()),

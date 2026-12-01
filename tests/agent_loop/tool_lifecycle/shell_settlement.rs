@@ -20,7 +20,7 @@ async fn shell_calls_continue_once_after_denial_failure_and_gated_success_settle
     );
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "run batch".into(),
         })
@@ -29,7 +29,7 @@ async fn shell_calls_continue_once_after_denial_failure_and_gated_success_settle
     for (index, call) in waiting.calls.iter().enumerate() {
         agent
             .commands
-            .send(Command::ToolApproval {
+            .send(Action::ToolApproval {
                 tool_item_id: call.tool_item_id,
                 decision: if index != 0 {
                     Decision::Approve { note: None }
@@ -113,7 +113,6 @@ async fn shell_calls_continue_once_after_denial_failure_and_gated_success_settle
 
 #[tokio::test]
 async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let workspace = tempfile::tempdir().unwrap();
     let marker = workspace.path().join("denied-marker");
@@ -151,6 +150,7 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
     let store = session_store(state.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..sh_workspace_config(
@@ -164,7 +164,7 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "do not run command".into(),
         })
@@ -184,7 +184,7 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
     let tool_item_id = provider_tool_items(&awaiting.turns()[1])[0].id();
 
     cmd_tx
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id,
             decision: Decision::Deny { note: None },
         })
@@ -234,7 +234,6 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
 
 #[tokio::test]
 async fn interrupted_shell_call_persists_partial_output_without_continuation() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
@@ -260,6 +259,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     let store = session_store(state.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..sh_workspace_config(
@@ -273,7 +273,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "start command".into(),
         })
@@ -292,7 +292,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     .await;
     let tool_item_id = provider_tool_items(&awaiting.turns()[1])[0].id();
     cmd_tx
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id,
             decision: Decision::Approve { note: None },
         })
@@ -304,7 +304,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
             .iter()
             .any(|chunk| matches!(chunk, ShellOutputChunk::Stdout(output) if output == "partial"))
     );
-    cmd_tx.send(Command::Cancel).unwrap();
+    cmd_tx.send(Action::Cancel).unwrap();
 
     let session = wait_for_snapshot(5_000, |session| {
         session
@@ -322,7 +322,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     );
 
     cmd_tx
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id,
             decision: Decision::Approve { note: None },
         })

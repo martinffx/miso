@@ -21,7 +21,7 @@ fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
         type_text(&mut model, query);
         send_key(&mut model, tuirealm::event::Key::Enter);
 
-        let Command::SubmitComposer {
+        let Action::SubmitComposer {
             submission_id,
             text: sent,
         } = rx
@@ -58,7 +58,7 @@ fn command_picker_help_opens_a_read_only_modal_that_hides_the_composer() {
 
     type_text(&mut model, "/");
     send_key(&mut model, tuirealm::event::Key::Enter);
-    let Command::SubmitComposer {
+    let Action::SubmitComposer {
         submission_id,
         text,
     } = rx.try_recv().unwrap()
@@ -214,7 +214,7 @@ fn help_picker_renders_minimal_shortcuts_only() {
 
 #[test]
 fn unknown_slash_submission_is_sent_raw() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -224,7 +224,7 @@ fn unknown_slash_submission_is_sent_raw() {
 
     assert!(matches!(
         rx.try_recv().unwrap(),
-        Command::SubmitComposer { text, .. } if text == "/unknown"
+        Action::SubmitComposer { text, .. } if text == "/unknown"
     ));
 }
 
@@ -276,7 +276,7 @@ fn picker_builtin_runs_without_the_draft_and_the_draft_survives() {
     assert_eq!(model.composer_text(), "/he fix the parser");
     send_key(&mut model, tuirealm::event::Key::Enter);
 
-    let Command::SubmitComposer {
+    let Action::SubmitComposer {
         submission_id,
         text,
     } = rx.try_recv().unwrap()
@@ -309,7 +309,7 @@ fn a_failed_picker_builtin_keeps_the_draft_and_unlocks_the_composer() {
     send_key(&mut model, tuirealm::event::Key::Home);
     type_text(&mut model, "/he");
     send_key(&mut model, tuirealm::event::Key::Enter);
-    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("submission")
     };
 

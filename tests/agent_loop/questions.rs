@@ -4,7 +4,7 @@ use crate::common::*;
 use chrono::Utc;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{Command, Decision, QuestionId, QuestionResponse};
+use miso::agent::protocol::{Action, Command, Decision, QuestionId, QuestionResponse};
 use miso::agent::question::QuestionReply;
 use miso::agent::types::{Session, ToolItemStatus, TurnStatus};
 use miso::config::ToolLimits;
@@ -45,15 +45,15 @@ fn done() -> StreamScript {
 fn submit(agent: &ShellTestAgent, text: &str) {
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: text.into(),
         })
         .unwrap();
 }
 
-fn decline(id: QuestionId) -> Command {
-    Command::QuestionResponse(QuestionResponse {
+fn decline(id: QuestionId) -> Action {
+    Action::QuestionResponse(QuestionResponse {
         id,
         reply: QuestionReply::Declined {},
     })
@@ -169,7 +169,7 @@ async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
         let id = response.id;
         agent
             .commands
-            .send(Command::QuestionResponse(response))
+            .send(Action::QuestionResponse(response))
             .unwrap();
         assert_eq!(next_question_failure().await, id);
     }
@@ -212,7 +212,7 @@ async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
     // Answering the last open question continues the response exactly once.
     agent
         .commands
-        .send(Command::QuestionResponse(QuestionResponse {
+        .send(Action::QuestionResponse(QuestionResponse {
             id: second,
             reply: serde_json::from_value(serde_json::json!({"outcome":"answered", "answers": {
                 "q":{"kind":"option", "option_index":0, "note":" keep café "}
@@ -286,7 +286,7 @@ async fn interrupting_withdraws_a_waiting_question_without_declining_it() {
     );
     submit(&agent, "ask");
     let (id, _) = wait_for_question().await;
-    agent.commands.send(Command::Cancel).unwrap();
+    agent.commands.send(Action::Cancel).unwrap();
     let stopped = wait_for_snapshot(5000, |s| {
         !s.has_open_tool_item() && s.asked_questions().is_empty()
     })
@@ -349,8 +349,8 @@ async fn a_new_session_withdraws_the_question_and_rejects_late_replies() {
     submit(&agent, "ask");
     let (id, _) = wait_for_question().await;
     submit(&agent, "/clear");
-    wait_for_snapshot(5000, |s| s.id() != id.session_id).await;
-    agent.commands.send(decline(id)).unwrap();
+    let fresh = wait_for_snapshot(5000, |s| s.id() != id.session_id).await;
+    agent.commands.send_to(fresh.id(), decline(id)).unwrap();
     assert_eq!(next_question_failure().await, id);
     assert_eq!(saved_status(&store, id).await, ToolItemStatus::Interrupted);
     flush_store(&store).await;
@@ -372,7 +372,7 @@ async fn shutdown_and_channel_closure_release_waiting_questions() {
         submit(&agent, "ask");
         let (id, _) = wait_for_question().await;
         match closure {
-            "shutdown" => agent.commands.send(Command::Shutdown).unwrap(),
+            "shutdown" => agent.commands.send_command(Command::Shutdown).unwrap(),
             "commands" => drop(agent.commands),
             _ => {
                 drop_view();
@@ -534,7 +534,7 @@ async fn question_supports_injected_custom_registry_in_custom_mode() {
     let (runtime, _session) = start_runtime(store, StartupSessionMode::New);
     let mut registry = miso::tool::ToolRegistry::default();
     registry.register(Arc::new(QuestionTool::new())).unwrap();
-    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (commands, command_rx) = root_channel(runtime.session().id());
     let observations = ProviderObservations::default();
     let task = tokio::spawn(run_agent_loop(LoopConfig {
         prompt_modes: PromptModeRegistry::with_configured(vec![
@@ -549,7 +549,7 @@ async fn question_supports_injected_custom_registry_in_custom_mode() {
         )
     }));
     commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "ask".into(),
         })
@@ -564,7 +564,7 @@ async fn question_supports_injected_custom_registry_in_custom_mode() {
         s.tool_item_status(id.tool_item_id) == Some(ToolItemStatus::Completed)
     })
     .await;
-    commands.send(Command::Shutdown).unwrap();
+    commands.send_command(Command::Shutdown).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), task)
         .await
         .unwrap()
@@ -631,7 +631,7 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
         let (id, _) = wait_for_question().await;
         agent
             .commands
-            .send(Command::QuestionResponse(QuestionResponse {
+            .send(Action::QuestionResponse(QuestionResponse {
                 id,
                 reply: serde_json::from_value(reply).unwrap(),
             }))
@@ -666,7 +666,7 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
         let (runtime, _recovered) =
             start_runtime(store.clone(), StartupSessionMode::Resume(id.session_id));
         let observations = ProviderObservations::default();
-        let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (commands, command_rx) = root_channel(runtime.session().id());
         let task = tokio::spawn(run_agent_loop(LoopConfig::new(
             command_rx,
             ScriptedProvider::new(vec![done()], observations.clone()),
@@ -674,7 +674,7 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
             Arc::new(miso::tool::ToolRegistry::default()),
         )));
         commands
-            .send(Command::SubmitComposer {
+            .send(Action::SubmitComposer {
                 submission_id: Uuid::new_v4(),
                 text: "continue".into(),
             })
@@ -690,7 +690,7 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
         assert!(observations.tool_names.lock().unwrap()[0].is_empty());
         let replay = observations.prompts.lock().unwrap()[0].clone();
         assert_eq!(question_output(&replay, "question_call"), expected);
-        commands.send(Command::Shutdown).unwrap();
+        commands.send_command(Command::Shutdown).unwrap();
         task.await.unwrap().unwrap();
     }
 }
@@ -733,7 +733,7 @@ async fn crash_recovery_withdraws_a_waiting_question_without_reopening_it() {
             .durable_snapshot(),
         recovered.durable_snapshot()
     );
-    resumed.commands.send(Command::Shutdown).unwrap();
+    resumed.commands.send_command(Command::Shutdown).unwrap();
     resumed.task.await.unwrap().unwrap();
     assert!(
         resumed.view.observe().asked_questions().is_empty(),
@@ -766,7 +766,7 @@ async fn questions_wait_behind_approvals_and_do_not_block_running_shell() {
     let shell_id = waiting.calls[0].tool_item_id;
     agent
         .commands
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: shell_id,
             decision: Decision::Approve { note: None },
         })
@@ -825,9 +825,9 @@ async fn a_reply_and_a_cancellation_in_either_order_leave_nothing_waiting() {
         let (id, _) = wait_for_question().await;
         let reply = decline(id);
         let commands = if cancel_first {
-            [Command::Cancel, reply]
+            [Action::Cancel, reply]
         } else {
-            [reply, Command::Cancel]
+            [reply, Action::Cancel]
         };
         for command in commands {
             agent.commands.send(command).unwrap();

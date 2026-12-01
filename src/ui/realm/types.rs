@@ -53,7 +53,7 @@ pub type RealmApp = Application<Id, UiMsg, tuirealm::event::NoUserEvent>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::protocol::Command;
+    use crate::agent::protocol::{Action, Command};
 
     #[test]
     fn component_ids_cover_initial_realm_components() {
@@ -70,17 +70,20 @@ mod tests {
     fn command_sink_alias_targets_existing_agent_command_protocol() {
         let (tx, mut rx): (
             AgentCommandSink,
-            tokio::sync::mpsc::UnboundedReceiver<Command>,
-        ) = tokio::sync::mpsc::unbounded_channel();
-        tx.send(Command::SubmitComposer {
-            submission_id: uuid::Uuid::nil(),
-            text: "hello".into(),
-        })
+            crate::ui::store::test_support::ActionReceiver,
+        ) = crate::ui::store::test_support::command_channel();
+        tx.send(Command::request(
+            uuid::Uuid::nil(),
+            Action::SubmitComposer {
+                submission_id: uuid::Uuid::nil(),
+                text: "hello".into(),
+            },
+        ))
         .unwrap();
 
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::SubmitComposer {
+            Action::SubmitComposer {
                 submission_id: uuid::Uuid::nil(),
                 text: "hello".into(),
             }

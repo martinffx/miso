@@ -1,5 +1,5 @@
 //! Raw Composer submissions resolved by the loop in each phase.
-use super::harness::{ChannelProvider, LoopHarness};
+use super::harness::{ChannelProvider, LoopHarness, RootCommands, root_channel};
 use super::*;
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::types::Turn;
@@ -13,7 +13,7 @@ fn inert_provider() -> ChannelProvider {
 
 fn submit(harness: &LoopHarness, text: &str) -> SubmissionId {
     let submission_id = uuid::Uuid::new_v4();
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id,
         text: text.into(),
     });
@@ -288,7 +288,7 @@ struct Forwarded {
     _dir: tempfile::TempDir,
     store: crate::session_store::SessionStore,
     root: uuid::Uuid,
-    commands: mpsc::UnboundedSender<Command>,
+    commands: RootCommands,
     /// The root Session as the UI reads it.
     view: crate::agent::live_session::SessionView,
     flush: crate::agent::live_session::FlushHandle,
@@ -307,7 +307,7 @@ fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded
     let flush = runtime.flush_handle();
     let session = session_view.observe();
     let root = session.id();
-    let (commands, input) = mpsc::unbounded_channel();
+    let (commands, input) = root_channel(runtime.session().id());
     tokio::spawn(async move {
         let _ = run_agent_loop(LoopConfig::new(
             input,
@@ -339,7 +339,7 @@ async fn assert_clear_acknowledged_under_new_root(forwarded: &mut Forwarded, old
     let id = uuid::Uuid::new_v4();
     forwarded
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: id,
             text: "/clear".into(),
         })
@@ -368,7 +368,7 @@ async fn clear_while_idle_starts_a_session_and_is_acknowledged_by_the_new_root()
     let hello = uuid::Uuid::new_v4();
     forwarded
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: hello,
             text: "hello".into(),
         })
@@ -399,7 +399,7 @@ async fn clear_while_streaming_interrupts_persists_and_is_acknowledged_by_the_ne
     let mut forwarded = forwarded_root(ChannelProvider(streams_tx));
     forwarded
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "hello".into(),
         })
@@ -428,7 +428,7 @@ async fn clear_during_the_startup_gap_replaces_the_session_without_an_orphaned_s
     let hello = uuid::Uuid::new_v4();
     forwarded
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: hello,
             text: "hello".into(),
         })
@@ -467,7 +467,7 @@ async fn quit_during_the_startup_gap_persists_the_recovered_user_turn_as_ready()
         answer(&mut harness, id).await,
         Ok(AcceptedSubmission::Builtin(Builtin::Exit))
     );
-    harness.send(Command::Shutdown);
+    harness.send_command(Command::Shutdown);
     harness.run_ended().await.expect("loop exits cleanly");
     let session = harness.record(harness.id).await;
     assert!(
@@ -493,7 +493,7 @@ async fn quit_and_exit_are_acknowledged_and_the_parent_shuts_the_loop_down() {
             Ok(AcceptedSubmission::Builtin(Builtin::Exit)),
             "{text}"
         );
-        harness.send(Command::Shutdown);
+        harness.send_command(Command::Shutdown);
         harness.run_ended().await.expect("loop exits cleanly");
     }
 }
@@ -518,7 +518,7 @@ async fn quit_while_streaming_interrupts_persists_and_ends_the_loop() {
         answer(&mut harness, id).await,
         Ok(AcceptedSubmission::Builtin(Builtin::Exit))
     );
-    harness.send(Command::Shutdown);
+    harness.send_command(Command::Shutdown);
     harness.run_ended().await.expect("loop exits cleanly");
     assert!(matches!(
         harness.record(harness.id).await.turns().get(1).map(|turn| &**turn),

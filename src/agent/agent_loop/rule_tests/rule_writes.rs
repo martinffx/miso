@@ -7,7 +7,7 @@ async fn add_rules_persists_and_permits_next_call() {
     let (mut harness, permissions) = root_with_rules(ShellRules::default(), ShellRules::default());
     assert!(!permits(&permissions, &["make", "all"]));
 
-    harness.send(Command::AddSessionShellRules(vec![
+    harness.send(Action::AddSessionShellRules(vec![
         rule("make *"),
         rule("make  *"),
     ]));
@@ -26,7 +26,7 @@ async fn add_rules_persists_and_permits_next_call() {
         "the durable record carries the deduplicated rule"
     );
 
-    harness.send(Command::RemoveSessionShellRule(rule("make *")));
+    harness.send(Action::RemoveSessionShellRule(rule("make *")));
     harness.session_until(snapshot_with_rules(0)).await;
     assert!(!permits(&permissions, &["make", "all"]));
     assert!(harness.record(harness.id).await.shell_rules().is_empty());
@@ -35,12 +35,12 @@ async fn add_rules_persists_and_permits_next_call() {
 #[tokio::test]
 async fn removing_an_absent_rule_changes_nothing() {
     let (mut harness, permissions) = root_with_rules(ShellRules::default(), rules(&["make *"]));
-    harness.send(Command::AddSessionShellRules(vec![rule("make *")]));
+    harness.send(Action::AddSessionShellRules(vec![rule("make *")]));
     harness.session_until(snapshot_with_rules(1)).await;
 
-    harness.send(Command::RemoveSessionShellRule(rule("make")));
+    harness.send(Action::RemoveSessionShellRule(rule("make")));
     // The no-op sends no snapshot; a following change proves the loop is still serving commands.
-    harness.send(Command::AddSessionShellRules(vec![rule("just *")]));
+    harness.send(Action::AddSessionShellRules(vec![rule("just *")]));
     harness.session_until(snapshot_with_rules(2)).await;
     assert!(permits(&permissions, &["make", "all"]));
     assert!(permits(&permissions, &["just", "build"]));
@@ -53,7 +53,7 @@ async fn over_bound_add_reports_error_and_keeps_loop_running() {
         .map(|n| rule(&format!("cmd{n}")))
         .collect();
 
-    harness.send(Command::AddSessionShellRules(too_many));
+    harness.send(Action::AddSessionShellRules(too_many));
     let published = harness
         .session_until(|session| session.live().error().is_some())
         .await;
@@ -62,7 +62,7 @@ async fn over_bound_add_reports_error_and_keeps_loop_running() {
     assert!(!permits(&permissions, &["cmd0"]));
 
     // The loop is still serving commands, and nothing was stored.
-    harness.send(Command::AddSessionShellRules(vec![rule("make *")]));
+    harness.send(Action::AddSessionShellRules(vec![rule("make *")]));
     harness.session_until(snapshot_with_rules(1)).await;
     assert!(permits(&permissions, &["make", "all"]));
     assert_eq!(
@@ -93,7 +93,7 @@ async fn add_and_remove_session_rule_while_streaming() {
             writer,
         },
     );
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: ("hello").into(),
     });
@@ -103,7 +103,7 @@ async fn add_and_remove_session_rule_while_streaming() {
         .expect("a provider call starts")
         .expect("stream handle");
 
-    harness.send(Command::AddSessionShellRules(vec![rule("make *")]));
+    harness.send(Action::AddSessionShellRules(vec![rule("make *")]));
     harness.session_until(snapshot_with_rules(1)).await;
     assert!(permits(&permissions, &["make", "all"]));
     assert_eq!(
@@ -116,10 +116,10 @@ async fn add_and_remove_session_rule_while_streaming() {
         1
     );
 
-    harness.send(Command::RemoveSessionShellRule(rule("make *")));
+    harness.send(Action::RemoveSessionShellRule(rule("make *")));
     harness.session_until(snapshot_with_rules(0)).await;
     assert!(!permits(&permissions, &["make", "all"]));
 
-    harness.send(Command::Shutdown);
+    harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();
 }

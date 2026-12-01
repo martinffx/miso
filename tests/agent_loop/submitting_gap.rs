@@ -3,7 +3,7 @@ use chrono::Utc;
 use futures::stream;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptProjection;
-use miso::agent::protocol::Command;
+use miso::agent::protocol::{Action, Command};
 use miso::agent::types::apply_settings;
 use miso::agent::types::{CallSettings, TurnStatus, UserTurnStatus};
 use miso::provider::trait_def::Provider;
@@ -15,12 +15,12 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         BlockingStartupProvider,
@@ -29,7 +29,7 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
     ));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "hello".into(),
         })
@@ -52,12 +52,12 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
 
 #[tokio::test]
 async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_turn() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let settings = CallSettings::with_model("openai/gpt-startup".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -67,13 +67,13 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     ));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "hello".into(),
         })
         .unwrap();
     let submitting = wait_for_snapshot(500, |session| session.turns().len() == 1).await;
-    cmd_tx.send(Command::Cancel).unwrap();
+    cmd_tx.send(Action::Cancel).unwrap();
 
     let cancelled = wait_for_snapshot(500, |session| {
         session.turns().len() == 1 && !session.is_in_flight() && session.has_ready_user_turn()
@@ -100,7 +100,6 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
 
 #[tokio::test]
 async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let stream_ready = Arc::new(Notify::new());
     let provider = ImmediatePendingStreamProvider {
@@ -112,11 +111,12 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "hello".into(),
         })
@@ -124,7 +124,7 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     let submitting = wait_for_snapshot(500, |session| session.has_submitting_user_turn()).await;
     stream_ready.notified().await;
 
-    cmd_tx.send(Command::Cancel).unwrap();
+    cmd_tx.send(Action::Cancel).unwrap();
 
     let cancelled = wait_for_snapshot(500, |session| {
         !session.has_submitting_user_turn() && session.has_ready_user_turn()
@@ -143,12 +143,12 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
 
 #[tokio::test]
 async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let settings = CallSettings::with_model("openai/gpt-startup".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -158,7 +158,7 @@ async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() 
     ));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "hello".into(),
         })
@@ -166,7 +166,7 @@ async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() 
     let submitting = wait_for_snapshot(500, |session| session.turns().len() == 1).await;
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "/clear".into(),
         })
@@ -186,12 +186,12 @@ async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() 
 
 #[tokio::test]
 async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_restart() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -201,14 +201,14 @@ async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_rest
     ));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "hello".into(),
         })
         .unwrap();
     let submitting = wait_for_snapshot(500, |session| session.turns().len() == 1).await;
 
-    cmd_tx.send(Command::Shutdown).unwrap();
+    cmd_tx.send_command(Command::Shutdown).unwrap();
     let _ = handle.await;
 
     flush_store(&store).await;
@@ -254,13 +254,13 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
         }
     }
 
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let stream_count = Arc::new(Mutex::new(0));
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -273,7 +273,7 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
 
     let first_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: first_submission,
             text: "first".into(),
         })
@@ -285,7 +285,7 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
 
     let startup_gap_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: startup_gap_submission,
             text: "second".into(),
         })
@@ -299,7 +299,7 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
     .await;
     tokio::task::yield_now().await;
 
-    cmd_tx.send(Command::Cancel).unwrap();
+    cmd_tx.send(Action::Cancel).unwrap();
     let _ = wait_for_snapshot(500, |session| {
         !session.is_in_flight()
             && !session.has_submitting_user_turn()
@@ -318,7 +318,6 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
 
 #[tokio::test]
 async fn first_text_event_marks_submitting_user_turn_done() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
             ProviderEvent::TextDelta("hello".to_string()),
@@ -333,11 +332,12 @@ async fn first_text_event_marks_submitting_user_turn_done() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "prompt".into(),
         })
@@ -360,7 +360,6 @@ async fn first_text_event_marks_submitting_user_turn_done() {
 
 #[tokio::test]
 async fn provider_done_as_first_event_marks_submitting_user_turn_done() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![ProviderEvent::Done {
             stop_reason: StopReason::EndTurn,
@@ -372,11 +371,12 @@ async fn provider_done_as_first_event_marks_submitting_user_turn_done() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "prompt".into(),
         })
@@ -399,7 +399,6 @@ async fn provider_done_as_first_event_marks_submitting_user_turn_done() {
 
 #[tokio::test]
 async fn provider_error_before_first_event_reverts_submitting_to_ready() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![ProviderEvent::Error(
             ProviderError::Api {
@@ -415,11 +414,12 @@ async fn provider_error_before_first_event_reverts_submitting_to_ready() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "prompt".into(),
         })
@@ -444,7 +444,6 @@ async fn provider_error_before_first_event_reverts_submitting_to_ready() {
 
 #[tokio::test]
 async fn stream_end_before_first_event_does_not_create_empty_interrupted_assistant_turn() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![])],
         ProviderObservations::default(),
@@ -454,11 +453,12 @@ async fn stream_end_before_first_event_does_not_create_empty_interrupted_assista
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "prompt".into(),
         })
@@ -480,7 +480,6 @@ async fn stream_end_before_first_event_does_not_create_empty_interrupted_assista
 
 #[tokio::test]
 async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(vec![StreamScript::Finite(vec![])], observations.clone());
     let dir = tempfile::tempdir().unwrap();
@@ -499,6 +498,7 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
         StartupSessionMode::Resume(record.id()),
         settings.clone(),
     );
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
@@ -509,7 +509,7 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
     );
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "follow up".into(),
         })

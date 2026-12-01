@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn typed_and_pasted_agent_mentions_submit_the_same_unnormalized_text() {
     for paste in [false, true] {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::ui::store::test_support::command_channel();
         let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts {
             agent: AgentStore::detached().with_sink(tx),
             clock: system_clock(),
@@ -23,7 +23,7 @@ fn typed_and_pasted_agent_mentions_submit_the_same_unnormalized_text() {
             send_key(&mut model, tuirealm::event::Key::Esc);
         }
         send_key(&mut model, tuirealm::event::Key::Enter);
-        let Command::SubmitComposer {
+        let Action::SubmitComposer {
             text: submitted, ..
         } = rx.try_recv().unwrap()
         else {
@@ -44,7 +44,7 @@ fn typed_and_pasted_agent_mentions_submit_the_same_unnormalized_text() {
 #[test]
 fn typed_and_pasted_agent_mentions_select_without_launching() {
     for paste in [false, true] {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::ui::store::test_support::command_channel();
         let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts {
             agent: AgentStore::detached().with_sink(tx),
             clock: system_clock(),
@@ -69,7 +69,7 @@ fn typed_and_pasted_agent_mentions_select_without_launching() {
 
 #[test]
 fn selecting_file_reference_replaces_active_token_without_submitting() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let temp = TempDir::new().unwrap();
     write_file(temp.path(), "src/main.rs");
     let clock = FakeClock::new();

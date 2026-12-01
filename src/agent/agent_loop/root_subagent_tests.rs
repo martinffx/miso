@@ -1,4 +1,4 @@
-use super::harness::{HoldTool, LoopHarness, seed};
+use super::harness::{HoldTool, LoopHarness, RootCommands, root_channel, seed};
 use super::root_subagents::CoordinatorFactory;
 use super::*;
 use crate::agent::live_session::{SessionView, StartupSessionMode};

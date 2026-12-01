@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn skill_picker_inserts_without_submitting_and_shows_hints_and_diagnostics() {
     let root = tempfile::tempdir().unwrap();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut opts =
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
             screen_height: Some(24),
@@ -66,7 +66,7 @@ fn skill_picker_inserts_without_submitting_and_shows_hints_and_diagnostics() {
 #[test]
 fn skill_submissions_are_sent_raw_for_the_agent_to_resolve() {
     let root = tempfile::tempdir().unwrap();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut opts = RuntimeOpts::test(crate::ui::theme::default_theme());
     opts.agent = AgentStore::detached().with_sink(tx);
     opts.selection_metadata.skills = test_skills(root.path());
@@ -74,7 +74,7 @@ fn skill_submissions_are_sent_raw_for_the_agent_to_resolve() {
     // Even a disabled Skill is sent: only the Agent decides, and rejects it there.
     for text in ["/hidden", "/skill:help @file arguments"] {
         model.submit_composer(text.into());
-        let Command::SubmitComposer {
+        let Action::SubmitComposer {
             submission_id,
             text: sent,
         } = rx.try_recv().unwrap()

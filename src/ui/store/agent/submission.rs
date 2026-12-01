@@ -2,7 +2,7 @@
 //! ID picked and sent but not yet in the Session.
 
 use super::{AgentState, AgentStore};
-use crate::agent::protocol::Command;
+use crate::agent::protocol::Action;
 use crate::config::{ModelId, ProviderKind};
 use crate::ui::realm::types::{AwaitingSubmission, SubmissionSource};
 use uuid::Uuid;
@@ -27,7 +27,7 @@ impl AgentStore {
     /// None when the Agent is gone: nothing is awaited, and the link says so.
     pub(crate) fn submit(&mut self, text: String, source: SubmissionSource) -> Option<Uuid> {
         let id = Uuid::new_v4();
-        self.dispatch(Command::SubmitComposer {
+        self.dispatch(Action::SubmitComposer {
             submission_id: id,
             text,
         });
@@ -67,7 +67,7 @@ impl AgentStore {
             None => (startup_provider, false),
         };
         let same_provider = provider == Some(model_id.provider());
-        if !self.dispatch(Command::SetModel(model_id.clone())) {
+        if !self.dispatch(Action::SetModel(model_id.clone())) {
             return false;
         }
         // Selecting the model in force publishes nothing, so no change would clear it, unless an
@@ -101,11 +101,14 @@ mod tests {
     use crate::agent::protocol::AgentError;
     use crate::agent::types::apply_model;
     use crate::ui::store::test_support::LiveFixture;
-    use tokio::sync::mpsc::UnboundedReceiver;
 
-    fn store() -> (AgentStore, UnboundedReceiver<Command>, LiveFixture) {
+    fn store() -> (
+        AgentStore,
+        crate::ui::store::test_support::ActionReceiver,
+        LiveFixture,
+    ) {
         let fixture = LiveFixture::new();
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = crate::ui::store::test_support::command_channel();
         let mut store = AgentStore::new(fixture.view.clone(), tx);
         store.pin_root();
         (store, rx, fixture)
@@ -129,7 +132,7 @@ mod tests {
 
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::SubmitComposer {
+            Action::SubmitComposer {
                 submission_id: id,
                 text: "hi".into()
             }
@@ -179,7 +182,7 @@ mod tests {
         let other = model_other_than_current(&fixture);
 
         assert!(store.set_model(other.clone(), None));
-        assert_eq!(rx.try_recv().unwrap(), Command::SetModel(other.clone()));
+        assert_eq!(rx.try_recv().unwrap(), Action::SetModel(other.clone()));
         assert_eq!(pending_model(store.state()), Some(&other));
 
         store.settle_pending_model();
@@ -231,7 +234,7 @@ mod tests {
     #[test]
     fn before_the_first_session_the_startup_provider_decides_whether_a_pick_shows() {
         let mut store = AgentStore::detached();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = crate::ui::store::test_support::command_channel();
         store = store.with_sink(tx);
         let model: ModelId = "openai/gpt-5.5".parse().unwrap();
 

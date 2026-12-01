@@ -133,13 +133,13 @@ pub(crate) async fn assert_restoration_record_kept_if_present(store: &SessionSto
 /// Sends the acknowledgment the UI sends for `restored`'s batch, waits for the Agent to publish
 /// it, then asserts the record is gone.
 pub(crate) async fn acknowledge_restorations_and_assert_no_empty_root(
-    commands: &tokio::sync::mpsc::UnboundedSender<Command>,
+    commands: &RootCommands,
     restored: &Session,
     store: &SessionStore,
 ) {
     assert_restoration_record_kept_if_present(store, restored.id()).await;
     commands
-        .send(Command::AcknowledgeRestoration {
+        .send(Action::AcknowledgeRestoration {
             session_id: restored.id(),
             turn_ids: restored
                 .pending_restorations()

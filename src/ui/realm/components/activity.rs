@@ -139,7 +139,7 @@ mod tests {
     #[test]
     fn an_unchanged_frame_reuses_the_text_and_a_spinner_tick_rebuilds_it() {
         let ui = Shared::new(UiStore::default());
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = crate::ui::store::test_support::command_channel();
         let agent = Shared::new(AgentStore::detached().with_sink(tx));
         let mut row = ActivityRow::new(
             agent.clone(),

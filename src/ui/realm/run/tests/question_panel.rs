@@ -132,13 +132,13 @@ fn a_question_over_a_draft_takes_the_keyboard_and_gives_it_back() {
 
 #[test]
 fn question_focus_survives_delayed_composer_acknowledgment() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
     .unwrap();
     model.submit_composer("sent".into());
-    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer")
     };
     present_question(&mut model);
@@ -169,7 +169,7 @@ fn fail_question_published(
 #[test]
 fn question_submission_is_correlated_locked_and_retained_on_failure() {
     use crate::agent::protocol::{AgentError, QuestionResponse};
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<FakeTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme())
             .with_terminal(FakeTerminal {
@@ -183,7 +183,7 @@ fn question_submission_is_correlated_locked_and_retained_on_failure() {
     question_key(&mut model, tuirealm::event::Key::Tab);
     question_key(&mut model, tuirealm::event::Key::Char('é'));
     question_key(&mut model, tuirealm::event::Key::Enter);
-    let Command::QuestionResponse(response) = rx.try_recv().unwrap() else {
+    let Action::QuestionResponse(response) = rx.try_recv().unwrap() else {
         panic!()
     };
     assert_eq!(response.id, id);
@@ -208,7 +208,7 @@ fn question_submission_is_correlated_locked_and_retained_on_failure() {
     question_key(&mut model, tuirealm::event::Key::Enter);
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::QuestionResponse(QuestionResponse {
+        Action::QuestionResponse(QuestionResponse {
             id,
             reply: response.reply
         })
@@ -327,7 +327,7 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
 
 #[test]
 fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
-    let (commands, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (commands, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<FakeTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme())
             .with_terminal(FakeTerminal {
@@ -339,7 +339,7 @@ fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
     .unwrap();
     present_question(&mut model);
     question_key(&mut model, tuirealm::event::Key::Enter);
-    assert!(matches!(rx.try_recv(), Ok(Command::QuestionResponse(_))));
+    assert!(matches!(rx.try_recv(), Ok(Action::QuestionResponse(_))));
     drop(rx);
     model.disconnect_agent();
     let message =
@@ -420,13 +420,13 @@ fn question_replacement_session_rejects_obsolete_events() {
     assert!(frame_text(&mut model).contains("── Question "));
     assert_eq!(model.app.focus(), Some(&Id::Question));
     question_key(&mut model, tuirealm::event::Key::Enter);
-    assert!(matches!(rx.try_recv(), Ok(Command::QuestionResponse(r)) if r.id == new_id));
+    assert!(matches!(rx.try_recv(), Ok(Action::QuestionResponse(r)) if r.id == new_id));
 }
 
 #[test]
 fn question_command_disconnect_and_dismissal_never_send_cancel() {
     use crate::agent::protocol::QuestionResponse;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme())
             .with_terminal(FakeTerminal {
@@ -441,7 +441,7 @@ fn question_command_disconnect_and_dismissal_never_send_cancel() {
     question_key(&mut model, tuirealm::event::Key::Esc);
     assert!(matches!(
         rx.try_recv().unwrap(),
-        Command::QuestionResponse(QuestionResponse {
+        Action::QuestionResponse(QuestionResponse {
             reply: crate::agent::question::QuestionReply::Declined {},
             ..
         })

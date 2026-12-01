@@ -97,7 +97,7 @@ fn editing_the_composer_disarms_the_exit_prompt() {
 
 #[test]
 fn running_a_built_in_from_the_command_picker_disarms_the_exit_prompt() {
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -205,7 +205,7 @@ fn theme_change_keeps_the_mode_line_text() {
 
 #[test]
 fn input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -217,7 +217,7 @@ fn input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick() {
         "x".repeat(crate::input_limits::MAX_USER_INPUT_CHARS + 1),
         SubmissionSource::Picker,
     );
-    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("submission");
     };
     model.fail_published(
@@ -261,7 +261,7 @@ fn esc_inside_the_exit_window_does_not_confirm_the_exit() {
 
 #[test]
 fn esc_still_cancels_active_work() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -270,7 +270,7 @@ fn esc_still_cancels_active_work() {
 
     esc(&mut model);
 
-    assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+    assert_eq!(rx.try_recv().unwrap(), Action::Cancel);
     assert_eq!(activity_text(&model), "interrupted");
 }
 

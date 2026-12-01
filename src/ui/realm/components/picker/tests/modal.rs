@@ -52,7 +52,7 @@ impl Fixture {
         }
     }
 
-    fn sent_commands(&mut self) -> Vec<Command> {
+    fn sent_commands(&mut self) -> Vec<Action> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
     }
 
@@ -90,7 +90,7 @@ fn providers(openrouter: CredentialStatus) -> Vec<ProviderEntry> {
 /// A Picker over an Agent whose root lists one running child, `Reviewer`.
 fn with_a_running_child() -> (Fixture, LiveFixture, uuid::Uuid) {
     let mut live = LiveFixture::new();
-    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, sent) = crate::ui::store::test_support::command_channel();
     let mut agent = AgentStore::new(live.view.clone(), tx);
     let child = child_with_outcome(live.live.session(), "Reviewer", None);
     publish_child(&mut live, &mut agent, child.clone());
@@ -106,7 +106,7 @@ fn selecting_a_model_sends_set_model_and_closes() {
     fixture.presses(Key::Down);
     fixture.presses(Key::Enter);
 
-    let Command::SetModel(_) = fixture.sent.try_recv().expect("a model was chosen") else {
+    let Action::SetModel(_) = fixture.sent.try_recv().expect("a model was chosen") else {
         panic!("expected SetModel");
     };
     assert!(!fixture.is_open());
@@ -120,7 +120,7 @@ fn selecting_a_mode_sends_set_mode_and_closes() {
     fixture.presses(Key::Down);
     fixture.presses(Key::Enter);
 
-    assert_eq!(fixture.sent_commands(), [Command::SetMode("plan".into())]);
+    assert_eq!(fixture.sent_commands(), [Action::SetMode("plan".into())]);
     assert!(!fixture.is_open());
 }
 
@@ -145,7 +145,7 @@ fn the_modals_start_on_the_current_row() {
     fixture.presses(Key::Enter);
     assert_eq!(
         fixture.sent_commands(),
-        [Command::SetMode("code".into())],
+        [Action::SetMode("code".into())],
         "no key moved off the current mode"
     );
 }
@@ -443,7 +443,7 @@ fn the_providers_chain_picks_a_provider_then_one_of_its_models() {
         fixture.sent_commands(),
         ["openrouter/moonshotai/kimi-k3.1-pro"
             .parse()
-            .map(Command::SetModel)
+            .map(Action::SetModel)
             .unwrap()]
     );
     assert!(!fixture.is_open());

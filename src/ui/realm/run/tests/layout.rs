@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn validation_model_can_hold_command_sink_and_agent_view_together() {
-    let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (command_tx, mut command_rx) = crate::ui::store::test_support::command_channel();
     let mut session = Session::default();
     session
         .turns_mut_for_test()
@@ -17,7 +17,7 @@ fn validation_model_can_hold_command_sink_and_agent_view_together() {
     model.submit_composer("hello".to_string());
     assert!(matches!(
         command_rx.try_recv().unwrap(),
-        Command::SubmitComposer { text, .. } if text == "hello"
+        Action::SubmitComposer { text, .. } if text == "hello"
     ));
     model.observe_agent();
     assert_eq!(model.turn_summary(), TurnSummary::Streaming);

@@ -93,7 +93,7 @@ fn question_drafts_do_not_survive_a_new_session() {
 /// Submits `draft` from the Composer and returns the submission id the Agent was sent.
 fn submit_draft(
     model: &mut Runtime<RealmTerminal>,
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    rx: &mut crate::ui::store::test_support::ActionReceiver,
     draft: &str,
 ) -> uuid::Uuid {
     model
@@ -102,7 +102,7 @@ fn submit_draft(
         .unwrap()
         .on(&tuirealm::event::Event::Paste(draft.into()));
     model.submit_composer(draft.into());
-    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer");
     };
     submission_id
@@ -118,9 +118,9 @@ fn reject_restored_user_turn(session: &mut Session, text: &str) {
 
 fn sink_realm_model() -> (
     Runtime<RealmTerminal>,
-    tokio::sync::mpsc::UnboundedReceiver<Command>,
+    crate::ui::store::test_support::ActionReceiver,
 ) {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = crate::ui::store::test_support::command_channel();
     let model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -144,7 +144,7 @@ fn restorations_appear_in_the_publish_that_accepts_the_submission() {
     assert_eq!(model.composer_text(), "restored");
     assert!(matches!(
         rx.try_recv().unwrap(),
-        Command::AcknowledgeRestoration { .. }
+        Action::AcknowledgeRestoration { .. }
     ));
 }
 

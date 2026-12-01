@@ -270,7 +270,7 @@ mod tests {
     impl Fixture {
         fn new(todos: Vec<TodoItem>) -> Self {
             let live = LiveFixture::new();
-            let (sink, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let (sink, _rx) = crate::ui::store::test_support::command_channel();
             let agent = Shared::new(AgentStore::new(live.view.clone(), sink));
             let ui = Shared::<UiStore>::default();
             let checklist = Checklist::new(agent, ui.clone());

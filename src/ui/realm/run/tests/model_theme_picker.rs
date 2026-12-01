@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn model_selection_sends_set_model() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::new_test(RuntimeOpts {
         agent: AgentStore::detached().with_sink(tx),
         clock: system_clock(),
@@ -34,7 +34,7 @@ fn model_selection_sends_set_model() {
 
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::SetModel("openai/gpt-5.6-luna".parse().unwrap())
+        Action::SetModel("openai/gpt-5.6-luna".parse().unwrap())
     );
     // The picker listed the old model; the Status Bar now shows the pending one.
     let frame = frame_text(&mut model);
@@ -101,7 +101,7 @@ fn current_selection_marker_appears_in_model_and_theme_row_data() {
 
 #[test]
 fn theme_selection_does_not_send_an_agent_command() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -158,7 +158,7 @@ fn theme_selection_updates_live_component_styles() {
 
 #[test]
 fn model_picker_select_preserves_current_selection_by_default() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts {
         agent: AgentStore::detached().with_sink(tx),
         clock: system_clock(),
@@ -186,7 +186,7 @@ fn model_picker_select_preserves_current_selection_by_default() {
 
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::SetModel("openai/custom/model".parse().unwrap())
+        Action::SetModel("openai/custom/model".parse().unwrap())
     );
 }
 
@@ -205,7 +205,7 @@ fn theme_picker_select_preserves_current_selection_by_default() {
 
 #[test]
 fn reopening_model_picker_before_snapshot_uses_pending_selection() {
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::new_test(RuntimeOpts {
         agent: AgentStore::detached().with_sink(tx),
         clock: system_clock(),
@@ -253,7 +253,7 @@ fn reopening_model_picker_before_snapshot_uses_pending_selection() {
 
 #[test]
 fn failed_model_send_does_not_set_pending_selection() {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = crate::ui::store::test_support::command_channel();
     drop(rx);
     let mut model = Runtime::new_test(RuntimeOpts {
         agent: AgentStore::detached().with_sink(tx),

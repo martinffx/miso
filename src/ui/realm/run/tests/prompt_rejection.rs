@@ -12,14 +12,14 @@ fn a_second_esc_on_a_child_prompt_sends_no_command_and_does_not_cancel_the_root_
 
     harness.esc();
     assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: child,
-            command: Box::new(Command::ToolApproval {
+        harness.requests(),
+        vec![(
+            child,
+            Action::ToolApproval {
                 tool_item_id: item,
                 decision: Decision::Deny { note: None },
-            })
-        }]
+            }
+        )]
     );
 
     // The denial is still on its way: nothing is sent again, and the root's turn is left alone.
@@ -148,14 +148,14 @@ fn a_prompt_over_an_empty_composer_takes_focus_and_enter_commits_once() {
     // Option 1 is the highlighted one, and a repeated Enter before the next frame decides
     // nothing more.
     assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: root,
-            command: Box::new(Command::ToolApproval {
+        harness.requests(),
+        vec![(
+            root,
+            Action::ToolApproval {
                 tool_item_id: item,
                 decision: Decision::Approve { note: None },
-            })
-        }]
+            }
+        )]
     );
 }
 
@@ -226,8 +226,8 @@ fn keys_answer_a_prompt_over_a_draft_and_the_draft_is_still_there_after() {
     assert!(
         matches!(
             commands.as_slice(),
-            [Command::SessionCommand { command, .. }]
-                if matches!(**command, Command::ToolApproval { tool_item_id, decision: Decision::Approve { .. } } if tool_item_id == call)
+            [command]
+                if matches!(command, Action::ToolApproval { tool_item_id, decision: Decision::Approve { .. } } if *tool_item_id == call)
         ),
         "{commands:?}"
     );
@@ -248,13 +248,13 @@ fn esc_on_a_child_prompt_over_a_draft_denies_its_call_and_keeps_the_draft() {
 
     harness.key(tuirealm::event::Key::Esc);
 
-    let commands = harness.commands();
+    let commands = harness.requests();
     assert!(
         matches!(
             commands.as_slice(),
-            [Command::SessionCommand { session_id, command }]
+            [(session_id, command)]
                 if *session_id == child
-                    && matches!(**command, Command::ToolApproval { decision: Decision::Deny { .. }, .. })
+                    && matches!(command, Action::ToolApproval { decision: Decision::Deny { .. }, .. })
         ),
         "{commands:?}"
     );
@@ -273,13 +273,7 @@ fn esc_on_a_root_prompt_over_a_draft_cancels_the_turn_and_keeps_the_draft() {
 
     harness.key(tuirealm::event::Key::Esc);
 
-    assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: root,
-            command: Box::new(Command::Cancel),
-        }]
-    );
+    assert_eq!(harness.requests(), vec![(root, Action::Cancel)]);
     assert_eq!(harness.model.composer_text(), "x");
 }
 
@@ -307,8 +301,8 @@ fn a_prompt_over_the_inspector_is_visible_and_answerable() {
     assert!(
         matches!(
             commands.as_slice(),
-            [Command::SessionCommand { command, .. }]
-                if matches!(**command, Command::ToolApproval { tool_item_id, decision: Decision::Approve { .. } } if tool_item_id == call)
+            [command]
+                if matches!(command, Action::ToolApproval { tool_item_id, decision: Decision::Approve { .. } } if *tool_item_id == call)
         ),
         "{commands:?}"
     );

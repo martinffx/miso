@@ -60,7 +60,7 @@ fn a_built_in_run_from_the_command_picker_is_not_recorded() {
     let (mut model, mut rx) = sink_model();
     type_text(&mut model, "/");
     send_key(&mut model, tuirealm::event::Key::Enter);
-    let Command::SubmitComposer {
+    let Action::SubmitComposer {
         submission_id,
         text,
     } = rx.try_recv().unwrap()
@@ -238,7 +238,7 @@ fn down_after_clearing_a_recalled_entry_does_not_restore_the_old_draft() {
 fn history_intents_are_ignored_while_the_composer_is_not_free() {
     let ignored = |setup: &dyn Fn(
         &mut Runtime<FakeTerminal>,
-        &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+        &mut crate::ui::store::test_support::ActionReceiver,
     )| {
         let (mut model, mut rx) = sink_model();
         submit_and_accept(&mut model, &mut rx, "earlier");

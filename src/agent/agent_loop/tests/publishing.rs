@@ -79,7 +79,7 @@ async fn the_session_is_published_when_the_ui_goes_away_mid_tool() {
         Arc::new(inert_provider()),
         vec![hold.clone() as Arc<dyn crate::tool::Tool>],
     );
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "call the hold tool".into(),
     });
@@ -212,7 +212,7 @@ async fn reasoning_finished_after_a_tool_call_is_logged_replays_to_the_published
         Arc::new(inert_provider()),
         vec![hold.clone() as Arc<dyn crate::tool::Tool>],
     );
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "think, then call the tool".into(),
     });

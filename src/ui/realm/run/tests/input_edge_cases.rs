@@ -38,7 +38,7 @@ fn an_accepted_picker_builtin_does_not_open_over_a_question_that_arrived_meanwhi
 
 #[test]
 fn quit_exits_locally_when_the_command_channel_is_closed() {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -52,9 +52,9 @@ fn quit_exits_locally_when_the_command_channel_is_closed() {
 
 fn model_with_live_agent() -> (
     Runtime<RealmTerminal>,
-    tokio::sync::mpsc::UnboundedReceiver<Command>,
+    crate::ui::store::test_support::ActionReceiver,
 ) {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = crate::ui::store::test_support::command_channel();
     let model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )

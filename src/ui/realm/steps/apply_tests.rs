@@ -2,7 +2,7 @@
 //! stores and the Commands it sends. Asserted through selectors, never private fields.
 
 use super::*;
-use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, Command, UiPicker};
+use crate::agent::protocol::{AcceptedSubmission, Action, AgentError, Builtin, UiPicker};
 use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus, UserMessage};
 use crate::agent::types::{apply_decider, apply_model};
 use crate::ui::realm::types::SubmissionSource;
@@ -10,7 +10,6 @@ use crate::ui::store::agent::{awaiting, pending_model};
 use crate::ui::store::test_support::LiveFixture;
 use crate::ui::store::turn::TurnAction;
 use crate::ui::store::ui::{PickerRequest, UiAction, permissions_open, picker_open, quit};
-use tokio::sync::mpsc::UnboundedReceiver;
 
 struct Rig {
     fixture: LiveFixture,
@@ -18,13 +17,13 @@ struct Rig {
     ui: Shared<UiStore>,
     composer: Shared<ComposerStore>,
     observed: Option<Session>,
-    sent: UnboundedReceiver<Command>,
+    sent: crate::ui::store::test_support::ActionReceiver,
 }
 
 impl Rig {
     fn new() -> Self {
         let fixture = LiveFixture::new();
-        let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, sent) = crate::ui::store::test_support::command_channel();
         let agent = Shared::new(AgentStore::new(fixture.view.clone(), tx));
         Self {
             fixture,
@@ -82,7 +81,7 @@ impl Rig {
         self.ui.borrow_mut().dispatch(action);
     }
 
-    fn sent(&mut self) -> Vec<Command> {
+    fn sent(&mut self) -> Vec<Action> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
     }
 }
@@ -241,7 +240,7 @@ fn restored_turns_land_ahead_of_the_draft_and_are_acknowledged_once() {
     let acks = rig
         .sent()
         .into_iter()
-        .filter(|command| matches!(command, Command::AcknowledgeRestoration { .. }))
+        .filter(|command| matches!(command, Action::AcknowledgeRestoration { .. }))
         .count();
     assert_eq!(acks, 1);
     rig.publish(|_| {});

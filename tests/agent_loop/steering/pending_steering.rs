@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn pending_steering_preempts_continuation_after_tools_settle_before_done() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let release_done = Arc::new(Notify::new());
     let provider = DelayedDoneProvider {
@@ -15,11 +14,12 @@ async fn pending_steering_preempts_continuation_after_tools_settle_before_done()
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let first_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: first_submission,
             text: "first".into(),
         })
@@ -39,7 +39,7 @@ async fn pending_steering_preempts_continuation_after_tools_settle_before_done()
     .await;
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "steer".into(),
         })
@@ -60,7 +60,6 @@ async fn pending_steering_preempts_continuation_after_tools_settle_before_done()
 
 #[tokio::test]
 async fn invalid_and_duplicate_tool_calls_are_persisted_without_synthetic_orphan_items() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let start = |item_id: &str, call_id: &str, name: &str| ProviderEvent::ToolCallStarted {
         item_id: item_id.to_string(),
         call_id: call_id.to_string(),
@@ -104,10 +103,11 @@ async fn invalid_and_duplicate_tool_calls_are_persisted_without_synthetic_orphan
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "test".into(),
         })
@@ -139,7 +139,6 @@ async fn invalid_and_duplicate_tool_calls_are_persisted_without_synthetic_orphan
 
 #[tokio::test]
 async fn duplicate_correlation_after_admission_does_not_obscure_tool_execution() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(
         vec![
@@ -179,6 +178,7 @@ async fn duplicate_correlation_after_admission_does_not_obscure_tool_execution()
         StartupSessionMode::New,
         settings.clone(),
     );
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
@@ -191,7 +191,7 @@ async fn duplicate_correlation_after_admission_does_not_obscure_tool_execution()
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "write".into(),
         })
@@ -221,7 +221,6 @@ async fn duplicate_correlation_after_admission_does_not_obscure_tool_execution()
 
 #[tokio::test]
 async fn cancel_mid_stream_keeps_partial_assistant_response() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Hanging(vec![ProviderEvent::TextDelta(
             "partial".to_string(),
@@ -234,11 +233,12 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "test".into(),
         })
@@ -261,7 +261,7 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
     })
     .await;
 
-    cmd_tx.send(Command::Cancel).unwrap();
+    cmd_tx.send(Action::Cancel).unwrap();
 
     let session = wait_for_snapshot(500, |session| {
         session
@@ -296,7 +296,6 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
 
 #[tokio::test]
 async fn submitting_while_streaming_prepares_user_turns_immediately() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Hanging(vec![ProviderEvent::TextDelta(
             "partial".to_string(),
@@ -309,11 +308,12 @@ async fn submitting_while_streaming_prepares_user_turns_immediately() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })
@@ -332,7 +332,7 @@ async fn submitting_while_streaming_prepares_user_turns_immediately() {
 
     let steering_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: steering_submission,
             text: "second".into(),
         })
@@ -367,7 +367,6 @@ async fn submitting_while_streaming_prepares_user_turns_immediately() {
 
 #[tokio::test]
 async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![
@@ -382,12 +381,13 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let first_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: first_submission,
             text: "first".into(),
         })
@@ -397,14 +397,14 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
 
     let second_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: second_submission,
             text: "second".into(),
         })
         .unwrap();
     wait_for_submission_accepted(second_submission).await;
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "third".into(),
         })
@@ -416,7 +416,7 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
     })
     .await;
 
-    cmd_tx.send(Command::Cancel).unwrap();
+    cmd_tx.send(Action::Cancel).unwrap();
 
     let session = wait_for_snapshot(500, |session| {
         session.turns().len() == 3

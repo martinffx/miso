@@ -85,9 +85,9 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
     registry
         .register_all(delegation_tools(&catalog, children.binding()))
         .unwrap();
-    let (commands, input) = mpsc::unbounded_channel();
+    let (commands, input) = root_channel(runtime.session().id());
     commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "delegate".into(),
         })
@@ -112,12 +112,12 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
     tokio::time::timeout(std::time::Duration::from_secs(3), child_started.notified())
         .await
         .unwrap();
-    commands.send(Command::Cancel).unwrap();
+    commands.send(Action::Cancel).unwrap();
     let cancelled =
         tokio::time::timeout(std::time::Duration::from_secs(1), child_dropped.notified()).await;
     assert!(!run.is_finished());
     release.notify_one();
-    commands.send(Command::Shutdown).unwrap();
+    commands.send_command(Command::Shutdown).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), run)
         .await
         .unwrap()
@@ -203,7 +203,7 @@ struct RunningRoot {
     store: SessionStore,
     session_view: crate::agent::live_session::SessionView,
     root: uuid::Uuid,
-    commands: mpsc::UnboundedSender<Command>,
+    commands: RootCommands,
     child_tx: mpsc::UnboundedSender<ChildEvent>,
     child_started: Arc<tokio::sync::Notify>,
     child_dropped: Arc<tokio::sync::Notify>,
@@ -253,9 +253,9 @@ fn start_delegating_root<P: Provider + Send + Sync + 'static>(provider: P) -> Ru
     registry
         .register_all(delegation_tools(&catalog, children.binding()))
         .unwrap();
-    let (commands, input) = mpsc::unbounded_channel();
+    let (commands, input) = root_channel(runtime.session().id());
     commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "delegate".into(),
         })
@@ -351,7 +351,7 @@ async fn cancel_arriving_with_a_child_completion_cancels_children_and_starts_no_
 
     let (finished_id, finished) = finished_child(root.root, &root.store, "answer");
     // Neither send yields, so both are ready the next time the loop selects.
-    root.commands.send(Command::Cancel).unwrap();
+    root.commands.send(Action::Cancel).unwrap();
     root.child_tx.send(finished).unwrap();
 
     tokio::time::timeout(
@@ -367,7 +367,7 @@ async fn cancel_arriving_with_a_child_completion_cancels_children_and_starts_no_
         2,
         "the completion started no new provider call"
     );
-    root.commands.send(Command::Shutdown).unwrap();
+    root.commands.send_command(Command::Shutdown).unwrap();
     root.run.await.unwrap().unwrap();
 }
 
@@ -423,7 +423,7 @@ async fn message_arriving_with_a_child_completion_in_idle_starts_the_call_with_t
     let (_, finished) = finished_child(root.root, &root.store, "child answer");
     // Neither send yields, so both are ready the next time the loop selects.
     root.commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "hello there".into(),
         })
@@ -443,7 +443,7 @@ async fn message_arriving_with_a_child_completion_in_idle_starts_the_call_with_t
         carries("hello there"),
         "the call started by the message is not the completion's"
     );
-    root.commands.send(Command::Shutdown).unwrap();
+    root.commands.send_command(Command::Shutdown).unwrap();
     root.run.await.unwrap().unwrap();
 }
 
@@ -467,7 +467,7 @@ async fn cancel_arriving_with_a_child_completion_in_idle_starts_no_call() {
 
     let (_, finished) = finished_child(root.root, &root.store, "child answer");
     // Neither send yields, so both are ready the next time the loop selects.
-    root.commands.send(Command::Cancel).unwrap();
+    root.commands.send(Action::Cancel).unwrap();
     root.child_tx.send(finished).unwrap();
 
     assert!(
@@ -477,6 +477,6 @@ async fn cancel_arriving_with_a_child_completion_in_idle_starts_no_call() {
         "no call started after the Cancel"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    root.commands.send(Command::Shutdown).unwrap();
+    root.commands.send_command(Command::Shutdown).unwrap();
     root.run.await.unwrap().unwrap();
 }

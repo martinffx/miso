@@ -93,7 +93,7 @@ fn quit_and_exit_end_the_ui_only_after_exit_is_accepted() {
 #[test]
 fn failed_submission_keeps_the_text_unlocks_and_shows_the_error() {
     let root = tempfile::tempdir().unwrap();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut opts = RuntimeOpts::test(crate::ui::theme::default_theme())
         .with_command_sink(tx)
         .with_terminal(FakeTerminal {
@@ -115,7 +115,7 @@ fn failed_submission_keeps_the_text_unlocks_and_shows_the_error() {
     assert_no_exception_in_status_bar(&model);
     send_key(&mut model, tuirealm::event::Key::Enter);
     assert!(
-        matches!(rx.try_recv(), Ok(Command::SubmitComposer { .. })),
+        matches!(rx.try_recv(), Ok(Action::SubmitComposer { .. })),
         "the Composer is editable and submittable again"
     );
 }

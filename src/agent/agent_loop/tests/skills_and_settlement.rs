@@ -241,8 +241,8 @@ fn launch_context_stale_first_call_and_on_any_generation_change() {
 /// is still in flight to exercise the same code path the original
 /// private-helper test hit by calling `scheduler.cancel()` before ever
 /// draining an event, and the real `SkillTool` reads a tiny local file fast
-/// enough that racing a `Command::Cancel` against it without a pause point
-/// would be flaky. `Command::Cancel`'s handler calls
+/// enough that racing a `Action::Cancel` against it without a pause point
+/// would be flaky. `Action::Cancel`'s handler calls
 /// `restore_cancelled_materialization` for any turn still `Materializing`
 /// regardless of whether its tool call already reached `Running`, so this
 /// still exercises the real production cancellation path.
@@ -311,7 +311,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
                 .await
                 .unwrap();
-            harness.send(Command::Cancel);
+            harness.send(Action::Cancel);
             hold.release.notify_one();
         }
 
@@ -355,7 +355,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             }
             // Once acknowledged, the root has no turns and no record, so `--continue` cannot
             // resume the rejected request.
-            harness.send(Command::AcknowledgeRestoration {
+            harness.send(Action::AcknowledgeRestoration {
                 session_id: harness.id,
                 turn_ids: restored
                     .pending_restorations()

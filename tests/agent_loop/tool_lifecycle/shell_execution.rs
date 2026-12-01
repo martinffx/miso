@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn approved_shell_call_executes_then_starts_native_continuation() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![
@@ -41,6 +40,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     let store = session_store(state.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..sh_workspace_config(
@@ -54,7 +54,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "run command".into(),
         })
@@ -87,7 +87,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     assert_eq!(approval.calls[0].request.details["timeout_ms"], 120_000);
 
     cmd_tx
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id,
             decision: Decision::Approve { note: None },
         })
@@ -160,7 +160,6 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
 
 #[tokio::test]
 async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let mut events = Vec::new();
     for (id, command) in [
@@ -206,6 +205,7 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
     let store = session_store(state.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..sh_workspace_config(
@@ -218,7 +218,7 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
         )
     }));
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "run commands".into(),
         })
@@ -230,7 +230,7 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
         "printf first >> executions.txt"
     );
     cmd_tx
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: waiting.calls[0].tool_item_id,
             decision: Decision::Approve { note: None },
         })
@@ -240,7 +240,7 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
         "printf shell-ok; printf shell-error >&2; exit 7"
     );
     cmd_tx
-        .send(Command::ToolApproval {
+        .send(Action::ToolApproval {
             tool_item_id: waiting.calls[1].tool_item_id,
             decision: Decision::Approve { note: None },
         })

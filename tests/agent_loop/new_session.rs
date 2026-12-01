@@ -1,6 +1,6 @@
 use crate::common::*;
 use miso::agent::live_session::StartupSessionMode;
-use miso::agent::protocol::Command;
+use miso::agent::protocol::Action;
 use miso::agent::types::{CallSettings, ToolItemStatus, TurnStatus};
 use miso::config::ToolLimits;
 use miso::provider::types::{ProviderEvent, StopReason};
@@ -10,7 +10,6 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snapshot() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Hanging(vec![ProviderEvent::TextDelta(
             "partial".to_string(),
@@ -22,11 +21,12 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "hello".into(),
         })
@@ -53,7 +53,7 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
     let old_settings = streaming.settings().clone();
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "/clear".into(),
         })
@@ -80,7 +80,6 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
 
 #[tokio::test]
 async fn new_session_drains_old_tools_before_subsequent_tool_work() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(
         vec![
@@ -113,6 +112,7 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
     let settings = CallSettings::default();
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
@@ -128,7 +128,7 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "old work".into(),
         })
@@ -146,7 +146,7 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
     })
     .await;
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "/clear".into(),
         })
@@ -157,10 +157,13 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
     .await;
 
     cmd_tx
-        .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "new work".into(),
-        })
+        .send_to(
+            fresh.id(),
+            Action::SubmitComposer {
+                submission_id: Uuid::new_v4(),
+                text: "new work".into(),
+            },
+        )
         .unwrap();
     let completed = wait_for_snapshot(500, |session| {
         session.id() == fresh.id()

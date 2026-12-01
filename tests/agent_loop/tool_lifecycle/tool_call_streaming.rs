@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn plain_text_turn_completes_as_user_and_assistant_turns() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
             ProviderEvent::TextDelta("hello".to_string()),
@@ -19,11 +18,12 @@ async fn plain_text_turn_completes_as_user_and_assistant_turns() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "test".into(),
         })
@@ -57,7 +57,6 @@ async fn plain_text_turn_completes_as_user_and_assistant_turns() {
 
 #[tokio::test]
 async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
             ProviderEvent::ToolCallStarted {
@@ -84,10 +83,11 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "test".into(),
         })
@@ -134,7 +134,6 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
 
 #[tokio::test]
 async fn settled_provider_tool_calls_start_one_native_continuation() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![
@@ -180,10 +179,11 @@ async fn settled_provider_tool_calls_start_one_native_continuation() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "test".into(),
         })

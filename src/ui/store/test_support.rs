@@ -109,3 +109,37 @@ pub(crate) fn running_tool_turn(item_id: uuid::Uuid) -> Turn {
         )],
     ))
 }
+
+/// What the Agent receives from a test UI: each request's Action, with the Session it names.
+/// The request's id is fresh and its reply has no reader.
+pub(crate) struct ActionReceiver(
+    tokio::sync::mpsc::UnboundedReceiver<crate::agent::protocol::Command>,
+);
+
+impl ActionReceiver {
+    /// The next request's target Session and Action.
+    pub(crate) fn try_recv_to(
+        &mut self,
+    ) -> Result<(uuid::Uuid, crate::agent::protocol::Action), tokio::sync::mpsc::error::TryRecvError>
+    {
+        match self.0.try_recv()? {
+            crate::agent::protocol::Command::Request {
+                session_id, action, ..
+            } => Ok((session_id, action)),
+            other => panic!("the UI sent {other:?}, not a request"),
+        }
+    }
+
+    /// The next request's Action.
+    pub(crate) fn try_recv(
+        &mut self,
+    ) -> Result<crate::agent::protocol::Action, tokio::sync::mpsc::error::TryRecvError> {
+        self.try_recv_to().map(|(_, action)| action)
+    }
+}
+
+/// A command sink for an Agent Store and the receiver a test reads its requests from.
+pub(crate) fn command_channel() -> (crate::ui::store::agent::AgentCommandSink, ActionReceiver) {
+    let (sink, receiver) = tokio::sync::mpsc::unbounded_channel();
+    (sink, ActionReceiver(receiver))
+}

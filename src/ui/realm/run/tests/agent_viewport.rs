@@ -9,16 +9,9 @@ fn root_approval_interrupt_sends_session_scoped_cancel() {
 
     harness.ctrl_c();
 
-    // An interrupt on the root's own approval cancels the root session,
-    // routed through `SessionCommand` like every other approval command,
-    // rather than a bare `Command::Cancel`.
-    assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: root,
-            command: Box::new(Command::Cancel),
-        }]
-    );
+    // An interrupt on the root's own approval cancels the root session, addressed to its id like
+    // every other approval action.
+    assert_eq!(harness.requests(), vec![(root, Action::Cancel)]);
 }
 
 #[test]

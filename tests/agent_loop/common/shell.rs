@@ -2,7 +2,7 @@ use super::*;
 
 // Keep these tests at the Agent boundary while using the real store and shell runtime.
 pub(crate) struct ShellTestAgent {
-    pub(crate) commands: tokio::sync::mpsc::UnboundedSender<Command>,
+    pub(crate) commands: RootCommands,
     pub(crate) task: tokio::task::JoinHandle<Result<Session, AgentError>>,
     pub(crate) observations: ProviderObservations,
     /// What the loop publishes.
@@ -37,9 +37,9 @@ impl ShellTestAgent {
         limits: ToolLimits,
         skills: Arc<miso::skills::SkillCatalog>,
     ) -> Self {
-        let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
         let observations = ProviderObservations::default();
         let (runtime, view) = LiveSession::start_mode(store.clone(), mode).unwrap();
+        let (commands, command_rx) = root_channel(runtime.session().id());
         track_flush(store, &runtime);
         remember_view(&view);
         let _session = view.observe();
@@ -93,7 +93,7 @@ impl ShellTestAgent {
     }
 
     pub(crate) async fn shutdown(self) {
-        self.commands.send(Command::Shutdown).unwrap();
+        self.commands.send_command(Command::Shutdown).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), self.task)
             .await
             .expect("agent did not shut down")

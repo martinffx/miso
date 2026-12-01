@@ -81,7 +81,7 @@ async fn child_remember_scopes_to_root() {
     let (mut harness, permissions, child) = root_with_running_child().await;
 
     // "Don't ask again" on the child's approval: the unscoped add reaches the root.
-    harness.send(Command::AddSessionShellRules(vec![rule("touch *")]));
+    harness.send(Action::AddSessionShellRules(vec![rule("touch *")]));
     harness.session_until(snapshot_with_rules(1)).await;
 
     // The rule is in the reloaded root record, not the child's, and the root's own next
@@ -105,7 +105,7 @@ async fn child_remember_scopes_to_root() {
     assert!(child_record.shell_rules().is_empty());
     assert!(permits(&permissions, &["touch", "next"]));
 
-    harness.send(Command::Shutdown);
+    harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();
 }
 
@@ -129,7 +129,7 @@ async fn rule_change_auto_approves_across_sessions() {
             writer,
         },
     );
-    root.send(Command::SubmitComposer {
+    root.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: ("go").into(),
     });
@@ -160,7 +160,7 @@ async fn rule_change_auto_approves_across_sessions() {
 
     // Remembering in the root flips the child's waiting call too, and each session's
     // rule-approved call starts on its own.
-    root.send(Command::AddSessionShellRules(vec![rule("cargo test *")]));
+    root.send(Action::AddSessionShellRules(vec![rule("cargo test *")]));
     for harness in [&mut root, &mut child] {
         harness
             .session_until(|event| {
@@ -204,12 +204,12 @@ async fn session_rule_removal_reaches_running_child() {
             writer,
         },
     );
-    root.send(Command::AddSessionShellRules(vec![rule("touch *")]));
+    root.send(Action::AddSessionShellRules(vec![rule("touch *")]));
     root.session_until(snapshot_with_rules(1)).await;
     let (mut child, stream) = child_with_real_shell(workspace.path(), &permissions).await;
 
     // The user removes the rule in /permissions while the child is already running.
-    root.send(Command::RemoveSessionShellRule(rule("touch *")));
+    root.send(Action::RemoveSessionShellRule(rule("touch *")));
     root.session_until(snapshot_with_rules(0)).await;
 
     // The child's very next call is no longer covered, so it asks.
@@ -219,11 +219,11 @@ async fn session_rule_removal_reaches_running_child() {
     let waiting = offered(&event).unwrap();
     assert!(!workspace.path().join("made_after_removal").exists());
 
-    child.send(Command::ToolApproval {
+    child.send(Action::ToolApproval {
         tool_item_id: waiting[0].tool_item_id,
         decision: Decision::Deny { note: None },
     });
-    child.send(Command::Shutdown);
+    child.send_command(Command::Shutdown);
     child.run_ended().await.unwrap();
 }
 
@@ -245,18 +245,18 @@ async fn new_session_isolates_rules() {
             writer,
         },
     );
-    root.send(Command::AddSessionShellRules(vec![rule("touch *")]));
+    root.send(Action::AddSessionShellRules(vec![rule("touch *")]));
     root.session_until(snapshot_with_rules(1)).await;
     let first = root.id;
 
-    root.send(Command::SubmitComposer {
+    root.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "/clear".into(),
     });
     root.session_until(|session| session.id() != first).await;
 
     // A call in the new session is not covered by the old session's rule.
-    root.send(Command::SubmitComposer {
+    root.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: ("go").into(),
     });
@@ -271,10 +271,10 @@ async fn new_session_isolates_rules() {
     assert!(!workspace.path().join("made_in_new_session").exists());
     assert!(!permits(&permissions, &["touch", "anything"]));
 
-    root.send(Command::ToolApproval {
+    root.send(Action::ToolApproval {
         tool_item_id: waiting[0].tool_item_id,
         decision: Decision::Deny { note: None },
     });
-    root.send(Command::Shutdown);
+    root.send_command(Command::Shutdown);
     root.run_ended().await.unwrap();
 }

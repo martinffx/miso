@@ -378,7 +378,7 @@ fn backspacing_file_reference_query_with_spaces_updates_query_without_closing() 
 
 #[test]
 fn file_picker_enter_with_no_match_closes_without_submit() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let temp = TempDir::new().unwrap();
     write_file(temp.path(), "src/main.rs");
     let mut model = Runtime::new_test(RuntimeOpts {
@@ -424,7 +424,7 @@ fn a_file_request_with_no_at_before_the_cursor_leaves_the_composer_free_to_submi
     send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert!(
-        matches!(rx.try_recv(), Ok(Command::SubmitComposer { .. })),
+        matches!(rx.try_recv(), Ok(Action::SubmitComposer { .. })),
         "Enter submits instead of piling up behind a picker that is not there"
     );
 }

@@ -38,7 +38,7 @@ fn provider_chain_sends_the_exact_model_id() {
     send_key(&mut model, tuirealm::event::Key::Enter);
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::SetModel("openrouter/moonshotai/kimi-k3.1-pro".parse().unwrap())
+        Action::SetModel("openrouter/moonshotai/kimi-k3.1-pro".parse().unwrap())
     );
     assert!(rx.try_recv().is_err());
 }
@@ -88,7 +88,7 @@ fn provider_chain_is_navigable_with_real_keys() {
     send_key(&mut model, Key::Enter);
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::SetModel("openrouter/moonshotai/kimi-k3.1-pro".parse().unwrap())
+        Action::SetModel("openrouter/moonshotai/kimi-k3.1-pro".parse().unwrap())
     );
     assert!(rx.try_recv().is_err());
 
@@ -141,7 +141,7 @@ fn status_bar_holds_through_a_cross_provider_send_then_shows_the_new_id() {
     send_key(&mut model, tuirealm::event::Key::Down);
     send_key(&mut model, tuirealm::event::Key::Enter);
     send_key(&mut model, tuirealm::event::Key::Enter);
-    assert!(matches!(rx.try_recv().unwrap(), Command::SetModel(_)));
+    assert!(matches!(rx.try_recv().unwrap(), Action::SetModel(_)));
     assert_eq!(
         status_text(&model),
         before,
@@ -170,7 +170,7 @@ fn status_bar_reverts_after_an_error() {
     open_picker(&mut model, PickerKind::Models);
     send_key(&mut model, tuirealm::event::Key::Up);
     send_key(&mut model, tuirealm::event::Key::Enter);
-    let Command::SetModel(picked) = rx.try_recv().unwrap() else {
+    let Action::SetModel(picked) = rx.try_recv().unwrap() else {
         panic!("expected SetModel")
     };
     assert!(status_text(&model).contains(&picked.to_string()));

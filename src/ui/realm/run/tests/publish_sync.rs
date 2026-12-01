@@ -137,7 +137,7 @@ fn a_restoration_is_inserted_once_across_later_publishes() {
     assert_eq!(model.composer_text(), "again");
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::AcknowledgeRestoration {
+        Action::AcknowledgeRestoration {
             session_id,
             turn_ids: vec![turn_id]
         }

@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn thinking_deltas_create_thinking_item_without_changing_response_text() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
             ProviderEvent::ReasoningSummaryDelta {
@@ -31,11 +30,12 @@ async fn thinking_deltas_create_thinking_item_without_changing_response_text() {
     let settings = CallSettings::default();
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "hello".into(),
         })
@@ -66,7 +66,6 @@ async fn thinking_deltas_create_thinking_item_without_changing_response_text() {
 
 #[tokio::test]
 async fn reasoning_done_first_creates_reasoning_item_for_replay() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
             ProviderEvent::ReasoningDone(ProviderReasoningItem {
@@ -86,11 +85,12 @@ async fn reasoning_done_first_creates_reasoning_item_for_replay() {
     let settings = CallSettings::default();
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "hello".into(),
         })
@@ -125,7 +125,6 @@ async fn reasoning_done_first_creates_reasoning_item_for_replay() {
 
 #[tokio::test]
 async fn reasoning_done_records_the_session_models_provider() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
             ProviderEvent::ReasoningDone(ProviderReasoningItem {
@@ -148,11 +147,12 @@ async fn reasoning_done_records_the_session_models_provider() {
     };
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "hello".into(),
         })

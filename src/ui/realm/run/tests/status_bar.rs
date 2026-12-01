@@ -4,11 +4,11 @@ use crate::agent::types::apply_decider;
 /// A `sink_model` whose clock the test moves, so successive frame Ticks each draw.
 fn sink_model_with_clock() -> (
     Runtime<FakeTerminal>,
-    tokio::sync::mpsc::UnboundedReceiver<Command>,
+    crate::ui::store::test_support::ActionReceiver,
     FakeClock,
 ) {
     let clock = FakeClock::new();
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = crate::ui::store::test_support::command_channel();
     let model = Runtime::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme())
             .with_command_sink(tx)
@@ -85,7 +85,7 @@ fn a_newer_snapshot_replaces_the_previous_one() {
 
 #[test]
 fn model_switch_updates_the_status_bar() {
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = crate::ui::store::test_support::command_channel();
     let mut opts = RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx);
     opts.selection_metadata.provider_profile = crate::config::OPENAI_OAUTH_PROVIDER.to_string();
     opts.selection_metadata.current_model = "custom/model".to_string();

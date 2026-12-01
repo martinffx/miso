@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
+use crate::agent::protocol::{Action, Command};
 use crate::auth::SecretValue;
 use crate::project::{ClientEnv, UserPaths};
 use crate::provider::openai::OpenAiProvider;
@@ -264,10 +265,13 @@ async fn app_runtime_handles_root_question_and_delivers_two_children() {
     let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
     let (view, task) = app.agent.spawn(command_rx);
     command_tx
-        .send(Command::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "Delegate two assignments and continue".into(),
-        })
+        .send(Command::request(
+            root_id,
+            Action::SubmitComposer {
+                submission_id: uuid::Uuid::new_v4(),
+                text: "Delegate two assignments and continue".into(),
+            },
+        ))
         .unwrap();
     let first_request = tokio::time::timeout(std::time::Duration::from_secs(5), requests_rx.recv())
         .await
@@ -293,10 +297,10 @@ async fn app_runtime_handles_root_question_and_delivers_two_children() {
             // The root's question waits in its Session until it is answered:
             // decline it as soon as it is listed, then wait for it to settle.
             if let Some((tool_item_id, _)) = session.asked_questions().into_iter().next() {
-                command_tx.send(Command::QuestionResponse(crate::agent::protocol::QuestionResponse {
+                command_tx.send(Command::request(root_id, Action::QuestionResponse(crate::agent::protocol::QuestionResponse {
                     id: crate::agent::protocol::QuestionId { session_id: root_id, tool_item_id },
                     reply: crate::agent::question::QuestionReply::Declined {},
-                })).unwrap();
+                }))).unwrap();
             }
             question_completed |= session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn,
                 Turn::Assistant(turn) if turn.items().iter().any(|item| matches!(&**item,

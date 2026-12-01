@@ -1,6 +1,6 @@
 use crate::common::*;
 use miso::agent::live_session::StartupSessionMode;
-use miso::agent::protocol::Command;
+use miso::agent::protocol::Action;
 use miso::agent::types::{CallSettings, Session};
 use miso::provider::types::{ProviderEvent, StopReason};
 use uuid::Uuid;
@@ -38,7 +38,6 @@ fn assistant_turns(session: &Session) -> usize {
 #[tokio::test]
 async fn provider_call_id_reused_from_an_earlier_turn_is_a_protocol_error_and_session_stays_writable()
  {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![
             StreamScript::Finite(todo_call_stream("item_1", "call_reused")),
@@ -53,10 +52,11 @@ async fn provider_call_id_reused_from_an_earlier_turn_is_a_protocol_error_and_se
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
     let enqueue = |text: &str| {
         cmd_tx
-            .send(Command::SubmitComposer {
+            .send(Action::SubmitComposer {
                 submission_id: Uuid::new_v4(),
                 text: text.into(),
             })

@@ -36,7 +36,7 @@ fn mode_picker_includes_modes_and_starts_on_current_mode() {
 
 #[test]
 fn mode_selection_sends_set_mode_and_waits_for_acknowledgement() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme())
             .with_command_sink(tx)
@@ -51,7 +51,7 @@ fn mode_selection_sends_set_mode_and_waits_for_acknowledgement() {
 
     send_key(&mut model, tuirealm::event::Key::Enter);
 
-    assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".to_string()));
+    assert_eq!(rx.try_recv().unwrap(), Action::SetMode("plan".to_string()));
     assert!(
         !frame_text(&mut model).contains("prompt mode"),
         "PickerSelect must close the mode picker"
@@ -65,7 +65,7 @@ fn mode_selection_sends_set_mode_and_waits_for_acknowledgement() {
 
 #[test]
 fn cycle_mode_sends_next_mode_without_submitting_composer_text() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -73,14 +73,14 @@ fn cycle_mode_sends_next_mode_without_submitting_composer_text() {
 
     send_key(&mut model, tuirealm::event::Key::BackTab);
 
-    assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".to_string()));
+    assert_eq!(rx.try_recv().unwrap(), Action::SetMode("plan".to_string()));
     assert!(rx.try_recv().is_err());
     assert_eq!(current_mode(&model), "code");
 }
 
 #[test]
 fn cycle_mode_wraps_around_to_first_mode() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -89,12 +89,12 @@ fn cycle_mode_wraps_around_to_first_mode() {
 
     send_key(&mut model, tuirealm::event::Key::BackTab);
 
-    assert_eq!(rx.try_recv().unwrap(), Command::SetMode("code".to_string()));
+    assert_eq!(rx.try_recv().unwrap(), Action::SetMode("code".to_string()));
 }
 
 #[test]
 fn cycle_mode_is_ignored_while_picker_is_open() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme())
             .with_command_sink(tx)

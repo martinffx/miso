@@ -191,7 +191,7 @@ pub(super) fn inert_child() -> Arc<ChildProvider> {
 
 pub(super) fn submit(harness: &LoopHarness, text: &str) -> SubmissionId {
     let submission_id = uuid::Uuid::new_v4();
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id,
         text: text.into(),
     });
@@ -277,7 +277,7 @@ async fn the_next_stream_after_a_switch_uses_the_new_provider_and_model() {
         Resolution::Succeeds(Behaviour::Answer),
         inert_child(),
     );
-    s.harness.send(Command::SetModel(picked.clone()));
+    s.harness.send(Action::SetModel(picked.clone()));
     snapshot_with_model(&mut s.harness, &picked).await;
     run_turn(&mut s.harness, "hello").await;
     assert_eq!(calls(&s.log), vec![("switched", picked)]);
@@ -293,7 +293,7 @@ async fn the_snapshot_and_the_store_carry_the_new_model_id() {
     );
     run_turn(&mut s.harness, "hello").await;
     assert_ne!(stored_model(&s.harness).await, Some(picked.clone()));
-    s.harness.send(Command::SetModel(picked.clone()));
+    s.harness.send(Action::SetModel(picked.clone()));
     snapshot_with_model(&mut s.harness, &picked).await;
     assert_eq!(stored_model(&s.harness).await, Some(picked));
 }
@@ -304,7 +304,7 @@ async fn a_failed_resolution_changes_nothing_and_reports_the_error() {
     let mut s = switching(Behaviour::Answer, Resolution::Fails, inert_child());
     run_turn(&mut s.harness, "hello").await;
     let before = stored_model(&s.harness).await;
-    s.harness.send(Command::SetModel(picked));
+    s.harness.send(Action::SetModel(picked));
     assert_eq!(
         error_text(&mut s.harness).await,
         "could not switch to openrouter: credentials unavailable"
@@ -324,7 +324,7 @@ async fn a_cross_provider_switch_without_a_provider_switch_fails_as_unavailable(
         inert_child(),
         Vec::new(),
     );
-    harness.send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+    harness.send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
     assert_eq!(
         error_text(&mut harness).await,
         "provider switching is unavailable"
@@ -352,11 +352,11 @@ async fn a_cross_provider_switch_mid_turn_is_refused_without_resolving() {
 /// A cross-provider `SetModel` is refused without resolving; a same-provider one still applies.
 async fn assert_cross_provider_refused_then_same_provider_applies(s: &mut Switching) {
     s.harness
-        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+        .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
     assert_eq!(error_text(&mut s.harness).await, FINISH_FIRST);
     assert_eq!(s.resolutions.load(Ordering::SeqCst), 0);
     let same = model("openai/gpt-after");
-    s.harness.send(Command::SetModel(same.clone()));
+    s.harness.send(Action::SetModel(same.clone()));
     snapshot_with_model(&mut s.harness, &same).await;
 }
 
@@ -397,9 +397,9 @@ async fn a_cross_provider_switch_with_an_approval_pending_is_refused_without_res
 async fn shutdown_during_a_stalled_resolution_exits_with_the_session_unchanged() {
     let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     s.harness
-        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+        .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
-    s.harness.send(Command::Shutdown);
+    s.harness.send_command(Command::Shutdown);
     let session = s.harness.run_ended().await.unwrap();
     assert_eq!(session.settings().model.provider(), ProviderKind::OpenAi);
     assert!(s.harness.store.read(s.harness.id).is_err());
@@ -409,11 +409,11 @@ async fn shutdown_during_a_stalled_resolution_exits_with_the_session_unchanged()
 async fn cancel_abandons_a_stalled_resolution_and_other_commands_are_refused_meanwhile() {
     let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     s.harness
-        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+        .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
     let refused = submit(&s.harness, "hello");
     assert!(outcome_of(&mut s.harness, refused).await.is_err());
-    s.harness.send(Command::Cancel);
+    s.harness.send(Action::Cancel);
     run_turn(&mut s.harness, "hello").await;
     assert_eq!(calls(&s.log).len(), 1);
     assert_eq!(calls(&s.log)[0].0, "initial");
@@ -423,16 +423,16 @@ async fn cancel_abandons_a_stalled_resolution_and_other_commands_are_refused_mea
 async fn a_child_decision_sent_during_a_stalled_resolution_is_answered_not_dropped() {
     let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     s.harness
-        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+        .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
     let tool_item_id = uuid::Uuid::new_v4();
-    s.harness.send(Command::SessionCommand {
-        session_id: uuid::Uuid::new_v4(),
-        command: Box::new(Command::ToolApproval {
+    s.harness.send_to(
+        uuid::Uuid::new_v4(),
+        Action::ToolApproval {
             tool_item_id,
             decision: Decision::Approve { note: None },
-        }),
-    });
+        },
+    );
     decision_rejected(&mut s.harness, tool_item_id).await;
 }
 
@@ -440,10 +440,10 @@ async fn a_child_decision_sent_during_a_stalled_resolution_is_answered_not_dropp
 async fn a_root_decision_sent_during_a_stalled_resolution_is_rejected_so_it_can_be_offered_again() {
     let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     s.harness
-        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+        .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
     let tool_item_id = uuid::Uuid::new_v4();
-    s.harness.send(Command::ToolApproval {
+    s.harness.send(Action::ToolApproval {
         tool_item_id,
         decision: Decision::Approve { note: None },
     });
@@ -455,13 +455,13 @@ async fn a_question_response_sent_during_a_stalled_resolution_is_refused_so_it_c
  {
     let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     s.harness
-        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+        .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
     let id = crate::agent::protocol::QuestionId {
         session_id: s.harness.id,
         tool_item_id: uuid::Uuid::new_v4(),
     };
-    s.harness.send(Command::QuestionResponse(
+    s.harness.send(Action::QuestionResponse(
         crate::agent::protocol::QuestionResponse {
             id,
             reply: crate::agent::question::QuestionReply::Declined {},
@@ -490,14 +490,14 @@ async fn a_question_response_sent_during_a_stalled_resolution_is_refused_so_it_c
 async fn quit_is_accepted_during_a_stalled_resolution() {
     let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     s.harness
-        .send(Command::SetModel(model("openrouter/moonshotai/kimi-k3")));
+        .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
     let quit = submit(&s.harness, "/quit");
     assert_eq!(
         outcome_of(&mut s.harness, quit).await.unwrap(),
         AcceptedSubmission::Builtin(Builtin::Exit)
     );
-    s.harness.send(Command::Shutdown);
+    s.harness.send_command(Command::Shutdown);
     s.harness.run_ended().await.unwrap();
 }
 
@@ -510,7 +510,7 @@ async fn a_child_launched_after_a_switch_inherits_the_new_provider() {
         Resolution::Succeeds(Behaviour::Delegate),
         Arc::new(ChildProvider(launched)),
     );
-    s.harness.send(Command::SetModel(picked.clone()));
+    s.harness.send(Action::SetModel(picked.clone()));
     snapshot_with_model(&mut s.harness, &picked).await;
     submit(&s.harness, "delegate");
     tokio::time::timeout(std::time::Duration::from_secs(3), launches.recv())
@@ -531,7 +531,7 @@ async fn clear_keeps_the_switched_model_id() {
         Resolution::Succeeds(Behaviour::Answer),
         inert_child(),
     );
-    s.harness.send(Command::SetModel(picked.clone()));
+    s.harness.send(Action::SetModel(picked.clone()));
     snapshot_with_model(&mut s.harness, &picked).await;
     let id = submit(&s.harness, "/clear");
     outcome_of(&mut s.harness, id).await.unwrap();
@@ -547,7 +547,7 @@ async fn a_switch_on_an_empty_session_with_no_record_writes_nothing() {
         Resolution::Succeeds(Behaviour::Answer),
         inert_child(),
     );
-    s.harness.send(Command::SetModel(picked.clone()));
+    s.harness.send(Action::SetModel(picked.clone()));
     snapshot_with_model(&mut s.harness, &picked).await;
     s.harness.flush().await;
     assert!(s.harness.store.latest().unwrap().is_none());
@@ -559,10 +559,11 @@ fn request_switch(
     model: ModelId,
 ) -> tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply> {
     let (reply, receiver) = crate::agent::protocol::ReplySender::channel();
-    harness.send(Command::Request {
+    harness.send_command(Command::Request {
         request_id: uuid::Uuid::new_v4(),
+        session_id: harness.id,
         reply,
-        command: Box::new(Command::SetModel(model)),
+        action: Action::SetModel(model),
     });
     receiver
 }
@@ -581,7 +582,7 @@ async fn a_cancelled_switch_request_is_rejected() {
     let s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     let receiver = request_switch(&s.harness, model("openrouter/moonshotai/kimi-k3"));
     resolution_started(&s).await;
-    s.harness.send(Command::Cancel);
+    s.harness.send(Action::Cancel);
 
     assert_eq!(
         reply_of(receiver).await,
@@ -596,7 +597,7 @@ async fn a_switch_request_abandoned_by_shutdown_is_rejected() {
     let s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     let receiver = request_switch(&s.harness, model("openrouter/moonshotai/kimi-k3"));
     resolution_started(&s).await;
-    s.harness.send(Command::Shutdown);
+    s.harness.send_command(Command::Shutdown);
 
     assert_eq!(
         reply_of(receiver).await,

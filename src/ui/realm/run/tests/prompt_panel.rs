@@ -39,7 +39,7 @@ fn a_question_call_shows_a_tab_per_question_and_sends_one_reply_when_all_are_ans
     harness.key(tuirealm::event::Key::Enter);
 
     let sent = harness.commands();
-    let [Command::QuestionResponse(response)] = sent.as_slice() else {
+    let [Action::QuestionResponse(response)] = sent.as_slice() else {
         panic!("expected one reply, got {sent:?}");
     };
     assert_eq!(
@@ -233,13 +233,13 @@ fn a_new_waiting_session_keeps_the_selection_and_note_on_the_shown_prompt() {
     harness.key(Key::Enter);
 
     let sent = harness.commands();
-    let [Command::SessionCommand { command, .. }] = sent.as_slice() else {
+    let [command] = sent.as_slice() else {
         panic!("expected one command, got {sent:?}");
     };
-    let Command::ToolApproval {
+    let Action::ToolApproval {
         tool_item_id,
         decision,
-    } = command.as_ref()
+    } = command
     else {
         panic!("expected an approval, got {command:?}");
     };
@@ -458,14 +458,14 @@ fn esc_on_a_child_prompt_denies_the_calls_still_open_after_one_was_approved() {
     harness.key(tuirealm::event::Key::Esc);
 
     assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: child,
-            command: Box::new(Command::ToolApproval {
+        harness.requests(),
+        vec![(
+            child,
+            Action::ToolApproval {
                 tool_item_id: second,
                 decision: Decision::Deny { note: None },
-            }),
-        }]
+            }
+        )]
     );
 }
 
@@ -495,12 +495,9 @@ fn escape_before_the_prompt_was_drawn_is_the_composers_interrupt() {
     // to stop the root's turn, so it must not deny calls nobody has seen.
     harness.esc();
 
-    let sent = harness.commands();
+    let sent = harness.requests();
     assert!(
-        !sent.iter().any(|command| matches!(
-            command,
-            Command::SessionCommand { session_id, .. } if *session_id == child
-        )),
+        !sent.iter().any(|(session_id, _)| *session_id == child),
         "{sent:?}"
     );
     assert_eq!(harness.model.turn_summary(), TurnSummary::Interrupted);

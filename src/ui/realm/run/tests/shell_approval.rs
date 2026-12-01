@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let first_id = uuid::Uuid::new_v4();
     let second_id = uuid::Uuid::new_v4();
     let session = session_awaiting(
@@ -38,14 +38,14 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
 
     assert_eq!(model.app.focus(), Some(&Id::Approval));
     assert_eq!(
-        rx.try_recv().unwrap(),
-        Command::SessionCommand {
-            session_id: session.id(),
-            command: Box::new(Command::ToolApproval {
+        rx.try_recv_to().unwrap(),
+        (
+            session.id(),
+            Action::ToolApproval {
                 tool_item_id: first_id,
                 decision: Decision::Approve { note: None },
-            })
-        }
+            }
+        )
     );
     assert!(rx.try_recv().is_err());
 
@@ -57,14 +57,14 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
     assert!(!next.contains("Sent; waiting for the agent"), "{next}");
     model.decide_by_key(Decision::Deny { note: None });
     assert_eq!(
-        rx.try_recv().unwrap(),
-        Command::SessionCommand {
-            session_id: session.id(),
-            command: Box::new(Command::ToolApproval {
+        rx.try_recv_to().unwrap(),
+        (
+            session.id(),
+            Action::ToolApproval {
                 tool_item_id: second_id,
                 decision: Decision::Deny { note: None },
-            })
-        }
+            }
+        )
     );
     assert!(rx.try_recv().is_err());
 }

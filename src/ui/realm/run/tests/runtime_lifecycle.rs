@@ -170,7 +170,7 @@ fn activity_text_spins_while_streaming() {
 
 #[test]
 fn model_dispatches_existing_agent_command_protocol() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -185,12 +185,12 @@ fn model_dispatches_existing_agent_command_protocol() {
 
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::SubmitComposer {
+        Action::SubmitComposer {
             submission_id: id,
             text: "hello".into(),
         }
     );
-    assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+    assert_eq!(rx.try_recv().unwrap(), Action::Cancel);
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn observe_agent_updates_model_from_the_published_session() {
 
 #[test]
 fn disconnect_after_submission_failure_keeps_draft_available() {
-    let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (command_tx, mut command_rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(command_tx),
     )
@@ -223,7 +223,7 @@ fn disconnect_after_submission_failure_keeps_draft_available() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("keep me".into()));
     model.submit_composer("keep me".into());
-    let Command::SubmitComposer { submission_id, .. } = command_rx.try_recv().unwrap() else {
+    let Action::SubmitComposer { submission_id, .. } = command_rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer");
     };
     model.fail_published(

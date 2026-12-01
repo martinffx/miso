@@ -1,6 +1,6 @@
 use super::build::{RuntimeOpts, RuntimeParts};
 use super::*;
-use crate::agent::protocol::{Command, Decision, DecisionRejection, ProviderEntry};
+use crate::agent::protocol::{Action, Decision, DecisionRejection, ProviderEntry};
 use crate::agent::types::{
     AssistantTurn, AssistantTurnStatus, CallSettings, Item, PromptFailure, ReasoningItem,
     ReasoningItemStatus, ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus,

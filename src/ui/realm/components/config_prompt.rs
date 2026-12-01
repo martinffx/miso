@@ -3,7 +3,7 @@
 //!
 //! A tab shows one option row per field as `field: value`. Enter on a list field swaps the form
 //! for its values, Enter on a number field or a `+ Add` row opens the inline editor, and Esc goes
-//! back one step; Esc on a form closes the prompt. A choice sends `Command::SetSetting` and
+//! back one step; Esc on a form closes the prompt. A choice sends `Action::SetSetting` and
 //! returns to the form; the prompt reads the saved config back from the Agent Store, so a row
 //! shows the new value once the Agent has published it.
 

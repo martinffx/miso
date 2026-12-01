@@ -3,7 +3,7 @@ use crate::agent::types::apply_decider;
 
 #[test]
 fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -14,7 +14,7 @@ fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("submitted".into()));
     model.submit_composer("submitted".into());
-    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer");
     };
     let mut restored = Session::default();
@@ -42,7 +42,7 @@ fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
     assert_eq!(model.composer_text(), "first\n\nsecond");
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::AcknowledgeRestoration {
+        Action::AcknowledgeRestoration {
             session_id,
             turn_ids: turn_ids.clone()
         }
@@ -55,7 +55,7 @@ fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
 
 #[test]
 fn failed_submission_preserves_draft_before_buffered_restoration() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -66,7 +66,7 @@ fn failed_submission_preserves_draft_before_buffered_restoration() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("new draft".into()));
     model.submit_composer("new draft".into());
-    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer");
     };
     let mut restored = Session::default();
@@ -91,7 +91,7 @@ fn failed_submission_preserves_draft_before_buffered_restoration() {
 
 #[test]
 fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -119,13 +119,13 @@ fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
     assert_eq!(activity_text(&model), "Reading files...");
     assert!(model.activity_row_props().visible());
     ctrl_c(&mut model);
-    assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+    assert_eq!(rx.try_recv().unwrap(), Action::Cancel);
     assert_eq!(model.composer_text(), "newer");
 }
 
 #[test]
 fn submission_waits_for_matching_acceptance() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -136,7 +136,7 @@ fn submission_waits_for_matching_acceptance() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("hello".into()));
     model.submit_composer("hello".into());
-    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer");
     };
     assert_eq!(model.composer_text(), "hello");
@@ -169,7 +169,7 @@ fn submission_waits_for_matching_acceptance() {
 
 #[test]
 fn submit_composer_sends_raw_text() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -179,14 +179,14 @@ fn submit_composer_sends_raw_text() {
 
     assert!(matches!(
         rx.try_recv().unwrap(),
-        Command::SubmitComposer { text, .. } if text == "hello"
+        Action::SubmitComposer { text, .. } if text == "hello"
     ));
     assert_eq!(activity_text(&model), "⠋ working...");
 }
 
 #[test]
 fn submit_composer_preserves_input_and_surfaces_error_when_agent_channel_is_closed() {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = crate::ui::store::test_support::command_channel();
     drop(rx);
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
@@ -212,7 +212,7 @@ fn submit_composer_preserves_input_and_surfaces_error_when_agent_channel_is_clos
 
 #[test]
 fn accepted_submit_clears_and_refocuses_composer() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -226,7 +226,7 @@ fn accepted_submit_clears_and_refocuses_composer() {
     ));
 
     model.submit_composer("a".to_string());
-    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer")
     };
 
@@ -249,7 +249,7 @@ fn accepted_submit_clears_and_refocuses_composer() {
 
 #[test]
 fn interrupt_sends_cancel_when_work_is_active() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -258,13 +258,13 @@ fn interrupt_sends_cancel_when_work_is_active() {
 
     ctrl_c(&mut model);
 
-    assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+    assert_eq!(rx.try_recv().unwrap(), Action::Cancel);
     assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
 }
 
 #[test]
 fn interrupt_sends_cancel_when_waiting_for_tool_response() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -273,13 +273,13 @@ fn interrupt_sends_cancel_when_waiting_for_tool_response() {
 
     ctrl_c(&mut model);
 
-    assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+    assert_eq!(rx.try_recv().unwrap(), Action::Cancel);
     assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
 }
 
 #[test]
 fn interrupt_idle_empty_prompts_then_quits_on_second_press() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -299,7 +299,7 @@ fn interrupt_idle_empty_prompts_then_quits_on_second_press() {
 
 #[test]
 fn a_ready_turn_retained_after_a_provider_failure_does_not_block_exit() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )

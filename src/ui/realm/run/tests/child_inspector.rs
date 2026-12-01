@@ -61,7 +61,7 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     harness
         .model
         .submit("/agents".into(), SubmissionSource::Picker);
-    let Command::SubmitComposer {
+    let Action::SubmitComposer {
         submission_id: id, ..
     } = harness.commands_rx.try_recv().unwrap()
     else {
