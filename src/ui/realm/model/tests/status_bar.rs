@@ -374,7 +374,7 @@ fn file_search_results_from_the_background_are_applied_by_the_frame_tick_without
         picker(&model).search_generation(),
         vec![FileReference::from_path("src/main.rs")],
     );
-    model.forward_to_subscribers(&tuirealm::event::Event::Tick);
+    model.forward_to_picker(&tuirealm::event::Event::Tick);
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
     let rows = rendered_picker(&mut model);

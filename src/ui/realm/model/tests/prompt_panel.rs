@@ -345,7 +345,7 @@ fn an_approval_arriving_over_an_open_picker_closes_it_and_takes_the_frame() {
     assert!(harness.frame().contains("/help"));
     harness
         .model
-        .forward_to_subscribers(&tuirealm::event::Event::Tick);
+        .forward_to_picker(&tuirealm::event::Event::Tick);
     harness.waiting(
         root,
         proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]),

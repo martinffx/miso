@@ -122,7 +122,7 @@ pub(super) fn send_key_with_modifiers<T: MisoTerminal>(
         _ => Id::Composer,
     };
     let msg = model.app.get_component_mut(&target).unwrap().on(&event);
-    model.forward_to_subscribers(&event);
+    model.forward_to_picker(&event);
     model.process_realm_messages(msg.into_iter().collect());
     model.sync_focus(false);
 }
@@ -180,7 +180,7 @@ pub(super) fn deliver_file_search<T: MisoTerminal>(
             .map(FileReference::from_path)
             .collect(),
     );
-    model.forward_to_subscribers(&tuirealm::event::Event::Tick);
+    model.forward_to_picker(&tuirealm::event::Event::Tick);
 }
 
 /// The latest File Reference search finishes with `files`.

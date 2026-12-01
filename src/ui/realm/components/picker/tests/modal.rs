@@ -196,7 +196,10 @@ fn typing_filters_the_rows_and_backspace_widens_them() {
     fixture.asks_for(PickerKind::Themes);
 
     fixture.types("drac");
-    assert_eq!(fixture.picker.rows().len(), 1, "{}", fixture.drawn());
+    assert_eq!(fixture.picker.desired_height(), 1, "{}", fixture.drawn());
+    let drawn = fixture.drawn();
+    assert!(drawn.contains("dracula"), "{drawn}");
+    assert!(!drawn.contains("catppuccin"), "{drawn}");
     fixture.presses(Key::Backspace);
     fixture.types("c");
     assert!(
@@ -208,7 +211,7 @@ fn typing_filters_the_rows_and_backspace_widens_them() {
     fixture.presses(Key::Backspace);
     fixture.presses(Key::Backspace);
     assert_eq!(
-        fixture.picker.rows().len(),
+        fixture.picker.desired_height(),
         5,
         "an empty query lists them all"
     );
@@ -381,7 +384,8 @@ fn space_in_the_agents_picker_hides_and_shows_the_running_child() {
     fixture.presses(Key::Char(' '));
     assert!(fixture.ui.borrow().select(hidden_children).contains(&child));
     assert!(fixture.drawn().contains("hidden"), "{}", fixture.drawn());
-    assert_eq!(fixture.picker.rows().len(), 1);
+    assert_eq!(fixture.picker.desired_height(), 1);
+    assert!(fixture.drawn().contains("Reviewer"), "{}", fixture.drawn());
 
     fixture.presses(Key::Char(' '));
     assert!(fixture.ui.borrow().select(hidden_children).is_empty());
@@ -397,7 +401,8 @@ fn space_in_the_agents_picker_hides_and_shows_the_running_child() {
 fn the_agents_rows_follow_the_children_while_it_is_open() {
     let (mut fixture, mut live, _child) = with_a_running_child();
     fixture.asks_for(PickerKind::Agents);
-    assert_eq!(fixture.picker.rows().len(), 1);
+    assert_eq!(fixture.picker.desired_height(), 1);
+    assert!(fixture.drawn().contains("Reviewer"), "{}", fixture.drawn());
 
     let second = child_with_outcome(live.live.session(), "Second", None);
     {
@@ -406,7 +411,7 @@ fn the_agents_rows_follow_the_children_while_it_is_open() {
     }
     fixture.event();
 
-    assert_eq!(fixture.picker.rows().len(), 2);
+    assert_eq!(fixture.picker.desired_height(), 2);
     assert!(fixture.drawn().contains("Second"), "{}", fixture.drawn());
 }
 
@@ -490,7 +495,7 @@ fn only_the_current_providers_catalog_marks_a_current_model() {
             fixture.presses(Key::Down);
         }
         fixture.presses(Key::Enter);
-        fixture.picker.rows().iter().any(|item| item.current)
+        fixture.drawn().contains("[current]")
     };
     // The Picker's startup model belongs to OpenAI.
     assert!(marked(false));
@@ -501,7 +506,7 @@ fn only_the_current_providers_catalog_marks_a_current_model() {
 fn a_child_published_while_another_modal_is_open_changes_none_of_its_rows() {
     let (mut fixture, mut live, _child) = with_a_running_child();
     fixture.asks_for(PickerKind::Themes);
-    let rows = fixture.picker.rows();
+    let rows = fixture.drawn();
 
     let second = child_with_outcome(live.live.session(), "Second", None);
     {
@@ -510,5 +515,5 @@ fn a_child_published_while_another_modal_is_open_changes_none_of_its_rows() {
     }
     fixture.event();
 
-    assert_eq!(fixture.picker.rows(), rows);
+    assert_eq!(fixture.drawn(), rows);
 }

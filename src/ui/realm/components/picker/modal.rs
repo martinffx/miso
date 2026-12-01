@@ -18,9 +18,9 @@ use crate::ui::realm::slash::{
     ModeCatalogEntry, PickerItem, PickerKind, PickerState, mode_catalog, model_catalog,
     theme_catalog,
 };
-use crate::ui::store::agent::{mode, model_name};
+use crate::ui::store::agent::{ChildrenSlice, children_slice, mode, model_name};
 use crate::ui::store::turn::{TurnAction, TurnInputs, TurnOverride, TurnSummary};
-use crate::ui::store::ui::{ActiveTheme, UiAction, picker_providers};
+use crate::ui::store::ui::{ActiveTheme, PickerKey, UiAction, hidden_children, picker_providers};
 use std::sync::Arc;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
@@ -52,15 +52,29 @@ impl Default for ModalStartup {
     }
 }
 
+/// What the `/agents` rows are built from: the Agent Store's children slice, compared by
+/// pointer, and the UI Store's hidden set, compared by value.
+pub(super) struct AgentInputs {
+    children: Arc<ChildrenSlice>,
+    hidden: imbl::HashSet<uuid::Uuid>,
+}
+
+impl AgentInputs {
+    fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.children, &other.children) && self.hidden == other.hidden
+    }
+}
+
 /// The open Modal. At most one picker is open, and a Modal has no draft to put back.
 pub(super) enum Modal {
     /// Help, Models, Modes or Themes: a list to choose from.
     Catalog(PickerState),
-    /// The children, with the rows as last built, so a refresh replaces them only when they
-    /// changed.
+    /// The children, with the rows as last built and the inputs they were built from, so a
+    /// refresh rebuilds them only when the children or the hidden set moved.
     Agents {
         state: PickerState,
         rows: Vec<PickerItem>,
+        inputs: AgentInputs,
     },
     /// The first step of `/provider`: the providers to choose from.
     Providers {
@@ -114,6 +128,7 @@ impl Picker {
         let modal = match kind {
             PickerKind::Help => Modal::Catalog(PickerState::new(kind, Vec::new())),
             PickerKind::Agents => {
+                let inputs = self.agent_inputs();
                 let rows = self.agent_rows();
                 if rows.is_empty() {
                     return;
@@ -121,6 +136,7 @@ impl Picker {
                 Modal::Agents {
                     state: PickerState::new(kind, rows.clone()),
                     rows,
+                    inputs,
                 }
             }
             PickerKind::Models => {
@@ -161,18 +177,11 @@ impl Picker {
         if !matches!(self.open, Some(Open::Modal(_))) {
             return;
         }
-        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let is_modified = key
-            .modifiers
-            .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if let Some(picker_key) = PickerKey::from_key(key) {
+            self.apply(picker_key);
+            return;
+        }
         match key.code {
-            Key::Char('c' | 'C') if is_ctrl => self.close(),
-            Key::Enter if !is_modified => self.select(),
-            Key::Esc => self.close(),
-            Key::Up => self.step(PickerState::select_previous),
-            Key::Char('p' | 'P') if is_ctrl => self.step(PickerState::select_previous),
-            Key::Down => self.step(PickerState::select_next),
-            Key::Char('n' | 'N') if is_ctrl => self.step(PickerState::select_next),
             Key::Backspace => self.modal_backspace(),
             Key::Char(ch) if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
                 self.modal_append(ch);
@@ -305,12 +314,30 @@ impl Picker {
         if !matches!(&self.open, Some(Open::Modal(Modal::Agents { .. }))) {
             return;
         }
-        let latest = self.agent_rows();
-        if let Some(Open::Modal(Modal::Agents { state, rows })) = self.open.as_mut()
-            && *rows != latest
+        let latest = self.agent_inputs();
+        if matches!(&self.open, Some(Open::Modal(Modal::Agents { inputs, .. })) if inputs.same(&latest))
         {
-            state.replace_items(latest.clone());
-            *rows = latest;
+            return;
+        }
+        let built = self.agent_rows();
+        if let Some(Open::Modal(Modal::Agents {
+            state,
+            rows,
+            inputs,
+        })) = self.open.as_mut()
+        {
+            *inputs = latest;
+            if *rows != built {
+                state.replace_items(built.clone());
+                *rows = built;
+            }
+        }
+    }
+
+    fn agent_inputs(&self) -> AgentInputs {
+        AgentInputs {
+            children: children_slice(self.agent.borrow().state()),
+            hidden: self.ui.borrow().select(hidden_children),
         }
     }
 

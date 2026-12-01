@@ -12,7 +12,7 @@ fn file_picker_requested(composer: &Composer) -> bool {
 
 /// The keys the Composer forwarded to the Picker and the Picker has not handled.
 fn forwarded(composer: &Composer) -> Vec<PickerKey> {
-    composer.ui.borrow().select(picker_requests).keys
+    composer.ui.borrow().select(picker_keys)
 }
 
 #[test]

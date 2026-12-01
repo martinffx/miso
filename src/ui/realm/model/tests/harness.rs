@@ -110,8 +110,7 @@ impl UiHarness {
     /// Handles `msg`, which the Picker then sees as the event that follows it.
     pub(super) fn send(&mut self, msg: UiMsg) {
         self.model.update(msg);
-        self.model
-            .forward_to_subscribers(&tuirealm::event::Event::Tick);
+        self.model.forward_to_picker(&tuirealm::event::Event::Tick);
     }
 
     /// Asks for the picker `kind` as the Composer or the Agent does, and lets the Picker act on it.
@@ -133,7 +132,7 @@ impl UiHarness {
         let id = *self.model.app.focus().unwrap();
         let event = tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent { code, modifiers });
         let msg = self.model.app.get_component_mut(&id).unwrap().on(&event);
-        self.model.forward_to_subscribers(&event);
+        self.model.forward_to_picker(&event);
         self.model.process_realm_messages(msg.into_iter().collect());
         // As `frame_or_wake` does: a key that sent no message may still have moved the Screen.
         self.model.sync_focus(false);
@@ -420,9 +419,10 @@ impl<T: MisoTerminal> Model<T> {
         send_key(self, tuirealm::event::Key::Enter);
     }
 
-    /// Hands `event` to the components subscribed to every event, as the application does once
-    /// the focused component has had it. A focused component is not handed it twice.
-    pub(super) fn forward_to_subscribers(
+    /// Hands `event` to the Picker as the application does: it mirrors the Picker's
+    /// `EventClause::Any` subscription and tuirealm's rule of skipping the focused component,
+    /// which has already had the event.
+    pub(super) fn forward_to_picker(
         &mut self,
         event: &tuirealm::event::Event<tuirealm::event::NoUserEvent>,
     ) {

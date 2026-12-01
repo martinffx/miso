@@ -10,6 +10,7 @@ use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
 use std::sync::Arc;
 use std::time::Instant;
+use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use uuid::Uuid;
 
 /// The size used until the terminal has been read, and when it cannot be.
@@ -66,6 +67,27 @@ pub(crate) enum PickerKey {
     Previous,
     Select,
     Close,
+}
+
+impl PickerKey {
+    /// The picker key a key stands for: Ctrl-C and Esc close, an unmodified Enter selects, Up and
+    /// Ctrl-P go to the previous row, Down and Ctrl-N to the next; `None` for any other key.
+    pub(crate) fn from_key(key: &KeyEvent) -> Option<Self> {
+        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let is_modified = key
+            .modifiers
+            .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match key.code {
+            Key::Char('c' | 'C') if is_ctrl => Some(Self::Close),
+            Key::Enter if !is_modified => Some(Self::Select),
+            Key::Esc => Some(Self::Close),
+            Key::Up => Some(Self::Previous),
+            Key::Char('p' | 'P') if is_ctrl => Some(Self::Previous),
+            Key::Down => Some(Self::Next),
+            Key::Char('n' | 'N') if is_ctrl => Some(Self::Next),
+            _ => None,
+        }
+    }
 }
 
 /// A picker asked for. The Providers picker carries the Agent's providers it lists.
@@ -468,12 +490,6 @@ pub(crate) fn picker_providers(state: &UiState) -> Option<Arc<Vec<ProviderEntry>
     }
 }
 
-/// Selector: everything that was asked of the pickers.
-#[cfg(test)]
-pub(crate) fn picker_requests(state: &UiState) -> PickerRequests {
-    state.picker.clone()
-}
-
 #[derive(Debug, Default)]
 pub struct UiStore {
     state: UiState,
@@ -671,18 +687,18 @@ mod tests {
 
         store.dispatch(UiAction::OpenPicker(PickerRequest::Commands));
         assert_eq!(store.select(picker_open), Some(PickerKind::Commands));
-        assert_eq!(store.select(picker_requests).opens, 1);
+        assert_eq!(store.select(picker_opens), 1);
 
         store.dispatch(UiAction::OpenPicker(PickerRequest::Commands));
         assert_eq!(
-            store.select(picker_requests).opens,
+            store.select(picker_opens),
             2,
             "asking again restarts the picker"
         );
 
         store.dispatch(UiAction::ClosePicker);
         assert_eq!(store.select(picker_open), None);
-        assert_eq!(store.select(picker_requests).opens, 2);
+        assert_eq!(store.select(picker_opens), 2);
     }
 
     #[test]
@@ -710,7 +726,7 @@ mod tests {
         assert!(store.select(modal_picker_open));
         assert_eq!(store.select(picker_open), Some(PickerKind::Providers));
         assert_eq!(store.select(picker_providers), Some(providers));
-        assert_eq!(store.select(picker_requests).opens, 8);
+        assert_eq!(store.select(picker_opens), 8);
 
         store.dispatch(UiAction::OpenPicker(PickerRequest::Models));
         assert_eq!(store.select(picker_providers), None);
@@ -726,21 +742,21 @@ mod tests {
     fn forwarded_keys_queue_in_order_until_handled_and_none_queue_without_a_picker() {
         let mut store = UiStore::default();
         store.dispatch(UiAction::PickerKey(PickerKey::Next));
-        assert!(store.select(picker_requests).keys.is_empty());
+        assert!(store.select(picker_keys).is_empty());
 
         store.dispatch(UiAction::OpenPicker(PickerRequest::Commands));
         for key in [PickerKey::Next, PickerKey::Previous, PickerKey::Select] {
             store.dispatch(UiAction::PickerKey(key));
         }
         assert_eq!(
-            store.select(picker_requests).keys,
+            store.select(picker_keys),
             [PickerKey::Next, PickerKey::Previous, PickerKey::Select]
         );
 
         store.dispatch(UiAction::PickerKeysHandled(2));
-        assert_eq!(store.select(picker_requests).keys, [PickerKey::Select]);
+        assert_eq!(store.select(picker_keys), [PickerKey::Select]);
         store.dispatch(UiAction::PickerKeysHandled(5));
-        assert!(store.select(picker_requests).keys.is_empty());
+        assert!(store.select(picker_keys).is_empty());
     }
 
     #[test]
@@ -749,10 +765,10 @@ mod tests {
         store.dispatch(UiAction::OpenPicker(PickerRequest::Commands));
         store.dispatch(UiAction::PickerKey(PickerKey::Close));
         store.dispatch(UiAction::OpenPicker(PickerRequest::Commands));
-        assert!(store.select(picker_requests).keys.is_empty());
+        assert!(store.select(picker_keys).is_empty());
 
         store.dispatch(UiAction::PickerKey(PickerKey::Close));
         store.dispatch(UiAction::ClosePicker);
-        assert!(store.select(picker_requests).keys.is_empty());
+        assert!(store.select(picker_keys).is_empty());
     }
 }

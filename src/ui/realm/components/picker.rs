@@ -402,17 +402,22 @@ impl Picker {
         self.read_edit();
         let keys = self.ui.borrow().select(picker_keys);
         for key in &keys {
-            match key {
-                PickerKey::Next => self.step(PickerState::select_next),
-                PickerKey::Previous => self.step(PickerState::select_previous),
-                PickerKey::Select => self.select(),
-                PickerKey::Close => self.close(),
-            }
+            self.apply(*key);
         }
         if !keys.is_empty() {
             self.ui
                 .borrow_mut()
                 .dispatch(UiAction::PickerKeysHandled(keys.len()));
+        }
+    }
+
+    /// Does what `key` asks of the open picker.
+    fn apply(&mut self, key: PickerKey) {
+        match key {
+            PickerKey::Next => self.step(PickerState::select_next),
+            PickerKey::Previous => self.step(PickerState::select_previous),
+            PickerKey::Select => self.select(),
+            PickerKey::Close => self.close(),
         }
     }
 
@@ -678,15 +683,6 @@ impl Picker {
     #[cfg(test)]
     pub(crate) fn deliver_search(&self, generation: u64, files: Vec<FileReference>) {
         let _ = self.found.send((generation, files));
-    }
-
-    /// The rows the open picker lists, after its filter.
-    #[cfg(test)]
-    pub(crate) fn rows(&self) -> Vec<PickerItem> {
-        self.open
-            .as_ref()
-            .map(|open| open.state().visible_items().into_iter().cloned().collect())
-            .unwrap_or_default()
     }
 
     #[cfg(test)]

@@ -52,7 +52,7 @@ pub(super) fn paste_text<T: MisoTerminal>(model: &mut Model<T>, text: &str) {
         .get_component_mut(&Id::Composer)
         .unwrap()
         .on(&event);
-    model.forward_to_subscribers(&event);
+    model.forward_to_picker(&event);
     model.process_realm_messages(msg.into_iter().collect());
 }
 
