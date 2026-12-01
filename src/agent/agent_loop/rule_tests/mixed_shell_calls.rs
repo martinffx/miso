@@ -30,7 +30,7 @@ async fn real_shell_calls(commands: &[&str]) -> (LoopHarness, tempfile::TempDir,
             writer,
         },
     );
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: ("go").into(),
     });
@@ -85,7 +85,7 @@ async fn permitted_and_prompted_calls_are_offered_separately_without_blocking() 
     assert_eq!(permitted_output["stdout"], "permitted\n");
 
     // Denying the prompted call leaves the permitted result intact, and nothing was published.
-    harness.send(Command::ToolApproval {
+    harness.send(Action::ToolApproval {
         tool_item_id: waiting[0].tool_item_id,
         decision: Decision::Deny { note: None },
     });
@@ -116,7 +116,7 @@ async fn permitted_and_prompted_calls_are_offered_separately_without_blocking() 
         "nothing was run in the workspace"
     );
 
-    harness.send(Command::Shutdown);
+    harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();
 }
 
@@ -144,7 +144,7 @@ async fn one_unmatched_segment_prompts_whole_call() {
         Some(vec![rule("rm -rf x")])
     );
 
-    harness.send(Command::ToolApproval {
+    harness.send(Action::ToolApproval {
         tool_item_id: waiting[0].tool_item_id,
         decision: Decision::Deny { note: None },
     });
@@ -155,6 +155,6 @@ async fn one_unmatched_segment_prompts_whole_call() {
         .await;
     assert!(workspace.path().read_dir().unwrap().next().is_none());
 
-    harness.send(Command::Shutdown);
+    harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();
 }

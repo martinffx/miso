@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::protocol::Command;
+use crate::agent::protocol::Action;
 use tuirealm::event::{KeyEvent, KeyModifiers};
 
 fn inspector() -> AgentInspector {
@@ -65,7 +65,7 @@ fn closing_and_opening_the_same_child_again_starts_the_scroll_afresh() {
     use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
 
     let mut fixture = LiveFixture::new();
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = crate::ui::store::test_support::command_channel();
     let mut agent = AgentStore::new(fixture.view.clone(), tx);
     let mut child = child_with_outcome(fixture.live.session(), "general", None);
     let text = (0..200)
@@ -107,13 +107,13 @@ fn closing_and_opening_the_same_child_again_starts_the_scroll_afresh() {
 fn with_siblings() -> (
     AgentInspector,
     Shared<UiStore>,
-    tokio::sync::mpsc::UnboundedReceiver<Command>,
+    crate::ui::store::test_support::ActionReceiver,
     [uuid::Uuid; 2],
     crate::ui::store::test_support::LiveFixture,
 ) {
     use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
     let mut fixture = LiveFixture::new();
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = crate::ui::store::test_support::command_channel();
     let mut agent = AgentStore::new(fixture.view.clone(), tx);
     let first = child_with_outcome(fixture.live.session(), "first-agent", None);
     let second = child_with_outcome(fixture.live.session(), "second-agent", None);
@@ -167,15 +167,9 @@ fn ctrl_c_stops_the_viewed_child_without_closing() {
     inspector.handle_key(ctrl_c());
 
     assert_eq!(viewed(&ui), Some(first));
-    let Command::SessionCommand {
-        session_id,
-        command,
-    } = rx.try_recv().unwrap()
-    else {
-        panic!("expected a scoped command");
-    };
+    let (session_id, action) = rx.try_recv_to().unwrap();
     assert_eq!(session_id, first);
-    assert!(matches!(*command, Command::Cancel));
+    assert!(matches!(action, Action::Cancel));
 }
 
 #[test]
@@ -276,7 +270,7 @@ impl Viewer {
 
 fn viewer() -> Viewer {
     let fixture = crate::ui::store::test_support::LiveFixture::new();
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = crate::ui::store::test_support::command_channel();
     let agent = Shared::new(AgentStore::new(fixture.view.clone(), tx));
     let ui = Shared::<UiStore>::default();
     Viewer {

@@ -82,12 +82,12 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         registry
             .register_all(delegation_tools(&catalog, children.binding()))
             .unwrap();
-        let (commands, input) = mpsc::unbounded_channel();
+        let (commands, input) = root_channel(runtime.session().id());
         commands
-            .send(Command::SetModel("openai/launch-model".parse().unwrap()))
+            .send(Action::SetModel("openai/launch-model".parse().unwrap()))
             .unwrap();
         commands
-            .send(Command::SubmitComposer {
+            .send(Action::SubmitComposer {
                 submission_id: uuid::Uuid::new_v4(),
                 text: "delegate".into(),
             })
@@ -138,10 +138,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         );
         // Foreign cancellation must not cancel a running owned child.
         commands
-            .send(Command::SessionCommand {
-                session_id: uuid::Uuid::new_v4(),
-                command: Box::new(Command::Cancel),
-            })
+            .send_to(uuid::Uuid::new_v4(), Action::Cancel)
             .unwrap();
         child_listed(&mut session_view, child).await;
         assert!(
@@ -155,19 +152,16 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 .cloned()
                 .is_none()
         );
-        let command = match action {
-            "cancel" => Command::Cancel,
-            "new" => Command::SubmitComposer {
+        match action {
+            "cancel" => commands.send(Action::Cancel),
+            "new" => commands.send(Action::SubmitComposer {
                 submission_id: uuid::Uuid::new_v4(),
                 text: "/clear".into(),
-            },
-            "shutdown" => Command::Shutdown,
-            _ => Command::SessionCommand {
-                session_id: child,
-                command: Box::new(Command::Cancel),
-            },
-        };
-        commands.send(command).unwrap();
+            }),
+            "shutdown" => commands.send_command(Command::Shutdown),
+            _ => commands.send_to(child, Action::Cancel),
+        }
+        .unwrap();
         if action != "shutdown" {
             // Synchronize through a root snapshot after cancellation/transition, then shut down.
             if action != "targeted" {
@@ -185,7 +179,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                     .unwrap()
                 );
             }
-            commands.send(Command::Shutdown).unwrap();
+            commands.send_command(Command::Shutdown).unwrap();
         }
         tokio::time::timeout(std::time::Duration::from_secs(3), run)
             .await
@@ -326,7 +320,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     };
 
     let (calls, mut prompts) = mpsc::unbounded_channel();
-    let (commands, input) = mpsc::unbounded_channel();
+    let (commands, input) = root_channel(runtime.session().id());
 
     let run = tokio::spawn(run_agent_loop(LoopConfig {
         wiring: LoopWiring {
@@ -342,7 +336,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
         )
     }));
     commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "start".into(),
         })
@@ -388,7 +382,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
         "unchanged session/model/mode/tool calls must not rebuild the launch context"
     );
 
-    commands.send(Command::Shutdown).unwrap();
+    commands.send_command(Command::Shutdown).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), run)
         .await
         .unwrap()

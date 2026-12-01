@@ -1,7 +1,7 @@
 use crate::common::*;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::Command;
+use miso::agent::protocol::Action;
 use miso::agent::types::{ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
 use miso::provider::types::{ProviderEvent, StopReason};
@@ -39,7 +39,7 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
         let submission_id = Uuid::new_v4();
         agent
             .commands
-            .send(Command::SubmitComposer {
+            .send(Action::SubmitComposer {
                 submission_id,
                 text: text.into(),
             })
@@ -135,7 +135,7 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
     );
     resumed
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "repeat the stored context".into(),
         })
@@ -160,7 +160,7 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
     let submission_id = Uuid::new_v4();
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id,
             text: text.into(),
         })
@@ -178,7 +178,7 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
     assert!(agent.observations.prompts.lock().unwrap().is_empty());
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "ordinary follow-up".into(),
         })
@@ -262,7 +262,7 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
         let arguments = format!("request {index} @context.txt");
         agent
             .commands
-            .send(Command::SubmitComposer {
+            .send(Action::SubmitComposer {
                 submission_id: Uuid::new_v4(),
                 text: review_text(&arguments),
             })
@@ -371,7 +371,7 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
     let turns_before = resumed.view.observe().turns().len();
     resumed
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "Use stored instructions".into(),
         })
@@ -420,7 +420,7 @@ async fn skill_model_disabled_returns_a_durable_tool_error_and_continues() {
     );
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "Review".into(),
         })
@@ -497,7 +497,7 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
         );
         agent
             .commands
-            .send(Command::SubmitComposer {
+            .send(Action::SubmitComposer {
                 submission_id: Uuid::new_v4(),
                 text: text.clone(),
             })
@@ -536,7 +536,7 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
         );
         agent
             .commands
-            .send(Command::SubmitComposer {
+            .send(Action::SubmitComposer {
                 submission_id: Uuid::new_v4(),
                 text: "follow-up".into(),
             })
@@ -589,7 +589,7 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
     );
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })
@@ -604,7 +604,7 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
     .await;
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: review_text("steering arguments"),
         })
@@ -648,7 +648,7 @@ async fn a_rejected_first_submission_leaves_nothing_for_continue_to_resume() {
     let session_id = agent.view.observe().id();
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "look at @missing.txt".into(),
         })
@@ -672,7 +672,7 @@ async fn a_rejected_first_submission_leaves_nothing_for_continue_to_resume() {
     .unwrap();
     agent
         .commands
-        .send(Command::AcknowledgeRestoration {
+        .send(Action::AcknowledgeRestoration {
             session_id,
             turn_ids,
         })

@@ -1,6 +1,8 @@
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::projection::prompt_projection_with_limits;
-use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, Command, SubmissionId};
+use crate::agent::protocol::{
+    AcceptedSubmission, Action, AgentError, Builtin, Command, SubmissionId,
+};
 mod active_choice;
 mod assistant_turns;
 mod child_run;
@@ -33,7 +35,7 @@ use config_saves::SaveQueue;
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
 use root_subagents::{
-    ChildSignal, RootSubagents, cancel_children, cancels_stream, drain_children,
+    ChildSignal, RootSubagents, Routed, cancel_children, cancels_stream, drain_children,
     forward_child_event, route_command,
 };
 use rule_watch::RuleWatch;
@@ -528,14 +530,11 @@ fn apply_session_rule_change(rules: &LoopRules, live: &mut LiveSession, change: 
     writer.replace(live.session().shell_rules().clone());
 }
 
-fn child_command_allowed(session: &Session, command: &Command) -> bool {
+fn child_action_allowed(session: &Session, action: &Action) -> bool {
     matches!(session.kind(), SessionKind::Root { .. })
         || matches!(
-            command,
-            Command::Cancel
-                | Command::Shutdown
-                | Command::ToolApproval { .. }
-                | Command::ToolResponse { .. }
+            action,
+            Action::Cancel | Action::ToolApproval { .. } | Action::ToolResponse { .. }
         )
 }
 
@@ -610,9 +609,13 @@ async fn begin_fresh_session(
     requester: SubmissionId,
     stage: CallStage,
 ) -> Result<(), AgentError> {
+    // The /clear request is put aside so the Interrupted turn and the children's writes reach
+    // the log now, not when the request settles.
+    let suspended = live.suspend_request();
     cancel_children(role.root_subagents_mut(), live);
     work.stop(live, StopPoint::NewSession(stage)).await?;
     drain_children(role.root_subagents_mut(), live, rules).await?;
+    live.resume_request(suspended);
     live.begin_new_session(settings.clone()).await;
     activate_session_rules(rules, live.session());
     record_submission(
@@ -649,7 +652,7 @@ fn switch_wait<'a>(
 
 /// The one command dispatcher, given the `stage` of the Provider Call the command arrives in
 /// and the command channel (a Model change serves it while it swaps the provider). `None` means
-/// the command channel closed. `route_command` runs before `child_command_allowed`.
+/// the command channel closed. `route_command` runs before `child_action_allowed`.
 async fn dispatch_command<P>(
     role: &mut LoopRole,
     env: LoopEnv<'_>,
@@ -675,13 +678,14 @@ async fn dispatch_command<P>(
             )
             .await
             {
-                Some(command) => command,
+                Some(Routed::Action(action)) => action,
+                Some(Routed::Shutdown) => return Ok(Next::Shutdown),
                 None => return Ok(Next::Continue),
             }
         }
         None => return Ok(Next::Shutdown),
     };
-    if !child_command_allowed(live.session(), &cmd) {
+    if !child_action_allowed(live.session(), &cmd) {
         return Ok(Next::Continue);
     }
     let idle = stage == CallStage::Idle;
@@ -690,30 +694,27 @@ async fn dispatch_command<P>(
     if !idle
         && matches!(
             cmd,
-            Command::QuestionResponse(_)
-                | Command::ToolResponse { .. }
-                | Command::ToolApproval { .. }
+            Action::QuestionResponse(_) | Action::ToolResponse { .. } | Action::ToolApproval { .. }
         )
     {
         let reason = match cmd {
-            Command::ToolResponse { .. } => "tool responses require a paused assistant turn",
+            Action::ToolResponse { .. } => "tool responses require a paused assistant turn",
             _ => "that question is not waiting",
         };
         refuse_reply(live, cmd, reason);
         return Ok(Next::Continue);
     }
     match cmd {
-        Command::SessionCommand { .. } | Command::Request { .. } => {}
-        Command::AcknowledgeRestoration {
+        Action::AcknowledgeRestoration {
             session_id,
             turn_ids,
         } => acknowledge_restorations(live, session_id, &turn_ids).await,
-        Command::QuestionResponse(response) => {
+        Action::QuestionResponse(response) => {
             if let Some(applied) = answer(live, response) {
                 applied.settle(live, work, call);
             }
         }
-        Command::SubmitComposer {
+        Action::SubmitComposer {
             submission_id,
             text,
         } => {
@@ -743,7 +744,7 @@ async fn dispatch_command<P>(
                 }
             }
         }
-        Command::ToolResponse {
+        Action::ToolResponse {
             tool_item_id,
             response,
         } => {
@@ -755,7 +756,7 @@ async fn dispatch_command<P>(
                 work.after_tool_response(live);
             }
         }
-        Command::ToolApproval {
+        Action::ToolApproval {
             tool_item_id,
             decision,
         } => {
@@ -763,7 +764,7 @@ async fn dispatch_command<P>(
                 applied.settle(live, work, call);
             }
         }
-        Command::Cancel => {
+        Action::Cancel => {
             let point = StopPoint::Cancel(stage);
             call.drop_startup();
             work.stop(live, point).await?;
@@ -771,23 +772,22 @@ async fn dispatch_command<P>(
                 return Ok(Next::Abandon);
             }
         }
-        Command::Shutdown => return Ok(Next::Shutdown),
-        Command::AddSessionShellRules(added) => {
+        Action::AddSessionShellRules(added) => {
             apply_session_rule_change(env.rules, live, SessionRuleChange::Add(added));
         }
-        Command::RemoveSessionShellRule(rule) => {
+        Action::RemoveSessionShellRule(rule) => {
             apply_session_rule_change(env.rules, live, SessionRuleChange::Remove(rule));
         }
-        Command::SetModel(model) => {
+        Action::SetModel(model) => {
             let wait = switch_wait(stage, command_rx, role, env.skills, live, work, call);
             if choice.set_model(model, wait, live).await == Change::Shutdown {
                 return Ok(Next::Shutdown);
             }
         }
-        Command::SetMode(mode_id) => {
+        Action::SetMode(mode_id) => {
             choice.set_mode(&mode_id, live);
         }
-        Command::SetSetting(setting) => {
+        Action::SetSetting(setting) => {
             let Some(request) = config_saves::request(setting, live) else {
                 return Ok(Next::Continue);
             };

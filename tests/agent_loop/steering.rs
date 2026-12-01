@@ -2,7 +2,7 @@ use crate::common::*;
 use async_stream::stream as async_stream;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::{PromptProjection, PromptTurn};
-use miso::agent::protocol::Command;
+use miso::agent::protocol::Action;
 use miso::agent::types::{
     CallSettings, Session, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
 };

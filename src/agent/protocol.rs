@@ -104,22 +104,40 @@ impl PartialEq for ReplySender {
 
 impl Eq for ReplySender {}
 
-/// Commands sent from the UI to the agent.
+/// A message sent to the Agent: a request, or the in-process shutdown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// A Session-changing request that a retry can repeat safely: the Agent commits the command's
+    /// A Session-changing request that a retry can repeat safely: the Agent commits the action's
     /// effect under `request_id` and sends one `Reply`; a known id gets its first reply again and
-    /// the Session is untouched.
+    /// the Session is untouched. `session_id` names the target Session: the root's id for a root
+    /// action, a child's for an action addressed to that child.
     Request {
         request_id: RequestId,
-        reply: ReplySender,
-        command: Box<Command>,
-    },
-    /// Route a command to its immutable runtime owner.
-    SessionCommand {
         session_id: Uuid,
-        command: Box<Command>,
+        reply: ReplySender,
+        action: Action,
     },
+    /// Persist state and shut the agent down gracefully.
+    Shutdown,
+}
+
+impl Command {
+    /// A request for `action` on Session `session_id` under a fresh Request Id, whose reply
+    /// nobody waits for.
+    pub fn request(session_id: Uuid, action: Action) -> Self {
+        let (reply, _) = ReplySender::channel();
+        Self::Request {
+            request_id: Uuid::new_v4(),
+            session_id,
+            reply,
+            action,
+        }
+    }
+}
+
+/// What a request asks of its target Session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
     QuestionResponse(QuestionResponse),
     /// Submit exactly what the Composer held; the Agent decides what it means.
     SubmitComposer {
@@ -143,32 +161,19 @@ pub enum Command {
     },
     /// Abort the in-flight model call.
     Cancel,
-    /// Persist state and shut the agent down gracefully.
-    Shutdown,
     /// Update the active session model for future provider calls. Another provider is switched
     /// to only while the Agent is idle, and the switch can fail.
     SetModel(ModelId),
     /// Update the active prompt Mode for future provider calls.
     SetMode(String),
-    /// Add shell Permission Rules to the root Session ("don't ask again"). Unscoped: only the
-    /// root Session stores rules, whichever agent's approval prompted the request.
+    /// Add shell Permission Rules to the root Session ("don't ask again"). Only the root
+    /// Session stores rules, whichever agent's approval prompted the request.
     AddSessionShellRules(Vec<crate::agent::shell_permissions::PermissionRule>),
     /// Remove exactly one shell Permission Rule from the root Session.
     RemoveSessionShellRule(crate::agent::shell_permissions::PermissionRule),
     /// Save one setting to `miso.toml`. The Agent refuses a setting an environment variable locks.
     SetSetting(crate::config::Setting),
     // Approve(ApprovalId, Decision) is stubbed for v2
-}
-
-impl Command {
-    /// The command inside a `Request` envelope, one level deep: a request inside a request is
-    /// ignored, so it is not unwrapped.
-    pub(crate) fn unenveloped(&self) -> &Self {
-        match self {
-            Self::Request { command, .. } => command,
-            other => other,
-        }
-    }
 }
 
 /// What the user decides for one waiting call. The optional note is delivered to the model.
@@ -320,46 +325,47 @@ mod tests {
 
     #[test]
     fn command_variants_exist() {
-        let _ = Command::SubmitComposer {
+        let _ = Action::SubmitComposer {
             submission_id: Uuid::nil(),
             text: "/help".to_string(),
         };
-        let _ = Command::ToolResponse {
+        let _ = Action::ToolResponse {
             tool_item_id: Uuid::nil(),
             response: UserMessage::new("hello"),
         };
-        let _ = Command::ToolApproval {
+        let _ = Action::ToolApproval {
             tool_item_id: Uuid::nil(),
             decision: Decision::Approve { note: None },
         };
-        let _ = Command::Cancel;
-        let _ = Command::Shutdown;
-        let _ = Command::SetModel(ModelId::from_legacy(
+        let _ = Action::Cancel;
+        let _ = Action::SetModel(ModelId::from_legacy(
             crate::config::ProviderKind::OpenAi,
             "gpt-test",
         ));
-        let _ = Command::SetMode("plan".to_string());
-        let _ = Command::SetSetting(crate::config::Setting::Theme("dracula".to_string()));
+        let _ = Action::SetMode("plan".to_string());
+        let _ = Action::SetSetting(crate::config::Setting::Theme("dracula".to_string()));
         let rule =
             crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();
-        let _ = Command::AddSessionShellRules(vec![rule.clone()]);
-        let _ = Command::RemoveSessionShellRule(rule);
+        let _ = Action::AddSessionShellRules(vec![rule.clone()]);
+        let _ = Action::RemoveSessionShellRule(rule);
         let (reply, _receiver) = ReplySender::channel();
         let _ = Command::Request {
             request_id: Uuid::nil(),
+            session_id: Uuid::nil(),
             reply,
-            command: Box::new(Command::Cancel),
+            action: Action::Cancel,
         };
+        let _ = Command::Shutdown;
     }
 
     #[test]
     fn tool_response_command_is_distinct_from_submission() {
         assert_ne!(
-            Command::SubmitComposer {
+            Action::SubmitComposer {
                 submission_id: Uuid::nil(),
                 text: "hello".into(),
             },
-            Command::ToolResponse {
+            Action::ToolResponse {
                 tool_item_id: Uuid::nil(),
                 response: UserMessage::new("hello"),
             }
@@ -368,12 +374,12 @@ mod tests {
 
     #[test]
     fn tool_response_command_carries_target_tool_item_id() {
-        let command = Command::ToolResponse {
+        let command = Action::ToolResponse {
             tool_item_id: Uuid::nil(),
             response: UserMessage::new("hello"),
         };
 
-        let Command::ToolResponse {
+        let Action::ToolResponse {
             tool_item_id,
             response,
         } = command

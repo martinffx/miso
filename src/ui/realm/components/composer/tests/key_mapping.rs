@@ -32,8 +32,8 @@ fn locked_composer_preserves_text_and_only_allows_interrupt() {
         None
     );
     // The awaited submission is active work: the interrupt cancels it.
-    let sent: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-    assert_eq!(sent.last(), Some(&Command::Cancel));
+    let sent: Vec<Action> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert_eq!(sent.last(), Some(&Action::Cancel));
     assert_eq!(composer_text(&composer), "submitted");
     assert_eq!(draft(&composer), "submitted");
 }

@@ -26,24 +26,46 @@ fn seeded_root(workspace: &std::path::Path) -> (tempfile::TempDir, SessionStore,
     (state, store, id)
 }
 
-#[test]
-fn scoped_commands_cannot_retarget_root_or_nest_envelopes() {
-    let root = uuid::Uuid::new_v4();
-    assert_eq!(root_scoped_command(Command::Cancel), Some(Command::Cancel));
-    assert_eq!(
-        root_scoped_command(Command::SubmitComposer {
+#[tokio::test]
+async fn a_request_for_the_root_is_routed_to_the_root_and_replies_once() {
+    let state = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(
+        state.path().to_path_buf(),
+        Project::from_cwd(state.path()).unwrap(),
+    );
+    let (mut live, view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let root = view.observe().id();
+    for action in [
+        Action::Cancel,
+        Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            text: "/clear".into()
-        }),
-        None
-    );
-    assert_eq!(
-        root_scoped_command(Command::SessionCommand {
+            text: "/clear".into(),
+        },
+    ] {
+        let (reply, replies) = crate::agent::protocol::ReplySender::channel();
+        let request_id = uuid::Uuid::new_v4();
+        let request = Command::Request {
+            request_id,
             session_id: root,
-            command: Box::new(Command::Cancel),
-        }),
-        None
-    );
+            reply,
+            action: action.clone(),
+        };
+
+        let routed = route_command(None, root, request.clone(), &mut live).await;
+
+        assert!(matches!(routed, Some(Routed::Action(routed)) if routed == action));
+        live.finish_request();
+        tokio::time::timeout(std::time::Duration::from_secs(3), replies)
+            .await
+            .expect("the request is answered")
+            .expect("the reply is sent");
+        // A retry is answered from the index and acts on nothing.
+        assert!(
+            route_command(None, root, request, &mut live)
+                .await
+                .is_none()
+        );
+    }
 }
 
 #[test]
@@ -87,7 +109,7 @@ async fn completed_user_owned_outcomes_are_saved_without_re_running_the_read() {
         vec![read.clone() as Arc<dyn crate::tool::Tool>],
     );
 
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "read @context.txt".into(),
     });
@@ -133,7 +155,7 @@ async fn completed_outcomes_are_saved_with_the_captured_result() {
         vec![hold.clone() as Arc<dyn crate::tool::Tool>],
     );
 
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "call the hold tool".into(),
     });
@@ -206,7 +228,7 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
     // "general" also names a built-in agent (`LoopHarness::root` always wires
     // the default `AgentCatalog`), so a bare `@general` mention must resolve
     // as an agent reference and never enter file materialization.
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "Ask @general to inspect this".into(),
     });
@@ -225,7 +247,7 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
 
     // An explicit `./` prefix is the escape hatch for a collision with an
     // agent name: it must still schedule a real file read for the new turn.
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "also @./general".into(),
     });
@@ -276,7 +298,7 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
         tools,
     );
 
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "also @second.txt".into(),
     });
@@ -301,13 +323,13 @@ async fn rejected_text_is_kept_as_a_restoration_in_the_published_session() {
     let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
 
     let submission_id = uuid::Uuid::new_v4();
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id,
         text: "keep @../invalid.txt".into(),
     });
     // A turn with only an invalid reference is rejected wholesale: the turn is gone and its
-    // text is kept as a pending restoration in the published Session, and in its log until the
-    // UI acknowledges it.
+    // text is kept as a pending restoration in the published Session. By the Session Log rule,
+    // no log is created for a turnless root, even one holding restorations.
     let published = harness
         .session_until(|session| !session.pending_restorations().is_empty())
         .await;
@@ -317,12 +339,8 @@ async fn rejected_text_is_kept_as_a_restoration_in_the_published_session() {
         ["keep @../invalid.txt"]
     );
     harness.flush().await;
-    let record = harness.store.read(harness.id).unwrap();
-    assert!(record.session.turns().is_empty());
-    assert_eq!(
-        record.session.pending_restorations()[0].items,
-        ["keep @../invalid.txt"]
-    );
+
+    assert!(harness.store.read(harness.id).is_err());
 }
 
 #[tokio::test]
@@ -330,7 +348,7 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
     let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
 
     let oversized_id = uuid::Uuid::new_v4();
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: oversized_id,
         text: "é".repeat(32_001),
     });
@@ -350,7 +368,7 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
     );
 
     let accepted_id = uuid::Uuid::new_v4();
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: accepted_id,
         text: "é".repeat(32_000),
     });

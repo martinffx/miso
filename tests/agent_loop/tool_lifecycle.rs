@@ -1,7 +1,7 @@
 use crate::common::*;
 use miso::agent::live_session::{LiveSession, StartupSessionMode};
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{Command, Decision};
+use miso::agent::protocol::{Action, Decision};
 use miso::agent::shell::ShellOutputChunk;
 use miso::agent::types::{CallSettings, ToolItemStatus, TurnStatus, UserMessage};
 use miso::config::ToolLimits;

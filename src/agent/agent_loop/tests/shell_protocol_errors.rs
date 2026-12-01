@@ -146,14 +146,14 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
 
     // Approving starts the shell call; then submit input whose file read is
     // still running (held) when the shell call settles.
-    harness.send(Command::ToolApproval {
+    harness.send(Action::ToolApproval {
         tool_item_id: shell_id,
         decision: Decision::Approve { note: None },
     });
     tokio::time::timeout(std::time::Duration::from_secs(2), shell.entered.notified())
         .await
         .unwrap();
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "@context.txt".into(),
     });
@@ -200,7 +200,7 @@ async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_sh
 
         // Leave the shell call waiting for a decision, then submit input whose
         // file read is still running (held).
-        harness.send(Command::SubmitComposer {
+        harness.send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "@context.txt".into(),
         });
@@ -209,8 +209,8 @@ async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_sh
             .unwrap();
 
         harness.send(match action {
-            "cancel" => Command::Cancel,
-            _ => Command::SubmitComposer {
+            "cancel" => Action::Cancel,
+            _ => Action::SubmitComposer {
                 submission_id: uuid::Uuid::new_v4(),
                 text: "/clear".into(),
             },

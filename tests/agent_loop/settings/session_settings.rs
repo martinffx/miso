@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn initial_settings_are_passed_to_provider() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(vec![], observations.clone());
 
@@ -11,11 +10,12 @@ async fn initial_settings_are_passed_to_provider() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "hello".into(),
         })
@@ -32,7 +32,6 @@ async fn initial_settings_are_passed_to_provider() {
 
 #[tokio::test]
 async fn same_agent_session_id_is_reused_across_turns() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![
@@ -51,11 +50,12 @@ async fn same_agent_session_id_is_reused_across_turns() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })
@@ -63,7 +63,7 @@ async fn same_agent_session_id_is_reused_across_turns() {
     let _ = wait_for_snapshot(500, |session| session.turns().len() == 2).await;
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "second".into(),
         })
@@ -81,7 +81,6 @@ async fn same_agent_session_id_is_reused_across_turns() {
 
 #[tokio::test]
 async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![ProviderEvent::Done {
             stop_reason: StopReason::EndTurn,
@@ -93,11 +92,12 @@ async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() 
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "hello".into(),
         })
@@ -108,7 +108,7 @@ async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() 
     let old_settings = populated.settings().clone();
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "/clear".into(),
         })
@@ -130,12 +130,12 @@ async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() 
 
 #[tokio::test]
 async fn set_model_updates_session_settings_model() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let settings = CallSettings::with_model("openai/gpt-before".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -145,7 +145,7 @@ async fn set_model_updates_session_settings_model() {
     ));
 
     cmd_tx
-        .send(Command::SetModel("openai/gpt-after".parse().unwrap()))
+        .send(Action::SetModel("openai/gpt-after".parse().unwrap()))
         .unwrap();
 
     let session = wait_for_snapshot(500, |session| {
@@ -161,7 +161,6 @@ async fn set_model_updates_session_settings_model() {
 
 #[tokio::test]
 async fn startup_mode_controls_future_request_projection() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![ProviderEvent::Done {
@@ -174,6 +173,7 @@ async fn startup_mode_controls_future_request_projection() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
@@ -189,7 +189,7 @@ async fn startup_mode_controls_future_request_projection() {
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })
@@ -216,7 +216,6 @@ async fn startup_mode_controls_future_request_projection() {
 
 #[tokio::test]
 async fn set_mode_changes_future_projection_without_session_turn() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![ProviderEvent::Done {
@@ -229,6 +228,7 @@ async fn set_mode_changes_future_projection_without_session_turn() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let instructions = InstructionSet::new(vec![InstructionFile::new(
         InstructionScope::Global,
         "AGENTS.md",
@@ -248,10 +248,10 @@ async fn set_mode_changes_future_projection_without_session_turn() {
         )
     }));
 
-    cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
+    cmd_tx.send(Action::SetMode("plan".to_string())).unwrap();
     assert_eq!(wait_for_mode_changed(500).await, "plan");
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })

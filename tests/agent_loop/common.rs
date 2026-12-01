@@ -5,7 +5,7 @@ use futures::stream;
 pub(crate) use miso::agent::agent_loop::{LoopConfig, run_agent_loop};
 use miso::agent::live_session::{FlushHandle, LiveSession, SessionView, StartupSessionMode};
 use miso::agent::projection::{PromptProjection, PromptTurn};
-use miso::agent::protocol::{AgentError, Command, DecisionRejection};
+use miso::agent::protocol::{Action, AgentError, Command, DecisionRejection};
 use miso::agent::shell::ShellOutputChunk;
 use miso::agent::tools::workspace_tools;
 use miso::agent::types::{
@@ -45,3 +45,36 @@ pub(crate) use waiting::*;
 #[path = "common/turn_views.rs"]
 mod turn_views;
 pub(crate) use turn_views::*;
+
+/// The sending half of a loop's command channel, addressed to its own Session: every action
+/// goes out as a request with a fresh id and no reader for its reply.
+#[derive(Clone)]
+pub(crate) struct RootCommands {
+    root: Uuid,
+    commands: tokio::sync::mpsc::UnboundedSender<Command>,
+}
+
+impl RootCommands {
+    pub(crate) fn send(&self, action: Action) -> Result<(), String> {
+        self.send_command(Command::request(self.root, action))
+    }
+
+    /// Sends `action` to Session `session_id`, such as the Session `/clear` replaced the root with.
+    pub(crate) fn send_to(&self, session_id: Uuid, action: Action) -> Result<(), String> {
+        self.send_command(Command::request(session_id, action))
+    }
+
+    pub(crate) fn send_command(&self, command: Command) -> Result<(), String> {
+        self.commands
+            .send(command)
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// A command channel for the loop of Session `root`.
+pub(crate) fn root_channel(
+    root: Uuid,
+) -> (RootCommands, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+    (RootCommands { root, commands }, receiver)
+}

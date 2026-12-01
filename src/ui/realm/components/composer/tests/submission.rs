@@ -44,7 +44,7 @@ fn plain_tab_inserts_indentation_text() {
     assert_eq!(draft(&composer), "    ");
 }
 
-fn mode_composer(startup: &str) -> (Composer, UnboundedReceiver<Command>) {
+fn mode_composer(startup: &str) -> (Composer, crate::ui::store::test_support::ActionReceiver) {
     let (composer, rx) = sending_composer();
     let modes = vec![
         ModeCatalogEntry::new("code", "Code"),
@@ -60,7 +60,7 @@ fn backtab_sends_the_next_mode_without_submitting_the_draft() {
 
     assert_eq!(composer.on(&key(Key::BackTab)), None);
 
-    assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".into()));
+    assert_eq!(rx.try_recv().unwrap(), Action::SetMode("plan".into()));
     assert!(rx.try_recv().is_err());
     assert_eq!(draft(&composer), "h");
 }
@@ -71,7 +71,7 @@ fn backtab_wraps_around_to_the_first_mode() {
 
     composer.on(&key(Key::BackTab));
 
-    assert_eq!(rx.try_recv().unwrap(), Command::SetMode("code".into()));
+    assert_eq!(rx.try_recv().unwrap(), Action::SetMode("code".into()));
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn plain_enter_sends_the_draft_to_the_agent_and_keeps_it_until_it_is_accepted() 
 
     assert_eq!(composer.on(&key(Key::Enter)), None);
 
-    let Ok(Command::SubmitComposer {
+    let Ok(Action::SubmitComposer {
         submission_id,
         text,
     }) = rx.try_recv()
@@ -155,7 +155,7 @@ fn escape_cancels_active_work() {
 
     assert_eq!(composer.on(&key(Key::Esc)), None);
 
-    assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+    assert_eq!(rx.try_recv().unwrap(), Action::Cancel);
 }
 
 #[test]

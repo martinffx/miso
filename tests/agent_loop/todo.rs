@@ -1,6 +1,6 @@
 use crate::common::*;
 use miso::agent::live_session::StartupSessionMode;
-use miso::agent::protocol::Command;
+use miso::agent::protocol::{Action, Command};
 use miso::agent::types::ToolItemStatus;
 use miso::config::ToolLimits;
 use miso::prompt::{PromptMode, PromptModeRegistry};
@@ -39,7 +39,7 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
             ],
             observations.clone(),
         );
-        let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (commands, command_rx) = root_channel(runtime.session().id());
         let task = tokio::spawn(run_agent_loop(LoopConfig {
             prompt_modes: PromptModeRegistry::with_configured(vec![
                 PromptMode::new("custom", "Custom", "custom").unwrap(),
@@ -55,7 +55,7 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
             )
         }));
         commands
-            .send(Command::SubmitComposer {
+            .send(Action::SubmitComposer {
                 submission_id: Uuid::new_v4(),
                 text: "Track progress".into(),
             })
@@ -106,7 +106,7 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
                 settled.todos().iter().cloned().collect::<Vec<_>>()
             );
         }
-        commands.send(Command::Shutdown).unwrap();
+        commands.send_command(Command::Shutdown).unwrap();
         task.await.unwrap().unwrap();
     }
 }
@@ -147,7 +147,7 @@ async fn todo_provider_context_tracks_replacement_invalid_input_and_clearing() {
     let agent = ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, scripts);
     agent
         .commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "Track work".into(),
         })

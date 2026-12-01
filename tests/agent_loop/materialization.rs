@@ -3,7 +3,7 @@ use futures::StreamExt;
 use futures::stream;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::{PromptProjection, PromptTurn};
-use miso::agent::protocol::Command;
+use miso::agent::protocol::{Action, Command};
 use miso::agent::types::apply_decider;
 use miso::agent::types::{CallSettings, Session, Turn, TurnStatus, UserMessage, UserTurnStatus};
 use miso::config::ToolLimits;
@@ -17,7 +17,6 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("context.txt"), "context\n").unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -25,6 +24,7 @@ async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
     let settings = CallSettings::default();
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
@@ -38,7 +38,7 @@ async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
     let submission_id = Uuid::new_v4();
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id,
             text: "Use @context.txt".into(),
         })
@@ -81,7 +81,6 @@ async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
 
 #[tokio::test]
 async fn file_materialization_settles_to_a_durable_ready_turn() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("first.txt"), "first\n").unwrap();
     fs::write(workspace.path().join("second.txt"), "second\n").unwrap();
@@ -90,6 +89,7 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
     let settings = CallSettings::default();
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
@@ -103,7 +103,7 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
     let submission_id = Uuid::new_v4();
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id,
             text: "Use @first.txt then @second.txt".into(),
         })
@@ -146,13 +146,13 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
 
 #[tokio::test]
 async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     let settings = CallSettings::default();
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
@@ -166,7 +166,7 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
     let submission_id = Uuid::new_v4();
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id,
             text: "keep this text and missing @does-not-exist.txt".into(),
         })
@@ -202,7 +202,6 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
 
 #[tokio::test]
 async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![ProviderEvent::Done {
@@ -215,11 +214,12 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
     let settings = CallSettings::default();
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
     let submission_id = Uuid::new_v4();
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id,
             text: "plain text".into(),
         })
@@ -253,7 +253,6 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
 
 #[tokio::test]
 async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("context.txt"), "context\n").unwrap();
     let observations = ProviderObservations::default();
@@ -268,6 +267,7 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
     let settings = CallSettings::default();
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
@@ -281,7 +281,7 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
 
     let initial_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: initial_submission,
             text: "initial".into(),
         })
@@ -300,7 +300,7 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
 
     let first_steering = Uuid::new_v4();
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: first_steering,
             text: "first steering".into(),
         })
@@ -319,7 +319,7 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
 
     let second_steering = Uuid::new_v4();
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: second_steering,
             text: "add @context.txt".into(),
         })
@@ -394,7 +394,6 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
         }
     }
 
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let seen_settings = Arc::new(Mutex::new(Vec::new()));
     let stream_count = Arc::new(Mutex::new(0));
     let settings = CallSettings::with_model("openai/gpt-before".parse().unwrap());
@@ -402,6 +401,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -414,7 +414,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     ));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })
@@ -440,12 +440,12 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     let initial_record = store.read(streaming.id()).unwrap();
 
     cmd_tx
-        .send(Command::SetModel("openai/gpt-after".parse().unwrap()))
+        .send(Action::SetModel("openai/gpt-after".parse().unwrap()))
         .unwrap();
     tokio::task::yield_now().await;
     flush_store(&store).await;
     let after_set_model = store.read(streaming.id()).unwrap();
-    cmd_tx.send(Command::Cancel).unwrap();
+    cmd_tx.send(Action::Cancel).unwrap();
     let _ = wait_for_snapshot(500, |session| {
         session
             .turns()
@@ -457,7 +457,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     .await;
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "second".into(),
         })
@@ -485,7 +485,6 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
 
 #[tokio::test]
 async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("context.txt"), "context").unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -495,16 +494,17 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
         StartupSessionMode::New,
         CallSettings::default(),
     );
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     // Queue commands before polling the loop so cancellation wins over read starts.
     for text in ["read @context.txt", "and explain it"] {
         cmd_tx
-            .send(Command::SubmitComposer {
+            .send(Action::SubmitComposer {
                 submission_id: Uuid::new_v4(),
                 text: text.into(),
             })
             .unwrap();
     }
-    cmd_tx.send(Command::Cancel).unwrap();
+    cmd_tx.send(Action::Cancel).unwrap();
     let handle = tokio::spawn(run_agent_loop(workspace_config(
         cmd_rx,
         BlockingStartupProvider,
@@ -522,7 +522,7 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
     acknowledge_restorations_and_assert_no_empty_root(&cmd_tx, &restored_session, &store).await;
     // Queue another read to verify the drained scheduler can be reused.
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "again @context.txt".into(),
         })
@@ -536,7 +536,6 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
 
 #[tokio::test]
 async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("context.txt"), "context").unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -546,15 +545,16 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
         StartupSessionMode::New,
         CallSettings::default(),
     );
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let session_id = session.id();
     let submission_id = Uuid::new_v4();
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id,
             text: "read @context.txt".into(),
         })
         .unwrap();
-    cmd_tx.send(Command::Shutdown).unwrap();
+    cmd_tx.send_command(Command::Shutdown).unwrap();
     run_agent_loop(workspace_config(
         cmd_rx,
         BlockingStartupProvider,
@@ -636,7 +636,6 @@ impl Provider for GatedStartupProvider {
 
 #[tokio::test]
 async fn ready_batches_remain_immutable_while_new_materialization_settles_during_startup() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("context.txt"), "context").unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -652,6 +651,7 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
         selected.push(id);
     }
     let runtime = start_runtime_with_session(store.clone(), session.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let observations = ProviderObservations::default();
     let release = Arc::new(Notify::new());
     let handle = tokio::spawn(run_agent_loop(workspace_config(
@@ -678,7 +678,7 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
     );
     wait_for_prompt_count(&observations, 1).await;
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "later @context.txt".into(),
         })
@@ -737,7 +737,6 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
 
 #[tokio::test]
 async fn startup_failure_preserves_materialization_and_readiness_retries_the_exact_turns() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("context.txt"), "context").unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -754,6 +753,7 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
     .unwrap();
     apply_decider(&mut session, |s| s.mark_user_turn_ready(second)).unwrap();
     let runtime = start_runtime_with_session(store, session.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let observations = ProviderObservations::default();
     let release = Arc::new(Notify::new());
     let handle = tokio::spawn(run_agent_loop(workspace_config(
@@ -772,7 +772,7 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
     wait_for_prompt_count(&observations, 1).await;
     // Both become ready to poll together: the submission wins, then startup fails before read settlement.
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "later @context.txt".into(),
         })

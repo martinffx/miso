@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn provider_receives_composed_instruction_context_without_session_history() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![ProviderEvent::Done {
@@ -15,6 +14,7 @@ async fn provider_receives_composed_instruction_context_without_session_history(
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let instructions = InstructionSet::new(vec![
         InstructionFile::new(
             InstructionScope::Local,
@@ -43,7 +43,7 @@ async fn provider_receives_composed_instruction_context_without_session_history(
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })

@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::protocol::Command;
+use crate::agent::protocol::Action;
 use crate::agent::protocol::Decision;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::ApprovalNote;
@@ -48,7 +48,7 @@ fn the_mounted_prompt_measures_its_rows_at_the_width() {
 /// store sends. The tabs come from the store, as in the running UI.
 struct Waiting {
     prompt: PermissionPrompt,
-    commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    commands: crate::ui::store::test_support::ActionReceiver,
     ids: Vec<ItemId>,
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
@@ -97,7 +97,7 @@ fn waiting_undrawn(calls: &[ApprovalCall]) -> Waiting {
         assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
     }
     session.set_id_for_test(live.live.session().id());
-    let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, commands) = crate::ui::store::test_support::command_channel();
     let mut store = AgentStore::new(live.view.clone(), tx);
     let mut live = live;
     if !calls.is_empty() {
@@ -128,16 +128,13 @@ impl Waiting {
     /// The decisions the Agent Store sent since the last call, by call.
     fn sent(&mut self) -> Vec<(ItemId, Decision)> {
         std::iter::from_fn(|| self.commands.try_recv().ok())
-            .map(|command| {
-                let Command::SessionCommand { command, .. } = command else {
-                    panic!("a decision is scoped to its session");
-                };
-                let Command::ToolApproval {
+            .map(|action| {
+                let Action::ToolApproval {
                     tool_item_id,
                     decision,
-                } = *command
+                } = action
                 else {
-                    panic!("expected a decision, got {command:?}");
+                    panic!("expected a decision, got {action:?}");
                 };
                 (tool_item_id, decision)
             })
@@ -506,11 +503,8 @@ fn escape_and_ctrl_c_cancel_the_root_turn_of_a_drawn_approval() {
         modifiers: KeyModifiers::CONTROL,
     });
 
-    let cancel = Command::SessionCommand {
-        session_id: root,
-        command: Box::new(Command::Cancel),
-    };
-    let sent: Vec<Command> = std::iter::from_fn(|| waiting.commands.try_recv().ok()).collect();
+    let cancel = (root, Action::Cancel);
+    let sent: Vec<_> = std::iter::from_fn(|| waiting.commands.try_recv_to().ok()).collect();
     assert_eq!(sent, vec![cancel.clone(), cancel]);
 }
 
@@ -520,8 +514,9 @@ fn an_interrupt_before_the_approval_was_drawn_is_the_composers_cancel_of_the_wor
 
     waiting.tap(Key::Esc);
 
-    let sent: Vec<Command> = std::iter::from_fn(|| waiting.commands.try_recv().ok()).collect();
-    assert_eq!(sent, vec![Command::Cancel]);
+    let root = waiting.agent.borrow().root().unwrap().id();
+    let sent: Vec<_> = std::iter::from_fn(|| waiting.commands.try_recv_to().ok()).collect();
+    assert_eq!(sent, vec![(root, Action::Cancel)]);
 }
 
 #[test]

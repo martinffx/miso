@@ -121,13 +121,7 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
 
     harness.key_with_modifiers(Key::Char('c'), KeyModifiers::CONTROL);
-    assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: child_id,
-            command: Box::new(Command::Cancel)
-        }]
-    );
+    assert_eq!(harness.requests(), vec![(child_id, Action::Cancel)]);
 
     harness.key(Key::Esc);
     harness.frame();

@@ -59,7 +59,7 @@ fn a_press_after_the_window_arms_again_instead_of_quitting() {
 
 #[test]
 fn running_a_built_in_from_the_command_picker_disarms_the_exit_prompt() {
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -107,7 +107,7 @@ fn a_mode_change_while_armed_shows_once_the_window_ends() {
 
 #[test]
 fn input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
@@ -119,7 +119,7 @@ fn input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick() {
         "x".repeat(crate::input_limits::MAX_USER_INPUT_CHARS + 1),
         SubmissionSource::Picker,
     );
-    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("submission");
     };
     model.fail_published(

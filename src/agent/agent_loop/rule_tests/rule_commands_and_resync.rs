@@ -2,15 +2,30 @@ use super::*;
 
 // --- T13: the unscoped rule commands -------------------------------------------------------
 
-#[test]
-fn session_rule_commands_are_not_wrapped_by_root_scoping() {
-    for command in [
-        Command::AddSessionShellRules(vec![rule("make *")]),
-        Command::RemoveSessionShellRule(rule("make *")),
+#[tokio::test]
+async fn session_rule_commands_for_the_root_are_routed_to_the_root() {
+    let state = tempfile::tempdir().unwrap();
+    let store = crate::session_store::SessionStore::for_test(
+        state.path().to_path_buf(),
+        crate::project::Project::from_cwd(state.path()).unwrap(),
+    );
+    let (mut live, view) =
+        LiveSession::start_mode(store, crate::agent::live_session::StartupSessionMode::New)
+            .unwrap();
+    let root = view.observe().id();
+    for action in [
+        Action::AddSessionShellRules(vec![rule("make *")]),
+        Action::RemoveSessionShellRule(rule("make *")),
     ] {
-        // Scoping only carries cancel and approval commands, so a rule command routed through a
-        // `SessionCommand` wrapper is dropped rather than applied to some other session.
-        assert_eq!(root_scoped_command(command), None);
+        let routed = route_command(
+            None,
+            root,
+            Command::request(root, action.clone()),
+            &mut live,
+        )
+        .await;
+
+        assert!(matches!(routed, Some(Routed::Action(routed)) if routed == action));
     }
 }
 
@@ -30,9 +45,9 @@ async fn children_reject_session_rule_commands() {
         permissions.clone(),
     );
 
-    child.send(Command::AddSessionShellRules(vec![rule("just *")]));
-    child.send(Command::RemoveSessionShellRule(rule("make *")));
-    child.send(Command::Shutdown);
+    child.send(Action::AddSessionShellRules(vec![rule("just *")]));
+    child.send(Action::RemoveSessionShellRule(rule("make *")));
+    child.send_command(Command::Shutdown);
     let finished = child.run_ended().await.expect("child loop ends cleanly");
 
     assert!(
@@ -75,7 +90,7 @@ async fn resumed_session_rules_are_live_before_first_call() {
     );
 
     // Any command that produces a snapshot proves the loop is running past activation.
-    harness.send(Command::SetModel("openai/probe".parse().unwrap()));
+    harness.send(Action::SetModel("openai/probe".parse().unwrap()));
     harness
         .session_until(|session| session.settings().model.model() == "probe")
         .await;
@@ -103,11 +118,11 @@ async fn new_session_clears_live_session_rules() {
             writer,
         },
     );
-    harness.send(Command::SetModel("openai/probe".parse().unwrap()));
+    harness.send(Action::SetModel("openai/probe".parse().unwrap()));
     harness.session_until(snapshot_with_rules(1)).await;
     assert!(permits(&permissions, &["make", "all"]));
 
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "/clear".into(),
     });
@@ -136,10 +151,10 @@ async fn child_loop_never_overwrites_live_rules() {
         permissions.clone(),
     );
     // The child's own session has no rules; starting it must not clear the root's live rules.
-    child.send(Command::SetModel("openai/probe".parse().unwrap()));
+    child.send(Action::SetModel("openai/probe".parse().unwrap()));
     child.session_until(|_| true).await;
     assert!(permits(&permissions, &["make", "all"]));
-    child.send(Command::Shutdown);
+    child.send_command(Command::Shutdown);
     child.run_ended().await.unwrap();
     assert!(permits(&permissions, &["make", "all"]));
 }

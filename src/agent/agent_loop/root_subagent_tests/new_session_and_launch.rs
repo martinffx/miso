@@ -94,7 +94,7 @@ impl Provider for ChildScript {
     }
 }
 
-/// `/clear` (a `Command::SubmitComposer` built-in) must, at each of the 3 sites it's handled
+/// `/clear` (a `Action::SubmitComposer` built-in) must, at each of the 3 sites it's handled
 /// (startup, idle and mid-stream), signal children, drain the root's own
 /// scheduler, persist the root, and only then drain the children — in that
 /// order. `SwitchSession` no longer exists (deleted in miso-0ff.26), so
@@ -126,7 +126,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         let mut harness = LoopHarness::root(root_provider, child_provider, tools);
         let root = harness.root;
 
-        harness.send(Command::SubmitComposer {
+        harness.send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "delegate".into(),
         });
@@ -179,7 +179,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
             _ => unreachable!(),
         }
 
-        harness.send(Command::SubmitComposer {
+        harness.send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "/clear".into(),
         });
@@ -271,7 +271,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
             "{case}"
         );
 
-        harness.send(Command::Shutdown);
+        harness.send_command(Command::Shutdown);
         harness.run_ended().await.unwrap();
     }
 }
@@ -335,7 +335,7 @@ async fn child_launch_records_the_provider_it_was_asked_for() {
         RootProvider(AtomicUsize::new(0), false),
         Arc::new(ChildProvider(launched)),
     );
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "delegate".into(),
     });
@@ -390,9 +390,9 @@ async fn new_session_with_a_dead_coordinator_publishes_the_error_and_fails_the_l
             coordinator
         }),
     );
-    let (commands, input) = mpsc::unbounded_channel();
+    let (commands, input) = root_channel(runtime.session().id());
     commands
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "/clear".into(),
         })

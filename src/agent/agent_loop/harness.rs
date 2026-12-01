@@ -29,6 +29,36 @@ pub(super) fn seed(store: &SessionStore, session: &Session) {
     crate::session_store::log::seed_log(store, session);
 }
 
+/// The sending half of a loop's command channel, addressed to its own Session: every action goes
+/// out as a request with a fresh id and no reader for its reply.
+pub(super) struct RootCommands {
+    root: uuid::Uuid,
+    commands: mpsc::UnboundedSender<Command>,
+}
+
+impl RootCommands {
+    pub(super) fn send(&self, action: Action) -> Result<(), String> {
+        self.send_command(Command::request(self.root, action))
+    }
+
+    /// Sends `action` to Session `session_id`, a child or one the loop does not know.
+    pub(super) fn send_to(&self, session_id: uuid::Uuid, action: Action) -> Result<(), String> {
+        self.send_command(Command::request(session_id, action))
+    }
+
+    pub(super) fn send_command(&self, command: Command) -> Result<(), String> {
+        self.commands
+            .send(command)
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// A command channel for the loop of Session `root`.
+pub(super) fn root_channel(root: uuid::Uuid) -> (RootCommands, mpsc::UnboundedReceiver<Command>) {
+    let (commands, receiver) = mpsc::unbounded_channel();
+    (RootCommands { root, commands }, receiver)
+}
+
 /// Drives one `run_agent_loop` (`root`) or `child_task` (`child`) instance
 /// against a private store, without repeating their setup boilerplate at
 /// every call site.
@@ -516,7 +546,23 @@ impl LoopHarness {
         }
     }
 
-    pub(super) fn send(&self, command: Command) {
+    /// Sends `action` to the loop's own Session as a request with a fresh id and no reader for
+    /// its reply.
+    /// The Session is the one the loop publishes now, which `/clear` replaces.
+    pub(super) fn send(&self, action: Action) {
+        let id = self
+            .view
+            .as_ref()
+            .map_or(self.id, |view| view.observe().id());
+        self.send_command(Command::request(id, action));
+    }
+
+    /// Sends `action` to Session `session_id`, a child or one the loop does not know.
+    pub(super) fn send_to(&self, session_id: uuid::Uuid, action: Action) {
+        self.send_command(Command::request(session_id, action));
+    }
+
+    pub(super) fn send_command(&self, command: Command) {
         self.commands.send(command).unwrap();
     }
 
@@ -630,7 +676,7 @@ impl HoldTool {
 
     /// Makes the tool approval-gated: `permission()` then blocks (before
     /// `entered` fires) until the loop has approved the call
-    /// (`Command::ToolApproval`) or a permission rule has.
+    /// (`Action::ToolApproval`) or a permission rule has.
     pub(super) fn approval(mut self, approval: ApprovalRequest) -> Self {
         self.approval = Some(approval);
         self

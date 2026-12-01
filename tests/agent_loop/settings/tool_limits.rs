@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn plan_mode_rejects_unadvertised_write_without_filesystem_effects() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
@@ -34,6 +33,7 @@ async fn plan_mode_rejects_unadvertised_write_without_filesystem_effects() {
         StartupSessionMode::New,
         settings.clone(),
     );
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         prompt_modes: mode_registry(),
@@ -48,7 +48,7 @@ async fn plan_mode_rejects_unadvertised_write_without_filesystem_effects() {
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "plan".into(),
         })
@@ -87,7 +87,6 @@ async fn plan_mode_rejects_unadvertised_write_without_filesystem_effects() {
 
 #[tokio::test]
 async fn aborted_tool_stream_does_not_affect_a_later_tool_free_response() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = ScriptedProvider::new(
         vec![
             StreamScript::Finite(vec![
@@ -118,10 +117,11 @@ async fn aborted_tool_stream_does_not_affect_a_later_tool_free_response() {
         StartupSessionMode::New,
         settings.clone(),
     );
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "first".into(),
         })
@@ -136,7 +136,7 @@ async fn aborted_tool_stream_does_not_affect_a_later_tool_free_response() {
     })
     .await;
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "second".into(),
         })
@@ -167,7 +167,6 @@ async fn aborted_tool_stream_does_not_affect_a_later_tool_free_response() {
 
 #[tokio::test]
 async fn out_of_order_tool_completions_execute_in_readiness_order() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(
         vec![
@@ -207,6 +206,7 @@ async fn out_of_order_tool_completions_execute_in_readiness_order() {
         StartupSessionMode::New,
         settings.clone(),
     );
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
@@ -219,7 +219,7 @@ async fn out_of_order_tool_completions_execute_in_readiness_order() {
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "write".into(),
         })
@@ -245,7 +245,6 @@ async fn out_of_order_tool_completions_execute_in_readiness_order() {
 
 #[tokio::test]
 async fn oversized_fragmented_tool_arguments_fail_without_filesystem_effects() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
@@ -279,6 +278,7 @@ async fn oversized_fragmented_tool_arguments_fail_without_filesystem_effects() {
         StartupSessionMode::New,
         settings.clone(),
     );
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
@@ -291,7 +291,7 @@ async fn oversized_fragmented_tool_arguments_fail_without_filesystem_effects() {
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "write".into(),
         })
@@ -316,7 +316,6 @@ async fn oversized_fragmented_tool_arguments_fail_without_filesystem_effects() {
 
 #[tokio::test]
 async fn configured_argument_limit_rejects_fragmented_and_direct_payloads() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
@@ -351,6 +350,7 @@ async fn configured_argument_limit_rejects_fragmented_and_direct_payloads() {
         StartupSessionMode::New,
         settings.clone(),
     );
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
@@ -366,7 +366,7 @@ async fn configured_argument_limit_rejects_fragmented_and_direct_payloads() {
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "write".into(),
         })
@@ -390,7 +390,6 @@ async fn configured_argument_limit_rejects_fragmented_and_direct_payloads() {
 
 #[tokio::test]
 async fn configured_call_limit_rejects_excess_calls_without_stalling_ordered_admission() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let workspace = tempfile::tempdir().unwrap();
     let start = |id: &str| ProviderEvent::ToolCallStarted {
         item_id: id.to_string(),
@@ -422,6 +421,7 @@ async fn configured_call_limit_rejects_excess_calls_without_stalling_ordered_adm
         StartupSessionMode::New,
         settings.clone(),
     );
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
         ..workspace_config(
@@ -437,7 +437,7 @@ async fn configured_call_limit_rejects_excess_calls_without_stalling_ordered_adm
     }));
 
     cmd_tx
-        .send(Command::SubmitComposer {
+        .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "write".into(),
         })

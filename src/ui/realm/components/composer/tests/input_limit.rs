@@ -31,7 +31,7 @@ fn oversized_restored_composer_can_shrink_but_not_submit_or_grow() {
     assert_eq!(composer_text(&composer).len(), 32_001);
     composer.on(&key(Key::Backspace));
     composer.on(&key(Key::Enter));
-    assert!(matches!(rx.try_recv(), Ok(Command::SubmitComposer { .. })));
+    assert!(matches!(rx.try_recv(), Ok(Action::SubmitComposer { .. })));
 }
 
 #[test]

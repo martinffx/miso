@@ -43,9 +43,9 @@ async fn each_save_only_setting_is_written_and_published() {
     let mut harness = root(BTreeMap::new());
     let n = NonZeroUsize::new(7).unwrap();
 
-    harness.send(Command::SetSetting(Setting::Theme("dracula".into())));
-    harness.send(Command::SetSetting(Setting::LogLevel("debug".into())));
-    harness.send(Command::SetSetting(Setting::MaxConcurrentAgents(n)));
+    harness.send(Action::SetSetting(Setting::Theme("dracula".into())));
+    harness.send(Action::SetSetting(Setting::LogLevel("debug".into())));
+    harness.send(Action::SetSetting(Setting::MaxConcurrentAgents(n)));
     let session = harness
         .session_until(|s| saved(s).max_concurrent_agents == n)
         .await;
@@ -66,11 +66,11 @@ async fn the_new_restart_only_keys_are_written_and_published() {
     let mut harness = root(BTreeMap::new());
     let n = NonZeroUsize::new(77).unwrap();
 
-    harness.send(Command::SetSetting(Setting::ToolLimit(
+    harness.send(Action::SetSetting(Setting::ToolLimit(
         ToolLimit::ReadLines,
         n,
     )));
-    harness.send(Command::SetSetting(Setting::ShellRules(vec!["ls".into()])));
+    harness.send(Action::SetSetting(Setting::ShellRules(vec!["ls".into()])));
     let session = harness
         .session_until(|s| saved(s).tool_limits.get(ToolLimit::ReadLines) == n)
         .await;
@@ -97,7 +97,7 @@ async fn a_locked_key_is_refused_and_the_file_is_unchanged() {
     };
     let mut harness = root(BTreeMap::from([(SettingKey::Theme, lock)]));
 
-    harness.send(Command::SetSetting(Setting::Theme("dracula".into())));
+    harness.send(Action::SetSetting(Setting::Theme("dracula".into())));
     let session = harness.session_until(|s| s.live().error().is_some()).await;
 
     assert!(
@@ -117,7 +117,7 @@ async fn a_failed_save_sets_save_error_and_the_next_success_clears_it() {
     let mut harness = root(BTreeMap::new());
     std::fs::write(harness.config_path(), "= not toml").unwrap();
 
-    harness.send(Command::SetSetting(Setting::Theme("dracula".into())));
+    harness.send(Action::SetSetting(Setting::Theme("dracula".into())));
     let session = harness.session_until(|s| save_error(s).is_some()).await;
     let (key, message) = save_error(&session).unwrap();
     assert_eq!(key, SettingKey::Theme);
@@ -125,14 +125,14 @@ async fn a_failed_save_sets_save_error_and_the_next_success_clears_it() {
     assert_eq!(saved(&session).theme, "default");
 
     std::fs::write(harness.config_path(), "mode = \"code\"\n").unwrap();
-    harness.send(Command::SetSetting(Setting::Theme("dracula".into())));
+    harness.send(Action::SetSetting(Setting::Theme("dracula".into())));
     let session = harness.session_until(|s| save_error(s).is_none()).await;
     assert_eq!(saved(&session).theme, "dracula");
 }
 
 /// Saves the theme and waits for it, so every earlier command has been fully handled.
 async fn settle(harness: &mut LoopHarness) -> Session {
-    harness.send(Command::SetSetting(Setting::Theme("dracula".into())));
+    harness.send(Action::SetSetting(Setting::Theme("dracula".into())));
     harness.session_until(|s| saved(s).theme == "dracula").await
 }
 
@@ -144,7 +144,7 @@ fn file_text(harness: &LoopHarness) -> String {
 async fn an_unknown_mode_is_refused_and_nothing_is_saved() {
     let mut harness = root(BTreeMap::new());
 
-    harness.send(Command::SetSetting(Setting::Mode("nonsense".into())));
+    harness.send(Action::SetSetting(Setting::Mode("nonsense".into())));
     let session = harness.session_until(|s| s.live().error().is_some()).await;
     assert!(session.live().error().is_some());
     let session = settle(&mut harness).await;
@@ -157,7 +157,7 @@ async fn an_unknown_mode_is_refused_and_nothing_is_saved() {
 async fn a_known_mode_applies_and_is_saved() {
     let mut harness = root(BTreeMap::new());
 
-    harness.send(Command::SetSetting(Setting::Mode("plan".into())));
+    harness.send(Action::SetSetting(Setting::Mode("plan".into())));
     let session = harness.session_until(|s| saved(s).mode == "plan").await;
 
     assert_eq!(session.live().mode(), "plan");
@@ -195,7 +195,7 @@ async fn reasoning_effort_applies_and_the_next_provider_call_carries_it() {
         BTreeMap::new(),
     );
 
-    harness.send(Command::SetSetting(Setting::ReasoningEffort(Some(
+    harness.send(Action::SetSetting(Setting::ReasoningEffort(Some(
         Effort::High,
     ))));
     let session = harness
@@ -218,7 +218,7 @@ async fn an_idle_model_switch_applies_and_is_saved() {
     );
 
     s.harness
-        .send(Command::SetSetting(Setting::Model(picked.clone())));
+        .send(Action::SetSetting(Setting::Model(picked.clone())));
     let session = s.harness.session_until(|x| saved(x).model == picked).await;
 
     assert_eq!(session.settings().model, picked);
@@ -245,7 +245,7 @@ async fn a_cross_provider_model_mid_turn_is_refused_and_nothing_is_saved() {
     .await
     .expect("the provider was called");
 
-    s.harness.send(Command::SetSetting(Setting::Model(model(
+    s.harness.send(Action::SetSetting(Setting::Model(model(
         "openrouter/moonshotai/kimi-k3",
     ))));
     assert_eq!(error_text(&mut s.harness).await, FINISH_FIRST);
@@ -271,7 +271,7 @@ async fn a_cross_provider_model_with_an_approval_pending_is_refused_and_nothing_
         .session_until(|session| !session.awaiting_approvals().is_empty())
         .await;
 
-    s.harness.send(Command::SetSetting(Setting::Model(model(
+    s.harness.send(Action::SetSetting(Setting::Model(model(
         "openrouter/moonshotai/kimi-k3",
     ))));
     assert_eq!(error_text(&mut s.harness).await, FINISH_FIRST);
@@ -299,7 +299,7 @@ async fn reasoning_effort_while_streaming_applies_and_is_saved() {
         .await;
 
     s.harness
-        .send(Command::SetSetting(Setting::ReasoningEffort(Some(
+        .send(Action::SetSetting(Setting::ReasoningEffort(Some(
             Effort::Low,
         ))));
     let session = s
@@ -324,8 +324,8 @@ async fn a_cancel_right_after_a_setting_mid_stream_takes_effect_and_the_save_sti
         .await;
 
     s.harness
-        .send(Command::SetSetting(Setting::Theme("dracula".into())));
-    s.harness.send(Command::Cancel);
+        .send(Action::SetSetting(Setting::Theme("dracula".into())));
+    s.harness.send(Action::Cancel);
     let session = s
         .harness
         .session_until(|x| saved(x).theme == "dracula" && !x.has_active_assistant_turn())
@@ -340,11 +340,11 @@ async fn a_cancel_during_a_provider_switch_saves_nothing() {
     let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     let before = saved(&s.harness.view().observe()).model.clone();
 
-    s.harness.send(Command::SetSetting(Setting::Model(model(
+    s.harness.send(Action::SetSetting(Setting::Model(model(
         "openrouter/moonshotai/kimi-k3",
     ))));
     resolution_started(&s).await;
-    s.harness.send(Command::Cancel);
+    s.harness.send(Action::Cancel);
     let session = settle(&mut s.harness).await;
 
     assert_eq!(saved(&session).model, before);
@@ -357,7 +357,7 @@ async fn a_failed_provider_resolution_saves_nothing() {
     let mut s = switching(Behaviour::Answer, Resolution::Fails, inert_child());
     let before = saved(&s.harness.view().observe()).model.clone();
 
-    s.harness.send(Command::SetSetting(Setting::Model(model(
+    s.harness.send(Action::SetSetting(Setting::Model(model(
         "openrouter/moonshotai/kimi-k3",
     ))));
     error_text(&mut s.harness).await;
@@ -372,7 +372,7 @@ async fn a_new_session_keeps_the_config() {
     let mut harness = root(BTreeMap::new());
     let first = harness.id;
 
-    harness.send(Command::SubmitComposer {
+    harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: "/clear".into(),
     });
@@ -392,8 +392,8 @@ async fn a_child_does_not_act_on_set_setting() {
         crate::config::ToolLimits::default(),
     );
 
-    child.send(Command::SetSetting(Setting::Theme("dracula".into())));
-    child.send(Command::Cancel);
+    child.send(Action::SetSetting(Setting::Theme("dracula".into())));
+    child.send(Action::Cancel);
     let session = child.run_ended().await.ok();
 
     let session = session.unwrap_or_else(|| child.view().observe());

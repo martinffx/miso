@@ -190,9 +190,9 @@ pub(super) fn todo_model() -> Runtime<FakeTerminal> {
 
 pub(super) fn sink_model() -> (
     Runtime<FakeTerminal>,
-    tokio::sync::mpsc::UnboundedReceiver<Command>,
+    crate::ui::store::test_support::ActionReceiver,
 ) {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = crate::ui::store::test_support::command_channel();
     let model = Runtime::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme())
             .with_command_sink(tx)
@@ -209,12 +209,12 @@ pub(super) fn sink_model() -> (
 /// the model sent. The text must reach the Agent unchanged.
 pub(super) fn submit_pasted(
     model: &mut Runtime<FakeTerminal>,
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    rx: &mut crate::ui::store::test_support::ActionReceiver,
     text: &str,
 ) -> uuid::Uuid {
     paste_text(model, text);
     send_key(model, tuirealm::event::Key::Enter);
-    let Command::SubmitComposer {
+    let Action::SubmitComposer {
         submission_id,
         text: sent,
     } = rx.try_recv().expect("Enter sends a submission")
@@ -274,7 +274,7 @@ pub(super) fn assert_once_in_order(history: &str, needles: &[&str]) {
 /// Submits `text` from the Composer and has the Agent accept it as a User Turn.
 pub(super) fn submit_and_accept(
     model: &mut Runtime<FakeTerminal>,
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    rx: &mut crate::ui::store::test_support::ActionReceiver,
     text: &str,
 ) {
     let id = submit_pasted(model, rx, text);
@@ -383,9 +383,9 @@ pub(super) fn ctrl_c<T: MisoTerminal>(model: &mut Runtime<T>) {
 
 pub(super) fn drained_model() -> (
     Runtime<FakeTerminal>,
-    tokio::sync::mpsc::UnboundedReceiver<Command>,
+    crate::ui::store::test_support::ActionReceiver,
 ) {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = crate::ui::store::test_support::command_channel();
     let model = Runtime::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme())
             .with_command_sink(tx)
