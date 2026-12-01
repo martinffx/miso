@@ -26,7 +26,7 @@ fn live_shell_output_renders_while_the_tool_is_running_and_disappears_when_it_se
             },
         )
     });
-    assert!(live_text(&model).contains("live-output-marker"));
+    assert!(live_text(&mut model).contains("live-output-marker"));
 
     model.update_published(|session| {
         session.live_mut().set_tool_progress(
@@ -37,7 +37,7 @@ fn live_shell_output_renders_while_the_tool_is_running_and_disappears_when_it_se
             },
         )
     });
-    let frame = live_text(&model);
+    let frame = live_text(&mut model);
     assert!(frame.contains("second-marker"), "{frame}");
     assert!(!frame.contains("live-output-marker"), "{frame}");
 
@@ -46,7 +46,7 @@ fn live_shell_output_renders_while_the_tool_is_running_and_disappears_when_it_se
         session_with_tool(&base, "shell", tool_id, false),
         tool_id,
     );
-    let frame = live_text(&model);
+    let frame = live_text(&mut model);
     assert!(!frame.contains("second-marker"), "{frame}");
 }
 
@@ -72,7 +72,7 @@ fn progress_left_in_the_live_state_is_not_shown_for_a_settled_tool() {
         *session.live_mut() = live;
     });
 
-    assert!(!live_text(&model).contains("stale-marker"));
+    assert!(!live_text(&mut model).contains("stale-marker"));
 }
 
 #[test]
@@ -91,5 +91,5 @@ fn generic_progress_renders_its_text_while_running() {
         )
     });
 
-    assert!(live_text(&model).contains("generic-marker"));
+    assert!(live_text(&mut model).contains("generic-marker"));
 }

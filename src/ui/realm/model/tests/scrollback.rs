@@ -12,7 +12,7 @@ fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
     let root_id = harness.root(root.clone());
     let inserted_before = inserted_text(&harness.model);
     let rendered_before = Arc::clone(harness.model.ui.borrow().transcript().rendered());
-    let live_before = live_text(&harness.model);
+    let live_before = live_text(&mut harness.model);
 
     harness.child(root_id, viewport_child(&root, "Reviewer"));
 
@@ -21,7 +21,7 @@ fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
         &rendered_before,
         harness.model.ui.borrow().transcript().rendered()
     ));
-    assert_eq!(live_text(&harness.model), live_before);
+    assert_eq!(live_text(&mut harness.model), live_before);
 }
 
 /// The tail the Stream Component holds for the section and the area the frame gives it now. A
@@ -289,7 +289,7 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
         assert!(at >= previous, "{needle:?} out of order:\n{history}");
         previous = at;
     }
-    assert!(live_text(&model).is_empty());
+    assert!(live_text(&mut model).is_empty());
 
     // A different session starts from an empty scrollback cursor.
     let mut fresh = Session::default();

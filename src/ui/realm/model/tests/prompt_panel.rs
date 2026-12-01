@@ -512,7 +512,7 @@ fn the_first_frame_after_a_prompt_arrives_reserves_and_draws_no_picker_before_th
         let mut harness = UiHarness::new();
         let root = harness.root(Session::default());
         harness.open_picker(kind);
-        assert!(picker(&harness.model).desired_height() > 0, "{kind:?}");
+        assert!(picker_rows(&mut harness.model) > 0, "{kind:?}");
 
         // The prompt arrives; the Picker has not seen an event since.
         harness.waiting(
@@ -521,9 +521,12 @@ fn the_first_frame_after_a_prompt_arrives_reserves_and_draws_no_picker_before_th
         );
         let frame = harness.frame();
 
-        let picker = picker(&harness.model);
-        assert_eq!(picker.desired_height(), 0, "{kind:?}: no rows reserved");
-        assert!(!picker.is_modal(), "{kind:?}");
+        assert_eq!(
+            picker_rows(&mut harness.model),
+            0,
+            "{kind:?}: no rows reserved"
+        );
+        assert!(!picker(&harness.model).is_modal(), "{kind:?}");
         assert!(!frame.contains("? for help menu"), "{kind:?}: {frame}");
         assert!(!frame.contains("/help"), "{kind:?}: {frame}");
         assert!(frame.contains("cargo publish"), "{kind:?}: {frame}");

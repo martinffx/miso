@@ -428,19 +428,19 @@ fn a_request_with_no_slash_in_the_draft_writes_one() {
 #[test]
 fn it_wants_a_row_per_match_and_at_least_one() {
     let mut fixture = fixture();
-    assert_eq!(fixture.picker.desired_height(), 0, "closed");
+    assert_eq!(fixture.picker.desired_height(80, 24), 0, "closed");
     fixture.opens_after("/");
-    let all = fixture.picker.desired_height();
+    let all = fixture.picker.desired_height(80, 24);
     assert!(all > 3, "{all}");
 
     fixture.edits("/mo", 3);
-    assert_eq!(fixture.picker.desired_height(), 2, "/mode and /model");
+    assert_eq!(fixture.picker.desired_height(80, 24), 2, "/mode and /model");
 
     for (text, cursor) in [("/mox", 4), ("/moxx", 5)] {
         fixture.edits(text, cursor);
     }
     assert_eq!(
-        fixture.picker.desired_height(),
+        fixture.picker.desired_height(80, 24),
         1,
         "no match still keeps a row"
     );
@@ -469,7 +469,7 @@ fn results_from_the_search_fill_the_list_on_tick() {
     let readme = rows.find("README.md").expect(&rows);
     let main = rows.find("src/main.rs").expect(&rows);
     assert!(readme < main, "ranked results in order:\n{rows}");
-    assert_eq!(fixture.picker.desired_height(), 2);
+    assert_eq!(fixture.picker.desired_height(80, 24), 2);
 }
 
 #[test]
@@ -619,7 +619,7 @@ fn a_request_with_no_at_before_the_cursor_opens_nothing() {
     fixture.event();
 
     assert!(fixture.drawn().trim().is_empty());
-    assert_eq!(fixture.picker.desired_height(), 0);
+    assert_eq!(fixture.picker.desired_height(80, 24), 0);
     assert!(!fixture.is_open(), "the request is withdrawn");
 }
 

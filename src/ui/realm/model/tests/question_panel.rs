@@ -302,7 +302,7 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
         .create_pending_user_turn(UserMessage::new("New content"))
         .unwrap();
     model.publish(session);
-    assert!(live_text(&model).contains("New content"));
+    assert!(live_text(&mut model).contains("New content"));
     let mut thinking = Session::default();
     thinking
         .turns_mut_for_test()
@@ -312,11 +312,11 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
             TurnStatus::Streaming,
         ));
     model.publish(thinking);
-    let old = live_text(&model);
+    let old = live_text(&mut model);
     clock.advance(Duration::from_millis(250));
     model.draw();
     assert_ne!(
-        live_text(&model),
+        live_text(&mut model),
         old,
         "a thinking tick change must reproject the live text"
     );

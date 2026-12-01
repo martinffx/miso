@@ -196,7 +196,12 @@ fn typing_filters_the_rows_and_backspace_widens_them() {
     fixture.asks_for(PickerKind::Themes);
 
     fixture.types("drac");
-    assert_eq!(fixture.picker.desired_height(), 1, "{}", fixture.drawn());
+    assert_eq!(
+        fixture.picker.desired_height(80, 24),
+        1,
+        "{}",
+        fixture.drawn()
+    );
     let drawn = fixture.drawn();
     assert!(drawn.contains("dracula"), "{drawn}");
     assert!(!drawn.contains("catppuccin"), "{drawn}");
@@ -211,7 +216,7 @@ fn typing_filters_the_rows_and_backspace_widens_them() {
     fixture.presses(Key::Backspace);
     fixture.presses(Key::Backspace);
     assert_eq!(
-        fixture.picker.desired_height(),
+        fixture.picker.desired_height(80, 24),
         5,
         "an empty query lists them all"
     );
@@ -230,7 +235,7 @@ fn a_modal_is_drawn_with_its_title_and_close_hint_and_hides_the_composer() {
     assert!(drawn.contains("Themes"), "{drawn}");
     assert!(drawn.contains("Esc to close"), "{drawn}");
     assert!(fixture.picker.is_modal());
-    assert_eq!(fixture.picker.desired_height(), 5, "a row per theme");
+    assert_eq!(fixture.picker.desired_height(80, 24), 5, "a row per theme");
 }
 
 #[test]
@@ -238,7 +243,7 @@ fn help_closes_on_q_or_question_mark_and_has_nothing_to_filter() {
     for dismiss in ['q', '?'] {
         let mut fixture = fixture();
         fixture.asks_for(PickerKind::Help);
-        assert_eq!(fixture.picker.desired_height(), 3, "a fixed body");
+        assert_eq!(fixture.picker.desired_height(80, 24), 3, "a fixed body");
 
         fixture.presses(Key::Char('x'));
         fixture.presses(Key::Backspace);
@@ -344,7 +349,7 @@ fn a_close_requested_elsewhere_closes_the_modal() {
     fixture.event();
 
     assert!(!fixture.picker.is_modal());
-    assert_eq!(fixture.picker.desired_height(), 0);
+    assert_eq!(fixture.picker.desired_height(80, 24), 0);
 }
 
 #[test]
@@ -384,7 +389,7 @@ fn space_in_the_agents_picker_hides_and_shows_the_running_child() {
     fixture.presses(Key::Char(' '));
     assert!(fixture.ui.borrow().select(hidden_children).contains(&child));
     assert!(fixture.drawn().contains("hidden"), "{}", fixture.drawn());
-    assert_eq!(fixture.picker.desired_height(), 1);
+    assert_eq!(fixture.picker.desired_height(80, 24), 1);
     assert!(fixture.drawn().contains("Reviewer"), "{}", fixture.drawn());
 
     fixture.presses(Key::Char(' '));
@@ -401,7 +406,7 @@ fn space_in_the_agents_picker_hides_and_shows_the_running_child() {
 fn the_agents_rows_follow_the_children_while_it_is_open() {
     let (mut fixture, mut live, _child) = with_a_running_child();
     fixture.asks_for(PickerKind::Agents);
-    assert_eq!(fixture.picker.desired_height(), 1);
+    assert_eq!(fixture.picker.desired_height(80, 24), 1);
     assert!(fixture.drawn().contains("Reviewer"), "{}", fixture.drawn());
 
     let second = child_with_outcome(live.live.session(), "Second", None);
@@ -411,7 +416,7 @@ fn the_agents_rows_follow_the_children_while_it_is_open() {
     }
     fixture.event();
 
-    assert_eq!(fixture.picker.desired_height(), 2);
+    assert_eq!(fixture.picker.desired_height(80, 24), 2);
     assert!(fixture.drawn().contains("Second"), "{}", fixture.drawn());
 }
 

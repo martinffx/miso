@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::realm::model::layout::STREAM_COMPOSER_GAP_HEIGHT;
+use crate::ui::realm::layout::STREAM_COMPOSER_GAP_HEIGHT;
 
 /// (status, mode line) heights chosen by `layout::measure` for a Composer-heavy draft.
 fn footer_heights(height: u16, activity: bool) -> (u16, u16) {

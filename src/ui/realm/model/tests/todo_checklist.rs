@@ -156,10 +156,10 @@ fn a_draw_clamps_the_checklist_scroll_itself_so_a_resize_back_does_not_drift() {
     model.read_terminal_size();
     model.prepare_frame();
     model.view().unwrap();
-    let first = row_strings_of_todos(&model);
+    let first = row_strings_of_todos(&mut model);
     model.view().unwrap();
     assert_eq!(
-        row_strings_of_todos(&model),
+        row_strings_of_todos(&mut model),
         first,
         "drawing twice shows the same rows"
     );
@@ -170,13 +170,13 @@ fn a_draw_clamps_the_checklist_scroll_itself_so_a_resize_back_does_not_drift() {
     model.read_terminal_size();
     model.prepare_frame();
     model.view().unwrap();
-    assert_eq!(row_strings_of_todos(&model), top);
-    assert_ne!(row_strings_of_todos(&model), bottom);
+    assert_eq!(row_strings_of_todos(&mut model), top);
+    assert_ne!(row_strings_of_todos(&mut model), bottom);
 }
 
-fn row_strings_of_todos(model: &Model<FakeTerminal>) -> Vec<String> {
+fn row_strings_of_todos(model: &mut Model<FakeTerminal>) -> Vec<String> {
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let metrics = model.measure_layout(width, height, model.ui.borrow().live_line_count());
+    let metrics = model.layout_at(width, height);
     let areas = metrics.areas(ratatui::layout::Rect::new(
         0,
         0,
@@ -201,15 +201,15 @@ fn one_draw_shows_a_resized_checklist_clamped_and_the_next_draw_changes_nothing(
         1,
         "the draw clamps the scroll itself, so it needs no second draw"
     );
-    assert_eq!(row_strings_of_todos(&model), top);
+    assert_eq!(row_strings_of_todos(&mut model), top);
 
     let settled = model.terminal.as_ref().unwrap().draws;
     model.draw();
     assert_eq!(model.terminal.as_ref().unwrap().draws - settled, 1);
     model.view().unwrap();
-    let drawn = row_strings_of_todos(&model);
+    let drawn = row_strings_of_todos(&mut model);
     model.view().unwrap();
-    assert_eq!(row_strings_of_todos(&model), drawn);
+    assert_eq!(row_strings_of_todos(&mut model), drawn);
 
     // Shrinking back after the grow does not drift to the old scroll: PgUp stays at the top.
     model.terminal.as_mut().unwrap().screen_height = Some(16);
@@ -231,13 +231,17 @@ fn replaced_todos_reset_the_scroll_once_at_the_publish_not_at_the_draw() {
     settle_identical_todo_replacement(&mut session);
     model.publish(session);
     model.view().unwrap();
-    assert_eq!(row_strings_of_todos(&model), top, "reset by the publish");
+    assert_eq!(
+        row_strings_of_todos(&mut model),
+        top,
+        "reset by the publish"
+    );
     model.view().unwrap();
-    assert_eq!(row_strings_of_todos(&model), top);
+    assert_eq!(row_strings_of_todos(&mut model), top);
 }
 
 /// The rows the checklist is given at the model's current size.
-fn todo_rows_given(model: &Model<FakeTerminal>) -> usize {
+fn todo_rows_given(model: &mut Model<FakeTerminal>) -> usize {
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
     usize::from(model.measure_layout(width, height, 0).todo_height)
 }
@@ -261,7 +265,7 @@ fn page_todos_moves_exactly_one_page_at_the_height_drawn_including_after_a_resiz
     for screen_height in [16, 12, 30, 11] {
         model.terminal.as_mut().unwrap().screen_height = Some(screen_height);
         rendered_todos(&mut model);
-        let rows = todo_rows_given(&model);
+        let rows = todo_rows_given(&mut model);
         assert!(
             rows > 2,
             "the checklist needs room to page at {screen_height}"

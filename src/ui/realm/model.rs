@@ -3,6 +3,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::app;
+#[cfg(test)]
+use super::layout::Layout;
 use super::steps;
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
@@ -12,7 +15,7 @@ use crate::agent::protocol::QuestionId;
 use crate::agent::types::{PromptFailure, Session};
 use crate::identity::Same;
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
-use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
+use crate::ui::realm::components::agent_blocks::AgentBlocks;
 use crate::ui::realm::components::config_prompt::{ConfigMount, ConfigPrompt};
 use crate::ui::realm::components::inspector::AgentInspector;
 use crate::ui::realm::components::mode_line::ModeLine;
@@ -23,7 +26,7 @@ use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::components::question_prompt::{QuestionMount, QuestionPrompt};
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
-use crate::ui::realm::components::todos::{Checklist, checklist_props};
+use crate::ui::realm::components::todos::Checklist;
 use crate::ui::realm::components::{Composer, GlobalEvents};
 use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
 use crate::ui::realm::interrupt::Interrupter;
@@ -33,22 +36,19 @@ use crate::ui::realm::types::{Id, RealmApp, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{
     AGENT_COMMAND_CHANNEL_CLOSED_ERROR, awaiting, is_awaiting, mode, prompt_head,
 };
-use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, shown_prompt, waiting_prompt};
+use crate::ui::store::screen::{Base, Keys, PromptKind, Screen, waiting_prompt};
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnInputs, TurnOverride, shown_turn,
 };
 use crate::ui::store::turn::{TurnState, TurnSummary};
 use crate::ui::store::ui::{
-    ActiveTheme, UiAction, config_open, modal_picker_open, permissions_open, phase, quit,
-    terminal_size, theme,
+    ActiveTheme, UiAction, config_open, modal_picker_open, permissions_open, quit, terminal_size,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, name_for};
 use crate::ui::views::banner;
 use crate::ui::views::footer::GitSnapshot;
-use crate::ui::views::{ActivityProps, AgentBlocksView, ChecklistView, PermissionsSources};
-use layout::{Layout, LayoutInputs, PickerFooter};
-use ratatui::layout::Rect;
+use crate::ui::views::{ActivityProps, PermissionsSources};
 use reported_failures::ReportedFailures;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::event::NoUserEvent;
@@ -134,10 +134,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     config_prompt: Shared<ConfigPrompt>,
     /// The approval or question the shown-prompt step last acted on (`steps::prompt_moved`).
     observed_prompt: Option<PromptKind>,
-    /// The Checklist's wrapped rows, shared with its Component so the layout reads their height.
-    checklist_rows: Shared<ChecklistView>,
-    /// The agent blocks' view, shared with their Component; the layout reads its height.
-    agent_blocks: Shared<AgentBlocksView>,
     /// The draft, its cursor and Composer History; the Composer edits it and the Model writes it
     /// for the pickers and restorations.
     composer_store: Shared<ComposerStore>,
@@ -284,8 +280,6 @@ impl<T: MisoTerminal> Model<T> {
             question_prompt: Shared::new(question_prompt),
             config_prompt: Shared::new(config_prompt),
             observed_prompt: None,
-            checklist_rows: Shared::default(),
-            agent_blocks: Shared::default(),
             composer_store,
             reported_failures: ReportedFailures::default(),
             session_turn,
@@ -312,11 +306,7 @@ impl<T: MisoTerminal> Model<T> {
     fn mount_checklist(&mut self) -> ApplicationResult<()> {
         self.app.mount(
             Id::Checklist,
-            Box::new(Checklist::new(
-                self.agent.clone(),
-                self.ui.clone(),
-                self.checklist_rows.clone(),
-            )),
+            Box::new(Checklist::new(self.agent.clone(), self.ui.clone())),
             Vec::new(),
         )
     }
@@ -349,11 +339,7 @@ impl<T: MisoTerminal> Model<T> {
         )?;
         self.app.mount(
             Id::AgentBlocks,
-            Box::new(AgentBlocks::new(
-                self.agent.clone(),
-                self.ui.clone(),
-                self.agent_blocks.clone(),
-            )),
+            Box::new(AgentBlocks::new(self.agent.clone(), self.ui.clone())),
             Vec::new(),
         )?;
         self.app.mount(
@@ -923,15 +909,6 @@ impl<T: MisoTerminal> Model<T> {
         waiting_prompt(prompt_head(self.agent.borrow().state()).as_ref())
     }
 
-    /// The prompt over the base: what the Agent waits on, else the Config Prompt when open.
-    fn shown_prompt(&self) -> Option<PromptKind> {
-        let config_open = self.ui.borrow().select(config_open);
-        shown_prompt(
-            prompt_head(self.agent.borrow().state()).as_ref(),
-            config_open,
-        )
-    }
-
     /// The question on screen.
     fn shown_question_id(&self) -> Option<QuestionId> {
         let head = prompt_head(self.agent.borrow().state())?;
@@ -941,15 +918,6 @@ impl<T: MisoTerminal> Model<T> {
     /// Whether an approval or a question is on screen (not the Config Prompt).
     fn prompt_active(&self) -> bool {
         self.waiting_prompt().is_some()
-    }
-
-    /// Rows the shown prompt wants at `width`, asked once a frame (wrapping is the costly part).
-    fn prompt_rows(&self, width: u16) -> Option<u16> {
-        Some(match self.shown_prompt()? {
-            PromptKind::Approval => self.permission_prompt.borrow_mut().desired_height(width),
-            PromptKind::Question => self.question_prompt.borrow_mut().desired_height(width),
-            PromptKind::Config => self.config_prompt.borrow_mut().desired_height(width),
-        })
     }
 
     /// The shown-prompt step: when the approval or question on screen moved, closes the picker
@@ -1100,30 +1068,6 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    fn view_inspector(&mut self) -> io::Result<()> {
-        let prompt = self.shown_prompt();
-        let wanted = self.prompt_rows(self.terminal_width());
-        let Some(terminal) = self.terminal.as_mut() else {
-            return Ok(());
-        };
-        let height = self.ui.borrow().select(terminal_size).1;
-        let app = &mut self.app;
-        terminal.draw_with_height(height, |frame| {
-            let area = frame.area();
-            app.view(&Id::AgentInspector, frame, area);
-            if let Some(kind) = prompt {
-                let prompt_id = match kind {
-                    PromptKind::Question => Id::Question,
-                    PromptKind::Approval => Id::Approval,
-                    PromptKind::Config => Id::Config,
-                };
-                let rows = wanted.unwrap_or(0).min(area.height / 2);
-                let at = Rect::new(area.x, area.bottom().saturating_sub(rows), area.width, rows);
-                app.view(&prompt_id, frame, at);
-            }
-        })
-    }
-
     /// Dismisses the picker. The Picker takes the request in on its next event: the Command
     /// Picker puts the original draft back then.
     fn close_picker(&mut self) {
@@ -1163,8 +1107,9 @@ impl<T: MisoTerminal> Model<T> {
             .dispatch(UiAction::Theme(Box::new(active)));
     }
 
+    #[cfg(test)]
     fn theme(&self) -> UiTheme {
-        self.ui.borrow().select(theme)
+        self.ui.borrow().select(crate::ui::store::ui::theme)
     }
 
     /// The mode in force: the Session's once published, the startup mode before that.
@@ -1175,8 +1120,9 @@ impl<T: MisoTerminal> Model<T> {
     /// The animation phase of the current frame, read once in `begin_frame`: whole `PHASE_PERIOD`s
     /// of clock time since the model started. The spinner frame, the inspector title pulse and the thinking title all read it, so a frame
     /// that falls in the same period as the last one changes none of them.
+    #[cfg(test)]
     fn phase(&self) -> usize {
-        self.ui.borrow().select(phase)
+        self.ui.borrow().select(crate::ui::store::ui::phase)
     }
 
     fn read_phase(&self) -> usize {
@@ -1320,92 +1266,16 @@ impl<T: MisoTerminal> Model<T> {
     /// Draws one frame from the props `prepare_frame` handed over; it changes nothing on the Model, only a component's own state (a clamped scroll).
     fn view(&mut self) -> io::Result<()> {
         let screen = self.screen();
-        let inspecting = matches!(screen.base, Base::Inspector(_));
-        if let Some(terminal) = self.terminal.as_mut() {
-            terminal.set_inspection(inspecting)?;
-        }
-        if inspecting {
-            return self.view_inspector();
-        }
-        let prompt_active = screen.prompt.is_some();
-        let prompt_id = match screen.prompt {
-            Some(PromptKind::Question) => Id::Question,
-            Some(PromptKind::Config) => Id::Config,
-            _ => Id::Approval,
-        };
-        let (terminal_width, terminal_height) = self.ui.borrow().select(terminal_size);
-        let wanted = self.prompt_rows(terminal_width);
-        let prompt_rows_wanted = wanted.unwrap_or(0);
-        let prompt_rows = prompt_rows_wanted.min(layout::PROMPT_MAX_HEIGHT);
-        let picker = self.picker_footer();
-        let modal = picker.is_some_and(|picker| picker.modal);
-        if self.terminal.is_none() {
-            return Ok(());
-        }
-
-        let metrics = self.layout_with_prompt(
-            terminal_width,
-            terminal_height,
-            self.ui.borrow().live_line_count(),
-            wanted,
-        );
-        let permissions_open = screen.base == Base::Permissions;
-        // A prompt squeezed below a usable height cannot show what it asks about, so it takes
-        // the whole frame and can be read.
-        let prompt_fills_frame = screen.prompt_fills_frame(
-            metrics.prompt_height,
-            layout::PROMPT_MIN_ROWS,
-            prompt_rows_wanted,
-        );
-        let viewport_height = if permissions_open || prompt_fills_frame {
-            terminal_height
-        } else {
-            metrics.viewport_height
-        };
-
-        // Field borrows, so the app and the terminal are borrowed mutably side by side for the draw.
-        let app = &mut self.app;
+        let size = self.ui.borrow().select(terminal_size);
+        let activity_visible = self.activity_visible();
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
-        terminal.draw_with_height(viewport_height, |frame| {
-            if prompt_fills_frame {
-                app.view(&prompt_id, frame, frame.area());
-                return;
-            }
-            if permissions_open {
-                let area = frame.area();
-                let rows = prompt_rows.min(area.height / 2);
-                let page = Rect::new(area.x, area.y, area.width, area.height - rows);
-                let bottom = Rect::new(area.x, area.bottom() - rows, area.width, rows);
-                app.view(&Id::Permissions, frame, page);
-                if rows > 0 {
-                    app.view(&prompt_id, frame, bottom);
-                }
-                return;
-            }
-            let areas = metrics.areas(frame.area());
-
-            app.view(&Id::Stream, frame, areas.stream);
-            app.view(&Id::ActivityRow, frame, areas.activity);
-            app.view(&Id::Checklist, frame, areas.todos);
-            app.view(&Id::AgentBlocks, frame, areas.agents);
-            if prompt_active {
-                app.view(&prompt_id, frame, areas.prompt);
-            }
-            if !modal {
-                app.view(&Id::Composer, frame, areas.composer);
-            }
-            if picker.is_some() {
-                app.view(&Id::Picker, frame, areas.status);
-            } else {
-                app.view(&Id::StatusBar, frame, areas.status);
-            }
-            app.view(&Id::ModeLine, frame, areas.mode_line);
-        })
+        app::view(&mut self.app, terminal, &screen, size, activity_visible)
     }
 
     /// The terminal's width as of the latest `Resized`.
+    #[cfg(test)]
     fn terminal_width(&self) -> u16 {
         self.ui.borrow().select(terminal_size).0
     }
@@ -1427,55 +1297,34 @@ impl<T: MisoTerminal> Model<T> {
         self.ui.borrow_mut().dispatch(UiAction::CollapseChecklist);
     }
 
-    /// The frame's layout at `width` by `height`: this Model's stores read into plain values for
-    /// `layout::measure`.
+    /// The frame's layout at `width` by `height` for `stream_line_count` live lines.
     #[cfg(test)]
-    fn measure_layout(&self, width: u16, height: u16, stream_line_count: usize) -> Layout {
-        self.layout_with_prompt(width, height, stream_line_count, self.prompt_rows(width))
+    fn measure_layout(&mut self, width: u16, height: u16, stream_line_count: usize) -> Layout {
+        let prompt = self.screen().prompt;
+        let activity_visible = self.activity_visible();
+        app::measure_with_stream(
+            &mut self.app,
+            prompt,
+            (width, height),
+            activity_visible,
+            stream_line_count,
+        )
+        .layout
     }
 
-    /// `measure_layout` for a prompt that wants `prompt_rows`, asked once by the caller.
-    fn layout_with_prompt(
-        &self,
-        width: u16,
-        height: u16,
-        stream_line_count: usize,
-        prompt_rows: Option<u16>,
-    ) -> Layout {
-        let props = checklist_props(&self.agent, &self.ui, &self.theme());
-        let todo_rows = self
-            .checklist_rows
-            .borrow_mut()
-            .desired_height(&props, width);
-        let picker = self.picker_footer();
-        let inputs = LayoutInputs {
-            terminal_height: height,
-            composer_lines: self.composer_store.borrow().line_count(),
-            stream_lines: stream_line_count,
-            activity_visible: self.activity_visible(),
-            picker,
-            todo_rows,
-            prompt_rows,
-        };
-        layout::measure(inputs, |budget| {
-            let blocks =
-                agent_blocks_props(&self.agent, &self.ui, self.phase(), width, &self.theme());
-            self.agent_blocks
-                .borrow_mut()
-                .desired_height(&blocks, budget)
-        })
+    /// The frame's layout at `width` by `height`, as the App view measures it.
+    #[cfg(test)]
+    fn layout_at(&mut self, width: u16, height: u16) -> Layout {
+        let prompt = self.screen().prompt;
+        let activity_visible = self.activity_visible();
+        app::measure(&mut self.app, prompt, (width, height), activity_visible).layout
     }
 
-    /// What the open picker takes from the layout: a row per match, at least one, or Help's
-    /// fixed body. A Modal also hides the Composer.
-    fn picker_footer(&self) -> Option<PickerFooter> {
-        let picker = self.app.get_component(&Id::Picker)?;
-        let picker = picker.as_any().downcast_ref::<Picker>()?;
-        let body_rows = picker.desired_height();
-        (body_rows > 0).then(|| PickerFooter {
-            modal: picker.is_modal(),
-            body_rows,
-        })
+    /// Rows the shown prompt wants at `width`.
+    #[cfg(test)]
+    fn prompt_rows(&mut self, width: u16) -> Option<u16> {
+        let prompt = self.screen().prompt;
+        app::prompt_rows(&mut self.app, prompt, width)
     }
 
     fn activity_visible(&self) -> bool {
@@ -1483,7 +1332,6 @@ impl<T: MisoTerminal> Model<T> {
     }
 }
 
-mod layout;
 mod reported_failures;
 #[cfg(test)]
 mod tests;

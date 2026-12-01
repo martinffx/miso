@@ -1,9 +1,19 @@
 //! The root layout: how many rows each band of the frame gets, and where they sit.
 //!
-//! Pure arithmetic over plain values. The Model reads its stores into [`LayoutInputs`] and calls
-//! [`measure`] once per frame; everything about who gives way to whom lives here.
+//! Pure arithmetic over plain values. The App view asks the mounted components for their heights
+//! ([`Measure`]), reads them into [`LayoutInputs`] and calls [`measure`] once per frame;
+//! everything about who gives way to whom lives here.
 
 use ratatui::layout::{Constraint, Direction, Rect};
+
+/// A component that knows how many rows it wants. The layout asks it, once a frame, before any
+/// component draws; a draw writes nothing but its own clamp.
+pub(super) trait Measure {
+    /// Rows wanted at `width`, 0 when there is nothing to show. `budget` is the rows the layout
+    /// can spare; a component that fills what it is given (the agent blocks) answers within it,
+    /// the rest ignore it. The Composer answers in lines of text, without its border.
+    fn desired_height(&mut self, width: u16, budget: u16) -> u16;
+}
 
 /// Rows the stream keeps at least, however little room there is.
 pub(super) const MIN_STREAM_HEIGHT: u16 = 1;

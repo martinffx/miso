@@ -1,6 +1,7 @@
 use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::agent::types::{Item, Session, ToolItemStatus, Turn};
 use crate::identity::same_vec_by;
+use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::{ChecklistScroll, checklist_expanded, checklist_scroll, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
@@ -109,7 +110,7 @@ impl ChecklistState {
 pub(crate) struct Checklist {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
-    rows: Shared<ChecklistView>,
+    rows: ChecklistView,
     state: ChecklistState,
     /// The UI Store's scroll requests as last applied.
     applied: ChecklistScroll,
@@ -121,16 +122,11 @@ pub(crate) struct Checklist {
 }
 
 impl Checklist {
-    /// `rows` is shared with the root layout, which asks it for the height to give the Checklist.
-    pub fn new(
-        agent: Shared<AgentStore>,
-        ui: Shared<UiStore>,
-        rows: Shared<ChecklistView>,
-    ) -> Self {
+    pub fn new(agent: Shared<AgentStore>, ui: Shared<UiStore>) -> Self {
         Self {
             agent,
             ui,
-            rows,
+            rows: ChecklistView::default(),
             state: ChecklistState::default(),
             applied: ChecklistScroll::default(),
             todos_seen: None,
@@ -183,6 +179,13 @@ impl Checklist {
     }
 }
 
+impl Measure for Checklist {
+    fn desired_height(&mut self, width: u16, _budget: u16) -> u16 {
+        let props = checklist_props(&self.agent, &self.ui, &self.ui.borrow().select(theme));
+        self.rows.desired_height(&props, width)
+    }
+}
+
 impl Component for Checklist {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
         let props = checklist_props(&self.agent, &self.ui, &self.ui.borrow().select(theme));
@@ -190,8 +193,7 @@ impl Component for Checklist {
             self.state.reset_scroll();
         }
         self.follow(&props);
-        let mut rows = self.rows.borrow_mut();
-        let content = rows.content(&props, area.width);
+        let content = self.rows.content(&props, area.width);
         let shown = (!content.is_empty() && area.height > 0).then(|| {
             let visible = usize::from(area.height - 1).min(content.len());
             (area.height, content.len() - visible)
@@ -270,8 +272,7 @@ mod tests {
             let (sink, _rx) = tokio::sync::mpsc::unbounded_channel();
             let agent = Shared::new(AgentStore::new(live.view.clone(), sink));
             let ui = Shared::<UiStore>::default();
-            let checklist =
-                Checklist::new(agent, ui.clone(), Shared::new(ChecklistView::default()));
+            let checklist = Checklist::new(agent, ui.clone());
             let mut fixture = Self {
                 checklist,
                 ui,
@@ -326,6 +327,19 @@ mod tests {
             item("abcdefghij", TodoStatus::Done),
             item("klmnop", TodoStatus::InProgress),
         ]
+    }
+
+    #[test]
+    fn it_measures_its_header_and_wrapped_rows_at_the_width() {
+        let mut fixture = Fixture::new(Vec::new());
+        assert_eq!(fixture.checklist.desired_height(80, 0), 0, "no todos");
+        fixture.set_todos(vec![item("one", TodoStatus::Todo)]);
+        assert_eq!(fixture.checklist.desired_height(80, 0), 2, "header and row");
+        fixture.set_todos(wrapped_todos());
+        fixture.toggle();
+        let narrow = fixture.checklist.desired_height(6, 0);
+        let wide = fixture.checklist.desired_height(80, 0);
+        assert!(narrow > wide, "wrapping adds rows: {narrow} vs {wide}");
     }
 
     #[test]

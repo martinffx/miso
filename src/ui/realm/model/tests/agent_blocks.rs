@@ -26,10 +26,10 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
     model.publish_child(child.clone());
 
     sync_agent_blocks(&mut model, 80);
-    let first = model.agent_blocks.borrow().rendered_for_test(child.id());
+    let first = agent_blocks_view(&mut model).rendered_for_test(child.id());
     let first = first.expect("a running child is rendered");
     sync_agent_blocks(&mut model, 80);
-    let second = model.agent_blocks.borrow().rendered_for_test(child.id());
+    let second = agent_blocks_view(&mut model).rendered_for_test(child.id());
     assert!(
         Arc::ptr_eq(&first, &second.unwrap()),
         "unchanged content must reuse the render"
@@ -42,7 +42,7 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
     model.publish_child(updated);
 
     sync_agent_blocks(&mut model, 80);
-    let third = model.agent_blocks.borrow().rendered_for_test(child.id());
+    let third = agent_blocks_view(&mut model).rendered_for_test(child.id());
     assert!(!Arc::ptr_eq(&first, &third.unwrap()));
     let lines = agent_viewport_lines(&mut model, 80, 10);
     assert!(
@@ -65,9 +65,7 @@ fn opening_and_closing_the_inspector_keeps_the_agent_blocks_projection() {
     harness.model.publish_child(child.clone());
     let model = &mut harness.model;
     sync_agent_blocks(model, 80);
-    let before = model
-        .agent_blocks
-        .borrow()
+    let before = agent_blocks_view(model)
         .rendered_for_test(child.id())
         .unwrap();
 
@@ -84,9 +82,7 @@ fn opening_and_closing_the_inspector_keeps_the_agent_blocks_projection() {
         .push(assistant_turn("second turn", TurnStatus::Streaming));
     model.publish_child(updated);
     sync_agent_blocks(model, 80);
-    let after = model
-        .agent_blocks
-        .borrow()
+    let after = agent_blocks_view(model)
         .rendered_for_test(child.id())
         .unwrap();
     assert!(!Arc::ptr_eq(&before, &after));

@@ -7,10 +7,12 @@ use crate::agent::types::{
 };
 use crate::auth::CredentialStatus;
 use crate::ui::realm::components::activity::ActivityRow;
+use crate::ui::realm::components::agent_blocks::AgentBlocks;
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::file_reference::FileReference;
+use crate::ui::realm::layout::Measure;
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::types::{Id, UiMsg};
 use crate::ui::store::ui::modal_picker_open;

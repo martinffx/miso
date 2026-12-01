@@ -6,6 +6,7 @@
 
 use crate::identity::Same;
 use crate::ui::component::Memo;
+use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::theme;
 use crate::ui::store::{Shared, UiStore};
@@ -67,6 +68,13 @@ impl Stream {
             )
             .into()
         }))
+    }
+}
+
+impl Measure for Stream {
+    /// The lines not yet in scrollback, which the layout reserves room for.
+    fn desired_height(&mut self, _width: u16, _budget: u16) -> u16 {
+        u16::try_from(self.ui.borrow().live_line_count()).unwrap_or(u16::MAX)
     }
 }
 
@@ -155,6 +163,21 @@ mod tests {
                     .to_string()
             })
             .collect()
+    }
+
+    #[test]
+    fn it_measures_the_lines_not_yet_in_scrollback() {
+        assert_eq!(component_of(0, 0).desired_height(80, 24), 0);
+        assert_eq!(component_of(5, 0).desired_height(80, 24), 5);
+        assert_eq!(component_of(5, 3).desired_height(80, 24), 2);
+    }
+
+    fn component_of(count: usize, cursor: usize) -> Stream {
+        component(
+            rendered(count, 0),
+            cursor,
+            crate::ui::theme::default_theme(),
+        )
     }
 
     #[test]

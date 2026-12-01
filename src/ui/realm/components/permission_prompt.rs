@@ -5,6 +5,7 @@
 //! when they change, maps a committed option to a [`Decision`], parses the note and sends the
 //! decision through the Agent Store, which marks the call sent once it leaves.
 
+use crate::ui::realm::layout::Measure;
 use std::collections::HashSet;
 
 use super::prompt::{
@@ -378,6 +379,12 @@ impl PermissionPrompt {
 /// each decision through the Agent Store; the Model reads
 /// the height and whether a frame drew it through the shared handle.
 pub(crate) struct ApprovalMount(pub(crate) Shared<PermissionPrompt>);
+
+impl Measure for ApprovalMount {
+    fn desired_height(&mut self, width: u16, _budget: u16) -> u16 {
+        self.0.borrow_mut().desired_height(width)
+    }
+}
 
 impl Component for ApprovalMount {
     fn view(&mut self, frame: &mut Frame, area: Rect) {

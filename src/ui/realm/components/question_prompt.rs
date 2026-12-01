@@ -6,6 +6,7 @@
 //! goes out through the Agent Store. There is no review step and no way to skip a question. Esc
 //! declines the whole call. Drafts are dropped when the root Session id changes.
 
+use crate::ui::realm::layout::Measure;
 use std::collections::{BTreeMap, HashMap};
 
 use super::prompt::{
@@ -366,6 +367,12 @@ impl QuestionPrompt {
 /// each reply through the Agent Store; the Model reads
 /// the height and whether a frame drew it through the shared handle.
 pub(crate) struct QuestionMount(pub(crate) Shared<QuestionPrompt>);
+
+impl Measure for QuestionMount {
+    fn desired_height(&mut self, width: u16, _budget: u16) -> u16 {
+        self.0.borrow_mut().desired_height(width)
+    }
+}
 
 impl Component for QuestionMount {
     fn view(&mut self, frame: &mut Frame, area: Rect) {

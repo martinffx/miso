@@ -7,6 +7,7 @@
 //! returns to the form; the prompt reads the saved config back from the Agent Store, so a row
 //! shows the new value once the Agent has published it.
 
+use crate::ui::realm::layout::Measure;
 use std::collections::HashMap;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
@@ -852,6 +853,12 @@ fn parse_item(list: List, text: &str) -> Result<String, String> {
 /// The mounted component: the prompt on screen. It draws itself and takes its own keys, and
 /// hands the Model a message for each; the Model reads the height back through the shared handle.
 pub(crate) struct ConfigMount(pub(crate) Shared<ConfigPrompt>);
+
+impl Measure for ConfigMount {
+    fn desired_height(&mut self, width: u16, _budget: u16) -> u16 {
+        self.0.borrow_mut().desired_height(width)
+    }
+}
 
 impl Component for ConfigMount {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
