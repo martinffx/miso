@@ -1,11 +1,11 @@
 //! The Picker: the list of choices drawn where the Status Bar sits while a picker is open. It
 //! is set up by an open request in the UI Store, in `on` and never in its draw.
 //!
-//! A Modal picker (Help, Agents, Models, Modes, Themes, Providers; `modal.rs`) takes the keys
-//! from the derived Screen, reads them in `on` and acts on the stores itself. The two below leave
-//! the keys with the Composer.
+//! A Modal (Help, Agents, Models, Modes, Themes, Providers; `modal.rs`) takes the keys from the
+//! derived Screen: while the Picker has the focus it reads them in `on` and acts on the stores
+//! itself. The two below are Composer Pickers and leave the keys with the Composer.
 //!
-//! The Command Picker (`/`) and the File Reference picker (`@`) are inline pickers. The
+//! The Command Picker (`/`) and the File Reference picker (`@`) are Composer Pickers. The
 //! Composer keeps the keyboard and edits the draft; it forwards Up, Down, Enter, Esc, Ctrl-N and
 //! Ctrl-P as UI Store requests. The Command Picker reads its query from the draft token at the
 //! Composer Store's cursor, and shows what it is browsing by writing the token back, ahead of
@@ -19,16 +19,16 @@ use crate::input_limits::input_fits;
 use crate::skills::SkillCatalog;
 use crate::ui::realm::components::composer::send_submission;
 use crate::ui::realm::file_reference::{FileReference, FileSearch, rank_file_references};
-use crate::ui::realm::model::StartupSelectionMetadata;
 use crate::ui::realm::slash::catalog::command_catalog;
-use crate::ui::realm::slash::{PickerItem, PickerKind, PickerState, render_inline, render_modal};
+use crate::ui::realm::slash::{PickerItem, PickerKind, PickerState, render_list, render_modal};
 use crate::ui::realm::types::{SubmissionSource, UiMsg};
 use crate::ui::store::agent::awaiting;
 use crate::ui::store::composer::CursorPlacement;
 use crate::ui::store::turn::SessionTurnMemo;
-use crate::ui::store::ui::{PickerKey, UiAction, picker_requests, theme};
+use crate::ui::store::ui::{PickerKey, UiAction, picker_keys, picker_open, picker_opens, theme};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use modal::Modal;
+pub(crate) use modal::ModalStartup;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -89,15 +89,32 @@ impl CommandPicker {
     }
 }
 
-/// The command followed by `rest`, separated by a space when needed, and the offset just after
-/// the command.
-fn compose(token: &str, rest: &str) -> (String, usize) {
-    let separator = if rest.is_empty() || token.ends_with(char::is_whitespace) {
+/// What separates the command from `rest`: nothing when either side already has the space.
+fn separator(token: &str, rest: &str) -> &'static str {
+    if rest.is_empty()
+        || token.ends_with(char::is_whitespace)
+        || rest.starts_with(char::is_whitespace)
+    {
         ""
     } else {
         " "
-    };
-    (format!("{token}{separator}{rest}"), token.chars().count())
+    }
+}
+
+/// The command followed by `rest`, separated by a space when needed, and the offset just after
+/// the command.
+fn compose(token: &str, rest: &str) -> (String, usize) {
+    (
+        format!("{token}{}{rest}", separator(token, rest)),
+        token.chars().count(),
+    )
+}
+
+/// The offset in `compose(token, rest)` after the space that follows the command, where an
+/// argument is typed.
+fn after_separator(token: &str, rest: &str) -> usize {
+    let space = usize::from(!rest.is_empty() && !token.ends_with(char::is_whitespace));
+    token.chars().count() + space
 }
 
 /// The query in `draft` up to `cursor`: what follows the `/` that starts the draft. None when
@@ -219,6 +236,7 @@ fn with_reference(draft: &str, cursor: usize, path: &str) -> Option<(String, usi
         chars[..start].iter().collect::<String>(),
         chars[cursor..].iter().collect::<String>(),
     );
+    // (e) An insert that would pass the input limit shows no limit line: the draft stays.
     if !input_fits(&text) && text.chars().count() >= chars.len() {
         return None;
     }
@@ -239,7 +257,9 @@ pub(crate) struct Picker {
     /// The File Reference search worker, and where it scans and reports.
     search: FileSearch,
     /// What the Modal catalogs start from before the Agent publishes a Session.
-    startup: StartupSelectionMetadata,
+    startup: ModalStartup,
+    /// Whether the Picker has the keyboard.
+    focused: bool,
     workspace: PathBuf,
     git_timeout: Duration,
     found: Sender<(u64, Vec<FileReference>)>,
@@ -265,7 +285,8 @@ impl Picker {
             open: None,
             catalog: None,
             search: FileSearch::new(false),
-            startup: StartupSelectionMetadata::default(),
+            startup: ModalStartup::default(),
+            focused: false,
             workspace: PathBuf::new(),
             git_timeout: Duration::ZERO,
             found,
@@ -288,7 +309,7 @@ impl Picker {
     }
 
     /// Has the Modal pickers start from the model, mode and modes the run began with.
-    pub(crate) fn with_startup(mut self, startup: StartupSelectionMetadata) -> Self {
+    pub(crate) fn with_startup(mut self, startup: ModalStartup) -> Self {
         self.startup = startup;
         self
     }
@@ -300,7 +321,7 @@ impl Picker {
     /// Rows the picker wants: a row per match, at least one while it is open; none when closed.
     /// Help has a fixed body.
     pub(crate) fn desired_height(&self) -> u16 {
-        match &self.open {
+        match self.shown() {
             None => 0,
             Some(Open::Modal(modal)) => modal.rows(),
             Some(open) => {
@@ -311,27 +332,44 @@ impl Picker {
 
     /// Whether the open picker is a Modal, which hides the Composer.
     pub(crate) fn is_modal(&self) -> bool {
-        matches!(self.open, Some(Open::Modal(_)))
+        matches!(self.shown(), Some(Open::Modal(_)))
+    }
+
+    /// The open picker, unless the UI Store no longer asks for it (a prompt took the screen, or
+    /// something closed it): it is then closed to the layout and the draw at once, and the Picker
+    /// takes the request in on its next event.
+    fn shown(&self) -> Option<&Open> {
+        let open = self.open.as_ref()?;
+        (self.ui.borrow().select(picker_open) == Some(open.requested())).then_some(open)
     }
 
     /// Takes in what the UI Store asked for since the last event: an open request, the draft the
     /// user edited, the keys the Composer forwarded, and the files the search found.
-    pub(crate) fn sync(&mut self) {
+    fn sync(&mut self) {
         self.drain_search();
-        let requests = self.ui.borrow().select(picker_requests);
-        if requests.opens != self.opens_seen {
-            self.opens_seen = requests.opens;
+        let (opens, requested) = {
+            let ui = self.ui.borrow();
+            (ui.select(picker_opens), ui.select(picker_open))
+        };
+        if opens != self.opens_seen {
+            self.opens_seen = opens;
             self.open = None;
-            match requests.open {
+            match requested {
                 // Keys queued behind the one that showed a prompt, or a submission awaiting an
                 // answer, can still ask: the prompt owns the keys, so nothing opens.
-                Some(_) if self.blocked() => self.ui.borrow_mut().dispatch(UiAction::ClosePicker),
+                Some(_) if self.blocked() => {}
                 Some(PickerKind::Commands) => self.open_commands(),
                 Some(PickerKind::Files) => self.open_files(),
-                Some(kind) => self.open_modal(kind, requests.providers.clone()),
+                Some(kind) => self.open_modal(kind),
                 None => {}
             }
-        } else if self.open.as_ref().map(Open::requested) != requests.open {
+            if self.open.is_none() && requested.is_some() {
+                // Nothing opened (no `@` before the cursor, no children, a prompt): the request
+                // is withdrawn, so the Composer does not route its keys to a picker that is not
+                // there.
+                self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
+            }
+        } else if self.open.as_ref().map(Open::requested) != requested {
             // Closed elsewhere, such as by a prompt that took the screen.
             self.close();
         }
@@ -340,7 +378,8 @@ impl Picker {
         }
         self.refresh_agents();
         self.read_edit();
-        for key in &requests.keys {
+        let keys = self.ui.borrow().select(picker_keys);
+        for key in &keys {
             match key {
                 PickerKey::Next => self.step(PickerState::select_next),
                 PickerKey::Previous => self.step(PickerState::select_previous),
@@ -348,10 +387,10 @@ impl Picker {
                 PickerKey::Close => self.close(),
             }
         }
-        if !requests.keys.is_empty() {
+        if !keys.is_empty() {
             self.ui
                 .borrow_mut()
-                .dispatch(UiAction::PickerKeysHandled(requests.keys.len()));
+                .dispatch(UiAction::PickerKeysHandled(keys.len()));
         }
     }
 
@@ -372,7 +411,7 @@ impl Picker {
     }
 
     /// Opens the File Reference picker on the `@` just before the cursor, and starts the search.
-    /// Nothing opens when that is not an `@`.
+    /// Nothing opens when that is not an `@`; the request is then withdrawn (`sync`).
     fn open_files(&mut self) {
         let (draft, cursor) = {
             let composer = self.composer.borrow();
@@ -404,6 +443,7 @@ impl Picker {
 
     /// Opens the Command Picker on the draft: the token at the cursor is the query, and what
     /// follows it is the draft to put back. A draft with no token has the `/` written ahead of it.
+    /// (l) Opening on a recalled history entry leaves browsing: the draft is edited.
     fn open_commands(&mut self) {
         let (draft, cursor) = {
             let composer = self.composer.borrow();
@@ -412,8 +452,7 @@ impl Picker {
         let (query, rest) = match query_at(&draft, cursor) {
             Some(query) => {
                 let tail: String = draft.chars().skip(cursor).collect();
-                let rest = tail.strip_prefix(' ').unwrap_or(&tail).to_string();
-                (query, rest)
+                (query, tail)
             }
             None => (String::new(), draft.to_string()),
         };
@@ -491,7 +530,8 @@ impl Picker {
         self.write(format!("/{query}"));
     }
 
-    /// The query is what was typed between the `@` and the cursor, without its line breaks. A
+    /// The query is what was typed between the `@` and the cursor, without its line breaks ((f)
+    /// newlines pasted after the `@` are ignored). A
     /// draft whose `@` is gone, or that the cursor has gone back past, closes the picker.
     fn read_file_edit(&mut self, draft: &Arc<str>, cursor: usize) {
         let Some(Open::Files(picker)) = self.open.as_mut() else {
@@ -556,7 +596,8 @@ impl Picker {
     fn select_command(&mut self, picker: CommandPicker) {
         match picker.choice() {
             Choice::Insert(token) => {
-                let (text, cursor) = compose(&token, &picker.rest);
+                let (text, _) = compose(&token, &picker.rest);
+                let cursor = after_separator(&token, &picker.rest);
                 self.composer
                     .borrow_mut()
                     .edit(&text, CursorPlacement::AfterToken(cursor).offset(&text));
@@ -597,6 +638,8 @@ impl Picker {
         }
     }
 
+    /// (c)/(g) A restoration that lands while a picker is open is lost at once: this overwrites
+    /// the draft.
     fn put_back(&mut self, draft: &str) {
         self.composer
             .borrow_mut()
@@ -631,11 +674,11 @@ impl Picker {
 
 impl Component for Picker {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        if let Some(open) = &self.open {
+        if let Some(open) = self.shown() {
             let theme = self.ui.borrow().select(theme);
             match open {
                 Open::Modal(_) => render_modal(frame, area, open.state(), &theme),
-                _ => render_inline(frame, area, open.state(), &theme),
+                _ => render_list(frame, area, open.state(), &theme),
             }
         }
     }
@@ -644,7 +687,15 @@ impl Component for Picker {
         None
     }
 
-    fn attr(&mut self, _attr: Attribute, _value: AttrValue) {}
+    /// The application tells the Picker whether it has the keyboard, which the Screen gives it
+    /// while a Modal is open.
+    fn attr(&mut self, attr: Attribute, value: AttrValue) {
+        if attr == Attribute::Focus
+            && let AttrValue::Flag(focused) = value
+        {
+            self.focused = focused;
+        }
+    }
 
     fn state(&self) -> State {
         State::None
@@ -656,14 +707,14 @@ impl Component for Picker {
 }
 
 impl AppComponent<UiMsg, NoUserEvent> for Picker {
-    /// A key reaches a Modal only when it was open before this event: the key that asked for it
-    /// is the Composer's, and the Picker, handed the same event, must not act on it.
+    /// Sets itself up from the stores, then, while it has the keyboard, reads the key. A Modal
+    /// is focused only after the event that asked for it, so that key is the Composer's.
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
-        let had_modal = self.is_modal();
         self.sync();
+        // A key in the one frame after a Modal was asked for that cannot open (`/agents` with no
+        // children) is dropped: the request is withdrawn here, so nothing is open to read it.
         if let Event::Keyboard(key) = ev
-            && had_modal
-            && self.has_keys()
+            && self.focused
         {
             self.modal_key(key);
         }

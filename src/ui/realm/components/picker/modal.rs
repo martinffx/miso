@@ -10,60 +10,103 @@
 use super::{Open, Picker};
 use crate::agent::protocol::ProviderEntry;
 use crate::auth::CredentialStatus;
-use crate::config::{ModelId, ProviderKind};
+use crate::config::{ModelId, OPENAI_OAUTH_PROVIDER, ProviderKind};
 use crate::ui::realm::agents::{picker_items, toggle_hidden};
-use crate::ui::realm::model::StartupSelectionMetadata;
+use crate::ui::realm::slash::catalog::picker_model_name;
 use crate::ui::realm::slash::{
-    PickerItem, PickerKind, PickerState, mode_catalog, model_catalog, theme_catalog,
+    ModeCatalogEntry, PickerItem, PickerKind, PickerState, mode_catalog, model_catalog,
+    theme_catalog,
 };
 use crate::ui::store::agent::{awaiting, mode, model_name, prompt_head};
-use crate::ui::store::screen::{Keys, current, waiting_prompt};
+use crate::ui::store::screen::waiting_prompt;
 use crate::ui::store::turn::{TurnAction, TurnInputs, TurnOverride, TurnSummary};
-use crate::ui::store::ui::{ActiveTheme, UiAction};
+use crate::ui::store::ui::{ActiveTheme, UiAction, picker_providers};
+use std::sync::Arc;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
+/// What the Modals start from until the Agent publishes a Session: the run's provider profile,
+/// model and mode, and the modes it offers.
+#[derive(Debug, Clone)]
+pub(crate) struct ModalStartup {
+    pub provider_profile: String,
+    pub current_model: String,
+    pub current_mode: String,
+    pub modes: Vec<ModeCatalogEntry>,
+}
+
+impl Default for ModalStartup {
+    fn default() -> Self {
+        Self {
+            provider_profile: OPENAI_OAUTH_PROVIDER.to_string(),
+            current_model: "openai/gpt-5.5".to_string(),
+            current_mode: "code".to_string(),
+            modes: vec![
+                ModeCatalogEntry::new("code", "Code"),
+                ModeCatalogEntry::new("plan", "Plan"),
+            ],
+        }
+    }
+}
+
 /// The open Modal. At most one picker is open, and a Modal has no draft to put back.
-pub(super) struct Modal {
-    state: PickerState,
-    /// The kind the UI Store's request names. The Providers picker moves on to the models of the
-    /// provider chosen, and the request stays Providers.
-    requested: PickerKind,
-    /// The providers to choose from, while the chain is at that step.
-    providers: Option<Vec<ProviderEntry>>,
-    /// The Agents rows as last built, so a refresh replaces them only when they changed.
-    agent_rows: Vec<PickerItem>,
+pub(super) enum Modal {
+    /// Help, Models, Modes or Themes: a list to choose from.
+    Catalog(PickerState),
+    /// The children, with the rows as last built, so a refresh replaces them only when they
+    /// changed.
+    Agents {
+        state: PickerState,
+        rows: Vec<PickerItem>,
+    },
+    /// The first step of `/provider`: the providers to choose from.
+    Providers {
+        state: PickerState,
+        entries: Arc<Vec<ProviderEntry>>,
+    },
+    /// The second step of `/provider`: the models of the provider chosen. The UI Store's request
+    /// stays Providers.
+    ProviderModels(PickerState),
 }
 
 impl Modal {
-    fn new(kind: PickerKind, items: Vec<PickerItem>) -> Self {
-        Self {
-            state: PickerState::new(kind, items),
-            requested: kind,
-            providers: None,
-            agent_rows: Vec::new(),
+    pub(super) fn state(&self) -> &PickerState {
+        match self {
+            Self::Catalog(state)
+            | Self::Agents { state, .. }
+            | Self::Providers { state, .. }
+            | Self::ProviderModels(state) => state,
         }
     }
 
-    pub(super) fn state(&self) -> &PickerState {
-        &self.state
+    fn state_mut(&mut self) -> &mut PickerState {
+        match self {
+            Self::Catalog(state)
+            | Self::Agents { state, .. }
+            | Self::Providers { state, .. }
+            | Self::ProviderModels(state) => state,
+        }
+    }
+
+    /// The kind the UI Store's request names.
+    pub(super) fn requested(&self) -> PickerKind {
+        match self {
+            Self::Providers { .. } | Self::ProviderModels(_) => PickerKind::Providers,
+            Self::Catalog(state) | Self::Agents { state, .. } => state.kind(),
+        }
     }
 
     /// Moves the highlight; Help has none.
     pub(super) fn step(&mut self, move_selection: fn(&mut PickerState)) {
-        if self.state.kind() != PickerKind::Help {
-            move_selection(&mut self.state);
+        if self.state().kind() != PickerKind::Help {
+            move_selection(self.state_mut());
         }
-    }
-
-    pub(super) fn requested(&self) -> PickerKind {
-        self.requested
     }
 
     /// The rows the Modal takes from the layout: Help has a fixed body, the others a row per match.
     pub(super) fn rows(&self) -> u16 {
-        match self.state.kind() {
+        match self.state().kind() {
             PickerKind::Help => 3,
-            _ => u16::try_from(self.state.visible_items().len().max(1)).unwrap_or(u16::MAX),
+            _ => u16::try_from(self.state().visible_items().len().max(1)).unwrap_or(u16::MAX),
         }
     }
 }
@@ -77,19 +120,19 @@ impl Picker {
             || waiting_prompt(prompt_head(agent.state()).as_ref()).is_some()
     }
 
-    /// Opens the Modal `kind`, replacing any picker open. Nothing opens, and the request is
-    /// withdrawn, for Agents with no children (an empty list) and for Providers with no list.
-    pub(super) fn open_modal(&mut self, kind: PickerKind, providers: Option<Vec<ProviderEntry>>) {
+    /// Opens the Modal `kind`, replacing any picker open. Nothing opens for Agents with no
+    /// children (an empty list) and for Providers with no list.
+    pub(super) fn open_modal(&mut self, kind: PickerKind) {
         let modal = match kind {
-            PickerKind::Help => Modal::new(kind, Vec::new()),
+            PickerKind::Help => Modal::Catalog(PickerState::new(kind, Vec::new())),
             PickerKind::Agents => {
                 let rows = self.agent_rows();
                 if rows.is_empty() {
-                    return self.withdraw_request();
+                    return;
                 }
-                Modal {
-                    agent_rows: rows.clone(),
-                    ..Modal::new(kind, rows)
+                Modal::Agents {
+                    state: PickerState::new(kind, rows.clone()),
+                    rows,
                 }
             }
             PickerKind::Models => {
@@ -98,42 +141,30 @@ impl Picker {
                     .map_or(self.startup.provider_profile.clone(), |provider| {
                         provider.as_str().to_string()
                     });
-                Modal::new(kind, model_catalog(&provider, &self.picker_model_name()))
+                let items = model_catalog(&provider, &self.picker_model_name());
+                Modal::Catalog(PickerState::new(kind, items))
             }
             PickerKind::Modes => {
                 let current = mode(&self.agent.borrow(), &self.startup.current_mode);
-                Modal::new(kind, mode_catalog(&self.startup.modes, &current))
+                let items = mode_catalog(&self.startup.modes, &current);
+                Modal::Catalog(PickerState::new(kind, items))
             }
             PickerKind::Themes => {
                 let name = self.ui.borrow().select(|ui| ui.theme.name);
-                Modal::new(kind, theme_catalog(name))
+                Modal::Catalog(PickerState::new(kind, theme_catalog(name)))
             }
             PickerKind::Providers => {
-                let Some(entries) = providers else {
-                    return self.withdraw_request();
+                let Some(entries) = self.ui.borrow().select(picker_providers) else {
+                    return;
                 };
-                Modal {
-                    providers: Some(entries.clone()),
-                    ..Modal::new(kind, provider_rows(&entries))
+                Modal::Providers {
+                    state: PickerState::new(kind, provider_rows(&entries)),
+                    entries,
                 }
             }
             PickerKind::Commands | PickerKind::Files => return,
         };
         self.open = Some(Open::Modal(modal));
-    }
-
-    fn withdraw_request(&mut self) {
-        self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
-    }
-
-    /// Whether this Picker has the keys: a Modal is open and the Screen gives them to it.
-    pub(super) fn has_keys(&self) -> bool {
-        matches!(self.open, Some(Open::Modal(_)))
-            && self
-                .ui
-                .borrow()
-                .select(|ui| current(&self.agent.borrow(), ui).keys)
-                == Keys::Picker
     }
 
     /// A key for the open Modal: Esc and Ctrl-C close it, Enter chooses, Up, Down, Ctrl-P and
@@ -168,7 +199,7 @@ impl Picker {
         let Some(Open::Modal(modal)) = self.open.as_mut() else {
             return;
         };
-        match modal.state.kind() {
+        match modal.state().kind() {
             PickerKind::Help => {
                 if matches!(ch, 'q' | '?') {
                     self.close();
@@ -176,7 +207,7 @@ impl Picker {
             }
             PickerKind::Agents if ch == ' ' => {
                 let child = modal
-                    .state
+                    .state()
                     .selected_item()
                     .and_then(|item| item.value.parse::<uuid::Uuid>().ok());
                 if let Some(child) = child
@@ -185,15 +216,16 @@ impl Picker {
                     self.refresh_agents();
                 }
             }
-            _ => modal.state.append_query(ch),
+            // (h) The filter works at the input limit: the Composer no longer pre-filters it.
+            _ => modal.state_mut().append_query(ch),
         }
     }
 
     fn modal_backspace(&mut self) {
         if let Some(Open::Modal(modal)) = self.open.as_mut()
-            && modal.state.kind() != PickerKind::Help
+            && modal.state().kind() != PickerKind::Help
         {
-            modal.state.pop_query();
+            modal.state_mut().pop_query();
         }
     }
 
@@ -202,8 +234,8 @@ impl Picker {
         let Some(Open::Modal(modal)) = &self.open else {
             return;
         };
-        let selected = modal.state.selected_item().cloned();
-        match (modal.state.kind(), selected) {
+        let selected = modal.state().selected_item().cloned();
+        match (modal.state().kind(), selected) {
             (PickerKind::Help, _) => self.close(),
             (PickerKind::Agents, item) => {
                 self.close();
@@ -248,11 +280,7 @@ impl Picker {
     /// Enter on provider `value` in the chain: a provider with a credential moves on to its
     /// models, one without ends the chain and says why.
     fn select_provider(&mut self, value: &str) {
-        let Some(Open::Modal(Modal {
-            providers: Some(entries),
-            ..
-        })) = &self.open
-        else {
+        let Some(Open::Modal(Modal::Providers { entries, .. })) = &self.open else {
             return;
         };
         let Some(entry) = entries
@@ -275,29 +303,26 @@ impl Picker {
                 } else {
                     String::new()
                 };
-                self.open = Some(Open::Modal(Modal {
-                    requested: PickerKind::Providers,
-                    ..Modal::new(
-                        PickerKind::Models,
-                        model_catalog(provider.as_str(), &current),
-                    )
-                }));
+                let items = model_catalog(provider.as_str(), &current);
+                self.open = Some(Open::Modal(Modal::ProviderModels(PickerState::new(
+                    PickerKind::Models,
+                    items,
+                ))));
             }
         }
     }
 
     /// Replaces the Agents rows when the children or the hidden set changed them.
     pub(super) fn refresh_agents(&mut self) {
-        if !matches!(&self.open, Some(Open::Modal(modal)) if modal.state.kind() == PickerKind::Agents)
-        {
+        if !matches!(&self.open, Some(Open::Modal(Modal::Agents { .. }))) {
             return;
         }
-        let rows = self.agent_rows();
-        if let Some(Open::Modal(modal)) = self.open.as_mut()
-            && modal.agent_rows != rows
+        let latest = self.agent_rows();
+        if let Some(Open::Modal(Modal::Agents { state, rows })) = self.open.as_mut()
+            && *rows != latest
         {
-            modal.state.replace_items(rows.clone());
-            modal.agent_rows = rows;
+            state.replace_items(latest.clone());
+            *rows = latest;
         }
     }
 
@@ -322,7 +347,7 @@ impl Picker {
         model_name(
             &self.agent.borrow(),
             &self.startup.current_model,
-            StartupSelectionMetadata::picker_model_name,
+            picker_model_name,
         )
     }
 

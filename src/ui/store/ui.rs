@@ -79,7 +79,7 @@ pub(crate) struct PickerRequests {
     /// Forwarded keys not yet handled, oldest first.
     pub keys: Vec<PickerKey>,
     /// The Agent's providers, for the Providers picker; none for any other kind.
-    pub providers: Option<Vec<ProviderEntry>>,
+    pub providers: Option<Arc<Vec<ProviderEntry>>>,
 }
 
 /// What the UI Store knows.
@@ -255,7 +255,7 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
                 open: Some(PickerKind::Providers),
                 opens: state.picker.opens + 1,
                 keys: Vec::new(),
-                providers: Some(providers),
+                providers: Some(Arc::new(providers)),
             },
             ..state
         },
@@ -400,7 +400,23 @@ pub(crate) fn modal_picker_open(state: &UiState) -> bool {
     state.picker.open.is_some_and(PickerKind::is_modal)
 }
 
-/// Selector: what was asked of the pickers.
+/// Selector: how many times a picker was asked for.
+pub(crate) fn picker_opens(state: &UiState) -> u64 {
+    state.picker.opens
+}
+
+/// Selector: the keys forwarded to the open Composer Picker and not yet handled, oldest first.
+pub(crate) fn picker_keys(state: &UiState) -> Vec<PickerKey> {
+    state.picker.keys.clone()
+}
+
+/// Selector: the providers the Providers picker lists.
+pub(crate) fn picker_providers(state: &UiState) -> Option<Arc<Vec<ProviderEntry>>> {
+    state.picker.providers.clone()
+}
+
+/// Selector: everything that was asked of the pickers.
+#[cfg(test)]
 pub(crate) fn picker_requests(state: &UiState) -> PickerRequests {
     state.picker.clone()
 }
@@ -636,7 +652,10 @@ mod tests {
         store.dispatch(UiAction::OpenProviders(Vec::new()));
         assert!(store.select(modal_picker_open));
         assert_eq!(store.select(picker_open), Some(PickerKind::Providers));
-        assert_eq!(store.select(picker_requests).providers, Some(Vec::new()));
+        assert_eq!(
+            store.select(picker_requests).providers,
+            Some(Arc::new(Vec::new()))
+        );
         assert_eq!(store.select(picker_requests).opens, 8);
 
         store.dispatch(UiAction::OpenPicker(PickerKind::Models));

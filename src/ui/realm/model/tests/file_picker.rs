@@ -420,3 +420,17 @@ fn file_picker_enter_with_no_match_closes_without_submit() {
     );
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn a_file_request_with_no_at_before_the_cursor_leaves_the_composer_free_to_submit() {
+    let (mut model, mut rx) = sink_model();
+    model.composer_store.borrow_mut().edit("hello", 5);
+
+    open_picker(&mut model, PickerKind::Files);
+    send_key(&mut model, tuirealm::event::Key::Enter);
+
+    assert!(
+        matches!(rx.try_recv(), Ok(Command::SubmitComposer { .. })),
+        "Enter submits instead of piling up behind a picker that is not there"
+    );
+}

@@ -96,7 +96,7 @@ pub(super) fn frame_text(model: &mut Model<FakeTerminal>) -> String {
 }
 
 /// Renders one frame and returns the picker's status-area rows as plain
-/// text, one row per line — the same area `render_inline` draws to,
+/// text, one row per line — the same area `render_list` draws to,
 /// and no more (the composer gutter and transcript print similar text
 /// elsewhere in the frame, so a whole-frame check would be ambiguous).
 /// Reuses `Model::measure_layout`/`Layout::areas`, the same layout math

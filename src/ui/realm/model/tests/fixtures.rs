@@ -127,19 +127,24 @@ pub(super) fn send_key_with_modifiers<T: MisoTerminal>(
     model.sync_focus(false);
 }
 
-/// Asks for the picker `kind` as the Composer or the Agent does, and lets the Picker act on it.
-pub(super) fn open_picker<T: MisoTerminal>(model: &mut Model<T>, kind: PickerKind) {
-    model
-        .ui
-        .borrow_mut()
-        .dispatch(crate::ui::store::ui::UiAction::OpenPicker(kind));
-    // The next event, whoever has the keys: the Picker is handed it either way.
+/// The next event reaches the Picker, whoever has the keys, and the Screen is re-derived. A picker
+/// asked for opens on the next event, at most a frame later.
+pub(super) fn tick_picker<T: MisoTerminal>(model: &mut Model<T>) {
     model
         .app
         .get_component_mut(&Id::Picker)
         .unwrap()
         .on(&tuirealm::event::Event::Tick);
     model.sync_focus(false);
+}
+
+/// Asks for the picker `kind` as the Composer or the Agent does, and lets the Picker act on it.
+pub(super) fn open_picker<T: MisoTerminal>(model: &mut Model<T>, kind: PickerKind) {
+    model
+        .ui
+        .borrow_mut()
+        .dispatch(crate::ui::store::ui::UiAction::OpenPicker(kind));
+    tick_picker(model);
 }
 
 /// Gives the Composer a draft of `lines` lines.
@@ -421,6 +426,8 @@ pub(super) fn accept(
     accepted: crate::agent::protocol::AcceptedSubmission,
 ) {
     model.accept_published(submission_id, accepted);
+    // A picker the built-in asks for opens on the next event.
+    tick_picker(model);
 }
 
 pub(super) fn test_model() -> Model<FakeTerminal> {

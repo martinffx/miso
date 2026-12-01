@@ -505,3 +505,27 @@ fn escape_before_the_prompt_was_drawn_is_the_composers_interrupt() {
     );
     assert_eq!(harness.model.turn_summary(), TurnSummary::Interrupted);
 }
+
+#[test]
+fn the_first_frame_after_a_prompt_arrives_reserves_and_draws_no_picker_before_the_picker_ticks() {
+    for kind in [PickerKind::Help, PickerKind::Commands] {
+        let mut harness = UiHarness::new();
+        let root = harness.root(Session::default());
+        harness.open_picker(kind);
+        assert!(picker(&harness.model).desired_height() > 0, "{kind:?}");
+
+        // The prompt arrives; the Picker has not seen an event since.
+        harness.waiting(
+            root,
+            proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]),
+        );
+        let frame = harness.frame();
+
+        let picker = picker(&harness.model);
+        assert_eq!(picker.desired_height(), 0, "{kind:?}: no rows reserved");
+        assert!(!picker.is_modal(), "{kind:?}");
+        assert!(!frame.contains("? for help menu"), "{kind:?}: {frame}");
+        assert!(!frame.contains("/help"), "{kind:?}: {frame}");
+        assert!(frame.contains("cargo publish"), "{kind:?}: {frame}");
+    }
+}

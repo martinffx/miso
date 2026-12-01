@@ -131,6 +131,6 @@ fn opening_help_picker_updates_model_state_and_redraws() {
     open_picker(&mut model, PickerKind::Help);
 
     // The Help picker's render path shows its fixed hint lines instead of a
-    // catalog (see `render_inline`'s `PickerKind::Help` special case).
+    // catalog (see `render_list`'s `PickerKind::Help` special case).
     assert!(frame_text(&mut model).contains("? for help menu"));
 }

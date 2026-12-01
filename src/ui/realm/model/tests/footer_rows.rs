@@ -195,6 +195,7 @@ fn an_open_agents_picker_refreshes_when_the_root_delivers_a_childs_result() {
     model.update_published(|root| {
         assert!(root.import_child_result(&child));
     });
+    tick_picker(&mut model);
 
     assert!(agent_picker_descriptions(&model)[0].starts_with("completed"));
 }
@@ -209,6 +210,7 @@ fn an_open_agents_picker_empties_when_a_new_session_clears_the_children() {
     assert_eq!(agent_picker_descriptions(&model).len(), 1);
 
     model.publish(Session::new());
+    tick_picker(&mut model);
 
     assert!(agent_picker_descriptions(&model).is_empty());
 }
