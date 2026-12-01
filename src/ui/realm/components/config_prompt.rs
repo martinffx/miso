@@ -166,7 +166,6 @@ pub(crate) struct ConfigPrompt {
     agent: Shared<AgentStore>,
     /// Where it learns it was opened, and with which providers.
     ui: Shared<UiStore>,
-    theme: UiTheme,
     clock: Clock,
     /// How many openings from closed it has started afresh for.
     opens_seen: u64,
@@ -188,10 +187,9 @@ impl ConfigPrompt {
         clock: Clock,
     ) -> Self {
         let mut prompt = Self {
-            panel: Self::fresh_panel(theme.clone(), clock.clone()),
+            panel: Self::fresh_panel(theme, clock.clone()),
             agent,
             ui,
-            theme,
             clock,
             opens_seen: 0,
             providers: Vec::new(),
@@ -216,10 +214,7 @@ impl ConfigPrompt {
     /// Follows the UI Store's theme, and gives a prompt opened later the one in force.
     fn follow_theme(&mut self) {
         let active = self.ui.borrow().select(theme);
-        if active != self.theme {
-            self.panel.set_theme(active.clone());
-            self.theme = active;
-        }
+        self.panel.follow_theme(active);
     }
 
     fn published_config(&self) -> Option<Arc<ConfigState>> {
@@ -238,7 +233,7 @@ impl ConfigPrompt {
         let mut rebuild = false;
         if opens != self.opens_seen {
             self.opens_seen = opens;
-            self.panel = Self::fresh_panel(self.theme.clone(), self.clock.clone());
+            self.panel = Self::fresh_panel(self.ui.borrow().select(theme), self.clock.clone());
             self.views.clear();
             self.config = self.published_config();
             rebuild = true;

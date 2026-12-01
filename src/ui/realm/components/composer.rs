@@ -1,19 +1,19 @@
 use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
-use crate::ui::realm::components::activity::activity_props;
+use crate::ui::realm::components::picker::picker_key;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::slash::PickerKind;
+use crate::ui::realm::submit::send_submission;
 use crate::ui::realm::types::{SubmissionSource, UiMsg};
-use crate::ui::store::agent::{agent_gone, awaiting, composer_free, mode};
-use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnInputs, TurnOverride, TurnSummary};
+use crate::ui::store::agent::{awaiting, composer_free, mode};
+use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{
     ActiveTheme, PickerKey, PickerRequest, UiAction, modal_picker_open, picker_open, picker_opens,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
-use crate::ui::views::Activity;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult, Direction};
 use tuirealm::component::{AppComponent, Component};
@@ -95,47 +95,6 @@ pub struct Composer {
     /// The modes Shift-Tab cycles through, and the mode in force until a Session says otherwise.
     modes: Vec<ModeCatalogEntry>,
     startup_mode: String,
-}
-
-/// Sends `text` to the Agent unchanged and records the submission as awaiting its answer. The
-/// Agent owns what the text means and whether it is acceptable (blank, oversized, blocked
-/// Skill). A submission already awaiting, or an approval or question on screen, sends nothing;
-/// a new one supersedes an earlier interruption or error and the notice; with the Agent gone,
-/// `/quit` is the one built-in the UI can honour. True when it was sent.
-pub(crate) fn send_submission(
-    agent: &Shared<AgentStore>,
-    ui: &Shared<UiStore>,
-    turn: &Shared<SessionTurnMemo>,
-    text: String,
-    source: SubmissionSource,
-) -> bool {
-    if !composer_free(agent.borrow().state()) {
-        return false;
-    }
-    ui.borrow_mut().dispatch(UiAction::DisarmExit);
-    if matches!(
-        activity_props(agent, ui, turn).activity(),
-        Activity::Interrupted | Activity::Error
-    ) {
-        let inputs = agent.borrow().select(TurnInputs::of);
-        let mut ui = ui.borrow_mut();
-        ui.dispatch(UiAction::Turn(TurnAction::Hold(None)));
-        ui.dispatch(UiAction::Turn(TurnAction::Override(TurnOverride {
-            summary: TurnSummary::Idle,
-            inputs,
-        })));
-    }
-    let is_quit = crate::command::registry::is_quit(&text);
-    let gone = agent_gone(agent.borrow().state());
-    if (gone && is_quit) || agent.borrow_mut().submit(text, source).is_none() {
-        if is_quit {
-            ui.borrow_mut().dispatch(UiAction::Quit(true));
-        }
-        return false;
-    }
-    ui.borrow_mut()
-        .dispatch(UiAction::Turn(TurnAction::Notice(None)));
-    true
 }
 
 impl Composer {
@@ -381,7 +340,7 @@ impl Composer {
     /// Forwards the keys the open Composer Picker takes to it as UI Store requests: Up, Down,
     /// Enter, Esc, Ctrl-N, Ctrl-P and Ctrl-C. Returns whether `key` was one.
     fn forward_picker_key(&mut self, key: &KeyEvent) -> bool {
-        let Some(forwarded) = PickerKey::from_key(key) else {
+        let Some(forwarded) = picker_key(key) else {
             return false;
         };
         if matches!(forwarded, PickerKey::Select | PickerKey::Close) {
@@ -399,12 +358,8 @@ impl Composer {
         if self.forward_picker_key(key) {
             return;
         }
-        let edit = match key.code {
-            Key::Backspace => EditAction::Delete,
-            Key::Char(ch) if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
-                EditAction::Type(ch)
-            }
-            _ => return,
+        let Some(edit) = EditAction::typed(key) else {
+            return;
         };
         let result = self.editor.edit(&edit);
         self.edited(result);
@@ -425,14 +380,13 @@ impl Composer {
                 .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
         let edit = match key.code {
             Key::Enter if is_modified_enter => EditAction::Newline,
-            Key::Backspace => EditAction::Delete,
-            Key::Char(ch) if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
-                EditAction::Type(ch)
-            }
-            _ => {
-                self.forward_picker_key(key);
-                return;
-            }
+            _ => match EditAction::typed(key) {
+                Some(edit) => edit,
+                None => {
+                    self.forward_picker_key(key);
+                    return;
+                }
+            },
         };
         let result = self.editor.edit(&edit);
         self.edited(result);

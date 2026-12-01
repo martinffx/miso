@@ -15,7 +15,7 @@ use crate::ui::realm::components::inspector::AgentInspector;
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::PermissionsPanel;
-use crate::ui::realm::components::picker::{ModalStartup, Picker};
+use crate::ui::realm::components::picker::Picker;
 use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::components::question_prompt::QuestionPrompt;
 use crate::ui::realm::components::status_bar::StatusBar;
@@ -246,7 +246,7 @@ impl<T: MisoTerminal> Runtime<T> {
                     self.composer_store.clone(),
                     self.session_turn.clone(),
                     self.selection_metadata.skills.clone(),
-                    ModalStartup::from(&self.selection_metadata),
+                    self.selection_metadata.clone(),
                 )
                 .with_file_search(
                     PathBuf::from(&self.selection_metadata.current_working_directory),

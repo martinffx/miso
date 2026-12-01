@@ -479,7 +479,7 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// Sends `text` to the Agent as a built-in run from a picker would, with no draft involved.
     pub(super) fn submit(&mut self, text: String, source: SubmissionSource) {
-        crate::ui::realm::components::composer::send_submission(
+        crate::ui::realm::submit::send_submission(
             &self.agent,
             &self.ui,
             &self.session_turn,

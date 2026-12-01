@@ -242,6 +242,13 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         }
     }
 
+    /// Restyles the panel to `theme` when it is not the one it has; a no-op otherwise.
+    pub(crate) fn follow_theme(&mut self, theme: UiTheme) {
+        if theme != self.theme {
+            self.set_theme(theme);
+        }
+    }
+
     /// Restyles the panel and its note editor. Drafts are kept.
     pub(crate) fn set_theme(&mut self, theme: UiTheme) {
         self.theme = theme.clone();

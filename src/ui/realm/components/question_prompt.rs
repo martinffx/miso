@@ -20,8 +20,8 @@ use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{
     AGENT_COMMAND_CHANNEL_CLOSED_ERROR, ReplyOutcome, prompt_head, question_failure,
 };
-use crate::ui::store::turn::{TurnAction, TurnInputs, TurnOverride, TurnSummary};
-use crate::ui::store::ui::{UiAction, theme};
+use crate::ui::store::turn::{TurnSummary, write_turn};
+use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::{Frame, layout::Rect};
@@ -46,8 +46,6 @@ pub(crate) struct QuestionPrompt {
     failure_seen: Option<(QuestionId, String)>,
     /// The root Session the drafts belong to.
     root: Option<uuid::Uuid>,
-    /// The theme the panel was last given, by name.
-    theme_name: &'static str,
     current: Option<(QuestionId, ValidatedQuestionRequest)>,
     /// What the user answered per question call, kept while another call is shown. A
     /// [`QuestionId`] names its session, so a new session never finds an older one's answers;
@@ -73,9 +71,7 @@ impl QuestionPrompt {
         clock: super::prompt::Clock,
         interrupter: Interrupter,
     ) -> Self {
-        let (theme_name, active) = ui
-            .borrow()
-            .select(|ui| (ui.theme.name, ui.theme.theme.clone()));
+        let active = ui.borrow().select(theme);
         Self {
             agent,
             ui,
@@ -84,7 +80,6 @@ impl QuestionPrompt {
             pushed: None,
             failure_seen: None,
             root: None,
-            theme_name,
             current: None,
             states: HashMap::new(),
             sent: false,
@@ -95,12 +90,8 @@ impl QuestionPrompt {
     /// the head shows when it differs from the last one, and the failure text of the Agent's
     /// refusal of it when that is new. A head with no question leaves the tabs as they are.
     fn sync(&mut self) {
-        let name = self.ui.borrow().select(|ui| ui.theme.name);
-        if name != self.theme_name {
-            self.theme_name = name;
-            let active = self.ui.borrow().select(theme);
-            self.panel.set_theme(active);
-        }
+        let active = self.ui.borrow().select(theme);
+        self.panel.follow_theme(active);
         let agent = self.agent.clone();
         let agent = agent.borrow();
         let root = agent.select(Session::id);
@@ -337,13 +328,11 @@ impl QuestionPrompt {
         self.failure_seen = None;
         self.sync();
         if outcome == (ReplyOutcome::Failed { declined: true }) {
-            let inputs = self.agent.borrow().select(TurnInputs::of);
-            self.ui
-                .borrow_mut()
-                .dispatch(UiAction::Turn(TurnAction::Override(TurnOverride {
-                    summary: TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into()),
-                    inputs,
-                })));
+            write_turn(
+                &self.agent,
+                &self.ui,
+                TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into()),
+            );
         }
     }
 

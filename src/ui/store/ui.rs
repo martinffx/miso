@@ -12,7 +12,6 @@ use crate::ui::views::agent_header::TickReprojectionMemo;
 use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
 use std::sync::Arc;
 use std::time::Instant;
-use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use uuid::Uuid;
 
 mod stream_section;
@@ -71,27 +70,6 @@ pub(crate) enum PickerKey {
     Previous,
     Select,
     Close,
-}
-
-impl PickerKey {
-    /// The picker key a key stands for: Ctrl-C and Esc close, an unmodified Enter selects, Up and
-    /// Ctrl-P go to the previous row, Down and Ctrl-N to the next; `None` for any other key.
-    pub(crate) fn from_key(key: &KeyEvent) -> Option<Self> {
-        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let is_modified = key
-            .modifiers
-            .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
-        match key.code {
-            Key::Char('c' | 'C') if is_ctrl => Some(Self::Close),
-            Key::Enter if !is_modified => Some(Self::Select),
-            Key::Esc => Some(Self::Close),
-            Key::Up => Some(Self::Previous),
-            Key::Char('p' | 'P') if is_ctrl => Some(Self::Previous),
-            Key::Down => Some(Self::Next),
-            Key::Char('n' | 'N') if is_ctrl => Some(Self::Next),
-            _ => None,
-        }
-    }
 }
 
 /// A picker asked for. The Providers picker carries the Agent's providers it lists.
