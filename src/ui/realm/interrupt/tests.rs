@@ -87,7 +87,7 @@ impl Scene {
         let mut agent = AgentStore::new(live.view.clone(), tx);
         live.live.update(|root| *root = session);
         agent.pin_root();
-        agent.sync_prompts();
+        agent.observe_prompts();
         Self {
             agent: Shared::new(agent),
             ui: Shared::default(),

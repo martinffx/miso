@@ -10,7 +10,7 @@ Miso is three components with different reasons to change: the UI renders and ta
 
 ## Decision
 
-**The UI is an Elm-style loop.** Input becomes a `UiMsg` (`src/ui/realm/types.rs`) that `Model::update` (`src/ui/realm/model.rs`) handles, or a change to a component's own state, as [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md) sets out; `view` renders from that state. The Model reads the published Session once per frame through the Agent Store; the UI never writes the Session. Anything the UI wants done in the world leaves `update` as a `Command`.
+**The UI is an Elm-style loop.** Input becomes a `UiMsg` (`src/ui/realm/types.rs`) that the Runtime (`src/ui/realm/run.rs`) handles, or a change to a component's own state, as [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md) sets out; `view` renders from that state. The Runtime reads the published Session once per frame through the Agent Store; the UI never writes the Session. Anything the UI wants done in the world leaves `update` as a `Command`.
 
 **The Agent is an event-driven actor that owns the Session.** It receives `Command`s (`src/agent/protocol.rs`) over a channel created in `MisoApp` and publishes its Session to the UI. State changes settle through reducers (for example `src/agent/agent_loop/work.rs`) so a transition is a function of the current Session and one event. IO (provider streams, the session store, shell, the filesystem) stays at the edges of the loop. This ADR does not require the Agent loop to become a single reducer; it requires that the Agent keeps owning the Session and keeps reaching the UI only by publishing the Session.
 

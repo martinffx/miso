@@ -139,7 +139,7 @@ pub(super) fn agent_viewport_lines<T: MisoTerminal>(
     width: u16,
     height: u16,
 ) -> Vec<ratatui::text::Line<'static>> {
-    sync_agent_blocks(model, width);
+    observe_agent_blocks(model, width);
     agent_blocks_view(model).lines(height)
 }
 

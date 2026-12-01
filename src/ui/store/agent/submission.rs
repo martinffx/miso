@@ -81,7 +81,7 @@ impl AgentStore {
 
     /// Drops the pending Model ID once the pinned root carries it. Level-triggered, so it also
     /// settles a switch to the model already in force, which changes no Session slice.
-    pub(crate) fn reconcile_pending_model(&mut self) {
+    pub(crate) fn settle_pending_model(&mut self) {
         let carried = self.root().map(|root| &root.settings().model);
         if self.state.pending_model.as_ref() == carried {
             self.state.pending_model = None;
@@ -181,14 +181,14 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Command::SetModel(other.clone()));
         assert_eq!(pending_model(store.state()), Some(&other));
 
-        store.reconcile_pending_model();
+        store.settle_pending_model();
         assert_eq!(pending_model(store.state()), Some(&other));
 
         let mut next = fixture.live.session().clone();
         next.set_model(other.clone());
         fixture.live.publish(&next);
         store.pin_root();
-        store.reconcile_pending_model();
+        store.settle_pending_model();
         assert_eq!(pending_model(store.state()), None);
     }
 
@@ -204,7 +204,7 @@ mod tests {
         store.set_model(other, None);
         store.set_model(current.clone(), None);
         assert_eq!(pending_model(store.state()), Some(&current));
-        store.reconcile_pending_model();
+        store.settle_pending_model();
         assert_eq!(pending_model(store.state()), None);
     }
 
@@ -220,7 +220,7 @@ mod tests {
         store.pin_root();
 
         store.set_model(other.clone(), None);
-        store.reconcile_pending_model();
+        store.settle_pending_model();
         assert_eq!(pending_model(store.state()), Some(&other));
 
         store.clear_pending_model();

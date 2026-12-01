@@ -207,18 +207,46 @@ mod tests {
 
     #[test]
     fn closing_and_opening_the_same_child_again_starts_the_scroll_afresh() {
-        let mut inspector = inspector();
-        let child = uuid::Uuid::new_v4();
-        open(&mut inspector, child);
+        use crate::agent::types::{AssistantTurn, Item, ResponseItem, Turn, TurnStatus};
+        use crate::ui::realm::components::prompt::test_support::rows;
+        use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
+
+        let mut fixture = LiveFixture::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut agent = AgentStore::new(fixture.view.clone(), tx);
+        let mut child = child_with_outcome(fixture.live.session(), "general", None);
+        let text = (0..200)
+            .map(|n| format!("row-{n}"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        child
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::Finalized,
+                chrono::Utc::now(),
+                vec![Item::Response(ResponseItem::for_test(&text))],
+            )));
+        let id = child.id();
+        publish_child(&mut fixture, &mut agent, child);
+        let ui = Shared::<UiStore>::default();
+        ui.borrow_mut().dispatch(UiAction::Resized(40, 10));
+        let mut inspector = AgentInspector::new(Shared::new(agent), ui.clone());
+        let drawn = |inspector: &mut AgentInspector| {
+            rows(40, 10, |frame| inspector.view(frame, frame.area())).join("|")
+        };
+
+        open(&mut inspector, id);
+        let top = drawn(&mut inspector);
         inspector.on(&key(Key::PageDown));
-        let scrolled = inspector.state;
+        let scrolled = drawn(&mut inspector);
+        assert_ne!(scrolled, top, "a page down moves the transcript");
         inspector.on(&key(Key::PageDown));
 
         inspector.on(&key(Key::Esc));
-        open(&mut inspector, child);
+        open(&mut inspector, id);
         inspector.on(&key(Key::PageDown));
 
-        assert_eq!(inspector.state, scrolled);
+        assert_eq!(drawn(&mut inspector), scrolled);
     }
 
     /// An inspector over a fake Agent whose root lists two children, `first` launched before

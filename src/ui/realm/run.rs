@@ -164,7 +164,7 @@ impl<T: MisoTerminal> Runtime<T> {
             self.on_agent_closed();
         }
         self.probe_when_work_ends();
-        self.sync_focus(false);
+        self.focus_keys(false);
     }
 
     /// The Agent is gone: quit if nothing is left to send, else show the channel-closed error.
@@ -192,7 +192,7 @@ impl<T: MisoTerminal> Runtime<T> {
             &self.composer_store,
         );
         if refocus {
-            self.sync_focus(true);
+            self.focus_keys(true);
         }
     }
 
@@ -258,7 +258,7 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// Runs the shown-prompt step, derives who has the keys and gives them the keyboard if they
     /// do not have it already. The one place the keyboard moves. `reassert` gives it again even then.
-    fn sync_focus(&mut self, reassert: bool) {
+    fn focus_keys(&mut self, reassert: bool) {
         let reassert = steps::shown_prompt(&self.agent, &self.ui) || reassert;
         let target = match self.screen().keys {
             Keys::Prompt(kind) => app::prompt_id(kind),
@@ -294,7 +294,7 @@ impl<T: MisoTerminal> Runtime<T> {
     fn handle_event(&mut self, messages: Vec<UiMsg>) {
         self.process_realm_messages(messages);
         self.probe_when_work_ends();
-        self.sync_focus(false);
+        self.focus_keys(false);
     }
 
     fn drain_background_messages(&mut self) {

@@ -49,7 +49,7 @@ fn moved<T>(
 /// What the agents step has to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AgentsMoved {
-    /// The children changed: read them (`AgentStore::sync_children`).
+    /// The children changed: read them (`AgentStore::observe_children`).
     children: bool,
     /// The turns or the children changed: record delivered results.
     delivery: bool,
@@ -224,11 +224,11 @@ fn apply(
     }
     let moved = agents(previous, session);
     if moved.children {
-        agent.borrow_mut().sync_children();
+        agent.borrow_mut().observe_children();
     }
     if moved.delivery {
         agent.borrow_mut().record_delivered_results();
-        agent.borrow_mut().sync_prompts();
+        agent.borrow_mut().observe_prompts();
     }
     // Settle before restoring: the restored text goes ahead of the draft the settle left.
     let settled = submission(previous, session)
@@ -244,7 +244,7 @@ fn apply(
         apply_prompt_failures(agent, ui);
     }
     let inputs_moved = turn_inputs(previous, session);
-    reconcile_error(previous, session, inputs_moved, agent, ui);
+    apply_error(previous, session, inputs_moved, agent, ui);
     release_hold(inputs_moved, session, ui);
     refocus
 }
@@ -500,7 +500,7 @@ fn rejection_wording(reason: DecisionRejection) -> String {
 /// Shows new preparation failures, and drops the pending model when the Agent reports a new
 /// error: a rejected model switch leaves the old model in force. The error itself is shown by the
 /// derived turn summary; `handled_error` is the cursor.
-fn reconcile_error(
+fn apply_error(
     previous: Option<&Session>,
     session: &Session,
     inputs_moved: bool,
@@ -510,7 +510,7 @@ fn reconcile_error(
     let preparation_moved = preparation(previous, session);
     // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
     // model already in force, which changes no Session slice.
-    agent.borrow_mut().reconcile_pending_model();
+    agent.borrow_mut().settle_pending_model();
     let reported = preparation_moved && report_preparation_failures(session, agent, ui);
     let Some(error) = session.live().error() else {
         return;

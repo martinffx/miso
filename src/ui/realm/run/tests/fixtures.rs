@@ -124,7 +124,7 @@ pub(super) fn send_key_with_modifiers<T: MisoTerminal>(
     let msg = model.app.get_component_mut(&target).unwrap().on(&event);
     model.forward_to_picker(&event);
     model.handle_event(msg.into_iter().collect());
-    model.sync_focus(false);
+    model.focus_keys(false);
 }
 
 /// The next event reaches the Picker, whoever has the keys, and the Screen is re-derived. A picker
@@ -135,7 +135,7 @@ pub(super) fn tick_picker<T: MisoTerminal>(model: &mut Runtime<T>) {
         .get_component_mut(&Id::Picker)
         .unwrap()
         .on(&tuirealm::event::Event::Tick);
-    model.sync_focus(false);
+    model.focus_keys(false);
 }
 
 /// Asks for the picker `kind` as the Composer or the Agent does, and lets the Picker act on it.
@@ -298,7 +298,7 @@ pub(super) fn viewport_child_labeled(
 }
 
 /// Has the agent blocks select their props for a `width`-column terminal, as the layout does.
-pub(super) fn sync_agent_blocks<T: MisoTerminal>(model: &mut Runtime<T>, width: u16) {
+pub(super) fn observe_agent_blocks<T: MisoTerminal>(model: &mut Runtime<T>, width: u16) {
     model
         .component_mut::<AgentBlocks>(Id::AgentBlocks)
         .unwrap()
@@ -584,7 +584,7 @@ fn press_focused<T: MisoTerminal>(
     let event = tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent { code, modifiers });
     let msg = model.app.get_component_mut(&id).unwrap().on(&event);
     model.handle_event(msg.into_iter().collect());
-    model.sync_focus(false);
+    model.focus_keys(false);
 }
 
 /// Ctrl-C reaches whoever has the keys.

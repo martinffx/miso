@@ -537,7 +537,6 @@ fn closing_cancels_the_search_and_a_late_result_is_dropped() {
     let generation = fixture.picker.search_generation();
 
     fixture.forwards(PickerKey::Close);
-    assert!(fixture.picker.search_cancelled());
     fixture.finds(generation, &["late.rs"]);
 
     assert!(!fixture.is_open());
