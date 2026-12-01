@@ -17,7 +17,7 @@ use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::session_store::SessionStoreError;
 use crate::startup::Startup;
-use crate::ui::realm::{ModeCatalogEntry, Model, PermissionsOverview, StartupSelectionMetadata};
+use crate::ui::realm::{ModeCatalogEntry, PermissionsOverview, Runtime, StartupSelectionMetadata};
 use crate::ui::store::AgentStore;
 use crate::ui::theme::UiTheme;
 
@@ -162,10 +162,10 @@ impl MisoUi {
         let selection_metadata = self.selection_metadata;
         let catalog = self.catalog;
         tokio::task::spawn_blocking(move || {
-            let mut model = Model::new_with_io(agent, theme, selection_metadata)?;
-            model.set_agent_catalog(catalog);
-            model.set_external_quit(quit);
-            model.run()
+            let mut runtime = Runtime::new_with_io(agent, theme, selection_metadata)?;
+            runtime.set_agent_catalog(catalog);
+            runtime.set_external_quit(quit);
+            runtime.run()
         })
         .await
         .map_err(|err| io::Error::other(err.to_string()))?

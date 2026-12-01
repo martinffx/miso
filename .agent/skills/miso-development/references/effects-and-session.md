@@ -5,10 +5,10 @@ Flow and diagram: `docs/ui-architecture.md` section 1. Decisions: ADR-0011 (Sess
 ## Path of a publish
 
 1. Agent: `LiveSession` (`src/agent/live_session.rs`) updates the Session copy-on-write and publishes on a `watch` channel only if `!before.same(&after)`.
-2. Nothing wakes the UI. The 16 ms frame `Tick` runs `Model::begin_frame` (`src/ui/realm/model.rs`): terminal size, background results, then `observe_agent`.
+2. Nothing wakes the UI. The 16 ms frame `Tick` runs `Runtime::begin_frame` (`src/ui/realm/run.rs`): terminal size, background results, then `observe_agent`.
 3. `observe_agent` reads the Agent-closed flag first, then `observe_session`, which calls `AgentStore::pin_root`, then `on_agent_closed` if it was closed, then `probe_when_work_ends` and `sync_focus`. The closed flag is read first so a publish made before the close still settles its submission.
 4. `observe_session` returns early when the root is `Same` as the last one. Otherwise it runs the named steps, each running only when its slice moved between the previous root (`Model.observed`) and the new one (`src/ui/realm/steps.rs`): new-session reset, checklist, agents, prompt queue and arrival, picker refresh, then settle the submission, restorations, prompt failures, error and `pending_model`, hold release.
-5. `Model::prepare_frame` then runs `commit_transcript` once, before `view`. A keypress or a publish shows up to one frame later.
+5. `Runtime::prepare_frame` then runs `commit_transcript` once, before `view`. A keypress or a publish shows up to one frame later.
 
 ## Write a step
 

@@ -12,26 +12,26 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | `Shared<S>` handle | `src/ui/store.rs` |
 | `Screen { base, prompt, keys }` | `src/ui/store/screen.rs` |
 | Derived turn summary (`shown_turn`, `TurnState`) | `src/ui/store/turn.rs` |
-| Frame-step predicates (`steps`) | `src/ui/realm/steps.rs` |
+| Frame steps (free functions gated on their slice; `steps::apply`, `Cursors`) | `src/ui/realm/steps.rs`, `steps/` |
 | Props and row-building over the Session, and the pure helpers they use (`projection/`, `text.rs`, `footer.rs`, `agent_header.rs`, `thinking_indicator.rs`); `views` imports nothing from `realm` | `src/ui/views/` (`checklist.rs` has the `Memo` example) |
-| Components and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_blocks_props`) | `src/ui/realm/components/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_blocks.rs`, `inspector.rs`, `config_prompt.rs`, `permissions.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`) |
-| Model: frame loop, steps, layout | `src/ui/realm/model.rs` (`begin_frame`, `observe_agent`, `observe_session`, `prepare_frame`, `sync_focus`, `view`) |
-| Model-held modules: root layout (`layout::measure`), reported failures | `src/ui/realm/model/` (`layout.rs`, `reported_failures.rs`) |
+| Components and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_blocks_props`) | `src/ui/realm/components/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_blocks.rs`, `inspector.rs`, `config_prompt.rs`, `permissions.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`, `picker.rs`) |
+| Runtime: terminal, Application, store handles, clock, the 16 ms frame loop (`begin_frame`, `observe_agent`, `observe_session`, `prepare_frame`, `sync_focus`, `view`); startup metadata; mounting | `src/ui/realm/run.rs`, `run/build.rs`, `run/startup.rs` |
+| App view (`Measure`, `measure`, `view`) and the root layout (`Layout`) | `src/ui/realm/app.rs`, `src/ui/realm/layout.rs` |
+| Interrupt order (`interrupt_action`, `Interrupter`) | `src/ui/realm/interrupt.rs` |
 | Picker: Composer Pickers (`/`, `@`) and Modals (help, agents, models, modes, themes, providers; take the keys from the Screen) | `src/ui/realm/components/picker.rs`, `picker/modal.rs` |
-| `UiMsg`, `Id`, `RealmApp` (`NoUserEvent`: no custom user event) | `src/ui/realm/types.rs` |
+| `UiMsg` (only `Tick` and `GitProbeFinished`), `Id`, `RealmApp` (`NoUserEvent`: no custom user event) | `src/ui/realm/types.rs` |
 | Prompt queue and ownership types (held by the Agent Store's prompts slice) | `src/ui/realm/prompts.rs` |
 | Child sessions and the inspector's state | the children are the Agent Store's (`src/ui/store/agent/children.rs`); the hidden and inspected children are UI Store facts; `src/ui/realm/agents.rs` holds the pure picker rows and inspector props |
 | Theme | `src/ui/theme.rs`; the active theme is a UI Store fact (`ActiveTheme`) that components read in their draw and the Composer selects it too |
 | Composer Store: the draft, the cursor, Composer History and the argument hint; every writer of the draft goes through it | `src/ui/store/composer.rs` (`history.rs`) |
 | TextEditor: the plain editing core the Composer and the prompt notes share | `src/ui/realm/components/text_editor.rs` |
 
-## The Model is frozen
+## The Runtime holds no UI state
 
-`src/ui/realm/model.rs` is being deleted (`docs/specs/2026-11-27-model-god-object/`). Add no
-`Model` fields, no Model-held modules, no `UiMsg` variants and no `Model::update`/`handle` arms.
-State lives in the component that reads it, or in a store (the Agent Store, the UI Store) when the
-layout, the Screen, a step or another component reads it too. The Model gets mount and step wiring
-only.
+The root `Model` is gone (`docs/specs/2026-11-27-model-god-object/`). Add no `Runtime` fields for UI
+state and no `UiMsg` variants. State lives in the component that reads it, or in a store (the Agent
+Store, the Composer Store, the UI Store) when the layout, the Screen, a step or another component
+reads it too. The Runtime gets mount and frame wiring only.
 
 ## Checklist: add a component
 
@@ -39,20 +39,20 @@ only.
 2. Put derived rows in a `Memo` keyed by the props (and the width). Model it on `src/ui/views/checklist.rs`; `src/ui/realm/components/mode_line.rs` is the smallest component.
 3. Write the tuirealm `Component`: it holds `Shared<AgentStore>` / `Shared<UiStore>` handles, selects in `view`, and writes nothing in a draw except its own clamped state.
 4. Lift a fact into the UI Store (a `UiState` field and a `UiAction`) only when the root layout or another component needs it. Otherwise keep it local.
-5. Register its `Id` in `src/ui/realm/types.rs`, mount it, and draw it from `Model::view`: wiring only, no new Model field.
+5. Register its `Id` in `src/ui/realm/types.rs`, mount it, and draw it from the App view (`src/ui/realm/app.rs`): wiring only, no new Runtime field.
 6. Test with injected stores, a frozen clock and a ratatui buffer (see testing.md), plus "equal props do no rebuild".
 7. Add any new term to `src/ui/CONTEXT.md`.
 
 ## Checklist: add a Session-reacting step
 
-1. Add a function to `src/ui/realm/steps.rs` that takes the previous root (`Option<&Session>`) and the new one and says whether the slice moved. Use `moved` with `Same`; use `PartialEq` for a reset key.
-2. Call it from `Model::observe_session` in the right order, and make the step idempotent. The step acts by dispatching to stores; it adds no Model field.
+1. Add a free function to `src/ui/realm/steps.rs` that takes the previous root (`Option<&Session>`) and the new one and says whether the slice moved. Use `moved` with `Same`; use `PartialEq` for a reset key.
+2. Call it from `steps::apply` in the right order, and make the step idempotent. The step acts by dispatching to stores; if it must remember something between frames, add it to `Cursors`, not to the Runtime.
 3. Add a `UiHarness` test: publish, assert the step ran; publish an unrelated change and assert it did not run again.
 
 ## Checklist: add a key handler
 
-1. The component whose Screen `keys` match handles the key in its `on`: it changes its own state or dispatches to the store it holds. Do not add a `UiMsg` variant or a `Model::update` arm; existing ones are being removed.
-2. If the effect needs state another component owns, lift that state into a store both can reach instead of routing through the Model.
+1. The component whose Screen `keys` match handles the key in its `on`: it changes its own state or dispatches to the store it holds. Do not add a `UiMsg` variant: `UiMsg` is only `Tick` and `GitProbeFinished`.
+2. If the effect needs state another component owns, lift that state into a store both can reach instead of routing through the Runtime.
 3. If the Agent must act, call the named Agent Store action (`submit`, `decide`, `set_setting`, ...); read the returned state's error where a draft must be kept. Never touch the Session.
 4. Test through `UiHarness::key` and assert on commands sent and frames.
 

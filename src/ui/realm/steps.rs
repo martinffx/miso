@@ -1,5 +1,5 @@
 //! When each named step of `observe_session` runs. A step reads a slice of the Session; it runs
-//! when that slice moved between the root the Model last observed (`previous`) and the new one,
+//! when that slice moved between the root the Runtime last observed (`previous`) and the new one,
 //! so a publish that moves one slice repeats none of the others. A first root has no previous and
 //! moves every slice.
 //!

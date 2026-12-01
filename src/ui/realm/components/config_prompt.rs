@@ -845,7 +845,7 @@ fn parse_item(list: List, text: &str) -> Result<String, String> {
 }
 
 /// The mounted component: the prompt on screen. It draws itself and takes its own keys, and
-/// hands the Model a message for each; the Model reads the height back through the shared handle.
+/// hands the Runtime a message for each; the Runtime reads the height back through the shared handle.
 pub(crate) struct ConfigMount(pub(crate) Shared<ConfigPrompt>);
 
 impl Measure for ConfigMount {

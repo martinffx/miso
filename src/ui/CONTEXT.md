@@ -32,7 +32,7 @@ The Store of the draft the user is writing: its text and cursor, the hint for a 
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. Each fact has one owner and is written by the event that changes it, never copied in from the Model. It changes only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. Each fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. It changes only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -46,6 +46,14 @@ _Avoid_: Redraw, wake.
 **Frame Step**:
 One named part of a Frame that applies one slice of the published Session to the UI, such as the checklist, the prompt queue or the settling of a submission. A Step runs only when its slice differs between the previous published Session and the new one.
 _Avoid_: Effect, reconcile, sync.
+
+**Runtime**:
+What owns the terminal, the Components' application, the Store handles, the clock and the Frame loop. Each Frame it reads the terminal size and the background results, has the Agent Store pin the root Session, runs the Frame Steps, derives the Screen and sets focus, commits the transcript to scrollback and draws through the App View. It holds no UI state: that lives in the Stores and the Components.
+_Avoid_: Model, App, controller.
+
+**App View**:
+The pure function that lays out the Components for the Screen and draws them: it measures each visible Component's height, then places and draws them in the terminal. It owns no state.
+_Avoid_: Layout manager, root component.
 
 **Screen**:
 What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), else the Config Prompt when it is open.

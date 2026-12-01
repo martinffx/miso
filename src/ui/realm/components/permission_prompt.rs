@@ -376,7 +376,7 @@ impl PermissionPrompt {
 }
 
 /// The mounted component: the prompt on screen. It draws itself, takes its own keys and sends
-/// each decision through the Agent Store; the Model reads
+/// each decision through the Agent Store; the Runtime reads
 /// the height and whether a frame drew it through the shared handle.
 pub(crate) struct ApprovalMount(pub(crate) Shared<PermissionPrompt>);
 
