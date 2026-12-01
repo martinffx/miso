@@ -3,19 +3,15 @@ use crate::agent::protocol::Command;
 use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::question::QuestionReply;
 use crate::agent::types::Session;
-use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
-use crate::tool::{ApprovalRequest, GateRequest};
+use crate::agent::types::apply_start_assistant_turn;
 use crate::ui::store::Shared;
 use crate::ui::store::agent::prompt_head;
 use crate::ui::store::agent::{ApprovalCall, SubmissionSource};
-use crate::ui::store::test_support::LiveFixture;
+use crate::ui::store::test_support::{self, LiveFixture};
 use crate::ui::store::turn::{TurnAction, TurnInputs, TurnOverride, TurnSummary};
 use crate::ui::store::ui::{UiAction, exit_armed, quit};
 use std::sync::Arc;
 use std::time::Duration;
-
-const ASKED: &str =
-    r#"{"questions":[{"id":"q","question":"Choose?","options":[{"label":"Yes"}]}]}"#;
 
 /// A Session whose assistant turn is streaming.
 fn streaming() -> Session {
@@ -26,45 +22,12 @@ fn streaming() -> Session {
 
 /// A Session whose response is complete with one shell call waiting for approval.
 fn approving() -> Session {
-    let mut session = streaming();
-    let id = apply_decider(&mut session, |s| {
-        s.append_provider_tool_call(
-            "fc_0".to_owned(),
-            "call_0".to_owned(),
-            "shell",
-            r#"{"command":"pwd"}"#,
-        )
-    })
-    .unwrap();
-    apply_decider(&mut session, |s| {
-        s.prepare_provider_tool(
-            id,
-            GateRequest {
-                arguments: serde_json::json!({"command": "pwd"}),
-                approval: Some(ApprovalRequest {
-                    title: "Run shell command".into(),
-                    details: serde_json::json!({"command": "pwd"}),
-                    shell: None,
-                }),
-                exclusive_resource: None,
-            },
-        )
-    })
-    .unwrap();
-    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
-    session
+    test_support::approving(1).0
 }
 
 /// A Session whose response is complete with one question asked.
 fn asking() -> Session {
-    let mut session = streaming();
-    let id = apply_decider(&mut session, |s| {
-        s.append_provider_tool_call("fq_0".to_owned(), "call_q0".to_owned(), "question", ASKED)
-    })
-    .unwrap();
-    apply_decider(&mut session, |s| s.ask_provider_question(id)).unwrap();
-    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
-    session
+    test_support::asking(1).0
 }
 
 /// A Session with no open turn.

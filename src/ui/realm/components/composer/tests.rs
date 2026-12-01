@@ -72,7 +72,7 @@ fn preview_outside(composer: &Composer, text: &str, placement: CursorPlacement) 
 /// Loads `text` as the draft, as a restoration does, and shows it in the editor.
 fn load(composer: &mut Composer, text: &str) {
     composer.store.borrow_mut().edit(text, text.chars().count());
-    composer.resync();
+    render_composer_buffer(composer, 80, 3);
 }
 
 /// Records `text` in Composer History as an accepted submission, leaving the draft empty.
@@ -127,6 +127,17 @@ fn composer_lines(composer: &Composer) -> Vec<String> {
 
 fn composer_text(composer: &Composer) -> String {
     composer_lines(composer).join("\n")
+}
+
+/// The cursor's char offset in the draft, as the Composer Store holds it.
+fn cursor(composer: &Composer) -> usize {
+    composer.store.borrow().cursor()
+}
+
+/// Whether a frame drawn now shows the input limit error on the Composer's bottom edge.
+fn shows_limit_error(composer: &mut Composer) -> bool {
+    let buffer = render_composer_buffer(composer, 60, 3);
+    buffer_row_string(&buffer, 2).contains(INPUT_LIMIT_ERROR)
 }
 
 fn render_composer_buffer(
