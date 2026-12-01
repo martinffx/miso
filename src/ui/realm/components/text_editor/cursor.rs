@@ -113,31 +113,28 @@ fn word_move_hint(text: &str, cursor: usize, forward: bool) -> Option<usize> {
 
 impl TextEditor {
     /// Replaces the text for a writer other than the user's keys (the Composer following its
-    /// store, a prompt loading a note). Single-line text puts the cursor at char offset
-    /// `cursor`; multi-line text always ends with it at the end, because the widget can only
-    /// be walked along one line. Text over the input limit is kept but flagged: it can shrink,
-    /// not grow.
+    /// store, a prompt loading a note). The cursor lands at char offset `cursor`. Text over the
+    /// input limit is kept but flagged: it can shrink, not grow.
     pub(crate) fn set_text(&mut self, text: &str, cursor: usize) {
         let end = text.chars().count();
         let cursor = cursor.min(end);
         let multiline = text.contains('\n');
         self.clear();
         self.component.paste(text);
-        if !multiline {
-            // Each step recounts the line, so walk from the nearer edge.
-            if cursor <= end / 2 {
-                self.component.perform(Cmd::GoTo(Position::Begin));
-                for _ in 0..cursor {
-                    self.component.perform(Cmd::Move(Direction::Right));
-                }
-            } else {
-                self.component.perform(Cmd::GoTo(Position::End));
-                for _ in cursor..end {
-                    self.component.perform(Cmd::Move(Direction::Left));
-                }
+        // Each step recounts the line, so walk from the nearer edge. A multi-line draft can
+        // only be walked back from its end, as the widget wraps a Left onto the previous row.
+        if !multiline && cursor <= end / 2 {
+            self.component.perform(Cmd::GoTo(Position::Begin));
+            for _ in 0..cursor {
+                self.component.perform(Cmd::Move(Direction::Right));
+            }
+        } else {
+            self.component.perform(Cmd::GoTo(Position::End));
+            for _ in cursor..end {
+                self.component.perform(Cmd::Move(Direction::Left));
             }
         }
-        self.cursor_index_hint = Some(if multiline { end } else { cursor });
+        self.cursor_index_hint = Some(cursor);
         self.cursor_column_hint = (!multiline).then_some(cursor);
         self.recount_lines();
         self.limit_error = !input_fits(text);
