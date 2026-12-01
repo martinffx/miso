@@ -87,6 +87,26 @@ fn preview_places_the_cursor() {
 }
 
 #[test]
+fn the_cursor_is_always_a_position_in_the_draft() {
+    let mut store = store();
+
+    store.edit("ab", 99);
+    assert_eq!(store.cursor(), 2, "an edit past the end lands on the end");
+
+    store.preview("ab", CursorPlacement::AfterToken(99));
+    assert_eq!(store.cursor(), 2, "a token longer than the text is clamped");
+
+    store.preview("a\nb", CursorPlacement::Start);
+    assert_eq!(
+        store.cursor(),
+        3,
+        "multi-line text always ends with the cursor at the end"
+    );
+    store.preview("a\nb", CursorPlacement::AfterToken(1));
+    assert_eq!(store.cursor(), 3);
+}
+
+#[test]
 fn settle_clears_only_an_unchanged_draft_and_records_history() {
     let mut store = store();
     typed(&mut store, "hello");

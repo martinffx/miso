@@ -6,7 +6,7 @@ use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::types::{InterruptSource, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{agent_gone, awaiting, composer_free};
 use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnInputs, TurnOverride, TurnSummary};
-use crate::ui::store::ui::{ActiveTheme, UiAction};
+use crate::ui::store::ui::{ActiveTheme, PickerKey, UiAction, picker_open};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::Activity;
 use std::sync::Arc;
@@ -58,10 +58,11 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
     }
 }
 
-/// How the composer routes keys: no picker open, a non-file picker open (commands, agents, help),
-/// or the file-reference picker open. Only `Files` reacts to backspace and typed characters as
-/// picker-query edits. The composer does not hold this: it reads it from whoever owns the open
-/// picker, as keys arrive.
+/// How the composer routes keys for the pickers the Model still holds: none open, a non-file
+/// picker open (agents, help, models, modes, themes, providers), or the file-reference picker
+/// open. Only `Files` reacts to backspace and typed characters as picker-query edits. The
+/// composer does not hold this: it reads it from whoever owns the open picker, as keys arrive.
+/// The Command Picker is not here: the Composer reads it from the UI Store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PickerRoute {
     #[default]
@@ -419,6 +420,49 @@ impl Composer {
         }
     }
 
+    /// Whether the Command Picker is open beside the Composer.
+    fn command_picker_open(&self) -> bool {
+        self.ui.borrow().select(picker_open) == Some(PickerKind::Commands)
+    }
+
+    /// A key while the Command Picker is open. Typing and Backspace edit the draft, which the
+    /// Picker reads its query from; Up, Down, Enter, Esc, Ctrl-N, Ctrl-P and Ctrl-C go to the
+    /// Picker as UI Store requests; every other key does nothing.
+    fn command_picker_key(&mut self, key: &KeyEvent) {
+        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let is_modified = key
+            .modifiers
+            .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let forwarded = match key.code {
+            Key::Char('c' | 'C') if is_ctrl => Some(PickerKey::Close),
+            Key::Enter if !is_modified => Some(PickerKey::Select),
+            Key::Esc => Some(PickerKey::Close),
+            Key::Up => Some(PickerKey::Previous),
+            Key::Char('p' | 'P') if is_ctrl => Some(PickerKey::Previous),
+            Key::Down => Some(PickerKey::Next),
+            Key::Char('n' | 'N') if is_ctrl => Some(PickerKey::Next),
+            _ => None,
+        };
+        if let Some(forwarded) = forwarded {
+            if matches!(forwarded, PickerKey::Select | PickerKey::Close) {
+                self.editor.reset_cursor();
+            }
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::PickerKey(forwarded));
+            return;
+        }
+        let edit = match key.code {
+            Key::Backspace => EditAction::Delete,
+            Key::Char(ch) if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
+                EditAction::Type(ch)
+            }
+            _ => return,
+        };
+        let result = self.editor.edit(&edit);
+        self.edited(result);
+    }
+
     fn picker_msg(&self, key: &KeyEvent) -> Option<UiMsg> {
         let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
@@ -550,9 +594,9 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         }
 
         if let Event::Paste(text) = ev {
-            // The Command Picker rebuilds the Composer from its own draft and a Modal hides
-            // it, so a paste there would be wiped or land unseen.
-            if picker.is_open() && !picker.is_file() {
+            // The Command Picker reads its query from one typed token and a Modal hides the
+            // Composer, so a paste there would be misread or land unseen.
+            if (picker.is_open() && !picker.is_file()) || self.command_picker_open() {
                 return None;
             }
             let sanitized = self.editor.paste(text)?;
@@ -564,6 +608,10 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         }
 
         let key = ev.as_keyboard()?;
+        if self.command_picker_open() {
+            self.command_picker_key(key);
+            return None;
+        }
         if !picker.is_open()
             && let Some(step) = self.history_step(key)
         {
@@ -627,7 +675,16 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
             && (self.editor.text().is_empty() || self.editor.is_at_start())
         {
-            return Some(UiMsg::OpenPicker(PickerKind::Commands));
+            // Keys queued behind the one that showed a prompt can still arrive here; the prompt
+            // owns the keys, so they open nothing.
+            if composer_free(self.agent.borrow().state()) {
+                let _ = self.editor.edit(&EditAction::Type('/'));
+                self.dispatch_edit();
+                self.ui
+                    .borrow_mut()
+                    .dispatch(UiAction::OpenPicker(PickerKind::Commands));
+            }
+            return None;
         }
 
         if matches!(key.code, Key::Char('?'))

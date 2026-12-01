@@ -15,12 +15,13 @@ use crate::identity::Same;
 use crate::ui::realm::agents::{picker_items, toggle_hidden};
 use crate::ui::realm::components::activity::{ActivityRow, activity_props};
 use crate::ui::realm::components::agent_blocks::{AgentBlocks, agent_blocks_props};
-use crate::ui::realm::components::composer::{ComposerMount, send_submission};
+use crate::ui::realm::components::composer::ComposerMount;
 use crate::ui::realm::components::config_prompt::{ConfigMount, ConfigPrompt};
 use crate::ui::realm::components::inspector::AgentInspector;
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::permission_prompt::{ApprovalMount, PermissionPrompt};
 use crate::ui::realm::components::permissions::PermissionsPanel;
+use crate::ui::realm::components::picker::Picker;
 use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::components::question_prompt::{QuestionMount, QuestionPrompt};
 use crate::ui::realm::components::status_bar::StatusBar;
@@ -38,7 +39,6 @@ use crate::ui::store::agent::{
     AGENT_COMMAND_CHANNEL_CLOSED_ERROR, agent_error, agent_gone, awaiting, is_awaiting, mode,
     model_name, prompt_head,
 };
-use crate::ui::store::composer::CursorPlacement;
 use crate::ui::store::screen::{
     Base, Keys, PromptKind, Screen, screen, shown_prompt, waiting_prompt,
 };
@@ -47,8 +47,8 @@ use crate::ui::store::turn::{
 };
 use crate::ui::store::turn::{TurnState, TurnSummary};
 use crate::ui::store::ui::{
-    ActiveTheme, UiAction, config_open, exit_armed, inspected, permissions_open, phase, quit,
-    terminal_size, theme,
+    ActiveTheme, UiAction, config_open, exit_armed, inspected, permissions_open, phase,
+    picker_open, quit, terminal_size, theme,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, name_for};
@@ -59,7 +59,7 @@ use crate::ui::views::projection::render_session_lines_with_style_and_tick;
 use crate::ui::views::{
     ActivityProps, AgentBlocksView, ChecklistView, PermissionsSources, StreamSection, SyncInputs,
 };
-use layout::{Layout, LayoutInputs};
+use layout::{Layout, LayoutInputs, PickerFooter};
 use pickers::{OpenSources, PickerEffect, PickerInput, Pickers};
 use ratatui::layout::Rect;
 use reported_failures::ReportedFailures;
@@ -358,8 +358,8 @@ impl<T: MisoTerminal> Model<T> {
         )
     }
 
-    /// Mounts the Activity Row, Status Bar and Mode Line, which hold handles to the stores they
-    /// select from.
+    /// Mounts the Activity Row, Status Bar, Mode Line and Picker, which hold handles to the
+    /// stores they select from.
     fn mount_footer(&mut self) -> ApplicationResult<()> {
         self.app.mount(
             Id::ActivityRow,
@@ -403,6 +403,19 @@ impl<T: MisoTerminal> Model<T> {
                 self.clock.clone(),
             )),
             Vec::new(),
+        )?;
+        // The Picker is handed every event, so it sees an open request or a key the Composer
+        // forwarded as soon as the event that caused it is handled.
+        self.app.mount(
+            Id::Picker,
+            Box::new(Picker::new(
+                self.agent.clone(),
+                self.ui.clone(),
+                self.composer_store.clone(),
+                self.session_turn.clone(),
+                self.selection_metadata.skills.clone(),
+            )),
+            vec![Sub::new(EventClause::Any, SubClause::Always)],
         )
     }
 
@@ -1126,14 +1139,6 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// Sends `text` to the Agent unchanged for a picker's built-in, and closes the picker once
-    /// it is sent. The Composer sends its own draft the same way.
-    fn submit(&mut self, text: String, source: SubmissionSource) {
-        if send_submission(&self.agent, &self.ui, &self.session_turn, text, source) {
-            self.close_picker();
-        }
-    }
-
     /// Whether any submission is awaiting the Agent's answer.
     fn awaiting_any(&self) -> bool {
         awaiting(self.agent.borrow().state()).is_some()
@@ -1212,14 +1217,6 @@ impl<T: MisoTerminal> Model<T> {
         self.pickers.refresh_agents(|| agent_rows(agent, ui));
     }
 
-    /// Replaces the draft with `text` as if the user had typed it, so the hint and Composer
-    /// History follow it.
-    fn edit_draft(&mut self, text: &str, placement: CursorPlacement) {
-        self.composer_store
-            .borrow_mut()
-            .edit(text, placement.offset(text));
-    }
-
     /// Carries out what a picker input asked for.
     fn apply_picker_effect(&mut self, effect: PickerEffect) {
         match effect {
@@ -1233,28 +1230,7 @@ impl<T: MisoTerminal> Model<T> {
                 };
                 self.pickers.open_models(provider, &current);
             }
-            PickerEffect::Preview(preview) => {
-                self.composer_store
-                    .borrow_mut()
-                    .preview(&preview.text, CursorPlacement::AfterToken(preview.cursor));
-            }
-            PickerEffect::Close { restore } => {
-                if let Some(draft) = restore {
-                    self.edit_draft(&draft, CursorPlacement::Start);
-                }
-                self.finish_close_picker();
-            }
-            PickerEffect::Insert { text, cursor } => {
-                self.finish_close_picker();
-                self.edit_draft(&text, CursorPlacement::AfterToken(cursor));
-            }
-            PickerEffect::RunBuiltin { text, draft } => {
-                // The user's own draft stays in the Composer; only the
-                // built-in goes to the Agent.
-                self.finish_close_picker();
-                self.edit_draft(&draft, CursorPlacement::Start);
-                self.submit(text, SubmissionSource::Picker);
-            }
+            PickerEffect::Close => self.finish_close_picker(),
             PickerEffect::SetModel(model) => self.set_model(model),
             PickerEffect::SetMode(mode) => {
                 if self.agent.borrow_mut().set_mode(mode) {
@@ -1302,9 +1278,14 @@ impl<T: MisoTerminal> Model<T> {
         if self.prompt_active() {
             return;
         }
+        if kind == PickerKind::Commands {
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::OpenPicker(PickerKind::Commands));
+            return;
+        }
         let theme_name = self.current_theme_name();
-        let (draft, provider, model, mode) = (
-            self.composer_text(),
+        let (provider, model, mode) = (
             self.current_provider(),
             self.picker_model_name(),
             self.mode(),
@@ -1318,14 +1299,15 @@ impl<T: MisoTerminal> Model<T> {
                 model,
                 mode,
                 theme: theme_name,
-                draft,
             },
         );
         self.apply_picker_effect(effect);
     }
 
-    /// Dismisses the picker. A slash picker puts the original draft back.
+    /// Dismisses the picker. The Command Picker, which is the Picker component's, puts the
+    /// original draft back when it sees the request.
     fn close_picker(&mut self) {
+        self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
         self.picker_input(PickerInput::Close);
     }
 
@@ -1650,6 +1632,7 @@ impl<T: MisoTerminal> Model<T> {
         let shown_picker = self.pickers.shown();
         let modal = shown_picker.as_ref().is_some_and(|shown| shown.modal());
         let picker = shown_picker.as_ref().map(|shown| shown.state());
+        let command_picker = self.ui.borrow().select(picker_open).is_some();
         let theme = self.theme();
         if self.terminal.is_none() {
             return Ok(());
@@ -1714,6 +1697,8 @@ impl<T: MisoTerminal> Model<T> {
                 } else {
                     render_picker_inline(frame, areas.status, picker, &theme);
                 }
+            } else if command_picker {
+                app.view(&Id::Picker, frame, areas.status);
             } else {
                 app.view(&Id::StatusBar, frame, areas.status);
             }
@@ -1763,7 +1748,11 @@ impl<T: MisoTerminal> Model<T> {
             .checklist_rows
             .borrow_mut()
             .desired_height(&props, width);
-        let picker = self.pickers.shown().map(|shown| shown.footer());
+        let picker = self
+            .pickers
+            .shown()
+            .map(|shown| shown.footer())
+            .or_else(|| self.command_picker_footer());
         let inputs = LayoutInputs {
             terminal_height: height,
             composer_lines: self.composer_store.borrow().line_count(),
@@ -1779,6 +1768,17 @@ impl<T: MisoTerminal> Model<T> {
             self.agent_blocks
                 .borrow_mut()
                 .desired_height(&blocks, budget)
+        })
+    }
+
+    /// What the open Command Picker takes from the layout: a row per match, at least one.
+    fn command_picker_footer(&self) -> Option<PickerFooter> {
+        self.ui.borrow().select(picker_open)?;
+        let picker = self.app.get_component(&Id::Picker)?;
+        let picker = picker.as_any().downcast_ref::<Picker>()?;
+        Some(PickerFooter {
+            modal: false,
+            body_rows: picker.desired_height().max(1),
         })
     }
 

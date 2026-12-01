@@ -111,7 +111,7 @@ fn opening_command_picker_updates_model_state_and_redraws() {
     )
     .unwrap();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    open_command_picker(&mut model);
 
     // "/help" is a permanent builtin command, always present in the Commands
     // picker's catalog.

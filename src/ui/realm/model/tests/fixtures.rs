@@ -105,18 +105,7 @@ pub(super) fn toggle_todos_to_focus<T: MisoTerminal>(model: &mut Model<T>) {
 }
 
 pub(super) fn send_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event::Key) {
-    let msg =
-        model
-            .app
-            .get_component_mut(&Id::Composer)
-            .unwrap()
-            .on(&tuirealm::event::Event::Keyboard(
-                tuirealm::event::KeyEvent {
-                    code,
-                    modifiers: tuirealm::event::KeyModifiers::NONE,
-                },
-            ));
-    model.process_realm_messages(msg.into_iter().collect());
+    send_key_with_modifiers(model, code, tuirealm::event::KeyModifiers::NONE);
 }
 
 pub(super) fn send_key_with_modifiers<T: MisoTerminal>(
@@ -124,14 +113,13 @@ pub(super) fn send_key_with_modifiers<T: MisoTerminal>(
     code: tuirealm::event::Key,
     modifiers: tuirealm::event::KeyModifiers,
 ) {
-    let msg =
-        model
-            .app
-            .get_component_mut(&Id::Composer)
-            .unwrap()
-            .on(&tuirealm::event::Event::Keyboard(
-                tuirealm::event::KeyEvent { code, modifiers },
-            ));
+    let event = tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent { code, modifiers });
+    let msg = model
+        .app
+        .get_component_mut(&Id::Composer)
+        .unwrap()
+        .on(&event);
+    model.forward_to_subscribers(&event);
     model.process_realm_messages(msg.into_iter().collect());
 }
 

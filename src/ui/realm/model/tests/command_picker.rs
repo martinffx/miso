@@ -16,11 +16,9 @@ fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
         let (mut model, mut rx) = sink_model();
         model.update_published(|session| session.set_model("openai/gpt-5.5".parse().unwrap()));
         let closed = rendered_picker(&mut model);
-        model.update(UiMsg::OpenPicker(PickerKind::Commands));
-        for ch in query.chars() {
-            model.update(UiMsg::PickerAppend(ch));
-        }
-        model.update(UiMsg::PickerSelect);
+        type_text(&mut model, "/");
+        type_text(&mut model, query);
+        send_key(&mut model, tuirealm::event::Key::Enter);
 
         let Command::SubmitComposer {
             submission_id,
@@ -57,8 +55,8 @@ fn command_picker_help_opens_a_read_only_modal_that_hides_the_composer() {
     use crate::agent::protocol::{Builtin, UiPicker};
     let (mut model, mut rx) = sink_model();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Commands));
-    model.update(UiMsg::PickerSelect);
+    type_text(&mut model, "/");
+    send_key(&mut model, tuirealm::event::Key::Enter);
     let Command::SubmitComposer {
         submission_id,
         text,
@@ -232,11 +230,8 @@ fn unknown_slash_submission_is_sent_raw() {
 fn command_picker_unknown_query_commits_editable_text_without_submitting() {
     let (mut model, mut rx) = sink_model();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Commands));
-    for ch in ['u', 'n', 'k', 'n', 'o', 'w', 'n'] {
-        model.update(UiMsg::PickerAppend(ch));
-    }
-    model.update(UiMsg::PickerSelect);
+    type_text(&mut model, "/unknown");
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert_eq!(model.composer_text(), "/unknown");
     assert!(

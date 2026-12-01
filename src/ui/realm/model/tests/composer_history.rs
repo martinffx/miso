@@ -58,8 +58,8 @@ fn a_built_in_run_from_the_command_picker_is_not_recorded() {
     use crate::agent::protocol::AcceptedSubmission;
     use crate::agent::protocol::{Builtin, UiPicker};
     let (mut model, mut rx) = sink_model();
-    model.update(UiMsg::OpenPicker(PickerKind::Commands));
-    model.update(UiMsg::PickerSelect);
+    type_text(&mut model, "/");
+    send_key(&mut model, tuirealm::event::Key::Enter);
     let Command::SubmitComposer {
         submission_id,
         text,

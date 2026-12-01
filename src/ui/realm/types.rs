@@ -32,6 +32,7 @@ pub enum Id {
     ActivityRow,
     Stream,
     AgentBlocks,
+    Picker,
     Approval,
     Question,
     Permissions,

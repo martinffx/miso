@@ -5,7 +5,7 @@ mod git_command;
 mod git_probe;
 mod model;
 pub(crate) mod prompts;
-mod slash;
+pub(crate) mod slash;
 mod steps;
 mod terminal;
 pub(crate) mod types;

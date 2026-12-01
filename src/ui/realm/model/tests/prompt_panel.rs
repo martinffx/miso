@@ -343,6 +343,9 @@ fn an_approval_arriving_over_an_open_picker_closes_it_and_takes_the_frame() {
     let root = harness.root(Session::default());
     harness.send(UiMsg::OpenPicker(PickerKind::Commands));
     assert!(harness.frame().contains("/help"));
+    harness
+        .model
+        .forward_to_subscribers(&tuirealm::event::Event::Tick);
     harness.waiting(
         root,
         proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]),
@@ -352,6 +355,25 @@ fn an_approval_arriving_over_an_open_picker_closes_it_and_takes_the_frame() {
     assert_eq!(harness.focus(), Some(Id::Approval));
     assert!(!frame.contains("/help"), "{frame}");
     assert!(frame.contains("cargo publish"), "{frame}");
+}
+
+#[test]
+fn an_approval_arriving_over_the_command_picker_puts_the_users_draft_back() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.model.composer_store.borrow_mut().edit("keep me", 0);
+    harness.key(tuirealm::event::Key::Char('/'));
+    harness.key(tuirealm::event::Key::Char('h'));
+    assert_eq!(harness.model.composer_text(), "/h keep me");
+
+    harness.waiting(
+        root,
+        proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]),
+    );
+    harness.send(UiMsg::Tick);
+
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    assert_eq!(harness.model.composer_text(), "keep me");
 }
 
 #[test]

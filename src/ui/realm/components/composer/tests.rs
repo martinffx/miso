@@ -10,7 +10,7 @@ use tuirealm::state::StateValue;
 use crate::agent::protocol::Command;
 use crate::ui::store::agent::is_awaiting;
 use crate::ui::store::composer::CursorPlacement;
-use crate::ui::store::ui::{ActiveTheme, UiAction};
+use crate::ui::store::ui::{ActiveTheme, PickerKey, UiAction, picker_open, picker_requests};
 use std::cell::Cell;
 use std::rc::Rc;
 use tokio::sync::mpsc::UnboundedReceiver;

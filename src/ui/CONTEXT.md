@@ -32,7 +32,7 @@ The Store of the draft the user is writing: its text and cursor, the hint for a 
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. Each fact has one owner and is written by the event that changes it, never copied in from the Model. It changes only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, and the keys the Composer forwarded to it), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. Each fact has one owner and is written by the event that changes it, never copied in from the Model. It changes only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -191,6 +191,10 @@ _Avoid_: UI control, session history, prompt text.
 **Command Registry**:
 The shared catalog of slash-command names, aliases, and descriptions (`src/command/`, neutral to both layers). The Agent resolves submissions against it and the Command Picker builds its rows from it, so neither keeps its own list.
 _Avoid_: Divergent command picker and dispatcher definitions.
+
+**Picker**:
+The Component that draws a picker and holds its query, selection and rows. It is set up by an open request in the UI Store, when it next sees one. With a Composer Picker the Composer keeps the keyboard and edits the draft; the Picker reads its query from the draft token at the Composer Store's cursor, and takes the keys the Composer forwards (Up, Down, Enter, Esc, Ctrl-N, Ctrl-P) from the UI Store. It writes what it is browsing into the draft through the Composer Store.
+_Avoid_: Popup, dropdown.
 
 **Composer Picker**:
 A transient list under the Composer that edits the draft in place, so the Composer stays visible. The Command Picker (`/`) and the reference picker (`@`) are Composer Pickers.

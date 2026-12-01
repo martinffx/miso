@@ -22,15 +22,16 @@ pub(crate) enum CursorPlacement {
 }
 
 impl CursorPlacement {
+    /// The char offset in `text`, always a position inside it.
     pub(crate) fn offset(self, text: &str) -> usize {
-        debug_assert!(
-            self == Self::End || !text.contains('\n'),
-            "{self:?} is only honoured for single-line text"
-        );
+        let end = text.chars().count();
+        if text.contains('\n') {
+            return end;
+        }
         match self {
             Self::Start => 0,
-            Self::End => text.chars().count(),
-            Self::AfterToken(n) => n,
+            Self::End => end,
+            Self::AfterToken(n) => n.min(end),
         }
     }
 }
@@ -39,7 +40,7 @@ impl CursorPlacement {
 pub struct ComposerStore {
     /// Replaced, never mutated, so a holder can tell by pointer that another writer changed it.
     draft: Arc<str>,
-    /// Char offset of the cursor in the draft.
+    /// Char offset of the cursor in the draft, never past its end.
     cursor: usize,
     /// Lines in the draft, counted when it is set.
     lines: usize,
@@ -157,6 +158,7 @@ impl ComposerStore {
     /// Replaces the draft `Arc` when the text or the cursor differs, so a holder that compares
     /// by pointer sees any change; the same text and cursor keep the `Arc`.
     fn set(&mut self, text: &str, cursor: usize) {
+        let cursor = cursor.min(text.chars().count());
         if *self.draft != *text || self.cursor != cursor {
             if *self.draft != *text {
                 self.lines = text.split('\n').count();

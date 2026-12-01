@@ -15,5 +15,6 @@ pub use global_events::GlobalEvents;
 
 pub mod permission_prompt;
 pub mod permissions;
+pub mod picker;
 pub mod prompt;
 pub mod question_prompt;

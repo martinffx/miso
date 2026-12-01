@@ -5,7 +5,7 @@ fn pickers() -> Pickers {
     Pickers::new(false, tx)
 }
 
-fn open_with(pickers: &mut Pickers, kind: PickerKind, draft: &str) -> PickerEffect {
+fn open(pickers: &mut Pickers, kind: PickerKind) -> PickerEffect {
     let metadata = StartupSelectionMetadata::default();
     pickers.open(
         kind,
@@ -16,13 +16,8 @@ fn open_with(pickers: &mut Pickers, kind: PickerKind, draft: &str) -> PickerEffe
             model: "gpt-5.5".to_string(),
             mode: "code".to_string(),
             theme: "default",
-            draft: draft.to_string(),
         },
     )
-}
-
-fn open(pickers: &mut Pickers, kind: PickerKind) -> PickerEffect {
-    open_with(pickers, kind, "")
 }
 
 fn rows(pickers: &Pickers) -> Vec<String> {
@@ -80,6 +75,13 @@ fn opening_the_provider_picker_kind_opens_nothing() {
 }
 
 #[test]
+fn the_command_picker_is_not_held_here() {
+    let mut pickers = pickers();
+    assert_eq!(open(&mut pickers, PickerKind::Commands), PickerEffect::None);
+    assert!(!pickers.is_open());
+}
+
+#[test]
 fn agents_without_children_open_nothing() {
     let mut pickers = pickers();
     assert_eq!(open(&mut pickers, PickerKind::Agents), PickerEffect::None);
@@ -100,10 +102,7 @@ fn help_keys_dismiss_only_on_q_or_question_mark() {
     for ch in ['q', '?'] {
         let mut pickers = pickers();
         open(&mut pickers, PickerKind::Help);
-        assert_eq!(
-            pickers.input(PickerInput::Append(ch)),
-            PickerEffect::Close { restore: None }
-        );
+        assert_eq!(pickers.input(PickerInput::Append(ch)), PickerEffect::Close);
         assert!(!pickers.is_open());
     }
     let mut pickers = pickers();
@@ -112,10 +111,7 @@ fn help_keys_dismiss_only_on_q_or_question_mark() {
     assert_eq!(pickers.input(PickerInput::Backspace), PickerEffect::None);
     assert_eq!(pickers.input(PickerInput::Next), PickerEffect::None);
     assert!(pickers.is_open());
-    assert_eq!(
-        pickers.input(PickerInput::Select),
-        PickerEffect::Close { restore: None }
-    );
+    assert_eq!(pickers.input(PickerInput::Select), PickerEffect::Close);
 }
 
 fn agents_picker(id: uuid::Uuid) -> Pickers {
@@ -223,7 +219,7 @@ fn enter_in_the_files_picker_inserts_the_row_or_closes_on_the_loading_row() {
     open(&mut pickers, PickerKind::Files);
     assert_eq!(
         pickers.input(PickerInput::Select),
-        PickerEffect::Close { restore: None },
+        PickerEffect::Close,
         "the scanning row has no value"
     );
 
@@ -394,10 +390,7 @@ fn escape_in_the_chain_closes_it() {
     let mut pickers = pickers();
     open_providers(&mut pickers, CredentialStatus::Available);
     choose_models(&mut pickers, (ProviderKind::OpenAi, "gpt-5.5"));
-    assert_eq!(
-        pickers.input(PickerInput::Close),
-        PickerEffect::Close { restore: None }
-    );
+    assert_eq!(pickers.input(PickerInput::Close), PickerEffect::Close);
     assert!(!pickers.is_open());
 }
 
@@ -416,73 +409,13 @@ fn the_route_follows_the_open_picker() {
 }
 
 #[test]
-fn the_command_picker_previews_into_the_composer_and_restores_the_draft() {
+fn closing_a_modal_twice_is_still_a_close() {
     let mut pickers = pickers();
-    assert_eq!(
-        open_with(&mut pickers, PickerKind::Commands, "hello"),
-        PickerEffect::Preview(Preview {
-            text: "/ hello".to_string(),
-            cursor: 2
-        })
-    );
-    assert_eq!(
-        pickers.shown().unwrap().state().kind(),
-        PickerKind::Commands
-    );
-    assert_eq!(
-        pickers.input(PickerInput::Append('x')),
-        PickerEffect::Preview(Preview {
-            text: "/x hello".to_string(),
-            cursor: 3
-        })
-    );
-    pickers.input(PickerInput::Backspace);
-    assert_eq!(
-        pickers.input(PickerInput::Backspace),
-        PickerEffect::Close {
-            restore: Some("hello".to_string())
-        },
-        "backspacing past the slash cancels"
-    );
-    assert!(!pickers.is_open());
-}
-
-#[test]
-fn enter_in_the_command_picker_runs_a_builtin_and_inserts_anything_else() {
-    let mut pickers = pickers();
-    open_with(&mut pickers, PickerKind::Commands, "draft");
-    let builtin = pickers.selected_item().unwrap().value;
-    assert_eq!(
-        pickers.input(PickerInput::Select),
-        PickerEffect::RunBuiltin {
-            text: format!("/{builtin}"),
-            draft: "draft".to_string()
-        }
-    );
-    assert!(!pickers.is_open(), "the draft is consumed with the picker");
-
-    open_with(&mut pickers, PickerKind::Commands, "");
-    type_str(&mut pickers, "zzzz-no-such-command");
-    assert_eq!(
-        pickers.input(PickerInput::Select),
-        PickerEffect::Insert {
-            text: "/zzzz-no-such-command".to_string(),
-            cursor: 21
-        }
-    );
-}
-
-#[test]
-fn closing_a_modal_restores_no_draft() {
-    let mut pickers = pickers();
-    open_with(&mut pickers, PickerKind::Themes, "draft");
+    open(&mut pickers, PickerKind::Themes);
+    assert_eq!(pickers.input(PickerInput::Close), PickerEffect::Close);
     assert_eq!(
         pickers.input(PickerInput::Close),
-        PickerEffect::Close { restore: None }
-    );
-    assert_eq!(
-        pickers.input(PickerInput::Close),
-        PickerEffect::Close { restore: None },
+        PickerEffect::Close,
         "closing with nothing open is still a close"
     );
 }

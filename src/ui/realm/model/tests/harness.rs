@@ -107,8 +107,11 @@ impl UiHarness {
         }
     }
 
+    /// Handles `msg`, which the Picker then sees as the event that follows it.
     pub(super) fn send(&mut self, msg: UiMsg) {
         self.model.update(msg);
+        self.model
+            .forward_to_subscribers(&tuirealm::event::Event::Tick);
     }
 
     /// A key event delivered to whichever component currently has focus, the
@@ -123,14 +126,9 @@ impl UiHarness {
         modifiers: tuirealm::event::KeyModifiers,
     ) {
         let id = *self.model.app.focus().unwrap();
-        let msg =
-            self.model
-                .app
-                .get_component_mut(&id)
-                .unwrap()
-                .on(&tuirealm::event::Event::Keyboard(
-                    tuirealm::event::KeyEvent { code, modifiers },
-                ));
+        let event = tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent { code, modifiers });
+        let msg = self.model.app.get_component_mut(&id).unwrap().on(&event);
+        self.model.forward_to_subscribers(&event);
         self.model.process_realm_messages(msg.into_iter().collect());
         // As `frame_or_wake` does: a key that sent no message may still have moved the Screen.
         self.model.sync_focus(false);
@@ -415,6 +413,28 @@ impl<T: MisoTerminal> Model<T> {
             .borrow_mut()
             .edit(&text, text.chars().count());
         send_key(self, tuirealm::event::Key::Enter);
+    }
+
+    /// Hands `event` to the components subscribed to every event, as the application does once
+    /// the focused component has had it.
+    pub(super) fn forward_to_subscribers(
+        &mut self,
+        event: &tuirealm::event::Event<tuirealm::event::NoUserEvent>,
+    ) {
+        if let Some(picker) = self.app.get_component_mut(&Id::Picker) {
+            picker.on(event);
+        }
+    }
+
+    /// Sends `text` to the Agent as a built-in run from a picker would, with no draft involved.
+    pub(super) fn submit(&mut self, text: String, source: SubmissionSource) {
+        crate::ui::realm::components::composer::send_submission(
+            &self.agent,
+            &self.ui,
+            &self.session_turn,
+            text,
+            source,
+        );
     }
 
     /// Gives both prompts a real dwell; a test Model starts with none.

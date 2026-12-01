@@ -4,6 +4,7 @@
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
 use crate::agent::protocol::ProviderEntry;
+use crate::ui::realm::slash::PickerKind;
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
@@ -57,6 +58,28 @@ impl ChecklistScroll {
     }
 }
 
+/// A key the Composer forwards to the picker open beside it; the Composer keeps the rest of the
+/// keys for editing the draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PickerKey {
+    Next,
+    Previous,
+    Select,
+    Close,
+}
+
+/// What was asked of the pickers: the latest open request and the keys forwarded since the Picker
+/// last looked. The Picker compares `opens` with the count it last acted on, and drains `keys`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PickerRequests {
+    /// The picker asked for and not yet closed.
+    pub open: Option<PickerKind>,
+    /// How many times a picker was asked for; a request for the picker already open restarts it.
+    pub opens: u64,
+    /// Forwarded keys not yet handled, oldest first.
+    pub keys: Vec<PickerKey>,
+}
+
 /// What the UI Store knows.
 #[derive(Debug, Clone)]
 pub(crate) struct UiState {
@@ -94,6 +117,8 @@ pub(crate) struct UiState {
     pub permissions_open: bool,
     /// How many times the panel was opened from closed.
     pub permissions_opens: u64,
+    /// What was asked of the pickers.
+    pub picker: PickerRequests,
 }
 
 impl Default for UiState {
@@ -114,6 +139,7 @@ impl Default for UiState {
             config_opens: 0,
             permissions_open: false,
             permissions_opens: 0,
+            picker: PickerRequests::default(),
         }
     }
 }
@@ -157,6 +183,14 @@ pub(crate) enum UiAction {
     OpenPermissions,
     /// The panel closed.
     ClosePermissions,
+    /// A picker of this kind is asked for.
+    OpenPicker(PickerKind),
+    /// The picker is closed, or no picker is wanted.
+    ClosePicker,
+    /// The Composer forwards a key to the open picker; ignored when none is open.
+    PickerKey(PickerKey),
+    /// The Picker handled this many of the oldest forwarded keys.
+    PickerKeysHandled(usize),
 }
 
 /// The pure reducer: `fn(state, action) -> state`.
@@ -203,6 +237,35 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             permissions_open: false,
             ..state
         },
+        UiAction::OpenPicker(kind) => UiState {
+            picker: PickerRequests {
+                open: Some(kind),
+                opens: state.picker.opens + 1,
+                keys: Vec::new(),
+            },
+            ..state
+        },
+        UiAction::ClosePicker => UiState {
+            picker: PickerRequests {
+                open: None,
+                keys: Vec::new(),
+                ..state.picker
+            },
+            ..state
+        },
+        UiAction::PickerKey(key) => {
+            let mut state = state;
+            if state.picker.open.is_some() {
+                state.picker.keys.push(key);
+            }
+            state
+        }
+        UiAction::PickerKeysHandled(count) => {
+            let mut state = state;
+            let count = count.min(state.picker.keys.len());
+            state.picker.keys.drain(..count);
+            state
+        }
         UiAction::Phase(phase) => UiState { phase, ..state },
         UiAction::Git(snapshot) => UiState {
             git: Some(snapshot),
@@ -309,6 +372,16 @@ pub(crate) fn permissions_open(state: &UiState) -> bool {
 /// Selector: how many times the panel was opened from closed.
 pub(crate) fn permissions_opens(state: &UiState) -> u64 {
     state.permissions_opens
+}
+
+/// Selector: the kind of the picker asked for and not yet closed.
+pub(crate) fn picker_open(state: &UiState) -> Option<PickerKind> {
+    state.picker.open
+}
+
+/// Selector: what was asked of the pickers.
+pub(crate) fn picker_requests(state: &UiState) -> PickerRequests {
+    state.picker.clone()
 }
 
 #[derive(Debug, Default)]
@@ -499,5 +572,60 @@ mod tests {
         assert!(!store.select(permissions_open));
         store.dispatch(UiAction::OpenPermissions);
         assert_eq!(store.select(permissions_opens), 2);
+    }
+
+    #[test]
+    fn a_picker_request_opens_it_and_every_request_is_counted() {
+        let mut store = UiStore::default();
+        assert_eq!(store.select(picker_open), None);
+
+        store.dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        assert_eq!(store.select(picker_open), Some(PickerKind::Commands));
+        assert_eq!(store.select(picker_requests).opens, 1);
+
+        store.dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        assert_eq!(
+            store.select(picker_requests).opens,
+            2,
+            "asking again restarts the picker"
+        );
+
+        store.dispatch(UiAction::ClosePicker);
+        assert_eq!(store.select(picker_open), None);
+        assert_eq!(store.select(picker_requests).opens, 2);
+    }
+
+    #[test]
+    fn forwarded_keys_queue_in_order_until_handled_and_none_queue_without_a_picker() {
+        let mut store = UiStore::default();
+        store.dispatch(UiAction::PickerKey(PickerKey::Next));
+        assert!(store.select(picker_requests).keys.is_empty());
+
+        store.dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        for key in [PickerKey::Next, PickerKey::Previous, PickerKey::Select] {
+            store.dispatch(UiAction::PickerKey(key));
+        }
+        assert_eq!(
+            store.select(picker_requests).keys,
+            [PickerKey::Next, PickerKey::Previous, PickerKey::Select]
+        );
+
+        store.dispatch(UiAction::PickerKeysHandled(2));
+        assert_eq!(store.select(picker_requests).keys, [PickerKey::Select]);
+        store.dispatch(UiAction::PickerKeysHandled(5));
+        assert!(store.select(picker_requests).keys.is_empty());
+    }
+
+    #[test]
+    fn opening_or_closing_a_picker_drops_the_keys_forwarded_to_the_last_one() {
+        let mut store = UiStore::default();
+        store.dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        store.dispatch(UiAction::PickerKey(PickerKey::Close));
+        store.dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        assert!(store.select(picker_requests).keys.is_empty());
+
+        store.dispatch(UiAction::PickerKey(PickerKey::Close));
+        store.dispatch(UiAction::ClosePicker);
+        assert!(store.select(picker_requests).keys.is_empty());
     }
 }

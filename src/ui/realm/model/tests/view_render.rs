@@ -209,7 +209,7 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
         model.stream.borrow().committed_line_cursor(),
         live_text(&model),
     );
-    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    open_command_picker(&mut model);
 
     model.draw();
 
@@ -266,7 +266,7 @@ fn picker_view_grows_status_area_height() {
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
-    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    open_command_picker(&mut model);
 
     model.draw();
 
@@ -291,7 +291,7 @@ fn active_picker_hides_status_text_rendering() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
     model.write_turn(TurnSummary::Streaming);
-    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    open_command_picker(&mut model);
 
     model.draw();
 
@@ -343,7 +343,7 @@ fn mode_line_stays_visible_with_a_picker_open() {
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
-    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    open_command_picker(&mut model);
 
     model.draw();
 
