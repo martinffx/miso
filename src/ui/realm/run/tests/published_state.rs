@@ -21,15 +21,6 @@ fn the_terminal_size_is_read_once_per_draw_and_stays_until_the_next() {
 }
 
 #[test]
-fn a_harness_sets_the_size_without_a_terminal() {
-    let mut model =
-        Runtime::<FakeTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-    model.set_terminal_size(50, 10);
-    assert_eq!(model.terminal_width(), 50);
-}
-
-#[test]
 fn a_question_does_not_accept_keys_before_it_has_been_drawn() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
@@ -66,28 +57,6 @@ fn the_question_stays_armed_across_an_unrelated_child_publish() {
 
     harness.key(tuirealm::event::Key::Enter);
     assert_eq!(harness.commands().len(), 1);
-}
-
-#[test]
-fn question_drafts_do_not_survive_a_new_session() {
-    let mut harness = UiHarness::new();
-    let first = harness.root(Session::default());
-    let tool_item_id = uuid::Uuid::new_v4();
-    harness.waiting(first, vec![asked_two_questions(tool_item_id)]);
-    harness.frame();
-    harness.key(tuirealm::event::Key::Char('2'));
-    harness.key(tuirealm::event::Key::Enter);
-    let frame = harness.frame();
-    assert!(frame.contains("✔ Question 1"), "{frame}");
-
-    // A new session asks a question with the same call id: nothing answered carries over.
-    let second = harness.root(Session::default());
-    assert_ne!(first, second);
-    harness.waiting(second, vec![asked_two_questions(tool_item_id)]);
-    let frame = harness.frame();
-    assert!(frame.contains("Choose language"), "{frame}");
-    assert!(!frame.contains('✔'), "{frame}");
-    assert!(frame.contains("❯ 1. Rust"), "{frame}");
 }
 
 /// Submits `draft` from the Composer and returns the submission id the Agent was sent.
@@ -129,26 +98,6 @@ fn sink_realm_model() -> (
 }
 
 #[test]
-fn restorations_appear_in_the_publish_that_accepts_the_submission() {
-    let (mut model, mut rx) = sink_realm_model();
-    let id = submit_draft(&mut model, &mut rx, "submitted");
-
-    model.update_published(|session| {
-        reject_restored_user_turn(session, "restored");
-        session
-            .live_mut()
-            .set_submission(id, Ok(crate::agent::protocol::AcceptedSubmission::UserTurn));
-    });
-
-    // The accepted draft is cleared first, then the restoration is put in the empty Composer.
-    assert_eq!(model.composer_text(), "restored");
-    assert!(matches!(
-        rx.try_recv().unwrap(),
-        Command::AcknowledgeRestoration { .. }
-    ));
-}
-
-#[test]
 fn restorations_appear_in_the_publish_that_fails_the_submission() {
     let (mut model, mut rx) = sink_realm_model();
     let id = submit_draft(&mut model, &mut rx, "new draft");
@@ -185,55 +134,6 @@ fn a_batch_buffered_across_the_wait_lands_behind_the_batch_of_the_settling_publi
     });
 
     assert_eq!(model.composer_text(), "B\n\nA\n\ndraft");
-}
-
-#[test]
-fn ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change() {
-    let (mut model, _rx) = drained_model();
-    model.publish(streaming_root());
-    model.update_published(|session| {
-        session
-            .live_mut()
-            .set_error(crate::agent::protocol::AgentError::Other("boom".into()))
-    });
-    assert_eq!(activity_text(&model), "error: boom");
-
-    ctrl_c(&mut model);
-    assert_eq!(activity_text(&model), "interrupted");
-
-    // A child's progress is no turn input: the interruption stays.
-    model.publish_child(Session::default());
-    assert_eq!(activity_text(&model), "interrupted");
-
-    // A turn input moves: the live error is shown again.
-    model.update_published(|session| {
-        session
-            .turns_mut_for_test()
-            .push(assistant_turn("more", TurnStatus::Streaming))
-    });
-    assert_eq!(activity_text(&model), "error: boom");
-}
-
-#[test]
-fn after_the_hold_is_released_a_later_turn_at_the_same_ordinal_shows_the_spinner() {
-    let (mut model, _rx) = drained_model();
-    model.publish(streaming_root());
-    ctrl_c(&mut model);
-    assert_eq!(activity_text(&model), "interrupted");
-
-    // The cancelled turn settles: the hold is released.
-    replace_turns(
-        &mut model,
-        vec![assistant_turn("par", TurnStatus::Interrupted)],
-    );
-    assert_eq!(activity_text(&model), "interrupted");
-
-    // A later open turn lands at the ordinal that was held.
-    replace_turns(
-        &mut model,
-        vec![assistant_turn("again", TurnStatus::Streaming)],
-    );
-    assert_eq!(activity_text(&model), "⠋ working...");
 }
 
 #[test]
@@ -299,28 +199,6 @@ fn work_ending_under_a_shown_error_still_probes_git() {
 
     assert_eq!(probes(), 2);
     assert_eq!(activity_text(&model), "error: boom");
-}
-
-#[test]
-fn a_handled_error_does_not_clear_a_later_pending_model() {
-    let (mut model, _rx) = sink_model();
-    model.publish(snapshot_with_model("openai/gpt-6.1-sol"));
-    model.update_published(|session| {
-        session
-            .live_mut()
-            .set_error(crate::agent::protocol::AgentError::Other("boom".into()))
-    });
-
-    model
-        .agent
-        .borrow_mut()
-        .set_model("openai/gpt-5.5".parse().unwrap(), None);
-    assert_eq!(status_text(&model), "  Model: openai/gpt-5.5");
-
-    // The error is still on the Session while an unrelated turn lands: it is not new.
-    append_assistant_turn(&mut model, "next");
-
-    assert_eq!(status_text(&model), "  Model: openai/gpt-5.5");
 }
 
 #[test]
@@ -545,4 +423,30 @@ fn the_prompt_gets_the_rows_it_wants() {
         more > wanted,
         "{more} rows for a long call, {wanted} for a short one"
     );
+}
+#[test]
+fn ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change() {
+    let (mut model, _rx) = drained_model();
+    model.publish(streaming_root());
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other("boom".into()))
+    });
+    assert_eq!(activity_text(&model), "error: boom");
+
+    ctrl_c(&mut model);
+    assert_eq!(activity_text(&model), "interrupted");
+
+    // A child's progress is no turn input: the interruption stays.
+    model.publish_child(Session::default());
+    assert_eq!(activity_text(&model), "interrupted");
+
+    // A turn input moves: the live error is shown again.
+    model.update_published(|session| {
+        session
+            .turns_mut_for_test()
+            .push(assistant_turn("more", TurnStatus::Streaming))
+    });
+    assert_eq!(activity_text(&model), "error: boom");
 }

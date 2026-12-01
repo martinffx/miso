@@ -1,5 +1,4 @@
 use super::*;
-use crate::agent::types::{apply_certain_decider, apply_decider};
 
 fn first_span_style(line: &Line<'static>) -> ratatui::style::Style {
     line.spans
@@ -384,75 +383,4 @@ fn restore_does_not_flush_unstable_streaming_partial() {
             .collect::<Vec<_>>(),
         vec!["⏺ stable".to_string()]
     );
-}
-
-#[test]
-fn interrupted_session_snapshot_sets_interrupted_status() {
-    let mut session = Session::default();
-    session
-        .turns_mut_for_test()
-        .push(assistant_turn("partial", TurnStatus::Interrupted));
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-
-    model.publish(session);
-
-    assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
-    assert_eq!(activity_text(&model), "interrupted");
-}
-
-#[test]
-fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
-    let mut session = Session::default();
-    apply_decider(&mut session, |s| {
-        s.create_pending_user_turn(UserMessage::new("hello"))
-    })
-    .unwrap();
-
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-
-    model.publish(session);
-
-    assert_eq!(model.turn_summary(), TurnSummary::Streaming);
-    assert_eq!(activity_text(&model), "⠋ working...");
-}
-
-#[test]
-fn submitting_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
-    let mut session = Session::default();
-    let turn_id = apply_decider(&mut session, |s| {
-        s.create_pending_user_turn(UserMessage::new("hello"))
-    })
-    .unwrap();
-    apply_decider(&mut session, |s| s.mark_user_turn_ready(turn_id)).unwrap();
-    apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
-
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-
-    model.publish(session);
-
-    assert_eq!(model.turn_summary(), TurnSummary::Streaming);
-    assert_eq!(activity_text(&model), "⠋ working...");
-}
-
-#[test]
-fn awaiting_tool_response_snapshot_sets_active_waiting_status() {
-    let mut session = Session::default();
-    session.turns_mut_for_test().push(assistant_turn(
-        "assistant asks",
-        TurnStatus::AwaitingToolResponse,
-    ));
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-
-    model.publish(session);
-
-    assert_eq!(model.turn_summary(), TurnSummary::AwaitingToolResponse);
-    assert_eq!(activity_text(&model), "awaiting tool response");
 }

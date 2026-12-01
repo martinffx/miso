@@ -538,4 +538,52 @@ mod tests {
         let unrelated = moved(&base, |s| apply_model(s, "openai/other".parse().unwrap()));
         assert!(inputs.holds_for(&unrelated));
     }
+
+    fn session_with_last_turn(status: crate::agent::types::TurnStatus) -> Session {
+        let mut session = Session::default();
+        session.turns_mut_for_test().push(Turn::Assistant(
+            crate::agent::types::AssistantTurn::for_test(status, chrono::Utc::now(), vec![]),
+        ));
+        session
+    }
+
+    fn pending_user_session() -> (Session, uuid::Uuid) {
+        let mut session = Session::default();
+        let id = apply_decider(&mut session, |s| {
+            s.create_pending_user_turn(crate::agent::types::UserMessage::new("hello"))
+        })
+        .unwrap();
+        (session, id)
+    }
+
+    #[test]
+    fn a_session_says_what_its_own_turn_is_doing() {
+        use crate::agent::types::TurnStatus;
+        assert_eq!(
+            SessionTurn::of(&Session::default()).summary,
+            TurnSummary::Idle
+        );
+        assert_eq!(
+            SessionTurn::of(&session_with_last_turn(TurnStatus::Interrupted)).summary,
+            TurnSummary::Interrupted
+        );
+        assert_eq!(
+            SessionTurn::of(&session_with_last_turn(TurnStatus::AwaitingToolResponse)).summary,
+            TurnSummary::AwaitingToolResponse
+        );
+    }
+
+    #[test]
+    fn a_user_turn_the_agent_has_not_started_on_is_already_work() {
+        // Before the provider starts, the loader must already show.
+        let (pending, id) = pending_user_session();
+        assert_eq!(SessionTurn::of(&pending).summary, TurnSummary::Streaming);
+
+        let mut submitting = pending;
+        apply_decider(&mut submitting, |s| s.mark_user_turn_ready(id)).unwrap();
+        crate::agent::types::apply_certain_decider(&mut submitting, |s| {
+            s.select_ready_user_turns()
+        });
+        assert_eq!(SessionTurn::of(&submitting).summary, TurnSummary::Streaming);
+    }
 }

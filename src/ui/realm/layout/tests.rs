@@ -1,0 +1,354 @@
+use super::*;
+
+fn inputs(terminal_height: u16) -> LayoutInputs {
+    LayoutInputs {
+        terminal_height,
+        composer_lines: 1,
+        stream_lines: 0,
+        activity_visible: false,
+        picker: None,
+        todo_rows: 0,
+        prompt_rows: None,
+    }
+}
+
+fn total(layout: &Layout) -> u16 {
+    layout.stream_height
+        + layout.stream_composer_gap_height
+        + layout.activity_height
+        + layout.todo_height
+        + layout.agents_height
+        + layout.prompt_height
+        + layout.composer_height
+        + layout.status_height
+        + layout.mode_line_height
+}
+
+#[test]
+fn a_prompt_takes_the_composers_place_and_leaves_the_stream_its_minimum() {
+    let layout = measure(
+        LayoutInputs {
+            prompt_rows: Some(40),
+            ..inputs(20)
+        },
+        |_| 0,
+    );
+
+    assert_eq!(layout.composer_height, 0);
+    // 20 rows less gap, Status Bar and Mode Line, less the stream's minimum row.
+    assert_eq!(layout.prompt_height, 16);
+    assert_eq!(layout.stream_height, MIN_STREAM_HEIGHT);
+    assert!(total(&layout) <= 20);
+}
+
+#[test]
+fn a_prompt_is_capped_at_its_maximum() {
+    let layout = measure(
+        LayoutInputs {
+            prompt_rows: Some(60),
+            ..inputs(80)
+        },
+        |_| 0,
+    );
+
+    assert_eq!(layout.prompt_height, PROMPT_MAX_HEIGHT);
+}
+
+#[test]
+fn the_subagent_blocks_are_offered_half_of_what_the_prompt_leaves() {
+    let mut offered = None;
+    let layout = measure(
+        LayoutInputs {
+            prompt_rows: Some(10),
+            ..inputs(30)
+        },
+        |budget| {
+            offered = Some(budget);
+            budget
+        },
+    );
+
+    // 30 less gap, Status Bar and Mode Line is 27; the prompt takes 10; half of 17.
+    assert_eq!(layout.prompt_height, 10);
+    assert_eq!(offered, Some(8));
+    assert_eq!(layout.agents_height, 8);
+    assert_eq!(layout.viewport_height, layout.stream_height + 3 + 18);
+    assert_eq!(total(&layout), layout.viewport_height);
+}
+
+#[test]
+fn the_prompt_is_placed_before_the_subagent_blocks_in_a_short_terminal() {
+    let layout = measure(
+        LayoutInputs {
+            prompt_rows: Some(30),
+            ..inputs(12)
+        },
+        |budget| budget,
+    );
+
+    // The prompt takes all but the stream's row, so the blocks get nothing.
+    assert_eq!(layout.agents_height, 0);
+    assert!(layout.prompt_height > 0);
+    assert!(layout.stream_height >= MIN_STREAM_HEIGHT);
+    assert!(total(&layout) <= 12);
+}
+
+#[test]
+fn a_long_draft_hides_the_checklist_before_the_composer_shrinks() {
+    let layout = measure(
+        LayoutInputs {
+            composer_lines: 30,
+            todo_rows: 6,
+            ..inputs(14)
+        },
+        |_| 0,
+    );
+
+    assert_eq!(layout.todo_height, 0);
+    assert!(layout.composer_height > MIN_COMPOSER_HEIGHT);
+    assert_eq!(total(&layout), 14);
+}
+
+#[test]
+fn the_checklist_takes_the_rows_the_composer_leaves() {
+    let layout = measure(
+        LayoutInputs {
+            todo_rows: 4,
+            stream_lines: 50,
+            ..inputs(14)
+        },
+        |_| 0,
+    );
+
+    assert_eq!(layout.todo_height, 4);
+    assert_eq!(total(&layout), 14);
+}
+
+#[test]
+fn a_modal_hides_the_composer_and_pays_for_its_title_row() {
+    let layout = measure(
+        LayoutInputs {
+            picker: Some(PickerFooter {
+                modal: true,
+                body_rows: 3,
+            }),
+            ..inputs(24)
+        },
+        |_| 0,
+    );
+
+    assert_eq!(layout.composer_height, 0);
+    assert_eq!(layout.status_height, 4);
+}
+
+#[test]
+fn the_mode_line_gives_way_before_the_status_bar() {
+    let heights = |height| {
+        let layout = measure(inputs(height), |_| 0);
+        (layout.status_height, layout.mode_line_height)
+    };
+
+    assert_eq!(heights(5), (0, 0));
+    assert_eq!(heights(6), (1, 0));
+    assert_eq!(heights(7), (1, 1));
+}
+
+#[test]
+fn areas_stack_the_bands_in_order() {
+    let layout = measure(
+        LayoutInputs {
+            activity_visible: true,
+            ..inputs(10)
+        },
+        |_| 0,
+    );
+    let areas = layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
+
+    assert_eq!(areas.activity.y, areas.stream.bottom() + 1);
+    assert_eq!(areas.composer.y, areas.activity.bottom());
+    assert_eq!(areas.status.y, areas.composer.bottom());
+    assert_eq!(areas.mode_line.bottom(), layout.viewport_height);
+}
+
+/// The layout of a `height`-row terminal with a draft of `composer_lines`, no stream, no
+/// checklist and no prompt.
+fn measured(
+    height: u16,
+    composer_lines: u16,
+    activity_visible: bool,
+    picker: Option<PickerFooter>,
+) -> Layout {
+    measure(
+        LayoutInputs {
+            composer_lines,
+            activity_visible,
+            picker,
+            ..inputs(height)
+        },
+        |_| 0,
+    )
+}
+
+/// A non-modal picker with `items` rows, like the Command Picker.
+fn picker_of(items: usize) -> PickerFooter {
+    PickerFooter {
+        modal: false,
+        body_rows: u16::try_from(items.max(1)).unwrap(),
+    }
+}
+
+#[test]
+fn the_composer_follows_its_draft_up_to_the_room_the_terminal_leaves() {
+    assert_eq!(measured(24, 1, false, None).composer_height, 3);
+    assert_eq!(measured(24, 2, false, None).composer_height, 4);
+    assert_eq!(measured(24, 30, false, None).composer_height, 20);
+    assert_eq!(measured(4, 30, false, None).composer_height, 3);
+}
+
+#[test]
+fn a_long_draft_in_a_small_terminal_fills_the_whole_terminal_height() {
+    let metrics = measured(10, 30, false, None);
+
+    assert_eq!(metrics.viewport_height, 10);
+    assert_eq!(metrics.stream_height, 1);
+    assert_eq!(metrics.stream_composer_gap_height, 1);
+    assert_eq!(metrics.activity_height, 0);
+    assert_eq!(metrics.status_height, 1);
+    assert_eq!(metrics.mode_line_height, 1);
+    assert_eq!(metrics.composer_height, 6);
+    assert_eq!(total(&metrics), 10);
+}
+
+#[test]
+fn the_areas_run_stream_composer_status_mode_line() {
+    let metrics = measured(10, 2, false, None);
+    let areas = metrics.areas(Rect::new(0, 0, 80, metrics.viewport_height));
+
+    assert_eq!(areas.stream.y, 0);
+    assert_eq!(areas.activity.height, 0);
+    assert_eq!(areas.composer.y, areas.stream.bottom() + 1);
+    assert_eq!(areas.status.y, areas.composer.bottom());
+    assert_eq!(areas.mode_line.y, areas.status.bottom());
+    assert_eq!(areas.mode_line.height, 1);
+    assert_eq!(areas.mode_line.bottom(), metrics.viewport_height);
+}
+
+#[test]
+fn the_activity_row_sits_between_the_stream_and_the_composer() {
+    let metrics = measured(10, 2, true, None);
+    let areas = metrics.areas(Rect::new(0, 0, 80, metrics.viewport_height));
+
+    assert_eq!(areas.stream.y, 0);
+    assert_eq!(areas.activity.height, 1);
+    assert_eq!(areas.activity.y, areas.stream.bottom() + 1);
+    assert_eq!(areas.composer.y, areas.activity.bottom());
+    assert_eq!(areas.status.y, areas.composer.bottom());
+}
+
+#[test]
+fn a_long_draft_still_leaves_the_mode_line_its_row() {
+    let metrics = measured(10, 30, false, None);
+
+    assert_eq!(metrics.mode_line_height, 1);
+    assert_eq!(total(&metrics), 10);
+}
+
+#[test]
+fn a_picker_is_capped_by_its_rows_and_clamped_by_the_terminal_space() {
+    assert_eq!(
+        measured(24, 1, false, Some(picker_of(20))).status_height,
+        10
+    );
+    assert_eq!(measured(5, 1, false, Some(picker_of(20))).status_height, 1);
+    // 8 rows: stream 1 + gap 1 + Composer 3 + Mode Line 1 leaves 2 for the picker.
+    assert_eq!(measured(8, 1, false, Some(picker_of(20))).status_height, 2);
+    // 6 rows: too short for the Mode Line, which gives way; stream + gap + Composer leave 1.
+    assert_eq!(measured(6, 1, false, Some(picker_of(20))).status_height, 1);
+}
+
+fn footer_heights(height: u16, activity: bool) -> (u16, u16) {
+    let metrics = measured(height, 30, activity, None);
+    (metrics.status_height, metrics.mode_line_height)
+}
+
+#[test]
+fn short_terminals_give_up_the_mode_line_then_the_status_bar() {
+    // Fixed rows: stream 1 + gap 1 + Composer 3 = 5 (+1 with the Activity Row).
+    assert_eq!(footer_heights(5, false), (0, 0));
+    assert_eq!(footer_heights(6, false), (1, 0));
+    assert_eq!(footer_heights(7, false), (1, 1));
+    assert_eq!(footer_heights(6, true), (0, 0));
+    assert_eq!(footer_heights(7, true), (1, 0));
+    assert_eq!(footer_heights(8, true), (1, 1));
+}
+
+#[test]
+fn short_terminals_keep_a_composer_text_row() {
+    for activity in [false, true] {
+        let fixed = 5 + u16::from(activity);
+        for height in fixed..=10 {
+            let metrics = measured(height, 30, activity, None);
+            let areas = metrics.areas(Rect::new(0, 0, 80, metrics.viewport_height));
+
+            assert!(
+                areas.composer.height >= MIN_COMPOSER_HEIGHT,
+                "height {height}, activity {activity}: composer {}",
+                areas.composer.height
+            );
+            assert!(metrics.viewport_height <= height);
+            assert_eq!(areas.mode_line.height, metrics.mode_line_height.min(1));
+        }
+    }
+}
+
+#[test]
+fn an_open_picker_keeps_its_row_in_a_short_terminal() {
+    let metrics = measured(5, 1, false, Some(picker_of(3)));
+
+    assert_eq!(metrics.status_height, 1);
+    assert_eq!(metrics.mode_line_height, 0);
+}
+
+#[test]
+fn an_open_picker_keeps_a_composer_text_row_while_streaming() {
+    // 7 rows: stream 1 + gap 1 + Activity 1 + Composer 3 leave one row for the picker.
+    let metrics = measured(7, 1, true, Some(picker_of(3)));
+
+    assert_eq!(metrics.status_height, 1);
+    assert_eq!(metrics.mode_line_height, 0);
+    assert!(metrics.composer_height >= MIN_COMPOSER_HEIGHT);
+    assert_eq!(total(&metrics), 7);
+}
+
+#[test]
+fn a_tall_enough_terminal_shows_the_whole_picker() {
+    // 10 rows: 1 + 1 + 3 + Mode Line 1 leave 4 rows, so a 5-item picker is capped at 4 and
+    // the rows still add up to the terminal height.
+    let metrics = measured(10, 1, false, Some(picker_of(5)));
+
+    assert_eq!(metrics.status_height, 4);
+    assert_eq!(total(&metrics), 10);
+}
+
+#[test]
+fn rows_never_exceed_the_terminal_with_a_picker_open() {
+    for activity in [false, true] {
+        for items in [1, 3, 5, 12] {
+            // A picker always keeps one row, so the smallest fitting terminal has one more.
+            let smallest = MIN_STREAM_HEIGHT
+                + STREAM_COMPOSER_GAP_HEIGHT
+                + if activity { ACTIVITY_HEIGHT } else { 0 }
+                + MIN_COMPOSER_HEIGHT
+                + 1;
+            for height in smallest..=14 {
+                let m = measured(height, 30, activity, Some(picker_of(items)));
+                assert!(
+                    total(&m) <= height,
+                    "height {height}, activity {activity}, items {items}: rows {}",
+                    total(&m)
+                );
+                assert!(m.composer_height >= MIN_COMPOSER_HEIGHT);
+            }
+        }
+    }
+}

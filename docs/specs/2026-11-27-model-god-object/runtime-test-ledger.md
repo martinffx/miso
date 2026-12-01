@@ -334,3 +334,244 @@ Helpers removed because nothing uses them now: `UiHarness::esc`, `fail_prompt`, 
 - `todo_view_resets_only_for_session_clear_approval_or_replacement` is KEEP: replacement is covered by the todos component, approval collapse by `steps/tests.rs`, but the ignored toggle during an approval and the compact start of a new Session (a store reset) have no lower-layer test.
 - `terminal_child_waits_for_durable_result...` is PORT for the label and colour only; its delivery, compaction and recovery halves are covered by `realm/agents/tests.rs` and `store/agent/children.rs`. `viewport_shrinks_tails...` loops the layout over 24 heights; that loop is dropped, the layout tests cover the half-the-room rule.
 - Inspector ports draw the component directly (`Viewer` in `components/inspector.rs`), so they no longer prove the Runtime's one-draw-per-wake; the kept `a_wake_with_an_inspector_scroll_and_a_resize_draws_exactly_once` does.
+
+## Group 3
+
+Files: status_bar, publish_sync, published_state, mode_line, view_render, stream_replanning, stream_projection, scrollback, runtime_lifecycle, frame_tick, layout, footer_rows, short_terminal, live_tool_progress. `run/tests.rs` itself holds no tests, only shared helpers.
+
+| file | test | verdict | covering or new test |
+|---|---|---|---|
+| status_bar.rs | `status_bar_starts_with_the_model_only` | DELETE | `realm/components/status_bar.rs::the_startup_model_shows_until_a_session_or_a_pending_model_has_one` |
+| status_bar.rs | `git_snapshot_message_shows_branch_and_diff_in_the_status_bar` | DELETE | `realm/components/status_bar.rs::the_row_shows_the_model_and_git`; the message path is kept in `a_probe_result_is_applied_by_the_frame_tick_without_a_wake_event` |
+| status_bar.rs | `a_later_failed_probe_keeps_the_previous_snapshot` | KEEP | Runtime wiring in `run/git.rs::git_probe_finished`; no lower test |
+| status_bar.rs | `a_newer_snapshot_replaces_the_previous_one` | DELETE | `store/ui/tests.rs::phase_and_git_replace_what_was_there`; `realm/components/status_bar.rs::the_row_shows_the_model_and_git` (a snapshot with no branch shows the model only) |
+| status_bar.rs | `model_switch_updates_the_status_bar` | KEEP | A Picker pick reaches the Status Bar through the Agent Store |
+| status_bar.rs | `theme_change_keeps_the_status_text` | DELETE | `realm/components/status_bar.rs::an_unchanged_frame_reuses_the_line_and_a_new_model_git_or_theme_rebuilds_it` (the dracula switch keeps the text) |
+| status_bar.rs | `turn_ending_requests_a_probe_and_shows_its_snapshot` | KEEP | Frame step: work ending requests a probe whose snapshot shows |
+| status_bar.rs | `a_probe_result_reaches_the_status_bar_at_the_start_of_the_next_frame` | KEEP | Background message drained at the start of a frame |
+| status_bar.rs | `a_publish_updates_the_frame` | DELETE | kept `a_publish_between_frames_is_shown_by_the_next_frame_tick_without_any_event` (the same path, with the frame boundary) |
+| status_bar.rs | `a_publish_between_frames_is_shown_by_the_next_frame_tick_without_any_event` | KEEP | Frame step: a publish between frames is applied by the next Tick |
+| status_bar.rs | `a_new_root_takes_effect_once_and_frames_over_an_unchanged_root_repeat_nothing` | KEEP | Frames over an unchanged root: scrollback, draft and commands across Ticks |
+| status_bar.rs | `a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the_error` | KEEP | Frame notices a dropped Live Session; the step halves are in `steps/apply_tests.rs`, the detection is the frame |
+| status_bar.rs | `restorations_buffered_while_awaiting_land_ahead_of_the_draft_when_the_agent_closes` | KEEP | Frame wiring of agent-gone with buffered restorations |
+| status_bar.rs | `an_outcome_published_just_before_the_agent_closes_still_settles_the_submission` | KEEP | Order of settling versus agent-gone within one frame |
+| status_bar.rs | `a_frame_quits_when_the_agent_is_gone_and_nothing_is_left_to_send` | KEEP | Frame wiring of agent-gone to quit |
+| status_bar.rs | `a_probe_result_is_applied_by_the_frame_tick_without_a_wake_event` | KEEP | Frame step: background probe result applied by a Tick |
+| status_bar.rs | `file_search_results_from_the_background_are_applied_by_the_frame_tick_without_a_wake_event` | KEEP | Frame step: background file search applied by a Tick |
+| status_bar.rs | `toggling_the_checklist_between_a_publish_and_the_tick_draws_both_from_one_root` | KEEP | Frame step ordering: publish, toggle, then one draw |
+| status_bar.rs | `a_session_published_before_the_loop_starts_is_shown_without_another_publish` | KEEP | `run_loop` shows a Session published before it started |
+| status_bar.rs | `startup_runs_one_probe` | KEEP | Startup probe by a real worker thread |
+| status_bar.rs | `turn_endings_while_a_probe_runs_queue_exactly_one_rerun` | KEEP | Real probe worker with the frame step; the schedule alone is `git_probe.rs::requests_while_running_collapse_into_one_queued_rerun` |
+| status_bar.rs | `the_probe_gets_the_working_directory_and_configured_timeout` | KEEP | Runtime hands its startup metadata to the probe; `git_probe.rs::spawn_hands_the_probe_its_root_and_timeout` covers only `spawn` |
+| publish_sync.rs | `a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer` | KEEP | A new root and the acceptance of `/clear` observed together; no step test spans the two |
+| publish_sync.rs | `a_frame_with_an_unchanged_session_runs_no_sync_step` | DELETE | `steps/apply_tests.rs::an_unchanged_session_runs_no_step`; `steps/tests.rs::an_unchanged_session_moves_no_cursor` and `a_model_change_moves_no_cursor` |
+| publish_sync.rs | `an_interrupted_turn_stays_interrupted_when_a_publish_changes_nothing` | KEEP | Ctrl-C key to hold to later publishes |
+| publish_sync.rs | `ctrl_c_while_awaiting_with_an_idle_root_survives_a_child_publish` | KEEP | Ctrl-C while awaiting, then a child publish |
+| publish_sync.rs | `the_prompt_panel_stays_armed_across_frames_when_the_session_is_unchanged` | DELETE | `steps/tests.rs::an_unmoved_prompt_does_nothing`; `steps/apply_tests.rs::an_unchanged_session_runs_no_step`; arming at `components/prompt/tests/arming.rs` |
+| publish_sync.rs | `an_accepted_submission_clears_the_composer_once_when_the_same_session_is_published_twice` | DELETE | `steps/apply_tests.rs::an_accepted_turn_clears_the_unchanged_draft_once_and_records_history` and `an_unchanged_session_runs_no_step`; `steps/tests.rs::a_model_change_moves_no_cursor` |
+| publish_sync.rs | `a_restoration_is_inserted_once_across_later_publishes` | DELETE | `steps/apply_tests.rs::restored_turns_land_ahead_of_the_draft_and_are_acknowledged_once` (a later publish adds neither text nor a second acknowledgment) |
+| publish_sync.rs | `a_new_session_id_resets_the_prompt_and_the_transcript` | KEEP | Focus, draw and scrollback across a new Session id |
+| publish_sync.rs | `the_prompt_stays_armed_across_an_unrelated_child_publish` | KEEP | Child publish with a prompt on screen, in the frame |
+| publish_sync.rs | `an_approval_decided_in_a_child_retires_the_prompt_once` | KEEP | Focus handed back after a child decides; no re-queue on later publishes |
+| publish_sync.rs | `a_prompt_in_a_published_session_is_shown_without_any_event` | KEEP | Focus moves to a prompt published without an event |
+| publish_sync.rs | `published_mode_drives_the_mode_line_and_a_blank_mode_changes_nothing` | KEEP | Publish to Mode Line through the Agent Store |
+| publish_sync.rs | `published_error_shows_until_it_is_cleared_by_the_next_submit` | DELETE | `store/turn.rs::an_error_beats_the_notice_which_beats_the_hold_which_beats_the_session`; `steps/apply_tests.rs::a_published_error_or_failure_notice_survives_a_publish_that_appends_a_turn` |
+| publish_sync.rs | `published_preparation_failures_are_shown_once` | DELETE | `steps/apply_tests.rs::a_preparation_failure_is_shown_once_per_batch` |
+| publish_sync.rs | `a_published_failure_stays_shown_when_the_session_changes` | DELETE | `steps/apply_tests.rs::a_preparation_failure_is_shown_once_per_batch` and `a_published_error_or_failure_notice_survives_a_publish_that_appends_a_turn`; `steps/tests.rs::a_model_change_moves_no_cursor` |
+| publish_sync.rs | `an_identical_failure_after_a_resubmit_is_shown_again_even_if_a_version_was_skipped` | KEEP | A cleared and re-set failure in one publish; the step test has the two publishes apart |
+| publish_sync.rs | `a_failed_submission_message_stays_shown_when_the_session_changes` | DELETE | `steps/apply_tests.rs::a_rejected_submission_shows_the_failure_and_keeps_the_draft`; `steps/tests.rs::a_model_change_moves_no_cursor` |
+| publish_sync.rs | `accepted_user_turn_clears_the_composer_once_across_many_frames` | DELETE | same covering tests as `an_accepted_submission_clears_the_composer_once_when_the_same_session_is_published_twice` |
+| publish_sync.rs | `failed_submission_unlocks_the_composer_and_shows_the_error_once` | DELETE | `steps/apply_tests.rs::a_rejected_submission_shows_the_failure_and_keeps_the_draft`; `steps/tests.rs::a_model_change_moves_no_cursor` (a stale outcome moves no cursor) |
+| publish_sync.rs | `builtin_picker_permissions_exit_and_clear_act_exactly_once` | KEEP | Each built-in outcome acts once across many publishes; `steps/apply_tests.rs::a_builtin_outcome_opens_a_picker_the_permissions_panel_or_quits` asserts the first action only |
+| published_state.rs | `the_terminal_size_is_read_once_per_draw_and_stays_until_the_next` | KEEP | The Runtime reads the terminal once per draw |
+| published_state.rs | `a_harness_sets_the_size_without_a_terminal` | DELETE | tested a harness helper, not a rule (the helper `set_terminal_size` is removed) |
+| published_state.rs | `a_question_does_not_accept_keys_before_it_has_been_drawn` | KEEP | Focus and keys with a question not yet drawn |
+| published_state.rs | `the_question_stays_armed_across_an_unrelated_child_publish` | KEEP | Child publish with a question on screen, in the frame |
+| published_state.rs | `question_drafts_do_not_survive_a_new_session` | DELETE | `components/question_prompt/tests.rs::a_new_root_session_drops_the_drafts_of_the_one_before_it` |
+| published_state.rs | `restorations_appear_in_the_publish_that_accepts_the_submission` | DELETE | `steps/apply_tests.rs::a_settling_publish_clears_the_draft_before_its_restorations_land` |
+| published_state.rs | `restorations_appear_in_the_publish_that_fails_the_submission` | KEEP | Failure and a restoration in one publish: the step test has them in two |
+| published_state.rs | `a_batch_buffered_across_the_wait_lands_behind_the_batch_of_the_settling_publish` | KEEP | Order of two restoration batches (B, A, draft); no lower test |
+| published_state.rs | `ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change` | KEEP | no single lower test spans Ctrl-C over a live error and the turn-input reset; pieces: `store/turn.rs::an_override_wins_over_a_live_error_while_the_inputs_are_unchanged`, `an_override_lapses_when_a_turn_input_changes` and `each_turn_input_slice_lapses_an_override_and_nothing_else_does`; `steps/tests.rs::a_child_publish_moves_the_children_but_not_the_turn_inputs` |
+| published_state.rs | `after_the_hold_is_released_a_later_turn_at_the_same_ordinal_shows_the_spinner` | DELETE | `steps/apply_tests.rs::a_session_that_reports_the_interruption_releases_the_override_for_later_work` and `the_interrupted_hold_is_released_once_the_cancelled_turn_settles` |
+| published_state.rs | `a_plain_end_of_work_probes_git_once` | KEEP | Frame step with a real probe worker |
+| published_state.rs | `work_ending_under_a_shown_error_still_probes_git` | KEEP | Frame step with a real probe worker |
+| published_state.rs | `a_handled_error_does_not_clear_a_later_pending_model` | DELETE | `steps/apply_tests.rs::an_agent_error_drops_the_pending_model_once_and_a_later_pick_survives_it` |
+| published_state.rs | `a_root_that_starts_waiting_after_a_child_leaves_the_childs_prompt_shown` | KEEP | Prompt order across root and child, drawn |
+| published_state.rs | `a_root_compaction_keeps_the_prompt_order_and_the_delivered_outcomes` | KEEP | Prompt order and delivered outcomes across a compaction, drawn |
+| published_state.rs | `after_a_clear_the_new_sessions_streamed_lines_reach_scrollback_and_the_old_ones_do_not_replay` | KEEP | Scrollback across `/clear` |
+| published_state.rs | `todos_rebuilt_with_the_same_content_keep_the_checklist_scroll_and_replaced_ones_reset_it_once` | KEEP | Checklist scroll across publishes; `steps/tests.rs::the_todo_list_compares_by_value_not_by_pointer` covers the comparison only |
+| published_state.rs | `the_shown_prompt_is_measured_at_the_frames_width` | KEEP | The prompt is measured at the frame width through the layout |
+| published_state.rs | `a_second_call_changes_the_prompts_body_and_the_layout_follows` | KEEP | Layout follows the prompt body |
+| published_state.rs | `the_prompt_gets_the_rows_it_wants` | KEEP | Layout gives the prompt its rows |
+| mode_line.rs | `mode_line_starts_with_the_current_mode` | DELETE | `realm/components/mode_line.rs::the_row_shows_the_mode_or_the_exit_prompt`; kept `published_mode_drives_the_mode_line_and_a_blank_mode_changes_nothing` asserts the start |
+| mode_line.rs | `mode_changed_updates_the_mode_line` | DELETE | kept `publish_sync.rs::published_mode_drives_the_mode_line_and_a_blank_mode_changes_nothing` (the same publish of "plan") |
+| mode_line.rs | `ticks_inside_the_window_keep_the_exit_prompt` | KEEP | The 1500 ms exit window against the Runtime clock; no lower test asserts the boundary |
+| mode_line.rs | `ticks_past_the_window_restore_the_mode_line` | KEEP | The 1500 ms exit window against the Runtime clock |
+| mode_line.rs | `a_second_press_inside_the_window_quits` | KEEP | The 1500 ms exit window against the Runtime clock |
+| mode_line.rs | `a_press_after_the_window_arms_again_instead_of_quitting` | KEEP | The 1500 ms exit window against the Runtime clock |
+| mode_line.rs | `editing_the_composer_disarms_the_exit_prompt` | DELETE | `realm/components/mode_line.rs::an_edit_of_the_draft_takes_the_exit_prompt_away`; `store/ui/tests.rs::exit_is_disarmed_after_any_draft_change` |
+| mode_line.rs | `running_a_built_in_from_the_command_picker_disarms_the_exit_prompt` | KEEP | A Picker action disarms the exit held in the UI Store |
+| mode_line.rs | `clearing_the_draft_with_ctrl_c_leaves_no_exit_prompt` | DELETE | `realm/interrupt/tests.rs::carrying_out_the_draft_and_exit_steps` and the "idle draft is cleared by Ctrl-C" case of `the_interrupt_order_is_prompt_then_work_then_draft_then_exit` |
+| mode_line.rs | `submitting_disarms_the_exit_prompt` | KEEP | A submission disarms the exit held in the UI Store |
+| mode_line.rs | `a_mode_change_while_armed_shows_once_the_window_ends` | KEEP | A publish while the exit prompt shows, then the window ends |
+| mode_line.rs | `interrupt_while_streaming_does_not_arm_the_exit_prompt` | DELETE | `realm/interrupt/tests.rs::the_interrupt_order_is_prompt_then_work_then_draft_then_exit` ("streaming work is cancelled before the draft is cleared") and `carrying_out_a_cancel_sends_it_holds_the_interruption_and_disarms_the_exit` |
+| mode_line.rs | `interrupt_with_a_non_empty_composer_does_not_arm_the_exit_prompt` | DELETE | `realm/interrupt/tests.rs::carrying_out_the_draft_and_exit_steps` (clear, then arm on the second press) |
+| mode_line.rs | `theme_change_keeps_the_mode_line_text` | DELETE | `realm/components/mode_line.rs::an_unchanged_frame_reuses_the_line_and_an_armed_exit_or_new_theme_rebuilds_it` (the dracula switch keeps the text) |
+| mode_line.rs | `input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick` | KEEP | The too-large rejection reaches the Activity Row through the submit path |
+| mode_line.rs | `esc_on_an_idle_empty_composer_neither_arms_nor_quits` | DELETE | `realm/interrupt/tests.rs::the_interrupt_order_is_prompt_then_work_then_draft_then_exit` ("Esc on an idle empty Composer does nothing") |
+| mode_line.rs | `esc_inside_the_exit_window_does_not_confirm_the_exit` | DELETE | the same table ("Esc inside the window does not confirm the exit") |
+| mode_line.rs | `esc_still_cancels_active_work` | DELETE | the same table ("a submission the Agent has not answered is active work", Esc) and `carrying_out_a_cancel_sends_it_holds_the_interruption_and_disarms_the_exit` |
+| mode_line.rs | `esc_still_clears_a_draft` | DELETE | the same table ("an idle draft is cleared by Esc") |
+| view_render.rs | `view_calls_draw_with_height_for_exact_height` | KEEP | The viewport height the Runtime hands the terminal |
+| view_render.rs | `view_height_grows_with_composer_lines` | KEEP | Keys in the Composer to the viewport height drawn |
+| view_render.rs | `view_height_caps_at_terminal_height` | KEEP | Keys in the Composer to the viewport height, capped |
+| view_render.rs | `render_smoke_test_exercises_view_path` | DELETE | kept `render_includes_stream_status_and_composer_areas` draws the same frame and asserts its rows |
+| view_render.rs | `a_signal_quits_the_run_loop_despite_an_unsent_draft_and_an_open_question` | KEEP | `run_loop` honours the external quit flag |
+| view_render.rs | `run_loop_inserts_startup_banner_before_rendering` | KEEP | `run_loop` order: banner, then render |
+| view_render.rs | `render_includes_stream_status_and_composer_areas` | KEEP | Whole-frame row order through the terminal |
+| view_render.rs | `main_view_stays_panel_less_with_separator_composer_and_plain_status` | KEEP | Whole-frame look through the terminal |
+| view_render.rs | `rendering_with_picker_replaces_status_area_without_changing_projection` | KEEP | Picker in the footer over the live projection and the viewport height |
+| view_render.rs | `theme_picker_renders_inline_list_rows` | KEEP | Modal viewport height and rows through the terminal |
+| view_render.rs | `picker_view_grows_status_area_height` | DELETE | kept `rendering_with_picker_replaces_status_area_without_changing_projection` asserts the same height (16) |
+| view_render.rs | `status_area_height_is_capped_and_clamped_by_terminal_space` | PORT | `realm/layout/tests.rs::a_picker_is_capped_by_its_rows_and_clamped_by_the_terminal_space` (new; assertions unchanged) |
+| view_render.rs | `active_picker_hides_status_text_rendering` | KEEP | A Picker hides the Activity text while streaming |
+| view_render.rs | `mode_line_is_the_bottom_row` | DELETE | `realm/layout/tests.rs::the_areas_run_stream_composer_status_mode_line` (the Mode Line ends the viewport) and kept `view_calls_draw_with_height_for_exact_height` (the height includes it) |
+| view_render.rs | `mode_line_stays_visible_with_a_picker_open` | KEEP | Mode Line below an open Picker, drawn |
+| view_render.rs | `composer_height_cap_reserves_the_mode_line` | PORT | `realm/layout/tests.rs::a_long_draft_still_leaves_the_mode_line_its_row` (new; assertions unchanged) |
+| view_render.rs | `picker_height_leaves_room_for_the_composer_gap_and_mode_line` | PORT | `realm/layout/tests.rs::a_picker_is_capped_by_its_rows_and_clamped_by_the_terminal_space` (new; both cases) |
+| stream_replanning.rs | `streaming_text_tick_updates_activity_without_replanning_projection` | KEEP | Frame step: a Tick over streaming text keeps the plan |
+| stream_replanning.rs | `running_thinking_replans_the_projection_on_every_phase` | KEEP | Frame step: the phase reaches the plan while reasoning runs |
+| stream_replanning.rs | `the_phase_replans_only_while_the_published_turns_have_running_reasoning` | KEEP | Frame step: the phase input follows the published turns |
+| stream_replanning.rs | `a_reasoning_turn_replans_the_stream_at_most_four_times_a_second` | KEEP | Frame clock to phase rate |
+| stream_replanning.rs | `flush_stable_uncommitted_lines_use_same_projection_params_as_live_render` | KEEP | Scrollback flush on restore uses the live theme and width |
+| stream_replanning.rs | `representative_session_history_matches_previously_streamed_stable_lines` | KEEP | Restored scrollback equals the streamed lines |
+| stream_replanning.rs | `composer_changed_replans_latest_session_without_new_snapshot` | KEEP | A Composer edit changes the layout, which commits more lines |
+| stream_replanning.rs | `composer_changed_does_not_commit_streaming_partial_tail` | KEEP | The same with a streaming partial tail |
+| stream_replanning.rs | `restore_flushes_stable_uncommitted_lines` | KEEP | Terminal restore flushes the lines a failed insert left |
+| stream_replanning.rs | `restore_does_not_flush_unstable_streaming_partial` | KEEP | Terminal restore leaves an unstable partial |
+| stream_replanning.rs | `interrupted_session_snapshot_sets_interrupted_status` | PORT | `store/turn.rs::a_session_says_what_its_own_turn_is_doing` (new): a last turn that is Interrupted; the row text is `views/activity.rs::the_row_says_what_the_turn_is_doing` |
+| stream_replanning.rs | `pending_user_turn_snapshot_keeps_loader_visible_before_provider_start` | PORT | `store/turn.rs::a_user_turn_the_agent_has_not_started_on_is_already_work` (new): a pending user turn is Streaming; the row text is `views/activity.rs::the_row_says_what_the_turn_is_doing` |
+| stream_replanning.rs | `submitting_user_turn_snapshot_keeps_loader_visible_before_provider_start` | PORT | `store/turn.rs::a_user_turn_the_agent_has_not_started_on_is_already_work` (new): a submitting user turn is Streaming; the row text is `views/activity.rs::the_row_says_what_the_turn_is_doing` |
+| stream_replanning.rs | `awaiting_tool_response_snapshot_sets_active_waiting_status` | PORT | `store/turn.rs::a_session_says_what_its_own_turn_is_doing` (new): an active assistant turn awaits the tool response; the row text is `views/activity.rs::the_row_says_what_the_turn_is_doing` |
+| stream_projection.rs | `streaming_snapshot_updates_live_projection_without_committed_history` | KEEP | Publish to live tail and commit cursor, through the frame |
+| stream_projection.rs | `streaming_snapshot_renders_thinking_items_in_live_projection` | DELETE | `views/projection/tests/item_cards_and_blocks.rs::running_thinking_items_use_spinner_prefix`; the publish-to-live path is the kept `streaming_snapshot_updates_live_projection_without_committed_history` |
+| stream_projection.rs | `streaming_snapshot_sanitizes_live_projection` | DELETE | `views/projection/tests/stable_prefix_and_commit_plan.rs::rendered_lines_are_sanitized` |
+| stream_projection.rs | `finalized_assistant_snapshot_without_terminal_commits_stable_projection` | DELETE | kept `finalized_snapshot_commits_history_through_terminal` (the same publish with a terminal); `store/ui/stream_section.rs::commit_hands_each_stable_line_to_insert_once` |
+| stream_projection.rs | `finalized_snapshot_commits_history_through_terminal` | KEEP | Publish to terminal insert and commit cursor |
+| stream_projection.rs | `new_session_snapshot_resets_stale_committed_cursor_state` | KEEP | A new Session resets the commit cursor held in the UI Store |
+| stream_projection.rs | `empty_new_session_clears_previous_stream_content` | KEEP | The same for an empty new Session |
+| stream_projection.rs | `waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport` | KEEP | Viewport height and scrollback commits as a waiting input grows and settles |
+| stream_projection.rs | `waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection` | KEEP | Viewport reflow on resize with a Picker and a rejection |
+| stream_projection.rs | `finalized_snapshot_does_not_advance_commit_when_terminal_insert_fails` | DELETE | `store/ui/stream_section.rs::a_failed_insert_leaves_the_lines_live_and_is_retried` |
+| stream_projection.rs | `snapshot_handling_uses_terminal_width_for_stream_lines` | DELETE | `views/stream_section.rs::sync_replans_only_when_width_theme_tick_or_session_change`; the Runtime feeding the width is kept in `question_panel.rs::session_render_cache_survives_height_only_changes_and_updates_on_new_content` |
+| scrollback.rs | `a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged` | KEEP | Scrollback commit behaviour through the terminal: each stable line once across publishes, resizes, theme changes and the Inspector; inherently Runtime-level |
+| scrollback.rs | `a_child_only_publish_does_not_re_plan_or_re_cut_the_root_stream_section` | KEEP | Scrollback commit behaviour through the terminal: each stable line once across publishes, resizes, theme changes and the Inspector; inherently Runtime-level |
+| scrollback.rs | `scrollback_receives_each_stable_line_once_across_resize_theme_change_and_the_inspector` | KEEP | Scrollback commit behaviour through the terminal: each stable line once across publishes, resizes, theme changes and the Inspector; inherently Runtime-level |
+| scrollback.rs | `stable_lines_are_inserted_once_over_many_publishes` | KEEP | Scrollback commit behaviour through the terminal: each stable line once across publishes, resizes, theme changes and the Inspector; inherently Runtime-level |
+| scrollback.rs | `a_theme_change_re_renders_the_stream_section_without_committing_it_again` | KEEP | Scrollback commit behaviour through the terminal: each stable line once across publishes, resizes, theme changes and the Inspector; inherently Runtime-level |
+| scrollback.rs | `view_does_not_replan_the_stream_section` | KEEP | Scrollback commit behaviour through the terminal: each stable line once across publishes, resizes, theme changes and the Inspector; inherently Runtime-level |
+| scrollback.rs | `resize_between_commits_never_duplicates_or_drops_scrollback` | KEEP | Scrollback commit behaviour through the terminal: each stable line once across publishes, resizes, theme changes and the Inspector; inherently Runtime-level |
+| scrollback.rs | `delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_order` | KEEP | Scrollback commit behaviour through the terminal: each stable line once across publishes, resizes, theme changes and the Inspector; inherently Runtime-level |
+| scrollback.rs | `delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts` | KEEP | Scrollback commit behaviour through the terminal: each stable line once across publishes, resizes, theme changes and the Inspector; inherently Runtime-level |
+| scrollback.rs | `resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback` | KEEP | Scrollback commit behaviour through the terminal: each stable line once across publishes, resizes, theme changes and the Inspector; inherently Runtime-level |
+| scrollback.rs | `resize_inside_streaming_answer_after_item_cards_keeps_scrollback_exact` | KEEP | Scrollback commit behaviour through the terminal: each stable line once across publishes, resizes, theme changes and the Inspector; inherently Runtime-level |
+| scrollback.rs | `resize_after_new_session_never_replays_the_previous_sessions_scrollback` | KEEP | Scrollback commit behaviour through the terminal: each stable line once across publishes, resizes, theme changes and the Inspector; inherently Runtime-level |
+| runtime_lifecycle.rs | `validation_app_mounts_initial_components` | KEEP | The mounted set and initial focus of the App |
+| runtime_lifecycle.rs | `run_restores_terminal_when_initial_view_fails` | KEEP | `run` restores the terminal on failure |
+| runtime_lifecycle.rs | `startup_banner_is_inserted_once_before_first_view` | KEEP | The banner reaches scrollback once; `views/banner.rs` covers only its lines |
+| runtime_lifecycle.rs | `current_theme_name_tracks_configured_theme` | KEEP | Startup theme reaches the UI Store through the Runtime build |
+| runtime_lifecycle.rs | `status_changes_on_submit_snapshot_interrupt_and_error` | KEEP | Submit, publish, Ctrl-C and error through the Activity Row and Status Bar |
+| runtime_lifecycle.rs | `error_text_in_the_activity_row_is_sanitized` | DELETE | `views/activity.rs::error_text_is_sanitized` |
+| runtime_lifecycle.rs | `activity_row_hides_after_the_next_submit` | KEEP | A submit clears the error shown; the clearing is the Runtime submit path |
+| runtime_lifecycle.rs | `activity_text_spins_while_streaming` | KEEP | The frame clock drives the spinner phase every 250 ms |
+| runtime_lifecycle.rs | `model_dispatches_existing_agent_command_protocol` | DELETE | `store/agent.rs::each_action_sends_its_command` and `store/agent/submission.rs::submit_sends_the_command_and_records_the_wait` |
+| runtime_lifecycle.rs | `observe_agent_updates_model_from_the_published_session` | DELETE | kept `status_bar.rs::a_session_published_before_the_loop_starts_is_shown_without_another_publish` and `stream_projection.rs::streaming_snapshot_updates_live_projection_without_committed_history` |
+| runtime_lifecycle.rs | `disconnect_after_submission_failure_keeps_draft_available` | DELETE | `steps/apply_tests.rs::the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_shows_the_error_on_any_other` and `the_agent_going_away_ends_the_wait_for_a_submission_and_is_handled_once`; `realm/interrupt/tests.rs::carrying_out_the_draft_and_exit_steps` |
+| runtime_lifecycle.rs | `agent_closed_quits_when_the_agent_is_gone` | DELETE | `steps/apply_tests.rs::the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_shows_the_error_on_any_other` |
+| frame_tick.rs | `the_cursor_cell_alternates_every_500_ms_of_clock_time` | KEEP | Frame tick, draw count, cursor blink or focus derivation: the frame loop itself |
+| frame_tick.rs | `an_idle_run_draws_once_per_frame_tick` | KEEP | Frame tick, draw count, cursor blink or focus derivation: the frame loop itself |
+| frame_tick.rs | `ticks_queued_during_a_slow_draw_merge_into_it` | KEEP | Frame tick, draw count, cursor blink or focus derivation: the frame loop itself |
+| frame_tick.rs | `a_tick_soon_after_a_frame_that_fits_the_interval_still_draws` | KEEP | Frame tick, draw count, cursor blink or focus derivation: the frame loop itself |
+| frame_tick.rs | `ticks_stacked_behind_a_slow_frame_draw_once` | KEEP | Frame tick, draw count, cursor blink or focus derivation: the frame loop itself |
+| frame_tick.rs | `a_key_queued_behind_stacked_ticks_is_handled_and_drawn_by_the_next_frame` | KEEP | Frame tick, draw count, cursor blink or focus derivation: the frame loop itself |
+| frame_tick.rs | `a_streaming_run_draws_at_most_once_per_frame` | KEEP | Frame tick, draw count, cursor blink or focus derivation: the frame loop itself |
+| frame_tick.rs | `the_cursor_does_not_flicker_when_frames_come_faster_than_the_blink` | KEEP | Frame tick, draw count, cursor blink or focus derivation: the frame loop itself |
+| frame_tick.rs | `a_cleared_composer_keeps_a_hidden_cursor_hidden` | KEEP | Frame tick, draw count, cursor blink or focus derivation: the frame loop itself |
+| frame_tick.rs | `a_polled_event_without_a_message_still_moves_focus_to_the_derived_screen` | KEEP | Frame tick, draw count, cursor blink or focus derivation: the frame loop itself |
+| layout.rs | `validation_model_can_hold_command_sink_and_agent_view_together` | DELETE | `store/agent.rs::each_action_sends_its_command` and `store/turn.rs::a_user_turn_the_agent_has_not_started_on_is_already_work`/`only_streaming_and_awaiting_are_active` |
+| layout.rs | `handle_event_updates_model_without_old_msg_channel` | DELETE | `realm/interrupt/tests.rs::carrying_out_the_draft_and_exit_steps` asserts quit; a Tick is a no-op in every frame test |
+| layout.rs | `idle_activity_is_blank_and_status_bar_shows_the_model` | DELETE | `views/activity.rs::the_row_says_what_the_turn_is_doing` and `realm/components/status_bar.rs::the_startup_model_shows_until_a_session_or_a_pending_model_has_one` |
+| layout.rs | `composer_height_tracks_text_line_count` | PORT | `realm/layout/tests.rs::the_composer_follows_its_draft_up_to_the_room_the_terminal_leaves` (new; heights 3 and 4); the key path stays in kept `view_render.rs::view_height_grows_with_composer_lines` |
+| layout.rs | `composer_height_uses_available_layout_space` | PORT | same new test (24 rows, 30 lines gives 20) |
+| layout.rs | `composer_height_keeps_minimum_for_small_viewports` | PORT | same new test (4 rows gives 3) |
+| layout.rs | `layout_metrics_use_full_terminal_height_cap` | PORT | `realm/layout/tests.rs::a_long_draft_in_a_small_terminal_fills_the_whole_terminal_height` (new; assertions unchanged, plus the sum) |
+| layout.rs | `layout_areas_order_stream_composer_status_mode_line` | PORT | `realm/layout/tests.rs::the_areas_run_stream_composer_status_mode_line` (new) |
+| layout.rs | `layout_areas_insert_activity_row_while_streaming` | PORT | `realm/layout/tests.rs::the_activity_row_sits_between_the_stream_and_the_composer` (new) |
+| footer_rows.rs | `selecting_the_current_model_leaves_no_pending_model` | DELETE | `store/agent/submission.rs::picking_the_model_in_force_stays_unpending_until_an_earlier_pick_is_in_flight`; the provider chain reading the current model is `components/picker/tests/modal.rs::the_providers_chain_reads_the_model_in_force_when_a_provider_is_chosen` |
+| footer_rows.rs | `a_tool_progress_publish_leaves_the_status_and_mode_rows_unchanged` | KEEP | The three footer components share one Runtime; a tool progress publish rebuilds none |
+| footer_rows.rs | `a_child_only_publish_does_not_rebuild_the_footer_rows` | KEEP | A child publish rebuilds none of the footer rows |
+| footer_rows.rs | `each_footer_row_rebuilds_only_for_its_own_change` | KEEP | Git, mode and spinner each reach only their own row |
+| footer_rows.rs | `an_open_agents_picker_refreshes_when_the_root_delivers_a_childs_result` | KEEP | Picker rows follow the root delivering a result; `picker/tests/modal.rs::the_agents_rows_follow_the_children_while_it_is_open` covers only a new child |
+| footer_rows.rs | `an_open_agents_picker_empties_when_a_new_session_clears_the_children` | KEEP | Picker rows follow a new Session clearing the children |
+| footer_rows.rs | `picking_the_current_model_after_an_in_flight_pick_shows_the_current_model` | DELETE | `store/agent/submission.rs::picking_the_model_in_force_stays_unpending_until_an_earlier_pick_is_in_flight` and `store/agent.rs::model_name_is_pending_then_the_sessions_then_the_startup_name` |
+| short_terminal.rs | `short_terminals_give_up_the_mode_line_then_the_status_bar` | PORT | `realm/layout/tests.rs::short_terminals_give_up_the_mode_line_then_the_status_bar` (new; moved verbatim, `measured` now calls `layout::measure` beside it) |
+| short_terminal.rs | `short_terminals_keep_a_composer_text_row` | PORT | `realm/layout/tests.rs::short_terminals_keep_a_composer_text_row` (new; moved verbatim, `measured` now calls `layout::measure` beside it) |
+| short_terminal.rs | `an_open_picker_keeps_its_row_in_a_short_terminal` | PORT | `realm/layout/tests.rs::an_open_picker_keeps_its_row_in_a_short_terminal` (new; moved verbatim, `measured` now calls `layout::measure` beside it) |
+| short_terminal.rs | `an_open_picker_keeps_a_composer_text_row_while_streaming` | PORT | `realm/layout/tests.rs::an_open_picker_keeps_a_composer_text_row_while_streaming` (new; moved verbatim, `measured` now calls `layout::measure` beside it) |
+| short_terminal.rs | `a_tall_enough_terminal_shows_the_whole_picker` | PORT | `realm/layout/tests.rs::a_tall_enough_terminal_shows_the_whole_picker` (new; moved verbatim, `measured` now calls `layout::measure` beside it) |
+| short_terminal.rs | `rows_never_exceed_the_terminal_with_a_picker_open` | PORT | `realm/layout/tests.rs::rows_never_exceed_the_terminal_with_a_picker_open` (new; moved verbatim, `measured` now calls `layout::measure` beside it) |
+| live_tool_progress.rs | `live_shell_output_renders_while_the_tool_is_running_and_disappears_when_it_settles` | KEEP | A progress change replans the Stream Section and settling drops it; `views/stream_section.rs` has no progress case |
+| live_tool_progress.rs | `progress_left_in_the_live_state_is_not_shown_for_a_settled_tool` | DELETE | `views/tool_progress.rs::a_tool_that_is_not_running_or_has_no_progress_has_no_output` |
+| live_tool_progress.rs | `generic_progress_renders_its_text_while_running` | DELETE | `views/tool_progress.rs::a_non_shell_tool_shows_its_progress_text_in_the_root_a_child_block_and_the_inspector` |
+
+### Counts
+
+| file | before | after (kept) | deleted | ported |
+|---|---|---|---|---|
+| status_bar.rs | 22 | 17 | 5 | 0 |
+| publish_sync.rs | 20 | 10 | 10 | 0 |
+| published_state.rs | 20 | 14 | 6 | 0 |
+| mode_line.rs | 19 | 8 | 11 | 0 |
+| view_render.rs | 17 | 11 | 3 | 3 |
+| stream_replanning.rs | 14 | 10 | 0 | 4 |
+| stream_projection.rs | 11 | 6 | 5 | 0 |
+| scrollback.rs | 12 | 12 | 0 | 0 |
+| runtime_lifecycle.rs | 12 | 7 | 5 | 0 |
+| frame_tick.rs | 10 | 10 | 0 | 0 |
+| layout.rs | 9 | 0 | 3 | 6 |
+| footer_rows.rs | 7 | 5 | 2 | 0 |
+| short_terminal.rs | 6 | 0 | 0 | 6 |
+| live_tool_progress.rs | 3 | 1 | 2 | 0 |
+| **total** | 182 | 111 | 52 | 19 |
+
+`layout.rs` and `short_terminal.rs` were removed from `run/tests.rs`: their tests called `layout::measure` and never touched the Runtime, so they moved beside it (`realm/layout/tests.rs`, split out of `layout.rs`). Ported counts are per Runtime test; 15 ported tests became 14 new ones: 12 in `realm/layout/tests.rs` and 2 in `store/turn.rs` (4 Runtime tests became 2 there).
+
+Helpers removed because nothing uses them now: `esc`, `provider_entries`, `provider_picker_model`, `snapshot_with_model`, `measured`, `picker_of` and the layout constant re-exports in `fixtures.rs`, and `Runtime::set_terminal_size` in the harness.
+
+Harness split under 500 lines: `harness.rs` (the `UiHarness`) and `runtime_ext.rs` (the test-only `Runtime` and `RuntimeOpts` methods); `fixtures.rs` (model builders and drivers) and `session_fixtures.rs` (Session, turn and call builders); `scrollback.rs` and `scrollback_resize.rs` (resize and delegated delivery).
+
+### Notes on doubtful calls
+
+- Most of group 3 is KEEP because `run/` is where the frame steps, the background probe, the exit window and the terminal live; the step tests below cover what each step does, not that the frame runs it.
+- `a_frame_with_an_unchanged_session_runs_no_sync_step` and the `once` family in `publish_sync.rs` are DELETE on the strength of the step cursor tests (`steps/tests.rs`) plus `steps/apply_tests.rs`. The exactly-once built-ins test is KEEP: `a_builtin_outcome_opens_a_picker_the_permissions_panel_or_quits` asserts the first action only.
+- `restorations_appear_in_the_publish_that_fails_the_submission` and `a_batch_buffered_across_the_wait_lands_behind_the_batch_of_the_settling_publish` are KEEP: the step test covers a restoration held then failed, not a failure and a restoration in one publish, nor the `B, A, draft` order.
+- `ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change` is KEEP: covered below only in pieces (`store/turn.rs`, `realm/interrupt/tests.rs`).
+- The mode line exit-window tests are KEEP: the 1500 ms boundary against the Runtime clock is asserted nowhere below (`store/ui/tests.rs` takes `now` as an argument).
+- `composer_height_tracks_text_line_count` lost its key path when ported (the Shift+Enter loop); `view_render.rs::view_height_grows_with_composer_lines` still drives keys to the viewport height.
+- `streaming_snapshot_renders_thinking_items_in_live_projection` is DELETE although its exact text (`Thought: I think` then the answer) is not asserted below; the projection test asserts the card title and the kept `streaming_snapshot_updates_live_projection_without_committed_history` asserts the publish-to-live path.
+- `a_harness_sets_the_size_without_a_terminal` is DELETE: it tested a test helper.
+- `an_open_agents_picker_empties_when_a_new_session_clears_the_children` and the sibling refresh test are KEEP: the Picker test covers a new child only, not a result delivered by the root or a cleared Session.
+
+## Totals
+
+Unique Runtime tests (`src/ui/realm/run/tests/`) before and after the three groups.
+
+| group | before | after (kept) | deleted | ported |
+|---|---|---|---|---|
+| 1 | 112 | 10 | 77 | 25 |
+| 2 | 143 | 55 | 61 | 27 |
+| 3 | 182 | 112 | 51 | 19 |
+| **total** | 437 | 177 | 189 | 71 |
+
+437 Runtime tests became 177 (59% fewer). The 71 ported Runtime tests became fewer new lower-layer tests (several share one), so the rules the deleted and ported tests asserted are now pinned at the store, component, step or view that owns them. The 177 that remain assert cross-component wiring, frame-step ordering and terminal, scrollback or viewport behaviour.
+
