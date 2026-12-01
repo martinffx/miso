@@ -18,21 +18,6 @@ impl PickerKind {
     }
 }
 
-impl From<crate::agent::protocol::UiPicker> for PickerKind {
-    fn from(picker: crate::agent::protocol::UiPicker) -> Self {
-        use crate::agent::protocol::UiPicker;
-        match picker {
-            UiPicker::Commands => PickerKind::Commands,
-            UiPicker::Help => PickerKind::Help,
-            UiPicker::Models => PickerKind::Models,
-            UiPicker::Providers(_) => PickerKind::Providers,
-            UiPicker::Themes => PickerKind::Themes,
-            UiPicker::Modes => PickerKind::Modes,
-            UiPicker::Agents => PickerKind::Agents,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerItem {
     pub value: String,

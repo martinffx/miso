@@ -18,10 +18,11 @@ use crate::agent::protocol::{
 use crate::agent::types::{PromptFailure, Session};
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::ui::realm::types::SubmissionSource;
-use crate::ui::store::agent::{awaiting, is_awaiting, prompt_head};
+use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, is_awaiting, prompt_head};
 use crate::ui::store::screen::{PromptKind, waiting_prompt};
 use crate::ui::store::turn::{
-    SessionTurn, TurnAction, TurnInputs, TurnState, TurnSummary, write_turn,
+    SessionTurn, SessionTurnMemo, TurnAction, TurnInputs, TurnState, TurnSummary, selected_turn,
+    write_turn,
 };
 use crate::ui::store::ui::{UiAction, config_open, permissions_open};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
@@ -281,6 +282,42 @@ pub(super) fn flush_restorations(agent: &Shared<AgentStore>, composer: &Shared<C
     }
 }
 
+/// The Agent is gone: quit if nothing is left to send, else show the channel-closed error.
+/// Idempotent, so a later frame that sees the Agent still gone does nothing.
+pub(super) fn agent_closed(
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    composer: &Shared<ComposerStore>,
+    session_turn: &Shared<SessionTurnMemo>,
+) {
+    if !agent.borrow().is_closed() || !agent.borrow_mut().mark_closed() {
+        return;
+    }
+    agent.borrow_mut().abandon_awaiting();
+    flush_restorations(agent, composer);
+    // Unlocks the shown question: a reply sent but never answered would stay locked.
+    if let Some(id) = shown_question_id(agent) {
+        agent
+            .borrow_mut()
+            .fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
+    }
+    let draft = composer.borrow().draft().to_string();
+    if (draft.is_empty() || crate::command::registry::is_quit(&draft))
+        && waiting_prompt_kind(agent) != Some(PromptKind::Question)
+    {
+        ui.borrow_mut().dispatch(UiAction::Quit(true));
+    } else if !matches!(
+        selected_turn(agent, ui, session_turn).summary,
+        TurnSummary::Error(_)
+    ) {
+        write_turn(
+            agent,
+            ui,
+            TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into()),
+        );
+    }
+}
+
 /// The approval or question the Agent waits on.
 pub(super) fn waiting_prompt_kind(agent: &Shared<AgentStore>) -> Option<PromptKind> {
     waiting_prompt(prompt_head(agent.borrow().state()).as_ref())
@@ -388,7 +425,7 @@ fn finish_accepted(
         }
         AcceptedSubmission::Builtin(Builtin::OpenPermissions) => {
             if !prompt_active {
-                open_permissions(agent, ui, refocus);
+                open_permissions(ui, refocus);
             }
         }
         // The fresh Session's snapshot already reset the status.
@@ -402,8 +439,8 @@ fn finish_accepted(
     true
 }
 
-fn open_permissions(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, refocus: &mut bool) {
-    if ui.borrow().select(permissions_open) || awaiting(agent.borrow().state()).is_some() {
+fn open_permissions(ui: &Shared<UiStore>, refocus: &mut bool) {
+    if ui.borrow().select(permissions_open) {
         return;
     }
     close_picker(ui);

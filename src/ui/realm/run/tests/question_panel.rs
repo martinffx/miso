@@ -52,7 +52,7 @@ fn question_key<T: MisoTerminal>(model: &mut Runtime<T>, code: tuirealm::event::
                     modifiers: tuirealm::event::KeyModifiers::NONE,
                 },
             ));
-    model.process_realm_messages(msg.into_iter().collect());
+    model.handle_event(msg.into_iter().collect());
 }
 
 #[test]
@@ -349,7 +349,7 @@ fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
                     modifiers: tuirealm::event::KeyModifiers::CONTROL,
                 },
             ));
-    model.process_realm_messages(message.into_iter().collect());
+    model.handle_event(message.into_iter().collect());
     assert!(!frame_text(&mut model).contains("── Question "));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(matches!(model.turn_summary(), TurnSummary::Error(_)));
@@ -378,7 +378,7 @@ fn question_panel_stays_shown_during_resizing_and_updates() {
         // Snapshots keep arriving while the question waits; each still holds it.
         let current = model.agent.borrow().select(Session::clone).unwrap();
         model.publish(current);
-        model.update(UiMsg::Tick);
+        model.handle_event(vec![(UiMsg::Tick)]);
         model.draw();
         let rendered: String = model
             .terminal

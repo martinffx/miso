@@ -53,7 +53,7 @@ pub(super) fn paste_text<T: MisoTerminal>(model: &mut Runtime<T>, text: &str) {
         .unwrap()
         .on(&event);
     model.forward_to_picker(&event);
-    model.process_realm_messages(msg.into_iter().collect());
+    model.handle_event(msg.into_iter().collect());
 }
 
 /// Opens the Command Picker as a built-in does, then lets the Picker see the request on the

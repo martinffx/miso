@@ -36,12 +36,11 @@ impl AgentStore {
     }
 
     /// Buffers the restored turns of `session_id` that are neither buffered nor inserted yet.
-    /// Returns whether any were new.
     pub(crate) fn offer_restorations<'a>(
         &mut self,
         session_id: Uuid,
         turns: impl IntoIterator<Item = &'a RestoredUserTurn>,
-    ) -> bool {
+    ) {
         let restorations = &mut self.state.restorations;
         let fresh: Vec<RestoredUserTurn> = turns
             .into_iter()
@@ -54,11 +53,9 @@ impl AgentStore {
             })
             .cloned()
             .collect();
-        let any = !fresh.is_empty();
-        if any {
+        if !fresh.is_empty() {
             restorations.buffered.push((session_id, fresh));
         }
-        any
     }
 
     /// Empties the buffer, marking each turn inserted once. Nothing is taken while a submission
@@ -106,12 +103,12 @@ mod tests {
     fn a_restoration_is_inserted_once() {
         let mut store = AgentStore::detached();
         let (session, a) = (Uuid::new_v4(), restored("a"));
-        assert!(store.offer_restorations(session, std::slice::from_ref(&a)));
-        assert!(!store.offer_restorations(session, std::slice::from_ref(&a)));
+        store.offer_restorations(session, std::slice::from_ref(&a));
+        store.offer_restorations(session, std::slice::from_ref(&a));
         let taken = store.take_restorations();
         assert_eq!(taken.text, ["a"]);
         assert_eq!(taken.acknowledgements, [(session, vec![a.turn_id])]);
-        assert!(!store.offer_restorations(session, std::slice::from_ref(&a)));
+        store.offer_restorations(session, std::slice::from_ref(&a));
         assert_eq!(store.take_restorations(), TakenRestorations::default());
     }
 
@@ -119,8 +116,15 @@ mod tests {
     fn the_same_turn_id_in_another_session_is_new() {
         let mut store = AgentStore::detached();
         let a = restored("a");
-        assert!(store.offer_restorations(Uuid::new_v4(), std::slice::from_ref(&a)));
-        assert!(store.offer_restorations(Uuid::new_v4(), std::slice::from_ref(&a)));
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        store.offer_restorations(first, std::slice::from_ref(&a));
+        store.offer_restorations(second, std::slice::from_ref(&a));
+        let taken = store.take_restorations();
+        assert_eq!(taken.text, ["a", "a"]);
+        assert_eq!(
+            taken.acknowledgements,
+            [(first, vec![a.turn_id]), (second, vec![a.turn_id])]
+        );
     }
 
     #[test]
@@ -131,7 +135,7 @@ mod tests {
         let id = store
             .submit("hi".into(), AwaitingSource::Picker)
             .expect("the Agent is there");
-        assert!(store.offer_restorations(session, std::slice::from_ref(&a)));
+        store.offer_restorations(session, std::slice::from_ref(&a));
 
         assert_eq!(store.take_restorations(), TakenRestorations::default());
         store.settle(id);

@@ -105,19 +105,21 @@ impl PermissionPrompt {
     fn sync(&mut self) {
         let active = self.ui.borrow().select(theme);
         self.panel.follow_theme(active);
-        let agent = self.agent.clone();
-        let agent = agent.borrow();
-        let state = agent.state();
-        let Some(head) = prompt_head(state).filter(|head| !head.calls.is_empty()) else {
-            return;
-        };
-        let pushed = (head.owner, head.calls, sessions_waiting(state));
-        if self.pushed.as_ref() == Some(&pushed) {
-            return;
-        }
-        let label = match pushed.0 {
-            Owner::Root(_) => None,
-            Owner::Child(id) => Some(session_label(state, id).unwrap_or("Subagent").to_owned()),
+        let (pushed, label) = {
+            let agent = self.agent.borrow();
+            let state = agent.state();
+            let Some(head) = prompt_head(state).filter(|head| !head.calls.is_empty()) else {
+                return;
+            };
+            let pushed = (head.owner, head.calls, sessions_waiting(state));
+            if self.pushed.as_ref() == Some(&pushed) {
+                return;
+            }
+            let label = match pushed.0 {
+                Owner::Root(_) => None,
+                Owner::Child(id) => Some(session_label(state, id).unwrap_or("Subagent").to_owned()),
+            };
+            (pushed, label)
         };
         self.set_calls(label.as_deref(), pushed.2, &pushed.1);
         self.pushed = Some(pushed);

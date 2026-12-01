@@ -37,7 +37,7 @@ fn ticks_inside_the_window_keep_the_exit_prompt() {
     ctrl_c(&mut model);
 
     clock.advance(Duration::from_millis(1499));
-    model.update(UiMsg::Tick);
+    model.handle_event(vec![(UiMsg::Tick)]);
 
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
 }
@@ -48,7 +48,7 @@ fn ticks_past_the_window_restore_the_mode_line() {
     ctrl_c(&mut model);
 
     clock.advance(Duration::from_millis(1500));
-    model.update(UiMsg::Tick);
+    model.handle_event(vec![(UiMsg::Tick)]);
 
     assert_eq!(
         mode_line_text(&model),
@@ -150,7 +150,7 @@ fn a_mode_change_while_armed_shows_once_the_window_ends() {
     assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
 
     clock.advance(Duration::from_millis(1500));
-    model.update(UiMsg::Tick);
+    model.handle_event(vec![(UiMsg::Tick)]);
     assert_eq!(
         mode_line_text(&model),
         "  ⏵⏵ plan mode (shift+tab to cycle)"

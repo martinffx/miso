@@ -101,7 +101,7 @@ pub(super) fn toggle_todos_to_focus<T: MisoTerminal>(model: &mut Runtime<T>) {
                 modifiers: tuirealm::event::KeyModifiers::CONTROL,
             },
         ));
-    model.process_realm_messages(msg.into_iter().collect());
+    model.handle_event(msg.into_iter().collect());
 }
 
 pub(super) fn send_key<T: MisoTerminal>(model: &mut Runtime<T>, code: tuirealm::event::Key) {
@@ -123,7 +123,7 @@ pub(super) fn send_key_with_modifiers<T: MisoTerminal>(
     };
     let msg = model.app.get_component_mut(&target).unwrap().on(&event);
     model.forward_to_picker(&event);
-    model.process_realm_messages(msg.into_iter().collect());
+    model.handle_event(msg.into_iter().collect());
     model.sync_focus(false);
 }
 
@@ -528,7 +528,7 @@ pub(super) fn deliver_background_message<T: MisoTerminal>(model: &mut Runtime<T>
             }
         }
     };
-    model.update(msg);
+    model.handle_event(vec![msg]);
 }
 
 pub(super) fn counting_probe(
@@ -583,7 +583,7 @@ fn press_focused<T: MisoTerminal>(
     let id = *model.app.focus().unwrap();
     let event = tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent { code, modifiers });
     let msg = model.app.get_component_mut(&id).unwrap().on(&event);
-    model.process_realm_messages(msg.into_iter().collect());
+    model.handle_event(msg.into_iter().collect());
     model.sync_focus(false);
 }
 

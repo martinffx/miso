@@ -24,12 +24,12 @@ fn validation_model_can_hold_command_sink_and_agent_view_together() {
 }
 
 #[test]
-fn process_realm_messages_updates_model_without_old_msg_channel() {
+fn handle_event_updates_model_without_old_msg_channel() {
     let mut model =
         Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
 
-    model.process_realm_messages(vec![UiMsg::Tick]);
+    model.handle_event(vec![UiMsg::Tick]);
     model.request_quit();
 
     assert!(model.quit());
@@ -72,7 +72,7 @@ fn composer_height_tracks_text_line_count() {
                     modifiers: tuirealm::event::KeyModifiers::NONE,
                 },
             ));
-    model.process_realm_messages(msg.into_iter().collect());
+    model.handle_event(msg.into_iter().collect());
     let msg =
         model
             .app
@@ -84,7 +84,7 @@ fn composer_height_tracks_text_line_count() {
                     modifiers: tuirealm::event::KeyModifiers::SHIFT,
                 },
             ));
-    model.process_realm_messages(msg.into_iter().collect());
+    model.handle_event(msg.into_iter().collect());
 
     assert_eq!(
         measured(

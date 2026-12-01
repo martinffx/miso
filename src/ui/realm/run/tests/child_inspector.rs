@@ -350,7 +350,7 @@ fn key_batch(harness: &mut UiHarness, keys: &[tuirealm::event::Key]) {
                 )
             })
             .collect();
-    harness.model.process_realm_messages(msgs);
+    harness.model.handle_event(msgs);
 }
 
 #[test]

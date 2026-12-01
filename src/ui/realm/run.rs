@@ -21,10 +21,10 @@ use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::git_probe::{GitProbeFn, ProbeSchedule};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp, UiMsg};
-use crate::ui::store::agent::AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
-use crate::ui::store::screen::{Base, Keys, PromptKind, Screen};
-use crate::ui::store::turn::TurnSummary;
-use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn, write_turn};
+use crate::ui::store::screen::{Base, Keys, Screen};
+use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn};
+#[cfg(test)]
+use crate::ui::store::turn::{TurnSummary, write_turn};
 use crate::ui::store::ui::{UiAction, quit, terminal_size};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 #[cfg(test)]
@@ -95,6 +95,7 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// The turn summary: what the Activity Row shows, less the Agent being gone.
+    #[cfg(test)]
     fn turn_summary(&self) -> TurnSummary {
         self.shown_turn().summary
     }
@@ -105,6 +106,7 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// The UI writes a summary. It applies until the turn inputs change, so the last writer wins
     /// until the Session moves on.
+    #[cfg(test)]
     fn write_turn(&mut self, summary: TurnSummary) {
         write_turn(&self.agent, &self.ui, summary);
     }
@@ -133,6 +135,7 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// The draft the user is writing.
+    #[cfg(test)]
     fn composer_text(&self) -> String {
         self.composer_store.borrow().draft().to_string()
     }
@@ -167,26 +170,12 @@ impl<T: MisoTerminal> Runtime<T> {
     /// The Agent is gone: quit if nothing is left to send, else show the channel-closed error.
     /// Idempotent, so a later frame that sees the Agent still gone does nothing.
     fn on_agent_closed(&mut self) {
-        if !self.agent.borrow().is_closed() || !self.agent.borrow_mut().mark_closed() {
-            return;
-        }
-        self.agent.borrow_mut().abandon_awaiting();
-        steps::flush_restorations(&self.agent, &self.composer_store);
-        // Unlocks the shown question: a reply sent but never answered would stay locked.
-        if let Some(id) = steps::shown_question_id(&self.agent) {
-            let error = AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
-            self.agent.borrow_mut().fail_question(id, error);
-        }
-        if (self.composer_text().is_empty()
-            || crate::command::registry::is_quit(&self.composer_text()))
-            && steps::waiting_prompt_kind(&self.agent) != Some(PromptKind::Question)
-        {
-            self.request_quit();
-        } else if !matches!(self.turn_summary(), TurnSummary::Error(_)) {
-            self.write_turn(TurnSummary::Error(
-                AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
-            ));
-        }
+        steps::agent_closed(
+            &self.agent,
+            &self.ui,
+            &self.composer_store,
+            &self.session_turn,
+        );
     }
 
     /// Applies the published Session when it is new or changed. An unchanged Session (a frame with
@@ -258,8 +247,6 @@ impl<T: MisoTerminal> Runtime<T> {
             UiMsg::Tick => {}
             UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
         }
-        self.probe_when_work_ends();
-        self.sync_focus(false);
     }
 
     /// The Screen for the published Session and the state the Runtime owns.
@@ -299,8 +286,15 @@ impl<T: MisoTerminal> Runtime<T> {
         for msg in messages {
             self.update(msg);
         }
-        // A key may have written a summary (Ctrl-C) without sending a message.
+    }
+
+    /// One polled event: its messages, then the probe and the keyboard once. A key may have
+    /// written a summary (Ctrl-C) without sending a message, and a no-message event may still
+    /// have moved the Screen.
+    fn handle_event(&mut self, messages: Vec<UiMsg>) {
+        self.process_realm_messages(messages);
         self.probe_when_work_ends();
+        self.sync_focus(false);
     }
 
     fn drain_background_messages(&mut self) {
@@ -358,8 +352,7 @@ impl<T: MisoTerminal> Runtime<T> {
     /// while a frame that fits in the interval still leaves the next Tick room to draw.
     fn frame_or_wake(&mut self, messages: Vec<UiMsg>) -> io::Result<()> {
         let frame = messages.contains(&UiMsg::Tick) && self.tick_frame_due();
-        self.process_realm_messages(messages);
-        self.sync_focus(false); // a no-message event may still have moved the Screen
+        self.handle_event(messages);
         if frame {
             self.draw_frame()?;
             // Read after the draw, so the Ticks that queued while it ran are merged into it.
