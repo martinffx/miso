@@ -10,6 +10,7 @@ use std::io;
 use ratatui::layout::Rect;
 
 use super::components::Composer;
+use super::components::activity::ActivityRow;
 use super::components::agent_blocks::AgentBlocks;
 use super::components::config_prompt::ConfigPrompt;
 use super::components::permission_prompt::PermissionPrompt;
@@ -32,7 +33,7 @@ pub(super) struct Measured {
 }
 
 /// Where each prompt is mounted.
-fn prompt_id(kind: PromptKind) -> Id {
+pub(super) fn prompt_id(kind: PromptKind) -> Id {
     match kind {
         PromptKind::Question => Id::Question,
         PromptKind::Approval => Id::Approval,
@@ -40,11 +41,23 @@ fn prompt_id(kind: PromptKind) -> Id {
     }
 }
 
+/// The mounted `C` under `id`. Every `Id` is mounted with its one type at build, so a miss is a
+/// wiring bug: it asserts in a debug build and reads as absent in a release one.
+pub(super) fn component_mut<C: 'static>(app: &mut RealmApp, id: Id) -> Option<&mut C> {
+    let component = app
+        .get_component_mut(&id)
+        .and_then(|component| component.as_any_mut().downcast_mut::<C>());
+    debug_assert!(
+        component.is_some(),
+        "{id:?} is not mounted as {}",
+        std::any::type_name::<C>()
+    );
+    component
+}
+
 /// The mounted `C` under `id`, asked for its rows; 0 when it is not mounted.
-fn rows_of<C: Measure + 'static>(app: &mut RealmApp, id: Id, width: u16, budget: u16) -> u16 {
-    app.get_component_mut(&id)
-        .and_then(|component| component.as_any_mut().downcast_mut::<C>())
-        .map_or(0, |component| component.desired_height(width, budget))
+fn rows_of<C: Measure + 'static>(app: &mut RealmApp, id: Id, width: u16) -> u16 {
+    component_mut::<C>(app, id).map_or(0, |component| component.desired_height(width))
 }
 
 /// Rows the shown prompt wants at `width`, asked once a frame (wrapping is the costly part).
@@ -54,19 +67,16 @@ pub(super) fn prompt_rows(
     width: u16,
 ) -> Option<u16> {
     Some(match prompt? {
-        PromptKind::Approval => rows_of::<PermissionPrompt>(app, Id::Approval, width, 0),
-        PromptKind::Question => rows_of::<QuestionPrompt>(app, Id::Question, width, 0),
-        PromptKind::Config => rows_of::<ConfigPrompt>(app, Id::Config, width, 0),
+        PromptKind::Approval => rows_of::<PermissionPrompt>(app, Id::Approval, width),
+        PromptKind::Question => rows_of::<QuestionPrompt>(app, Id::Question, width),
+        PromptKind::Config => rows_of::<ConfigPrompt>(app, Id::Config, width),
     })
 }
 
 /// What the open picker takes from the layout; a Modal also hides the Composer.
 fn picker_footer(app: &mut RealmApp, width: u16) -> Option<PickerFooter> {
-    let picker = app
-        .get_component_mut(&Id::Picker)?
-        .as_any_mut()
-        .downcast_mut::<Picker>()?;
-    let body_rows = picker.desired_height(width, 0);
+    let picker = component_mut::<Picker>(app, Id::Picker)?;
+    let body_rows = picker.desired_height(width);
     (body_rows > 0).then(|| PickerFooter {
         modal: picker.is_modal(),
         body_rows,
@@ -78,22 +88,22 @@ pub(super) fn measure(
     app: &mut RealmApp,
     prompt: Option<PromptKind>,
     (width, height): (u16, u16),
-    activity_visible: bool,
 ) -> Measured {
-    let stream_lines = usize::from(rows_of::<Stream>(app, Id::Stream, width, height));
+    let stream_lines = rows_of::<Stream>(app, Id::Stream, width);
     let prompt_wanted = prompt_rows(app, prompt, width);
     let picker = picker_footer(app, width);
     let inputs = LayoutInputs {
         terminal_height: height,
-        composer_lines: usize::from(rows_of::<Composer>(app, Id::Composer, width, height)),
+        composer_lines: rows_of::<Composer>(app, Id::Composer, width),
         stream_lines,
-        activity_visible,
+        activity_visible: rows_of::<ActivityRow>(app, Id::ActivityRow, width) > 0,
         picker,
-        todo_rows: rows_of::<Checklist>(app, Id::Checklist, width, height),
+        todo_rows: rows_of::<Checklist>(app, Id::Checklist, width),
         prompt_rows: prompt_wanted,
     };
     let layout = layout::measure(inputs, |budget| {
-        rows_of::<AgentBlocks>(app, Id::AgentBlocks, width, budget)
+        component_mut::<AgentBlocks>(app, Id::AgentBlocks)
+            .map_or(0, |blocks| blocks.budgeted_height(width, budget))
     });
     Measured {
         layout,
@@ -108,7 +118,6 @@ pub(super) fn view<T: MisoTerminal>(
     terminal: &mut T,
     screen: &Screen,
     size: (u16, u16),
-    activity_visible: bool,
 ) -> io::Result<()> {
     let inspecting = matches!(screen.base, Base::Inspector(_));
     terminal.set_inspection(inspecting)?;
@@ -116,7 +125,7 @@ pub(super) fn view<T: MisoTerminal>(
         return view_inspector(app, terminal, screen.prompt, size);
     }
     let (_, height) = size;
-    let measured = measure(app, screen.prompt, size, activity_visible);
+    let measured = measure(app, screen.prompt, size);
     let (metrics, picker) = (measured.layout, measured.picker);
     let prompt_wanted = measured.prompt_wanted.unwrap_or(0);
     let prompt_rows = prompt_wanted.min(layout::PROMPT_MAX_HEIGHT);

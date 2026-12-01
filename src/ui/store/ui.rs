@@ -15,7 +15,7 @@ use std::time::Instant;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use uuid::Uuid;
 
-mod transcript;
+mod stream_section;
 
 /// The size used until the terminal has been read, and when it cannot be.
 pub(crate) const FALLBACK_TERMINAL_SIZE: (u16, u16) = (0, 24);
@@ -494,13 +494,13 @@ pub(crate) fn picker_providers(state: &UiState) -> Option<Arc<Vec<ProviderEntry>
     }
 }
 
-/// The reducer state, and the transcript beside it: the Stream Section renders at the state's
+/// The reducer state, and the Stream Section beside it: it renders at the state's
 /// width, theme and phase, and tracks what is in scrollback.
 #[derive(Default)]
 pub struct UiStore {
     state: UiState,
-    transcript: StreamSection,
-    /// Whether the root Session has a running reasoning item, so the transcript reads the
+    stream_section: StreamSection,
+    /// Whether the root Session has a running reasoning item, so the Stream Section reads the
     /// animation phase; scanned once per root turns vector, not once per frame.
     root_needs_tick: TickReprojectionMemo,
 }

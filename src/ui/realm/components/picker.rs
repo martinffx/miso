@@ -685,7 +685,7 @@ impl Picker {
 impl Measure for Picker {
     /// Rows the picker wants: a row per match, at least one while it is open; none when closed.
     /// Help has a fixed body.
-    fn desired_height(&mut self, _width: u16, _budget: u16) -> u16 {
+    fn desired_height(&mut self, _width: u16) -> u16 {
         match self.shown() {
             None => 0,
             Some(open) => {

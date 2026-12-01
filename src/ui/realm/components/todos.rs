@@ -180,7 +180,7 @@ impl Checklist {
 }
 
 impl Measure for Checklist {
-    fn desired_height(&mut self, width: u16, _budget: u16) -> u16 {
+    fn desired_height(&mut self, width: u16) -> u16 {
         let props = checklist_props(&self.agent, &self.ui, &self.ui.borrow().select(theme));
         self.rows.desired_height(&props, width)
     }
@@ -332,13 +332,13 @@ mod tests {
     #[test]
     fn it_measures_its_header_and_wrapped_rows_at_the_width() {
         let mut fixture = Fixture::new(Vec::new());
-        assert_eq!(fixture.checklist.desired_height(80, 0), 0, "no todos");
+        assert_eq!(fixture.checklist.desired_height(80), 0, "no todos");
         fixture.set_todos(vec![item("one", TodoStatus::Todo)]);
-        assert_eq!(fixture.checklist.desired_height(80, 0), 2, "header and row");
+        assert_eq!(fixture.checklist.desired_height(80), 2, "header and row");
         fixture.set_todos(wrapped_todos());
         fixture.toggle();
-        let narrow = fixture.checklist.desired_height(6, 0);
-        let wide = fixture.checklist.desired_height(80, 0);
+        let narrow = fixture.checklist.desired_height(6);
+        let wide = fixture.checklist.desired_height(80);
         assert!(narrow > wide, "wrapping adds rows: {narrow} vs {wide}");
     }
 

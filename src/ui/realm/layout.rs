@@ -9,10 +9,10 @@ use ratatui::layout::{Constraint, Direction, Rect};
 /// A component that knows how many rows it wants. The layout asks it, once a frame, before any
 /// component draws; a draw writes nothing but its own clamp.
 pub(super) trait Measure {
-    /// Rows wanted at `width`, 0 when there is nothing to show. `budget` is the rows the layout
-    /// can spare; a component that fills what it is given (the agent blocks) answers within it,
-    /// the rest ignore it. The Composer answers in lines of text, without its border.
-    fn desired_height(&mut self, width: u16, budget: u16) -> u16;
+    /// Rows wanted at `width`, 0 when there is nothing to show. The Composer answers in lines of
+    /// text, without its border. The agent blocks fill what the layout can spare, so they take a
+    /// budget through their own method instead.
+    fn desired_height(&mut self, width: u16) -> u16;
 }
 
 /// Rows the stream keeps at least, however little room there is.
@@ -43,8 +43,8 @@ pub(super) struct PickerFooter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LayoutInputs {
     pub terminal_height: u16,
-    pub composer_lines: usize,
-    pub stream_lines: usize,
+    pub composer_lines: u16,
+    pub stream_lines: u16,
     pub activity_visible: bool,
     pub picker: Option<PickerFooter>,
     /// Rows the Checklist wants.
@@ -198,14 +198,13 @@ fn footer_rows(
 }
 
 fn composer_height(
-    line_count: usize,
+    line_count: u16,
     terminal_height: u16,
     activity_visible: bool,
     status: u16,
     mode_line: u16,
 ) -> u16 {
-    let preferred_height = u16::try_from(line_count)
-        .unwrap_or(u16::MAX)
+    let preferred_height = line_count
         .saturating_add(COMPOSER_BORDER_HEIGHT)
         .max(MIN_COMPOSER_HEIGHT);
     let reserved_height = rows_above_composer(activity_visible) + status + mode_line;
@@ -248,9 +247,7 @@ fn pass(inputs: &LayoutInputs, terminal_height: u16) -> Layout {
         .todo_rows
         .min(terminal_height.saturating_sub(reserved_height + MIN_STREAM_HEIGHT));
     let reserved_height = reserved_height + todo_height;
-    let desired_stream_height = u16::try_from(inputs.stream_lines)
-        .unwrap_or(u16::MAX)
-        .max(MIN_STREAM_HEIGHT);
+    let desired_stream_height = inputs.stream_lines.max(MIN_STREAM_HEIGHT);
     let viewport_height = reserved_height
         .saturating_add(desired_stream_height)
         .min(terminal_height);

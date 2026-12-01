@@ -463,14 +463,14 @@ fn a_reopened_prompt_measures_its_fresh_panel_before_any_draw() {
     go_to(&mut rig, 1);
     rig.tap(Key::Enter);
     rig.draw();
-    let on_the_list = rig.prompt.desired_height(80, 24);
+    let on_the_list = rig.prompt.desired_height(80);
 
     rig.ui.borrow_mut().dispatch(UiAction::CloseConfig);
     rig.ui
         .borrow_mut()
         .dispatch(UiAction::OpenConfig(providers()));
     // No draw in between: the measure alone rebuilds the panel on its first tab.
-    let fresh = rig.prompt.desired_height(80, 24);
+    let fresh = rig.prompt.desired_height(80);
     assert_ne!(fresh, on_the_list);
     let screen = rig.draw();
     assert!(!shows(&screen, "signed in"), "{screen:?}");

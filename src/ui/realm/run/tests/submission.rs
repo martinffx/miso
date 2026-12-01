@@ -113,7 +113,7 @@ fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("newer".into()));
     assert_eq!(activity_text(&model), "Reading files...");
-    assert!(model.activity_visible());
+    assert!(model.activity_row_props().visible());
     ctrl_c(&mut model);
     assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
     assert_eq!(model.composer_text(), "newer");

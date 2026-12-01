@@ -142,7 +142,7 @@ impl Scene {
             &self.agent.borrow(),
             &self.ui.borrow(),
             &self.composer.borrow(),
-            &shown,
+            &shown.summary,
             press,
         )
     }

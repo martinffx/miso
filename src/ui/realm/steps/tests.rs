@@ -73,7 +73,7 @@ fn between(previous: Option<&Session>, now: &Session) -> Moved {
         replaced: new_session(previous, now),
         checklist: checklist_collapses(previous, now),
         agents: agents(previous, now),
-        prompts: prompts(previous, now),
+        prompts: agents(previous, now).delivery,
         submission: submission(previous, now),
         restorations: restorations(previous, now),
         prompt_failures: prompt_failures(previous, now),

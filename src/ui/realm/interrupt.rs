@@ -4,11 +4,10 @@ use crate::agent::protocol::Decision;
 use crate::agent::types::ItemId;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::prompts::{self, Interrupt};
-use crate::ui::realm::steps;
 use crate::ui::store::agent::{agent_error, agent_gone, awaiting, prompt_head};
 use crate::ui::store::screen::waiting_prompt;
 use crate::ui::store::turn::{
-    SessionTurn, SessionTurnMemo, ShownTurn, TurnAction, TurnState, TurnSummary, shown_turn,
+    SessionTurn, SessionTurnMemo, TurnAction, TurnState, TurnSummary, shown_turn, write_turn,
 };
 use crate::ui::store::ui::{UiAction, exit_armed};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
@@ -47,7 +46,7 @@ pub(crate) fn interrupt_action(
     agent: &AgentStore,
     ui: &UiStore,
     composer: &ComposerStore,
-    shown: &ShownTurn,
+    shown: &TurnSummary,
     press: Press,
 ) -> InterruptAction {
     let head = prompt_head(agent.state());
@@ -57,17 +56,11 @@ pub(crate) fn interrupt_action(
         Interrupt::Cancel(session_id) => return InterruptAction::CancelTurn(session_id),
         Interrupt::Deny(ids) => return InterruptAction::DenyCalls(ids),
     }
-    let active = |summary: &TurnSummary| {
-        matches!(
-            summary,
-            TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
-        )
-    };
     let has_active_work = awaiting(agent.state()).is_some()
         || agent
             .root()
-            .is_some_and(|session| active(&SessionTurn::of(session).summary))
-        || active(&shown.summary);
+            .is_some_and(|session| SessionTurn::of(session).summary.is_active())
+        || shown.is_active();
     if has_active_work && !agent_gone(agent.state()) {
         InterruptAction::CancelWork
     } else if !composer.draft().is_empty() {
@@ -145,7 +138,7 @@ impl Interrupter {
             &self.agent.borrow(),
             &self.ui.borrow(),
             &self.composer.borrow(),
-            &shown,
+            &shown.summary,
             press,
         );
         self.carry_out(action, now);
@@ -187,7 +180,7 @@ impl Interrupter {
         self.ui
             .borrow_mut()
             .dispatch(UiAction::Turn(TurnAction::Hold(Some(ordinal))));
-        steps::write_turn(&self.agent, &self.ui, TurnSummary::Interrupted);
+        write_turn(&self.agent, &self.ui, TurnSummary::Interrupted);
         self.ui.borrow_mut().dispatch(UiAction::DisarmExit);
     }
 }

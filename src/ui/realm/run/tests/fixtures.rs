@@ -171,7 +171,7 @@ pub(super) fn picker_rows<T: MisoTerminal>(model: &mut Runtime<T>) -> u16 {
     model
         .component_mut::<Picker>(Id::Picker)
         .unwrap()
-        .desired_height(80, 24)
+        .desired_height(80)
 }
 
 /// A File Reference search numbered `generation` finds `files`; the next Tick takes them in.
@@ -302,7 +302,7 @@ pub(super) fn sync_agent_blocks<T: MisoTerminal>(model: &mut Runtime<T>, width: 
     model
         .component_mut::<AgentBlocks>(Id::AgentBlocks)
         .unwrap()
-        .desired_height(width, 10);
+        .budgeted_height(width, 10);
 }
 
 /// The agent blocks' projection cache, as the last measure left it.
@@ -719,7 +719,7 @@ use crate::ui::realm::layout::{Layout, LayoutInputs, PickerFooter};
 /// checklist and no prompt, through the one entry point `layout::measure`.
 pub(super) fn measured(
     height: u16,
-    composer_lines: usize,
+    composer_lines: u16,
     activity_visible: bool,
     picker: Option<PickerFooter>,
 ) -> Layout {

@@ -14,13 +14,9 @@ fn textarea_has_no_status_bar() {
 #[test]
 fn it_measures_the_lines_of_the_draft() {
     let mut composer = Composer::detached();
-    assert_eq!(
-        composer.desired_height(80, 24),
-        1,
-        "an empty draft is a line"
-    );
+    assert_eq!(composer.desired_height(80), 1, "an empty draft is a line");
     load(&mut composer, "one\ntwo\nthree");
-    assert_eq!(composer.desired_height(80, 24), 3);
+    assert_eq!(composer.desired_height(80), 3);
 }
 
 #[test]

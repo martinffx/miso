@@ -17,7 +17,7 @@ fn an_interrupt_survives_an_unrelated_child_publish() {
     model.publish_child(Session::default());
 
     assert_eq!(activity_text(&model), "interrupted");
-    assert!(model.activity_visible());
+    assert!(model.activity_row_props().visible());
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn a_delta_published_while_the_agent_drains_a_cancelled_stream_keeps_interrupted
     // The Session catches up with the cancel: the cancelled turn settles, the override is released.
     settle_cancelled_turn_then_finish(&mut model);
     assert_eq!(activity_text(&model), "");
-    assert!(!model.activity_visible());
+    assert!(!model.activity_row_props().visible());
 }
 
 fn user_turn_with(status: UserTurnStatus) -> Turn {

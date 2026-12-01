@@ -616,8 +616,7 @@ impl<T: MisoTerminal> Runtime<T> {
     /// The frame's layout at `width` by `height`, as the App view measures it.
     pub(super) fn layout_at(&mut self, width: u16, height: u16) -> Layout {
         let prompt = self.screen().prompt;
-        let activity_visible = self.activity_visible();
-        app::measure(&mut self.app, prompt, (width, height), activity_visible).layout
+        app::measure(&mut self.app, prompt, (width, height)).layout
     }
 
     /// Rows the shown prompt wants at `width`.

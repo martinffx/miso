@@ -441,7 +441,7 @@ impl Composer {
 
 impl Measure for Composer {
     /// Lines in the draft, never fewer than one; the layout adds the border.
-    fn desired_height(&mut self, _width: u16, _budget: u16) -> u16 {
+    fn desired_height(&mut self, _width: u16) -> u16 {
         u16::try_from(self.store.borrow().line_count()).unwrap_or(u16::MAX)
     }
 }

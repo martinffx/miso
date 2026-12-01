@@ -229,7 +229,7 @@ fn input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick() {
         activity_text(&model),
         format!("error: {}", crate::input_limits::INPUT_LIMIT_ERROR)
     );
-    assert!(model.activity_visible());
+    assert!(model.activity_row_props().visible());
 }
 
 #[test]

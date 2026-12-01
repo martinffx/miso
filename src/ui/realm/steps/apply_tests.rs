@@ -55,16 +55,7 @@ impl Rig {
     /// What a frame does with the Session: the steps, then the shown-prompt step that follows
     /// them when the keys are derived.
     fn observe(&mut self) -> bool {
-        self.agent.borrow_mut().pin_root();
-        let session = self.agent.borrow().select(Session::clone).unwrap();
-        let previous = self.observed.replace(session.clone());
-        let refocus = apply(
-            previous.as_ref(),
-            &session,
-            &self.agent,
-            &self.ui,
-            &self.composer,
-        );
+        let refocus = observe(&mut self.observed, &self.agent, &self.ui, &self.composer);
         shown_prompt(&self.agent, &self.ui);
         refocus
     }

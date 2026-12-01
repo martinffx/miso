@@ -533,7 +533,7 @@ fn todo_picker_precedence_and_resize_preserve_usable_layout() {
         model.draw();
         assert!(model.terminal.as_ref().unwrap().last_height <= height);
         assert_eq!(model.composer_text(), "first\nsecond\nthird");
-        model.ui.borrow_mut().show_transcript_for_test(
+        model.ui.borrow_mut().show_stream_section_for_test(
             std::sync::Arc::new(crate::ui::views::projection::RenderedSession::from_lines(
                 vec![Line::from("line"); 100],
             )),

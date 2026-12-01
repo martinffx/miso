@@ -1,6 +1,7 @@
 //! The Activity Row Component: one line saying what the UI is busy with, or why it stopped.
 
 use crate::ui::component::Memo;
+use crate::ui::realm::layout::{ACTIVITY_HEIGHT, Measure};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{agent_error, agent_gone, awaiting};
 use crate::ui::store::turn::TurnSummary;
@@ -77,6 +78,17 @@ impl ActivityRow {
         Arc::clone(self.text.get(props, |props| {
             SafeText::from_raw(&props.text()).into_string().into()
         }))
+    }
+}
+
+impl Measure for ActivityRow {
+    /// One row while the row has something to say, else none.
+    fn desired_height(&mut self, _width: u16) -> u16 {
+        if activity_props(&self.agent, &self.ui, &self.session_turn).visible() {
+            ACTIVITY_HEIGHT
+        } else {
+            0
+        }
     }
 }
 

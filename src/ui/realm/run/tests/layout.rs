@@ -52,7 +52,13 @@ fn composer_height_tracks_text_line_count() {
             .unwrap();
 
     assert_eq!(
-        measured(24, model.composer_store.borrow().line_count(), false, None).composer_height,
+        measured(
+            24,
+            model.composer_store.borrow().line_count() as u16,
+            false,
+            None
+        )
+        .composer_height,
         3
     );
     let msg =
@@ -81,7 +87,13 @@ fn composer_height_tracks_text_line_count() {
     model.process_realm_messages(msg.into_iter().collect());
 
     assert_eq!(
-        measured(24, model.composer_store.borrow().line_count(), false, None).composer_height,
+        measured(
+            24,
+            model.composer_store.borrow().line_count() as u16,
+            false,
+            None
+        )
+        .composer_height,
         4
     );
 }
