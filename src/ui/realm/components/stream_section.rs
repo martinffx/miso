@@ -1,16 +1,16 @@
 //! The Stream Component: the live tail of the stream section, the lines not yet in scrollback.
 //!
-//! The Model plans the section and commits stable lines to scrollback in `commit_transcript`
-//! (ADR-0009); that state is shared with this Component, which only draws the tail that fits its
-//! area and keeps the tail in a `Memo`.
+//! The UI Store's transcript plans the section and commits stable lines to scrollback
+//! (ADR-0009); this Component selects its live tail, draws what fits its area and keeps the tail
+//! in a `Memo`.
 
 use crate::identity::Same;
 use crate::ui::component::Memo;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::theme;
 use crate::ui::store::{Shared, UiStore};
+use crate::ui::views::StreamProps;
 use crate::ui::views::projection::visible_tail;
-use crate::ui::views::{StreamProps, StreamSection};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
@@ -39,16 +39,13 @@ impl Same for TailKey {
 /// The Stream Component. The commit does not depend on its area: lines the area hides stay
 /// uncommitted.
 pub(crate) struct Stream {
-    section: Shared<StreamSection>,
     ui: Shared<UiStore>,
     tail: Memo<TailKey, Arc<[Line<'static>]>>,
 }
 
 impl Stream {
-    /// `section` is shared with the Model, which plans it and commits its stable lines.
-    pub fn new(section: Shared<StreamSection>, ui: Shared<UiStore>) -> Self {
+    pub fn new(ui: Shared<UiStore>) -> Self {
         Self {
-            section,
             ui,
             tail: Memo::new(),
         }
@@ -59,7 +56,7 @@ impl Stream {
     /// tail is the same `Arc`.
     pub(crate) fn tail(&mut self, height: u16) -> Arc<[Line<'static>]> {
         let key = TailKey {
-            props: self.section.borrow().props(&self.ui.borrow().select(theme)),
+            props: self.ui.borrow().live_tail(),
             height,
         };
         Arc::clone(self.tail.get(key, |key| {
@@ -106,6 +103,7 @@ mod tests {
     use super::*;
     use crate::ui::store::ui::{ActiveTheme, UiAction};
     use crate::ui::theme::UiTheme;
+    use crate::ui::views::StreamSection;
     use crate::ui::views::projection::RenderedSession;
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -120,10 +118,8 @@ mod tests {
 
     fn component(rendered: Arc<RenderedSession>, cursor: usize, theme: UiTheme) -> Stream {
         let ui = Shared::<UiStore>::default();
-        let mut component = Stream::new(
-            Shared::new(StreamSection::showing_for_test(rendered, cursor)),
-            ui,
-        );
+        *ui.borrow_mut().transcript_mut() = StreamSection::showing_for_test(rendered, cursor);
+        let mut component = Stream::new(ui);
         component.set_theme(theme);
         component
     }
@@ -275,8 +271,9 @@ mod tests {
         );
 
         component
-            .section
+            .ui
             .borrow_mut()
+            .transcript_mut()
             .set_committed_line_cursor_for_test(3);
         assert_eq!(
             rows(&draw_buffer(&mut component, 3)),

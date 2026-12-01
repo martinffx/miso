@@ -45,13 +45,9 @@ use crate::ui::store::ui::{
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, name_for};
-use crate::ui::views::agent_header::{SessionTurns, TickReprojectionMemo};
 use crate::ui::views::banner;
 use crate::ui::views::footer::GitSnapshot;
-use crate::ui::views::projection::render_session_lines_with_style_and_tick;
-use crate::ui::views::{
-    ActivityProps, AgentBlocksView, ChecklistView, PermissionsSources, StreamSection, SyncInputs,
-};
+use crate::ui::views::{ActivityProps, AgentBlocksView, ChecklistView, PermissionsSources};
 use layout::{Layout, LayoutInputs, PickerFooter};
 use ratatui::layout::Rect;
 use reported_failures::ReportedFailures;
@@ -147,12 +143,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// for the pickers and restorations.
     composer_store: Shared<ComposerStore>,
     reported_failures: ReportedFailures,
-    /// The Stream Section: the Model plans it and commits its stable lines to scrollback; its
-    /// Component draws the live tail.
-    stream: Shared<StreamSection>,
-    /// Whether the root Session has a running reasoning item, so the Stream Section reads the
-    /// animation phase; scanned once per root turns vector, not once per frame.
-    root_needs_tick: TickReprojectionMemo,
     /// What the Session says about the turn, scanned once per root and shared with the Activity
     /// Row. The turn summary itself is derived (`store::turn`); its history lives in the UI Store.
     session_turn: Shared<SessionTurnMemo>,
@@ -287,8 +277,6 @@ impl<T: MisoTerminal> Model<T> {
             agent_blocks: Shared::default(),
             composer_store,
             reported_failures: ReportedFailures::default(),
-            stream: Shared::default(),
-            root_needs_tick: TickReprojectionMemo::default(),
             session_turn,
             animation_start: (opts.clock)(),
             git_probe: parts.git_probe,
@@ -345,7 +333,7 @@ impl<T: MisoTerminal> Model<T> {
         )?;
         self.app.mount(
             Id::Stream,
-            Box::new(Stream::new(self.stream.clone(), self.ui.clone())),
+            Box::new(Stream::new(self.ui.clone())),
             Vec::new(),
         )?;
         self.app.mount(
@@ -872,24 +860,10 @@ impl<T: MisoTerminal> Model<T> {
             tracing::warn!(%error, "failed to leave agent inspector");
             return;
         }
-        let theme = self.theme();
-        let inputs = SyncInputs {
-            session,
-            theme: &theme,
-            width: self.terminal_width(),
-            thinking_tick: if *self.root_needs_tick.get(
-                SessionTurns::of(session),
-                SessionTurns::need_tick_reprojection,
-            ) {
-                self.phase()
-            } else {
-                0
-            },
-        };
         let terminal = self.terminal.as_mut();
-        self.stream
+        self.ui
             .borrow_mut()
-            .sync(&inputs, |lines| match terminal {
+            .commit(session, |lines| match terminal {
                 Some(terminal) => terminal.insert_history(lines),
                 None => Ok(()),
             });
@@ -1393,20 +1367,12 @@ impl<T: MisoTerminal> Model<T> {
             return;
         };
 
-        let rendered = render_session_lines_with_style_and_tick(
-            &session,
-            &self.theme(),
-            self.terminal_width(),
-            self.phase(),
-        );
         let Some(terminal) = self.terminal.as_mut() else {
             return;
         };
-        self.stream
+        self.ui
             .borrow_mut()
-            .flush_stable(session.id(), &rendered, |lines| {
-                terminal.insert_history(lines)
-            });
+            .flush_stable(&session, |lines| terminal.insert_history(lines));
     }
 
     /// Draws one frame from the props `prepare_frame` handed over; it changes nothing on the Model, only a component's own state (a clamped scroll).
@@ -1438,7 +1404,7 @@ impl<T: MisoTerminal> Model<T> {
         let metrics = self.layout_with_prompt(
             terminal_width,
             terminal_height,
-            self.stream.borrow().live_line_count(),
+            self.ui.borrow().live_line_count(),
             wanted,
         );
         let permissions_open = screen.base == Base::Permissions;

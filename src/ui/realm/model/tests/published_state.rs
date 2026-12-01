@@ -408,7 +408,7 @@ fn after_a_clear_the_new_sessions_streamed_lines_reach_scrollback_and_the_old_on
         ));
     }
     model.publish(old.clone());
-    assert!(model.stream.borrow().committed_line_cursor() > 4);
+    assert!(model.ui.borrow().transcript().committed_line_cursor() > 4);
 
     // `/clear`: a new Session starts streaming, then settles.
     let mut fresh = Session::new();

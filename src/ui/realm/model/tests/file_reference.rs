@@ -193,7 +193,7 @@ fn picker_state_changes_do_not_affect_projection_state() {
             .unwrap();
     model.publish(session);
     let before_projection = (
-        model.stream.borrow().committed_line_cursor(),
+        model.ui.borrow().transcript().committed_line_cursor(),
         live_text(&model),
     );
 
@@ -202,7 +202,7 @@ fn picker_state_changes_do_not_affect_projection_state() {
 
     assert_eq!(
         (
-            model.stream.borrow().committed_line_cursor(),
+            model.ui.borrow().transcript().committed_line_cursor(),
             live_text(&model)
         ),
         before_projection

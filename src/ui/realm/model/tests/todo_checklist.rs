@@ -176,7 +176,7 @@ fn a_draw_clamps_the_checklist_scroll_itself_so_a_resize_back_does_not_drift() {
 
 fn row_strings_of_todos(model: &Model<FakeTerminal>) -> Vec<String> {
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let metrics = model.measure_layout(width, height, model.stream.borrow().live_line_count());
+    let metrics = model.measure_layout(width, height, model.ui.borrow().live_line_count());
     let areas = metrics.areas(ratatui::layout::Rect::new(
         0,
         0,

@@ -208,7 +208,7 @@ pub(super) fn finish_file_search<T: MisoTerminal>(model: &mut Model<T>, files: &
 pub(super) fn rendered_todos(model: &mut Model<FakeTerminal>) -> Vec<String> {
     model.draw();
     let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let metrics = model.measure_layout(width, height, model.stream.borrow().live_line_count());
+    let metrics = model.measure_layout(width, height, model.ui.borrow().live_line_count());
     let areas = metrics.areas(ratatui::layout::Rect::new(
         0,
         0,

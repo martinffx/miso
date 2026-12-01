@@ -264,7 +264,8 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
     }
     // A rebuild replaces the cached `Arc`, so pointer identity is the
     // observable "was this re-rendered" signal (no `#[cfg(test)]` counter).
-    let cached = |model: &Model<FakeTerminal>| Arc::clone(model.stream.borrow().rendered());
+    let cached =
+        |model: &Model<FakeTerminal>| Arc::clone(model.ui.borrow().transcript().rendered());
     let built = cached(&model);
     // Idle ticks and a screen-height-only change leave the rendered content
     // untouched: the cache is keyed on width/theme/thinking-tick, not height.

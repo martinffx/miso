@@ -206,7 +206,7 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
         .push(assistant_turn("hello from stream", TurnStatus::Finalized));
     model.publish(session);
     let before_projection = (
-        model.stream.borrow().committed_line_cursor(),
+        model.ui.borrow().transcript().committed_line_cursor(),
         live_text(&model),
     );
     open_command_picker(&mut model);
@@ -215,7 +215,7 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
 
     assert_eq!(
         (
-            model.stream.borrow().committed_line_cursor(),
+            model.ui.borrow().transcript().committed_line_cursor(),
             live_text(&model)
         ),
         before_projection
