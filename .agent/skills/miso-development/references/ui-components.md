@@ -8,7 +8,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | --- | --- |
 | `Memo`, `ScrollList` (miso-free kit) | `src/ui/component/memo.rs`, `src/ui/component/scroll_list.rs` |
 | `AgentStore` (pinned root, named actions that send each `Command`, Agent-gone error; slices: `prompts.rs`, `children.rs`, `submission.rs`) | `src/ui/store/agent.rs`, `src/ui/store/agent/` |
-| `UiStore` (reducer: `UiState`, `UiAction`, selectors) | `src/ui/store/ui.rs` |
+| `UiStore` (reducer: `UiState`, `UiAction`, selectors) | `src/ui/store/ui.rs` (picker slice: `ui/picker.rs`) |
 | `Shared<S>` handle | `src/ui/store.rs` |
 | `Screen { base, prompt, keys }` | `src/ui/store/screen.rs` |
 | Derived turn summary (`shown_turn`, `TurnState`) | `src/ui/store/turn.rs` |
@@ -18,9 +18,9 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | Runtime: terminal, Application, store handles, clock, the 16 ms frame loop (`begin_frame`, `observe_agent`, `observe_session`, `prepare_frame`, `sync_focus`, `view`); startup metadata; mounting | `src/ui/realm/run.rs`, `run/build.rs`, `run/startup.rs` |
 | App view (`Measure`, `measure`, `view`) and the root layout (`Layout`) | `src/ui/realm/app.rs`, `src/ui/realm/layout.rs` |
 | Interrupt order (`interrupt_action`, `Interrupter`) | `src/ui/realm/interrupt.rs` |
-| Picker: Composer Pickers (`/`, `@`) and Modals (help, agents, models, modes, themes, providers; take the keys from the Screen) | `src/ui/realm/components/picker.rs`, `picker/modal.rs` |
+| Picker: Composer Pickers (`/`, `@`) and Modals (help, agents, models, modes, themes, providers; take the keys from the Screen) | `src/ui/realm/components/picker.rs`, `picker/composer_picker.rs`, `picker/modal.rs` |
 | `UiMsg` (only `Tick` and `GitProbeFinished`), `Id`, `RealmApp` (`NoUserEvent`: no custom user event) | `src/ui/realm/types.rs` |
-| Prompt queue and ownership types (held by the Agent Store's prompts slice) | `src/ui/realm/prompts.rs` |
+| Prompt queue and ownership types (`PromptQueue`, `PromptHead`, `Owner`, `WaitingKind`; held by the Agent Store's prompts slice) | `src/ui/store/agent/prompt_queue.rs`; the interrupt a prompt takes is `src/ui/realm/prompts.rs` |
 | Child sessions and the inspector's state | the children are the Agent Store's (`src/ui/store/agent/children.rs`); the hidden and inspected children are UI Store facts; `src/ui/realm/agents.rs` holds the pure picker rows and inspector props |
 | Theme | `src/ui/theme.rs`; the active theme is a UI Store fact (`ActiveTheme`) that components read in their draw and the Composer selects it too |
 | Composer Store: the draft, the cursor, Composer History and the argument hint; every writer of the draft goes through it | `src/ui/store/composer.rs` (`history.rs`) |
@@ -60,7 +60,7 @@ reads it too. The Runtime gets mount and frame wiring only.
 
 UI prompt (a question or approval panel):
 
-1. Panels are components in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted directly; `config_prompt.rs` is the Config Prompt (`ConfigPrompt`, also mounted directly): four `PromptTab`s of forms that send `Command::SetSetting`; `permissions.rs` is the `/permissions` panel). Ownership is in `src/ui/realm/prompts.rs` (`Owner`, `PromptQueue`).
+1. Panels are components in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted directly; `config_prompt.rs` is the Config Prompt (`ConfigPrompt`, also mounted directly): four `PromptTab`s of forms that send `Command::SetSetting`; `permissions.rs` is the `/permissions` panel). Ownership is in `src/ui/store/agent/prompt_queue.rs` (`Owner`, `PromptQueue`); hot selectors use `waiting_kind`, not `prompt_head`, which copies the head.
 2. The prompt's arming and dwell are the prompt's own state, against the `Clock`.
 3. Who has the keys is `Screen::keys`, derived in `src/ui/store/screen.rs` (a prompt band, once shown, has the keys and replaces the Composer; there is no Ctrl-O handoff).
 4. Outcomes leave as `Command`s; test through `UiHarness` with a scripted Session.

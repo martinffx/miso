@@ -526,7 +526,10 @@ fn the_first_frame_after_a_prompt_arrives_reserves_and_draws_no_picker_before_th
             0,
             "{kind:?}: no rows reserved"
         );
-        assert!(!picker(&harness.model).is_modal(), "{kind:?}");
+        assert!(
+            !harness.model.ui.borrow().select(modal_picker_open),
+            "{kind:?}"
+        );
         assert!(!frame.contains("? for help menu"), "{kind:?}: {frame}");
         assert!(!frame.contains("/help"), "{kind:?}: {frame}");
         assert!(frame.contains("cargo publish"), "{kind:?}: {frame}");

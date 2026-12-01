@@ -407,7 +407,7 @@ impl<T: MisoTerminal> Runtime<T> {
         crate::ui::store::agent::awaiting(self.agent.borrow().state()).is_some()
     }
 
-    pub(super) fn waiting_prompt(&self) -> Option<PromptKind> {
+    pub(super) fn waiting_prompt(&self) -> Option<WaitingKind> {
         steps::waiting_prompt_kind(&self.agent)
     }
 
@@ -614,7 +614,8 @@ impl<T: MisoTerminal> Runtime<T> {
     /// The frame's layout at `width` by `height`, as the App view measures it.
     pub(super) fn layout_at(&mut self, width: u16, height: u16) -> Layout {
         let prompt = self.screen().prompt;
-        app::measure(&mut self.app, prompt, (width, height)).layout
+        let modal = self.ui.borrow().select(modal_picker_open);
+        app::measure(&mut self.app, prompt, modal, (width, height)).layout
     }
 
     /// Rows the shown prompt wants at `width`.

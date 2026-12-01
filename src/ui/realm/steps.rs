@@ -17,9 +17,10 @@ use crate::agent::protocol::{
 };
 use crate::agent::types::{PromptFailure, Session};
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
-use crate::ui::realm::types::SubmissionSource;
-use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, is_awaiting, prompt_head};
-use crate::ui::store::screen::{PromptKind, waiting_prompt};
+use crate::ui::store::agent::SubmissionSource;
+use crate::ui::store::agent::{
+    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, WaitingKind, is_awaiting, prompt_head, waiting_kind,
+};
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, TurnAction, TurnInputs, TurnState, TurnSummary, selected_turn,
     write_turn,
@@ -71,11 +72,11 @@ struct PromptMove {
 /// `now` (the Config Prompt is not counted), or `None` when it did not move. Unlike the Session
 /// steps it is gated on this cursor, because the prompt queue also moves on a decision, a reply
 /// or a failure, with no publish.
-fn prompt_moved(previous: Option<PromptKind>, now: Option<PromptKind>) -> Option<PromptMove> {
+fn prompt_moved(previous: Option<WaitingKind>, now: Option<WaitingKind>) -> Option<PromptMove> {
     (previous != now).then_some(PromptMove {
         closes_picker: previous.is_none() && now.is_some(),
-        collapses_checklist: now == Some(PromptKind::Approval)
-            && previous != Some(PromptKind::Approval),
+        collapses_checklist: now == Some(WaitingKind::Approval)
+            && previous != Some(WaitingKind::Approval),
     })
 }
 
@@ -303,7 +304,7 @@ pub(super) fn agent_closed(
     }
     let draft = composer.borrow().draft().to_string();
     if (draft.is_empty() || crate::command::registry::is_quit(&draft))
-        && waiting_prompt_kind(agent) != Some(PromptKind::Question)
+        && waiting_prompt_kind(agent) != Some(WaitingKind::Question)
     {
         ui.borrow_mut().dispatch(UiAction::Quit(true));
     } else if !matches!(
@@ -319,8 +320,8 @@ pub(super) fn agent_closed(
 }
 
 /// The approval or question the Agent waits on.
-pub(super) fn waiting_prompt_kind(agent: &Shared<AgentStore>) -> Option<PromptKind> {
-    waiting_prompt(prompt_head(agent.borrow().state()).as_ref())
+pub(super) fn waiting_prompt_kind(agent: &Shared<AgentStore>) -> Option<WaitingKind> {
+    waiting_kind(agent.borrow().state())
 }
 
 /// The question on screen.

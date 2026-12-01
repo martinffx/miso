@@ -30,17 +30,17 @@ fn todo(content: &str) -> TodoItem {
 
 #[test]
 fn a_prompt_appearing_where_none_was_closes_the_picker() {
-    for kind in [PromptKind::Approval, PromptKind::Question] {
+    for kind in [WaitingKind::Approval, WaitingKind::Question] {
         assert_eq!(
             prompt_moved(None, Some(kind)).map(|m| m.closes_picker),
             Some(true)
         );
     }
     // One prompt replacing another, or hiding, has no picker to close.
-    let replaced = prompt_moved(Some(PromptKind::Question), Some(PromptKind::Approval));
+    let replaced = prompt_moved(Some(WaitingKind::Question), Some(WaitingKind::Approval));
     assert_eq!(replaced.map(|m| m.closes_picker), Some(false));
     assert_eq!(
-        prompt_moved(Some(PromptKind::Approval), None).map(|m| m.closes_picker),
+        prompt_moved(Some(WaitingKind::Approval), None).map(|m| m.closes_picker),
         Some(false)
     );
 }
@@ -48,23 +48,23 @@ fn a_prompt_appearing_where_none_was_closes_the_picker() {
 #[test]
 fn a_question_never_collapses_the_checklist_but_an_approval_after_one_does() {
     let collapses = |previous, now| prompt_moved(previous, now).map(|m| m.collapses_checklist);
-    assert_eq!(collapses(None, Some(PromptKind::Question)), Some(false));
+    assert_eq!(collapses(None, Some(WaitingKind::Question)), Some(false));
     assert_eq!(
-        collapses(Some(PromptKind::Approval), Some(PromptKind::Question)),
+        collapses(Some(WaitingKind::Approval), Some(WaitingKind::Question)),
         Some(false)
     );
     assert_eq!(
-        collapses(Some(PromptKind::Question), Some(PromptKind::Approval)),
+        collapses(Some(WaitingKind::Question), Some(WaitingKind::Approval)),
         Some(true)
     );
-    assert_eq!(collapses(None, Some(PromptKind::Approval)), Some(true));
-    assert_eq!(collapses(Some(PromptKind::Approval), None), Some(false));
+    assert_eq!(collapses(None, Some(WaitingKind::Approval)), Some(true));
+    assert_eq!(collapses(Some(WaitingKind::Approval), None), Some(false));
 }
 
 #[test]
 fn an_unmoved_prompt_does_nothing() {
     assert_eq!(prompt_moved(None, None), None);
-    let approval = Some(PromptKind::Approval);
+    let approval = Some(WaitingKind::Approval);
     assert_eq!(prompt_moved(approval, approval), None);
 }
 

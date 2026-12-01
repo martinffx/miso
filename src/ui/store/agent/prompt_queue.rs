@@ -1,0 +1,237 @@
+//! What is waiting on the user, derived from session snapshots and nothing else.
+//!
+//! [`waiting_sessions`] is a pure function over the root snapshot and each child snapshot.
+//! [`PromptQueue`] is the only local state: the order in which sessions first had something
+//! waiting, and the decisions and replies already sent that no snapshot reflects yet.
+
+use std::collections::HashSet;
+
+use crate::agent::types::{ItemId, Session};
+
+/// Which session a prompt belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Owner {
+    Root(uuid::Uuid),
+    Child(uuid::Uuid),
+}
+
+/// One call waiting for the user's decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ApprovalCall {
+    pub tool_item_id: ItemId,
+    pub request: crate::tool::ApprovalRequest,
+}
+
+/// Every call of one session waiting for a decision, in call order.
+pub(crate) type WaitingCalls = Vec<ApprovalCall>;
+
+/// A question waiting for the user's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WaitingQuestion {
+    pub id: crate::agent::protocol::QuestionId,
+    pub request: crate::agent::question::ValidatedQuestionRequest,
+}
+
+/// What one session has waiting: its calls first, then each asked question in call order. Never
+/// empty: [`waiting_sessions`] only builds one when something waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WaitingSession {
+    pub owner: Owner,
+    pub calls: WaitingCalls,
+    pub questions: Vec<WaitingQuestion>,
+}
+
+impl WaitingSession {
+    fn item_ids(&self) -> impl Iterator<Item = ItemId> + '_ {
+        let calls = self.calls.iter().map(|call| call.tool_item_id);
+        let questions = self
+            .questions
+            .iter()
+            .map(|question| question.id.tool_item_id);
+        calls.chain(questions)
+    }
+}
+
+fn waiting_session(owner: Owner, session: &Session) -> Option<WaitingSession> {
+    let calls: WaitingCalls = session
+        .awaiting_approvals()
+        .into_iter()
+        .filter_map(|tool| {
+            Some(ApprovalCall {
+                tool_item_id: tool.id(),
+                request: tool.approval()?.clone(),
+            })
+        })
+        .collect();
+    let questions: Vec<WaitingQuestion> = session
+        .asked_questions()
+        .into_iter()
+        .map(|(tool_item_id, request)| WaitingQuestion {
+            id: crate::agent::protocol::QuestionId {
+                session_id: session.id(),
+                tool_item_id,
+            },
+            request,
+        })
+        .collect();
+    (!calls.is_empty() || !questions.is_empty()).then_some(WaitingSession {
+        owner,
+        calls,
+        questions,
+    })
+}
+
+/// The sessions with something waiting: the root first, then each child in the order given.
+pub(crate) fn waiting_sessions<'a>(
+    root: &Session,
+    children: impl IntoIterator<Item = &'a Session>,
+) -> Vec<WaitingSession> {
+    std::iter::once((Owner::Root(root.id()), root))
+        .chain(
+            children
+                .into_iter()
+                .map(|child| (Owner::Child(child.id()), child)),
+        )
+        .filter_map(|(owner, session)| waiting_session(owner, session))
+        .collect()
+}
+
+/// Whether the user's decision or reply for an item is on its way to the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ItemState {
+    Open,
+    Sent,
+}
+
+/// What the Agent waits on the user for: a call's approval or a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitingKind {
+    Approval,
+    Question,
+}
+
+/// The session to prompt for, with each item marked [`ItemState::Sent`] or `Open`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PromptHead {
+    pub owner: Owner,
+    pub calls: Vec<(ApprovalCall, ItemState)>,
+    pub questions: Vec<(WaitingQuestion, ItemState)>,
+}
+
+impl PromptHead {
+    /// The question the prompt shows once the head has no call waiting: the first one still
+    /// open, else the first. The head's calls come first.
+    pub(crate) fn shown_question(&self) -> Option<&(WaitingQuestion, ItemState)> {
+        if !self.calls.is_empty() {
+            return None;
+        }
+        self.questions
+            .iter()
+            .find(|(_, state)| *state == ItemState::Open)
+            .or(self.questions.first())
+    }
+
+    /// Whether any of its items already has a decision or reply on its way.
+    pub(crate) fn has_sent(&self) -> bool {
+        self.calls
+            .iter()
+            .any(|(_, state)| *state == ItemState::Sent)
+            || self
+                .questions
+                .iter()
+                .any(|(_, state)| *state == ItemState::Sent)
+    }
+}
+
+/// The prompt queue the Agent Store holds: the sessions in the order they first had something
+/// waiting, and one overlay of decisions and replies already sent, keyed by item.
+///
+/// Snapshots say what waits. The overlay only says which of those items the user has already
+/// answered, so an entry is dropped as soon as a snapshot stops listing the item or the agent
+/// rejects the answer. A generic error clears nothing.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PromptQueue {
+    waiting: Vec<WaitingSession>,
+    sent: HashSet<ItemId>,
+}
+
+impl PromptQueue {
+    /// Takes the latest snapshots' waiting sessions. Sessions keep the order in which they first
+    /// waited, including while every one of their items is sent.
+    pub(crate) fn observe(&mut self, mut waiting: Vec<WaitingSession>) {
+        let listed: HashSet<ItemId> = waiting.iter().flat_map(WaitingSession::item_ids).collect();
+        self.sent.retain(|id| listed.contains(id));
+
+        let previous = std::mem::take(&mut self.waiting);
+        waiting.sort_by_key(|session| {
+            previous
+                .iter()
+                .position(|p| p.owner == session.owner)
+                .unwrap_or(usize::MAX)
+        });
+        self.waiting = waiting;
+    }
+
+    /// Records that the decision or reply for `id` was sent.
+    pub(crate) fn mark_sent(&mut self, id: ItemId) {
+        self.sent.insert(id);
+    }
+
+    /// Reopens `id` after the agent rejected the decision or reply for it.
+    pub(crate) fn reject(&mut self, id: ItemId) {
+        self.sent.remove(&id);
+    }
+
+    /// Whether a snapshot lists item `id` as waiting.
+    pub(crate) fn lists(&self, id: ItemId) -> bool {
+        self.waiting
+            .iter()
+            .any(|session| session.item_ids().any(|listed| listed == id))
+    }
+
+    /// How many sessions have something waiting.
+    pub(crate) fn sessions_waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// What the session to prompt for shows first, without copying its items: its calls come
+    /// before its questions. `None` when nothing waits.
+    pub(crate) fn waiting_kind(&self) -> Option<WaitingKind> {
+        let session = self.waiting.first()?;
+        if !session.calls.is_empty() {
+            Some(WaitingKind::Approval)
+        } else if !session.questions.is_empty() {
+            Some(WaitingKind::Question)
+        } else {
+            None
+        }
+    }
+
+    /// The session to prompt for, or `None` when nothing waits.
+    pub(crate) fn head(&self) -> Option<PromptHead> {
+        let session = self.waiting.first()?;
+        let state = |id| {
+            if self.sent.contains(&id) {
+                ItemState::Sent
+            } else {
+                ItemState::Open
+            }
+        };
+        Some(PromptHead {
+            owner: session.owner,
+            calls: session
+                .calls
+                .iter()
+                .map(|call| (call.clone(), state(call.tool_item_id)))
+                .collect(),
+            questions: session
+                .questions
+                .iter()
+                .map(|question| (question.clone(), state(question.id.tool_item_id)))
+                .collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

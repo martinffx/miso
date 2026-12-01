@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::text_editor::TextEditor;
+use crate::ui::store::ui::ActiveTheme;
 use crate::ui::theme::UiTheme;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
@@ -142,6 +143,8 @@ pub(crate) struct PromptPanel<K> {
     clock: Clock,
     dwell: Duration,
     theme: UiTheme,
+    /// The name of the theme the panel was last restyled to, so a follow compares names, not themes.
+    theme_name: Option<&'static str>,
     body_list: ScrollList,
     option_list: ScrollList,
     chip: String,
@@ -172,6 +175,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             body_list: ScrollList::default(),
             option_list: ScrollList::default(),
             theme: theme.clone(),
+            theme_name: None,
             chip: String::new(),
             tabs: Vec::new(),
             selected: None,
@@ -242,15 +246,16 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         }
     }
 
-    /// Restyles the panel to `theme` when it is not the one it has; a no-op otherwise.
-    pub(crate) fn follow_theme(&mut self, theme: UiTheme) {
-        if theme != self.theme {
-            self.set_theme(theme);
+    /// Restyles the panel to the `active` theme when its name is not the one it has; a no-op otherwise.
+    pub(crate) fn follow_theme(&mut self, active: ActiveTheme) {
+        if self.theme_name != Some(active.name) {
+            self.theme_name = Some(active.name);
+            self.set_theme(active.theme);
         }
     }
 
     /// Restyles the panel and its note editor. Drafts are kept.
-    pub(crate) fn set_theme(&mut self, theme: UiTheme) {
+    fn set_theme(&mut self, theme: UiTheme) {
         self.theme = theme.clone();
         self.editor = TextEditor::new(theme);
         self.load_note();

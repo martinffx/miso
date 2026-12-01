@@ -73,25 +73,24 @@ pub(super) fn prompt_rows(
     })
 }
 
-/// What the open picker takes from the layout; a Modal also hides the Composer.
-fn picker_footer(app: &mut RealmApp, width: u16) -> Option<PickerFooter> {
+/// What the open picker takes from the layout; a Modal (the UI Store's `modal` fact) also hides
+/// the Composer.
+fn picker_footer(app: &mut RealmApp, width: u16, modal: bool) -> Option<PickerFooter> {
     let picker = component_mut::<Picker>(app, Id::Picker)?;
     let body_rows = picker.desired_height(width);
-    (body_rows > 0).then(|| PickerFooter {
-        modal: picker.is_modal(),
-        body_rows,
-    })
+    (body_rows > 0).then_some(PickerFooter { modal, body_rows })
 }
 
 /// The frame's layout at `width` by `height`.
 pub(super) fn measure(
     app: &mut RealmApp,
     prompt: Option<PromptKind>,
+    modal: bool,
     (width, height): (u16, u16),
 ) -> Measured {
     let stream_lines = rows_of::<Stream>(app, Id::Stream, width);
     let prompt_wanted = prompt_rows(app, prompt, width);
-    let picker = picker_footer(app, width);
+    let picker = picker_footer(app, width, modal);
     let inputs = LayoutInputs {
         terminal_height: height,
         composer_lines: rows_of::<Composer>(app, Id::Composer, width),
@@ -117,6 +116,7 @@ pub(super) fn view<T: MisoTerminal>(
     app: &mut RealmApp,
     terminal: &mut T,
     screen: &Screen,
+    modal: bool,
     size: (u16, u16),
 ) -> io::Result<()> {
     let inspecting = matches!(screen.base, Base::Inspector(_));
@@ -125,7 +125,7 @@ pub(super) fn view<T: MisoTerminal>(
         return view_inspector(app, terminal, screen.prompt, size);
     }
     let (_, height) = size;
-    let measured = measure(app, screen.prompt, size);
+    let measured = measure(app, screen.prompt, modal, size);
     let (metrics, picker) = (measured.layout, measured.picker);
     let prompt_wanted = measured.prompt_wanted.unwrap_or(0);
     let prompt_rows = prompt_wanted.min(layout::PROMPT_MAX_HEIGHT);

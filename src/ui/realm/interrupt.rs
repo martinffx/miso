@@ -4,8 +4,7 @@ use crate::agent::protocol::Decision;
 use crate::agent::types::ItemId;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::prompts;
-use crate::ui::store::agent::{agent_error, agent_gone, awaiting, prompt_head};
-use crate::ui::store::screen::waiting_prompt;
+use crate::ui::store::agent::{agent_error, agent_gone, awaiting, prompt_head, waiting_kind};
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, TurnAction, TurnState, TurnSummary, selected_turn, write_turn,
 };
@@ -62,7 +61,7 @@ pub(crate) fn interrupt_action(
         InterruptAction::CancelWork
     } else if !composer.draft().is_empty() {
         InterruptAction::ClearDraft
-    } else if press.source == InterruptSource::CtrlC && waiting_prompt(head.as_ref()).is_none() {
+    } else if press.source == InterruptSource::CtrlC && waiting_kind(agent.state()).is_none() {
         // While a prompt is on screen Ctrl-C belongs to the prompt or the Composer, so the exit
         // confirmation is not armed here.
         if ui.select(|state| exit_armed(state, press.now, composer.draft())) {
@@ -101,6 +100,12 @@ impl Interrupter {
             turn,
             clock,
         }
+    }
+
+    /// Reads time from `clock` instead of the wall clock.
+    pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// An Interrupter over `agent` and `ui` with an empty draft, for tests of the components that

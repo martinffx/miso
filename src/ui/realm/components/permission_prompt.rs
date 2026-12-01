@@ -12,8 +12,8 @@ use super::prompt::{BodyLine, PanelOutcome, PromptOption, PromptPanel, PromptTab
 use crate::agent::protocol::Decision;
 use crate::agent::types::{ApprovalNote, ItemId};
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
-use crate::ui::realm::prompts::{ApprovalCall, ItemState, Owner};
 use crate::ui::realm::types::UiMsg;
+use crate::ui::store::agent::{ApprovalCall, ItemState, Owner};
 use crate::ui::store::agent::{prompt_head, session_label, sessions_waiting};
 use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
@@ -103,7 +103,7 @@ impl PermissionPrompt {
     /// Follows the stores: the theme, and the head's calls when they differ from the last ones
     /// shown. A head of questions, or none, leaves the tabs as they are.
     fn sync(&mut self) {
-        let active = self.ui.borrow().select(theme);
+        let active = self.ui.borrow().select(|ui| ui.theme.clone());
         self.panel.follow_theme(active);
         let (pushed, label) = {
             let agent = self.agent.borrow();

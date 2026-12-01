@@ -5,7 +5,7 @@ use super::*;
 use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, Command, UiPicker};
 use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus, UserMessage};
 use crate::agent::types::{apply_decider, apply_model};
-use crate::ui::realm::types::SubmissionSource;
+use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::{awaiting, pending_model};
 use crate::ui::store::test_support::LiveFixture;
 use crate::ui::store::turn::TurnAction;

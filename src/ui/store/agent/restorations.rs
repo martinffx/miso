@@ -90,7 +90,7 @@ impl AgentStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::realm::types::SubmissionSource as AwaitingSource;
+    use crate::ui::store::agent::SubmissionSource as AwaitingSource;
 
     fn restored(text: &str) -> RestoredUserTurn {
         RestoredUserTurn {

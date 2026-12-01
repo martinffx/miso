@@ -24,7 +24,7 @@ use crate::config::{
 };
 use crate::ui::realm::slash::{ModeCatalogEntry, theme_catalog};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{ActiveTheme, UiAction, config_opening, theme};
+use crate::ui::store::ui::{ActiveTheme, UiAction, config_opening};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use ratatui::{Frame, layout::Rect};
@@ -166,7 +166,6 @@ pub(crate) struct ConfigPrompt {
     agent: Shared<AgentStore>,
     /// Where it learns it was opened, and with which providers.
     ui: Shared<UiStore>,
-    clock: Clock,
     /// How many openings from closed it has started afresh for.
     opens_seen: u64,
     providers: Vec<ProviderEntry>,
@@ -187,10 +186,9 @@ impl ConfigPrompt {
         clock: Clock,
     ) -> Self {
         let mut prompt = Self {
-            panel: Self::fresh_panel(theme, clock.clone()),
+            panel: Self::fresh_panel(theme, clock),
             agent,
             ui,
-            clock,
             opens_seen: 0,
             providers: Vec::new(),
             modes,
@@ -213,7 +211,7 @@ impl ConfigPrompt {
 
     /// Follows the UI Store's theme, and gives a prompt opened later the one in force.
     fn follow_theme(&mut self) {
-        let active = self.ui.borrow().select(theme);
+        let active = self.ui.borrow().select(|ui| ui.theme.clone());
         self.panel.follow_theme(active);
     }
 
@@ -233,7 +231,8 @@ impl ConfigPrompt {
         let mut rebuild = false;
         if opens != self.opens_seen {
             self.opens_seen = opens;
-            self.panel = Self::fresh_panel(self.ui.borrow().select(theme), self.clock.clone());
+            self.panel.clear();
+            self.panel.close_editor();
             self.views.clear();
             self.config = self.published_config();
             rebuild = true;

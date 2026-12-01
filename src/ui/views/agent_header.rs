@@ -61,6 +61,10 @@ impl SessionTurns {
         Self(session.turns().clone())
     }
 
+    pub(crate) fn turns(&self) -> &imbl::Vector<Arc<Turn>> {
+        &self.0
+    }
+
     /// [`session_needs_tick_reprojection`] for these turns, which are all it reads.
     pub(crate) fn need_tick_reprojection(&self) -> bool {
         turns_need_tick_reprojection(&self.0)

@@ -6,11 +6,11 @@ use crate::agent::protocol::Command;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Session;
 use crate::config::{ModelId, Setting};
-use crate::ui::realm::types::AwaitingSubmission;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 mod children;
+mod prompt_queue;
 mod prompts;
 mod restorations;
 mod submission;
@@ -18,7 +18,13 @@ pub(crate) use children::{
     ChildView, ChildrenSlice, child, children_in_launch_order, children_slice, delivered,
     session_label,
 };
-pub(crate) use prompts::{ReplyOutcome, prompt_head, question_failure, sessions_waiting};
+pub(crate) use prompt_queue::{
+    ApprovalCall, ItemState, Owner, PromptHead, WaitingKind, WaitingQuestion,
+};
+pub(crate) use prompts::{
+    ReplyOutcome, prompt_head, question_failure, sessions_waiting, waiting_kind,
+};
+pub(crate) use submission::{AwaitingSubmission, SubmissionSource};
 pub(crate) use submission::{awaiting, is_awaiting, pending_model};
 
 /// The Agent's command channel, as the UI holds it.
@@ -66,8 +72,7 @@ pub(crate) fn agent_gone(state: &AgentState) -> bool {
 /// Selector: the Composer is free to send or recall: no submission awaits the Agent's answer and
 /// no approval or question waits on the user.
 pub(crate) fn composer_free(state: &AgentState) -> bool {
-    awaiting(state).is_none()
-        && crate::ui::store::screen::waiting_prompt(prompt_head(state).as_ref()).is_none()
+    awaiting(state).is_none() && waiting_kind(state).is_none()
 }
 
 /// Selector: the error to show when the Agent is gone, none while it is connected.
