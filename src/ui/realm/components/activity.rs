@@ -5,7 +5,7 @@ use crate::ui::realm::layout::{ACTIVITY_HEIGHT, Measure};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{agent_error, agent_gone, awaiting};
 use crate::ui::store::turn::TurnSummary;
-use crate::ui::store::turn::{SessionTurnMemo, shown_turn};
+use crate::ui::store::turn::{SessionTurnMemo, selected_turn};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::ActivityProps;
 use crate::ui::views::text::SafeText;
@@ -27,12 +27,8 @@ pub(crate) fn activity_props(
     ui: &Shared<UiStore>,
     memo: &Shared<SessionTurnMemo>,
 ) -> ActivityProps {
-    let (shown, hold) = ui.borrow().select(|state| {
-        (
-            shown_turn(&agent.borrow(), &state.turn, &mut memo.borrow_mut()),
-            state.turn.hold.is_some(),
-        )
-    });
+    let shown = selected_turn(agent, ui, memo);
+    let hold = ui.borrow().select(|state| state.turn.hold.is_some());
     let tick = ui.borrow().select(|state| state.phase);
     let awaiting = awaiting(agent.borrow().state()).is_some();
     // The Agent being gone is shown over the turn as a failure, unless the turn already failed.

@@ -74,8 +74,6 @@ pub(crate) struct PermissionPrompt {
     panel: PromptPanel<ItemId>,
     /// The head `sync` last turned into tabs, so a republish of the same head changes nothing.
     pushed: Option<Pushed>,
-    /// The theme the panel was last given, by name.
-    theme_name: &'static str,
     chip: String,
     calls: Vec<(ApprovalCall, ItemState)>,
     /// Calls whose full command the user chose to view.
@@ -89,16 +87,13 @@ impl PermissionPrompt {
         clock: super::prompt::Clock,
         interrupter: Interrupter,
     ) -> Self {
-        let (theme_name, active) = ui
-            .borrow()
-            .select(|ui| (ui.theme.name, ui.theme.theme.clone()));
+        let active = ui.borrow().select(theme);
         Self {
             agent,
             ui,
             interrupter,
             panel: PromptPanel::new(active, clock),
             pushed: None,
-            theme_name,
             chip: String::new(),
             calls: Vec::new(),
             expanded: HashSet::new(),
@@ -108,12 +103,8 @@ impl PermissionPrompt {
     /// Follows the stores: the theme, and the head's calls when they differ from the last ones
     /// shown. A head of questions, or none, leaves the tabs as they are.
     fn sync(&mut self) {
-        let name = self.ui.borrow().select(|ui| ui.theme.name);
-        if name != self.theme_name {
-            self.theme_name = name;
-            let active = self.ui.borrow().select(theme);
-            self.panel.set_theme(active);
-        }
+        let active = self.ui.borrow().select(theme);
+        self.panel.follow_theme(active);
         let agent = self.agent.clone();
         let agent = agent.borrow();
         let state = agent.state();

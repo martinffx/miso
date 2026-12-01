@@ -7,50 +7,21 @@
 //! `/provider` is a chain: choose a provider, then one of its models. Escape drops the whole
 //! chain.
 
-use super::{Open, Picker};
+use super::{Open, Picker, picker_key};
 use crate::agent::protocol::ProviderEntry;
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
-use crate::ui::realm::StartupSelectionMetadata;
 use crate::ui::realm::agents::{picker_items, toggle_hidden};
+use crate::ui::realm::components::text_editor::EditAction;
 use crate::ui::realm::slash::catalog::picker_model_name;
 use crate::ui::realm::slash::{
-    ModeCatalogEntry, PickerItem, PickerKind, PickerState, mode_catalog, model_catalog,
-    theme_catalog,
+    PickerItem, PickerKind, PickerState, mode_catalog, model_catalog, theme_catalog,
 };
 use crate::ui::store::agent::{ChildrenSlice, children_slice, mode, model_name};
-use crate::ui::store::turn::{TurnAction, TurnInputs, TurnOverride, TurnSummary};
-use crate::ui::store::ui::{ActiveTheme, PickerKey, UiAction, hidden_children, picker_providers};
+use crate::ui::store::turn::{TurnSummary, write_turn};
+use crate::ui::store::ui::{ActiveTheme, UiAction, hidden_children, picker_providers};
 use std::sync::Arc;
-use tuirealm::event::{Key, KeyEvent, KeyModifiers};
-
-/// What the Modals start from until the Agent publishes a Session: the run's provider profile,
-/// model and mode, and the modes it offers.
-#[derive(Debug, Clone)]
-pub(crate) struct ModalStartup {
-    pub provider_profile: String,
-    pub current_model: String,
-    pub current_mode: String,
-    pub modes: Vec<ModeCatalogEntry>,
-}
-
-impl From<&StartupSelectionMetadata> for ModalStartup {
-    fn from(metadata: &StartupSelectionMetadata) -> Self {
-        Self {
-            provider_profile: metadata.provider_profile.clone(),
-            current_model: metadata.current_model.clone(),
-            current_mode: metadata.current_mode.clone(),
-            modes: metadata.modes.clone(),
-        }
-    }
-}
-
-#[cfg(test)]
-impl Default for ModalStartup {
-    fn default() -> Self {
-        Self::from(&StartupSelectionMetadata::default())
-    }
-}
+use tuirealm::event::KeyEvent;
 
 /// What the `/agents` rows are built from: the Agent Store's children slice, compared by
 /// pointer, and the UI Store's hidden set, compared by value.
@@ -177,15 +148,13 @@ impl Picker {
         if !matches!(self.open, Some(Open::Modal(_))) {
             return;
         }
-        if let Some(picker_key) = PickerKey::from_key(key) {
+        if let Some(picker_key) = picker_key(key) {
             self.apply(picker_key);
             return;
         }
-        match key.code {
-            Key::Backspace => self.modal_backspace(),
-            Key::Char(ch) if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
-                self.modal_append(ch);
-            }
+        match EditAction::typed(key) {
+            Some(EditAction::Delete) => self.modal_backspace(),
+            Some(EditAction::Type(ch)) => self.modal_append(ch),
             _ => {}
         }
     }
@@ -268,7 +237,7 @@ impl Picker {
     /// waits for the Agent's Session, so the Status Bar never names a model the Agent has not
     /// switched to.
     fn set_model(&mut self, model: ModelId) {
-        let startup_provider = self.current_provider();
+        let startup_provider = ProviderKind::parse(&self.startup.provider_profile).ok();
         if self.agent.borrow_mut().set_model(model, startup_provider) {
             self.close();
         }
@@ -291,7 +260,7 @@ impl Picker {
             CredentialStatus::Missing { hint } => {
                 let message = format!("{provider} has no credential: {hint}");
                 self.close();
-                self.write_turn(TurnSummary::Error(message));
+                write_turn(&self.agent, &self.ui, TurnSummary::Error(message));
             }
             CredentialStatus::Available => {
                 // Another provider's current model is not in this catalog.
@@ -364,17 +333,6 @@ impl Picker {
             &self.startup.current_model,
             picker_model_name,
         )
-    }
-
-    /// The UI shows `summary` until the turn's inputs change.
-    fn write_turn(&mut self, summary: TurnSummary) {
-        let inputs = self.agent.borrow().select(TurnInputs::of);
-        self.ui
-            .borrow_mut()
-            .dispatch(UiAction::Turn(TurnAction::Override(TurnOverride {
-                summary,
-                inputs,
-            })));
     }
 }
 

@@ -10,6 +10,7 @@ pub(crate) mod prompts;
 mod run;
 pub(crate) mod slash;
 mod steps;
+mod submit;
 mod terminal;
 pub(crate) mod types;
 

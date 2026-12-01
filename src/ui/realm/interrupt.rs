@@ -3,11 +3,11 @@
 use crate::agent::protocol::Decision;
 use crate::agent::types::ItemId;
 use crate::ui::realm::components::prompt::Clock;
-use crate::ui::realm::prompts::{self, Interrupt};
+use crate::ui::realm::prompts;
 use crate::ui::store::agent::{agent_error, agent_gone, awaiting, prompt_head};
 use crate::ui::store::screen::waiting_prompt;
 use crate::ui::store::turn::{
-    SessionTurn, SessionTurnMemo, TurnAction, TurnState, TurnSummary, shown_turn, write_turn,
+    SessionTurn, SessionTurnMemo, TurnAction, TurnState, TurnSummary, selected_turn, write_turn,
 };
 use crate::ui::store::ui::{UiAction, exit_armed};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
@@ -50,11 +50,8 @@ pub(crate) fn interrupt_action(
     press: Press,
 ) -> InterruptAction {
     let head = prompt_head(agent.state());
-    match prompts::interrupt(head.as_ref(), press.prompt_drawn) {
-        Interrupt::NotMine => {}
-        Interrupt::Handled => return InterruptAction::Nothing,
-        Interrupt::Cancel(session_id) => return InterruptAction::CancelTurn(session_id),
-        Interrupt::Deny(ids) => return InterruptAction::DenyCalls(ids),
+    if let Some(action) = prompts::interrupt(head.as_ref(), press.prompt_drawn) {
+        return action;
     }
     let has_active_work = awaiting(agent.state()).is_some()
         || agent
@@ -127,13 +124,7 @@ impl Interrupter {
             prompt_drawn,
             now,
         };
-        let shown = self.ui.borrow().select(|state| {
-            shown_turn(
-                &self.agent.borrow(),
-                &state.turn,
-                &mut self.turn.borrow_mut(),
-            )
-        });
+        let shown = selected_turn(&self.agent, &self.ui, &self.turn);
         let action = interrupt_action(
             &self.agent.borrow(),
             &self.ui.borrow(),

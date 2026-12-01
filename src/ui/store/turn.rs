@@ -294,6 +294,16 @@ pub(crate) fn shown_turn(
         .unwrap_or_else(|| shown(None, SessionTurn::default()))
 }
 
+/// [`shown_turn`] over the store handles, for a component or step that holds them.
+pub(crate) fn selected_turn(
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    memo: &Shared<SessionTurnMemo>,
+) -> ShownTurn {
+    ui.borrow()
+        .select(|state| shown_turn(&agent.borrow(), &state.turn, &mut memo.borrow_mut()))
+}
+
 fn shown_summary(
     state: &TurnState,
     session: Option<&Session>,

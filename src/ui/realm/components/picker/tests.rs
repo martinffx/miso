@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::Command;
+use crate::ui::realm::StartupSelectionMetadata;
 use crate::ui::realm::file_reference::FileReference;
 use crate::ui::store::agent::awaiting;
 use crate::ui::store::ui::{PickerKey, PickerRequest, UiAction, picker_open};
@@ -50,7 +51,7 @@ fn fixture_over(agent: AgentStore, sent: UnboundedReceiver<Command>) -> Fixture 
         composer.clone(),
         Shared::default(),
         skills,
-        ModalStartup::default(),
+        StartupSelectionMetadata::default(),
     );
     Fixture {
         picker,

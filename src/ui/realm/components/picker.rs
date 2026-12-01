@@ -17,11 +17,12 @@ use crate::agent::definitions::AgentCatalog;
 use crate::agent::file_reference::is_agent_reference;
 use crate::input_limits::input_fits;
 use crate::skills::SkillCatalog;
-use crate::ui::realm::components::composer::send_submission;
+use crate::ui::realm::StartupSelectionMetadata;
 use crate::ui::realm::file_reference::{FileReference, FileSearch, rank_file_references};
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::slash::catalog::command_catalog;
 use crate::ui::realm::slash::{PickerItem, PickerKind, PickerState, render_list, render_modal};
+use crate::ui::realm::submit::send_submission;
 use crate::ui::realm::types::{SubmissionSource, UiMsg};
 use crate::ui::store::agent::{awaiting, composer_free};
 use crate::ui::store::composer::CursorPlacement;
@@ -29,7 +30,6 @@ use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{PickerKey, UiAction, picker_keys, picker_open, picker_opens, theme};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use modal::Modal;
-pub(crate) use modal::ModalStartup;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,7 +37,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, NoUserEvent};
+use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, NoUserEvent};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -234,6 +234,25 @@ impl FilePicker {
 }
 
 /// How a path is written after the `@`: quoted when a terminator would end the token early.
+/// The picker key a key stands for: Ctrl-C and Esc close, an unmodified Enter selects, Up and
+/// Ctrl-P go to the previous row, Down and Ctrl-N to the next; `None` for any other key.
+pub(crate) fn picker_key(key: &KeyEvent) -> Option<PickerKey> {
+    let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let is_modified = key
+        .modifiers
+        .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+    match key.code {
+        Key::Char('c' | 'C') if is_ctrl => Some(PickerKey::Close),
+        Key::Enter if !is_modified => Some(PickerKey::Select),
+        Key::Esc => Some(PickerKey::Close),
+        Key::Up => Some(PickerKey::Previous),
+        Key::Char('p' | 'P') if is_ctrl => Some(PickerKey::Previous),
+        Key::Down => Some(PickerKey::Next),
+        Key::Char('n' | 'N') if is_ctrl => Some(PickerKey::Next),
+        _ => None,
+    }
+}
+
 fn reference_token(path: &str) -> String {
     let needs_quotes = path.chars().any(|character| {
         character.is_whitespace()
@@ -282,7 +301,7 @@ pub(crate) struct Picker {
     /// The File Reference search worker, and where it scans and reports.
     search: FileSearch,
     /// What the Modal catalogs start from before the Agent publishes a Session.
-    startup: ModalStartup,
+    startup: StartupSelectionMetadata,
     /// Whether the Picker has the keyboard.
     focused: bool,
     workspace: PathBuf,
@@ -298,7 +317,7 @@ impl Picker {
         composer: Shared<ComposerStore>,
         turn: Shared<SessionTurnMemo>,
         skills: Arc<SkillCatalog>,
-        startup: ModalStartup,
+        startup: StartupSelectionMetadata,
     ) -> Self {
         let (found, results) = channel();
         Self {

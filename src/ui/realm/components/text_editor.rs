@@ -75,7 +75,6 @@ impl EditAction {
             Key::Char('b' | 'B') if is_alt => Some(Self::MoveWordBack),
             Key::Char('f' | 'F') if is_alt => Some(Self::MoveWordForward),
             Key::Char('d' | 'D') if is_alt => Some(Self::DelNextWord),
-            Key::Backspace => Some(Self::Delete),
             Key::Delete => Some(Self::Cancel),
             Key::Left => Some(Self::Move(Direction::Left)),
             Key::Right => Some(Self::Move(Direction::Right)),
@@ -84,6 +83,15 @@ impl EditAction {
             Key::Home => Some(Self::GoTo(Position::Begin)),
             Key::End => Some(Self::GoTo(Position::End)),
             Key::Tab => Some(Self::Type('\t')),
+            _ => Self::typed(key),
+        }
+    }
+
+    /// The edit for typing: a plain or Shift character types, Backspace deletes; `None` for
+    /// any other key.
+    pub(crate) fn typed(key: &KeyEvent) -> Option<Self> {
+        match key.code {
+            Key::Backspace => Some(Self::Delete),
             Key::Char(ch) if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
                 Some(Self::Type(ch))
             }

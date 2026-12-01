@@ -24,7 +24,7 @@ use crate::ui::realm::types::{Id, RealmApp, UiMsg};
 use crate::ui::store::agent::AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
 use crate::ui::store::screen::{Base, Keys, PromptKind, Screen};
 use crate::ui::store::turn::TurnSummary;
-use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, shown_turn, write_turn};
+use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn, write_turn};
 use crate::ui::store::ui::{UiAction, quit, terminal_size};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 #[cfg(test)]
@@ -91,13 +91,7 @@ impl<T: MisoTerminal> Runtime<T> {
     /// The turn summary and whether a user turn is materializing, derived from the Agent Store's
     /// root and the UI Store's turn state.
     fn shown_turn(&self) -> ShownTurn {
-        self.ui.borrow().select(|state| {
-            shown_turn(
-                &self.agent.borrow(),
-                &state.turn,
-                &mut self.session_turn.borrow_mut(),
-            )
-        })
+        selected_turn(&self.agent, &self.ui, &self.session_turn)
     }
 
     /// The turn summary: what the Activity Row shows, less the Agent being gone.
