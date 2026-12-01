@@ -22,7 +22,7 @@ use crate::ui::realm::file_reference::{FileReference, FileSearch, rank_file_refe
 use crate::ui::realm::slash::catalog::command_catalog;
 use crate::ui::realm::slash::{PickerItem, PickerKind, PickerState, render_list, render_modal};
 use crate::ui::realm::types::{SubmissionSource, UiMsg};
-use crate::ui::store::agent::awaiting;
+use crate::ui::store::agent::{awaiting, composer_free};
 use crate::ui::store::composer::CursorPlacement;
 use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{PickerKey, UiAction, picker_keys, picker_open, picker_opens, theme};
@@ -118,10 +118,36 @@ fn after_separator(token: &str, rest: &str) -> usize {
 }
 
 /// The query in `draft` up to `cursor`: what follows the `/` that starts the draft. None when
-/// the draft does not start with one.
+/// the draft does not start with one, or the token has a line break: the token then runs past
+/// its line, which leaves the picker.
 fn query_at(draft: &str, cursor: usize) -> Option<String> {
     let token: String = draft.chars().take(cursor).collect();
+    if token.contains(['\n', '\r']) {
+        return None;
+    }
     token.strip_prefix('/').map(str::to_string)
+}
+
+/// A single-character edit that turned `before` into `after`, the cursor now at `cursor`.
+enum SingleEdit {
+    Insert(char),
+    Delete,
+}
+
+/// How `after` differs from `before` when that is one character typed before `cursor` or one
+/// deleted at it. None for anything else, such as a restoration or a paste.
+fn single_edit(before: &str, after: &str, cursor: usize) -> Option<SingleEdit> {
+    let without = |text: &str, at: usize| -> String {
+        text.chars()
+            .enumerate()
+            .filter_map(|(index, ch)| (index != at).then_some(ch))
+            .collect()
+    };
+    let (before_len, after_len) = (before.chars().count(), after.chars().count());
+    if after_len == before_len + 1 && cursor >= 1 && without(after, cursor - 1) == before {
+        return after.chars().nth(cursor - 1).map(SingleEdit::Insert);
+    }
+    (after_len + 1 == before_len && without(before, cursor) == after).then_some(SingleEdit::Delete)
 }
 
 /// The File Reference picker: `at` is where the `@` that opened it sits in the draft, and the
@@ -201,9 +227,7 @@ impl FilePicker {
             PickerKind::Files,
             file_items(&self.references, catalog, query),
         );
-        for ch in query.chars() {
-            state.append_query(ch);
-        }
+        state.set_query(query);
         self.state = state;
     }
 }
@@ -236,7 +260,7 @@ fn with_reference(draft: &str, cursor: usize, path: &str) -> Option<(String, usi
         chars[..start].iter().collect::<String>(),
         chars[cursor..].iter().collect::<String>(),
     );
-    // (e) An insert that would pass the input limit shows no limit line: the draft stays.
+    // An insert that would pass the input limit shows no limit line: the draft stays.
     if !input_fits(&text) && text.chars().count() >= chars.len() {
         return None;
     }
@@ -273,6 +297,7 @@ impl Picker {
         composer: Shared<ComposerStore>,
         turn: Shared<SessionTurnMemo>,
         skills: Arc<SkillCatalog>,
+        startup: ModalStartup,
     ) -> Self {
         let (found, results) = channel();
         Self {
@@ -285,7 +310,7 @@ impl Picker {
             open: None,
             catalog: None,
             search: FileSearch::new(false),
-            startup: ModalStartup::default(),
+            startup,
             focused: false,
             workspace: PathBuf::new(),
             git_timeout: Duration::ZERO,
@@ -308,12 +333,6 @@ impl Picker {
         self
     }
 
-    /// Has the Modal pickers start from the model, mode and modes the run began with.
-    pub(crate) fn with_startup(mut self, startup: ModalStartup) -> Self {
-        self.startup = startup;
-        self
-    }
-
     pub(crate) fn set_agent_catalog(&mut self, catalog: Arc<AgentCatalog>) {
         self.catalog = Some(catalog);
     }
@@ -323,9 +342,12 @@ impl Picker {
     pub(crate) fn desired_height(&self) -> u16 {
         match self.shown() {
             None => 0,
-            Some(Open::Modal(modal)) => modal.rows(),
             Some(open) => {
-                u16::try_from(open.state().visible_items().len().max(1)).unwrap_or(u16::MAX)
+                let rows = match open.state().kind() {
+                    PickerKind::Help => 3,
+                    _ => open.state().visible_items().len().max(1),
+                };
+                u16::try_from(rows).unwrap_or(u16::MAX)
             }
         }
     }
@@ -357,7 +379,7 @@ impl Picker {
             match requested {
                 // Keys queued behind the one that showed a prompt, or a submission awaiting an
                 // answer, can still ask: the prompt owns the keys, so nothing opens.
-                Some(_) if self.blocked() => {}
+                Some(_) if !composer_free(self.agent.borrow().state()) => {}
                 Some(PickerKind::Commands) => self.open_commands(),
                 Some(PickerKind::Files) => self.open_files(),
                 Some(kind) => self.open_modal(kind),
@@ -443,12 +465,16 @@ impl Picker {
 
     /// Opens the Command Picker on the draft: the token at the cursor is the query, and what
     /// follows it is the draft to put back. A draft with no token has the `/` written ahead of it.
-    /// (l) Opening on a recalled history entry leaves browsing: the draft is edited.
+    /// Opening on a recalled history entry leaves browsing: the draft is edited.
     fn open_commands(&mut self) {
         let (draft, cursor) = {
             let composer = self.composer.borrow();
             (composer.draft().clone(), composer.cursor())
         };
+        // A multi-line draft has no command token to browse: nothing opens.
+        if draft.contains(['\n', '\r']) {
+            return;
+        }
         let (query, rest) = match query_at(&draft, cursor) {
             Some(query) => {
                 let tail: String = draft.chars().skip(cursor).collect();
@@ -504,18 +530,21 @@ impl Picker {
         };
         let query = match picker.preview {
             Preview::Query => query_at(draft, cursor),
-            // The preview is not the query: the edit, a character typed or one deleted, applies
-            // to the query the user had typed.
+            // The preview is not the query: a character typed or one deleted applies to the
+            // query the user had typed. Any other change (a restoration, a paste) leaves.
             Preview::Selection => {
                 let mut query = picker.state.query().to_string();
-                let (before, after) = (picker.synced.chars().count(), draft.chars().count());
-                if after > before {
-                    query.extend(draft.chars().nth(cursor.saturating_sub(1)));
+                if **draft == *picker.synced {
                     Some(query)
-                } else if after < before {
-                    query.pop().map(|_| query)
                 } else {
-                    Some(query)
+                    match single_edit(&picker.synced, draft, cursor) {
+                        Some(SingleEdit::Insert(ch)) => {
+                            query.push(ch);
+                            Some(query)
+                        }
+                        Some(SingleEdit::Delete) => query.pop().map(|_| query),
+                        None => None,
+                    }
                 }
             }
         };
@@ -530,9 +559,8 @@ impl Picker {
         self.write(format!("/{query}"));
     }
 
-    /// The query is what was typed between the `@` and the cursor, without its line breaks ((f)
-    /// newlines pasted after the `@` are ignored). A
-    /// draft whose `@` is gone, or that the cursor has gone back past, closes the picker.
+    /// The query is what was typed between the `@` and the cursor, without its line breaks
+    /// (newlines pasted after the `@` are ignored). A draft whose `@` is gone, or that the cursor has gone back past, closes the picker.
     fn read_file_edit(&mut self, draft: &Arc<str>, cursor: usize) {
         let Some(Open::Files(picker)) = self.open.as_mut() else {
             return;
@@ -638,7 +666,7 @@ impl Picker {
         }
     }
 
-    /// (c)/(g) A restoration that lands while a picker is open is lost at once: this overwrites
+    /// A restoration that lands while a picker is open is lost at once: this overwrites
     /// the draft.
     fn put_back(&mut self, draft: &str) {
         self.composer

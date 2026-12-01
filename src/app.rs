@@ -61,7 +61,9 @@ impl MisoApp {
                 selection_metadata: StartupSelectionMetadata {
                     skills: context.skills.clone(),
                     provider_profile: config.model.provider().to_string(),
-                    current_model: StartupSelectionMetadata::picker_model_name(&config.model),
+                    current_model: crate::ui::realm::slash::catalog::picker_model_name(
+                        &config.model,
+                    ),
                     current_theme,
                     current_working_directory: context
                         .origin

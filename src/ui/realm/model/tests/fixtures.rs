@@ -143,7 +143,9 @@ pub(super) fn open_picker<T: MisoTerminal>(model: &mut Model<T>, kind: PickerKin
     model
         .ui
         .borrow_mut()
-        .dispatch(crate::ui::store::ui::UiAction::OpenPicker(kind));
+        .dispatch(crate::ui::store::ui::UiAction::OpenPicker(
+            kind.try_into().expect("a kind with no providers to list"),
+        ));
     tick_picker(model);
 }
 

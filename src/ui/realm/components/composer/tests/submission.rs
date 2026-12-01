@@ -266,7 +266,7 @@ fn coming_back_from_a_modal_picker_shows_the_cursor_and_restarts_its_blink() {
     composer
         .ui
         .borrow_mut()
-        .dispatch(UiAction::OpenPicker(PickerKind::Themes));
+        .dispatch(UiAction::OpenPicker(PickerRequest::Themes));
     composer.ui.borrow_mut().dispatch(UiAction::ClosePicker);
 
     assert!(cursor_shown(&mut composer));

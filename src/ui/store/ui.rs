@@ -3,7 +3,7 @@
 //! the Activity Row and the Model act on (the frame's phase, the Git Snapshot, the Exit
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
-use crate::agent::protocol::ProviderEntry;
+use crate::agent::protocol::{ProviderEntry, UiPicker};
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
@@ -68,18 +68,77 @@ pub(crate) enum PickerKey {
     Close,
 }
 
+/// A picker asked for. The Providers picker carries the Agent's providers it lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PickerRequest {
+    Commands,
+    Files,
+    Help,
+    Agents,
+    Models,
+    Modes,
+    Themes,
+    Providers(Arc<Vec<ProviderEntry>>),
+}
+
+impl PickerRequest {
+    pub(crate) fn kind(&self) -> PickerKind {
+        match self {
+            Self::Commands => PickerKind::Commands,
+            Self::Files => PickerKind::Files,
+            Self::Help => PickerKind::Help,
+            Self::Agents => PickerKind::Agents,
+            Self::Models => PickerKind::Models,
+            Self::Modes => PickerKind::Modes,
+            Self::Themes => PickerKind::Themes,
+            Self::Providers(_) => PickerKind::Providers,
+        }
+    }
+}
+
+impl From<UiPicker> for PickerRequest {
+    fn from(picker: UiPicker) -> Self {
+        match picker {
+            UiPicker::Commands => Self::Commands,
+            UiPicker::Help => Self::Help,
+            UiPicker::Models => Self::Models,
+            UiPicker::Providers(entries) => Self::Providers(Arc::new(entries)),
+            UiPicker::Themes => Self::Themes,
+            UiPicker::Modes => Self::Modes,
+            UiPicker::Agents => Self::Agents,
+        }
+    }
+}
+
+/// A request for `kind` in a test; the Providers kind has no list to ask with.
+#[cfg(test)]
+impl TryFrom<PickerKind> for PickerRequest {
+    type Error = PickerKind;
+
+    fn try_from(kind: PickerKind) -> Result<Self, PickerKind> {
+        match kind {
+            PickerKind::Commands => Ok(Self::Commands),
+            PickerKind::Files => Ok(Self::Files),
+            PickerKind::Help => Ok(Self::Help),
+            PickerKind::Agents => Ok(Self::Agents),
+            PickerKind::Models => Ok(Self::Models),
+            PickerKind::Modes => Ok(Self::Modes),
+            PickerKind::Themes => Ok(Self::Themes),
+            PickerKind::Providers => Err(kind),
+        }
+    }
+}
+
 /// What was asked of the pickers: the latest open request and the keys forwarded since the Picker
 /// last looked. The Picker compares `opens` with the count it last acted on, and drains `keys`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PickerRequests {
     /// The picker asked for and not yet closed.
-    pub open: Option<PickerKind>,
+    pub open: Option<PickerRequest>,
     /// How many times a picker was asked for; a request for the picker already open restarts it.
     pub opens: u64,
     /// Forwarded keys not yet handled, oldest first.
     pub keys: Vec<PickerKey>,
-    /// The Agent's providers, for the Providers picker; none for any other kind.
-    pub providers: Option<Arc<Vec<ProviderEntry>>>,
 }
 
 /// What the UI Store knows.
@@ -185,10 +244,8 @@ pub(crate) enum UiAction {
     OpenPermissions,
     /// The panel closed.
     ClosePermissions,
-    /// A picker of this kind is asked for.
-    OpenPicker(PickerKind),
-    /// The Providers picker is asked for, listing these providers.
-    OpenProviders(Vec<ProviderEntry>),
+    /// A picker is asked for.
+    OpenPicker(PickerRequest),
     /// The picker is closed, or no picker is wanted.
     ClosePicker,
     /// The Composer forwards a key to the open picker; ignored when none is open.
@@ -241,21 +298,11 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             permissions_open: false,
             ..state
         },
-        UiAction::OpenPicker(kind) => UiState {
+        UiAction::OpenPicker(request) => UiState {
             picker: PickerRequests {
-                open: Some(kind),
+                open: Some(request),
                 opens: state.picker.opens + 1,
                 keys: Vec::new(),
-                providers: None,
-            },
-            ..state
-        },
-        UiAction::OpenProviders(providers) => UiState {
-            picker: PickerRequests {
-                open: Some(PickerKind::Providers),
-                opens: state.picker.opens + 1,
-                keys: Vec::new(),
-                providers: Some(Arc::new(providers)),
             },
             ..state
         },
@@ -263,7 +310,6 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             picker: PickerRequests {
                 open: None,
                 keys: Vec::new(),
-                providers: None,
                 ..state.picker
             },
             ..state
@@ -391,13 +437,17 @@ pub(crate) fn permissions_opens(state: &UiState) -> u64 {
 
 /// Selector: the kind of the picker asked for and not yet closed.
 pub(crate) fn picker_open(state: &UiState) -> Option<PickerKind> {
-    state.picker.open
+    state.picker.open.as_ref().map(PickerRequest::kind)
 }
 
 /// Selector: whether a Modal picker is asked for and not yet closed. A Modal takes the keys from
 /// the Composer and hides it.
 pub(crate) fn modal_picker_open(state: &UiState) -> bool {
-    state.picker.open.is_some_and(PickerKind::is_modal)
+    state
+        .picker
+        .open
+        .as_ref()
+        .is_some_and(|request| request.kind().is_modal())
 }
 
 /// Selector: how many times a picker was asked for.
@@ -412,7 +462,10 @@ pub(crate) fn picker_keys(state: &UiState) -> Vec<PickerKey> {
 
 /// Selector: the providers the Providers picker lists.
 pub(crate) fn picker_providers(state: &UiState) -> Option<Arc<Vec<ProviderEntry>>> {
-    state.picker.providers.clone()
+    match &state.picker.open {
+        Some(PickerRequest::Providers(entries)) => Some(entries.clone()),
+        _ => None,
+    }
 }
 
 /// Selector: everything that was asked of the pickers.
@@ -616,11 +669,11 @@ mod tests {
         let mut store = UiStore::default();
         assert_eq!(store.select(picker_open), None);
 
-        store.dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        store.dispatch(UiAction::OpenPicker(PickerRequest::Commands));
         assert_eq!(store.select(picker_open), Some(PickerKind::Commands));
         assert_eq!(store.select(picker_requests).opens, 1);
 
-        store.dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        store.dispatch(UiAction::OpenPicker(PickerRequest::Commands));
         assert_eq!(
             store.select(picker_requests).opens,
             2,
@@ -636,33 +689,36 @@ mod tests {
     fn only_the_modal_kinds_are_modal_and_the_providers_ride_with_their_request() {
         let mut store = UiStore::default();
         assert!(!store.select(modal_picker_open));
-        for (kind, modal) in [
-            (PickerKind::Commands, false),
-            (PickerKind::Files, false),
-            (PickerKind::Help, true),
-            (PickerKind::Agents, true),
-            (PickerKind::Models, true),
-            (PickerKind::Modes, true),
-            (PickerKind::Themes, true),
+        for (request, modal) in [
+            (PickerRequest::Commands, false),
+            (PickerRequest::Files, false),
+            (PickerRequest::Help, true),
+            (PickerRequest::Agents, true),
+            (PickerRequest::Models, true),
+            (PickerRequest::Modes, true),
+            (PickerRequest::Themes, true),
         ] {
-            store.dispatch(UiAction::OpenPicker(kind));
-            assert_eq!(store.select(modal_picker_open), modal, "{kind:?}");
+            store.dispatch(UiAction::OpenPicker(request.clone()));
+            assert_eq!(store.select(modal_picker_open), modal, "{request:?}");
+            assert_eq!(store.select(picker_providers), None);
         }
 
-        store.dispatch(UiAction::OpenProviders(Vec::new()));
+        let providers = Arc::new(Vec::new());
+        store.dispatch(UiAction::OpenPicker(PickerRequest::Providers(
+            providers.clone(),
+        )));
         assert!(store.select(modal_picker_open));
         assert_eq!(store.select(picker_open), Some(PickerKind::Providers));
-        assert_eq!(
-            store.select(picker_requests).providers,
-            Some(Arc::new(Vec::new()))
-        );
+        assert_eq!(store.select(picker_providers), Some(providers));
         assert_eq!(store.select(picker_requests).opens, 8);
 
-        store.dispatch(UiAction::OpenPicker(PickerKind::Models));
-        assert_eq!(store.select(picker_requests).providers, None);
-        store.dispatch(UiAction::OpenProviders(Vec::new()));
+        store.dispatch(UiAction::OpenPicker(PickerRequest::Models));
+        assert_eq!(store.select(picker_providers), None);
+        store.dispatch(UiAction::OpenPicker(PickerRequest::Providers(Arc::new(
+            Vec::new(),
+        ))));
         store.dispatch(UiAction::ClosePicker);
-        assert_eq!(store.select(picker_requests).providers, None);
+        assert_eq!(store.select(picker_providers), None);
         assert!(!store.select(modal_picker_open));
     }
 
@@ -672,7 +728,7 @@ mod tests {
         store.dispatch(UiAction::PickerKey(PickerKey::Next));
         assert!(store.select(picker_requests).keys.is_empty());
 
-        store.dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        store.dispatch(UiAction::OpenPicker(PickerRequest::Commands));
         for key in [PickerKey::Next, PickerKey::Previous, PickerKey::Select] {
             store.dispatch(UiAction::PickerKey(key));
         }
@@ -690,9 +746,9 @@ mod tests {
     #[test]
     fn opening_or_closing_a_picker_drops_the_keys_forwarded_to_the_last_one() {
         let mut store = UiStore::default();
-        store.dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        store.dispatch(UiAction::OpenPicker(PickerRequest::Commands));
         store.dispatch(UiAction::PickerKey(PickerKey::Close));
-        store.dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        store.dispatch(UiAction::OpenPicker(PickerRequest::Commands));
         assert!(store.select(picker_requests).keys.is_empty());
 
         store.dispatch(UiAction::PickerKey(PickerKey::Close));

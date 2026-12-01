@@ -3,7 +3,7 @@ use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::Command;
 use crate::ui::realm::file_reference::FileReference;
 use crate::ui::store::agent::awaiting;
-use crate::ui::store::ui::{PickerKey, UiAction, picker_open};
+use crate::ui::store::ui::{PickerKey, PickerRequest, UiAction, picker_open};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tuirealm::event::Event;
 
@@ -50,6 +50,7 @@ fn fixture_over(agent: AgentStore, sent: UnboundedReceiver<Command>) -> Fixture 
         composer.clone(),
         Shared::default(),
         skills,
+        ModalStartup::default(),
     );
     Fixture {
         picker,
@@ -69,7 +70,7 @@ impl Fixture {
         self.edits(&text, cursor);
         self.ui
             .borrow_mut()
-            .dispatch(UiAction::OpenPicker(PickerKind::Files));
+            .dispatch(UiAction::OpenPicker(PickerRequest::Files));
         self.event();
     }
 
@@ -108,7 +109,7 @@ impl Fixture {
         self.edits(draft_after_slash, 1);
         self.ui
             .borrow_mut()
-            .dispatch(UiAction::OpenPicker(PickerKind::Commands));
+            .dispatch(UiAction::OpenPicker(PickerRequest::Commands));
         self.event();
     }
 
@@ -217,7 +218,7 @@ fn enter_on_an_unmatched_query_puts_the_cursor_after_the_space_before_what_follo
     fixture
         .ui
         .borrow_mut()
-        .dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        .dispatch(UiAction::OpenPicker(PickerRequest::Commands));
     fixture.event();
 
     fixture.forwards(PickerKey::Select);
@@ -322,6 +323,51 @@ fn a_character_typed_over_a_preview_extends_the_query_the_user_typed() {
 }
 
 #[test]
+fn a_restoration_over_a_preview_leaves_the_picker_and_puts_the_draft_back() {
+    let mut fixture = fixture();
+    fixture.opens_after("/abc");
+    fixture.forwards(PickerKey::Next);
+
+    fixture.edits("/review x", 9);
+
+    assert!(!fixture.is_open());
+    assert_eq!(fixture.draft(), "abc");
+}
+
+#[test]
+fn a_multi_line_restoration_while_the_picker_is_open_does_not_duplicate_the_rest() {
+    let mut fixture = fixture();
+    fixture.edits("/h abc", 2);
+    fixture
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenPicker(PickerRequest::Commands));
+    fixture.event();
+
+    fixture.edits("/review x\n\ny", 12);
+
+    assert!(!fixture.is_open());
+    assert_eq!(fixture.draft(), " abc");
+    fixture.event();
+    assert_eq!(fixture.draft(), " abc", "nothing grows on the next event");
+}
+
+#[test]
+fn asking_for_the_command_picker_on_a_multi_line_draft_opens_nothing() {
+    let mut fixture = fixture();
+    fixture.edits("/h\nabc", 2);
+
+    fixture
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenPicker(PickerRequest::Commands));
+    fixture.event();
+
+    assert!(!fixture.is_open());
+    assert_eq!(fixture.draft(), "/h\nabc");
+}
+
+#[test]
 fn deleting_over_a_preview_with_no_query_closes_the_picker() {
     let mut fixture = fixture();
     fixture.opens_after("/foo");
@@ -355,7 +401,7 @@ fn another_open_request_starts_over_from_the_draft_token() {
     fixture
         .ui
         .borrow_mut()
-        .dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        .dispatch(UiAction::OpenPicker(PickerRequest::Commands));
     fixture.event();
 
     assert!(
@@ -372,7 +418,7 @@ fn a_request_with_no_slash_in_the_draft_writes_one() {
     fixture
         .ui
         .borrow_mut()
-        .dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        .dispatch(UiAction::OpenPicker(PickerRequest::Commands));
     fixture.event();
 
     assert_eq!(fixture.draft(), "/");
@@ -569,7 +615,7 @@ fn a_request_with_no_at_before_the_cursor_opens_nothing() {
     fixture
         .ui
         .borrow_mut()
-        .dispatch(UiAction::OpenPicker(PickerKind::Files));
+        .dispatch(UiAction::OpenPicker(PickerRequest::Files));
     fixture.event();
 
     assert!(fixture.drawn().trim().is_empty());
@@ -585,7 +631,7 @@ fn a_request_at_the_start_of_the_draft_is_withdrawn_too() {
     fixture
         .ui
         .borrow_mut()
-        .dispatch(UiAction::OpenPicker(PickerKind::Files));
+        .dispatch(UiAction::OpenPicker(PickerRequest::Files));
     fixture.event();
 
     assert!(!fixture.is_open());

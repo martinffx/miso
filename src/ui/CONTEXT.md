@@ -197,12 +197,12 @@ The Component that draws the open picker and holds its query, selection and rows
 _Avoid_: Popup, dropdown.
 
 **Composer Picker**:
-A transient list under the Composer that edits the draft in place, so the Composer stays visible. The Command Picker (`/`) and the reference picker (`@`) are Composer Pickers.
+A transient list under the Composer that edits the draft in place, so the Composer stays visible. The Command Picker (`/`) and the File Reference picker (`@`) are Composer Pickers.
 _Avoid_: Modal.
 
 **Modal**:
-A transient surface that takes the Composer's place and owns the keys without editing the draft. The Composer is hidden while it is open, so nothing looks ready for typing. It shows a title with an `Esc to close` hint; Esc closes it and the draft returns untouched.
-_Avoid_: Overlay, picker (when nothing is inserted into the draft).
+A transient surface, hosted by the Picker, that takes the Composer's place and owns the keys without editing the draft. Code and tests also call it a Modal picker. The Composer is hidden while it is open, so nothing looks ready for typing. It shows a title with an `Esc to close` hint; Esc closes it and the draft returns untouched.
+_Avoid_: Overlay.
 
 **Command Picker**:
 The Composer Picker that lists available Slash Commands. Enter on a built-in submits it at once and leaves the draft alone; Enter on a Skill inserts `/name ` for arguments; an unmatched query is inserted as editable text. Backspace on an empty query dismisses it and restores the draft.

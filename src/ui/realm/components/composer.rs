@@ -7,7 +7,7 @@ use crate::ui::realm::types::{InterruptSource, SubmissionSource, UiMsg};
 use crate::ui::store::agent::{agent_gone, awaiting, composer_free};
 use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnInputs, TurnOverride, TurnSummary};
 use crate::ui::store::ui::{
-    ActiveTheme, PickerKey, UiAction, modal_picker_open, picker_open, picker_opens,
+    ActiveTheme, PickerKey, PickerRequest, UiAction, modal_picker_open, picker_open, picker_opens,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::Activity;
@@ -87,42 +87,6 @@ pub struct Composer {
     turn: Shared<SessionTurnMemo>,
     /// How many picker requests the cursor was last restarted for.
     picker_opens_seen: u64,
-}
-
-/// The mounted component: the Composer on screen. The Model keeps the other end of the shared
-/// handle and drives the Composer through its typed methods; the application only draws it and
-/// feeds it events.
-pub(crate) struct ComposerMount(pub(crate) Shared<Composer>);
-
-impl Component for ComposerMount {
-    fn view(&mut self, frame: &mut Frame, area: Rect) {
-        self.0.borrow_mut().view(frame, area);
-    }
-
-    fn query<'a>(&'a self, attr: Attribute) -> Option<QueryResult<'a>> {
-        self.0
-            .borrow()
-            .query(attr)
-            .map(|found| QueryResult::Owned(found.into_attr()))
-    }
-
-    fn attr(&mut self, attr: Attribute, value: AttrValue) {
-        self.0.borrow_mut().attr(attr, value);
-    }
-
-    fn state(&self) -> State {
-        self.0.borrow().state()
-    }
-
-    fn perform(&mut self, cmd: Cmd) -> CmdResult {
-        self.0.borrow_mut().perform(cmd)
-    }
-}
-
-impl AppComponent<UiMsg, NoUserEvent> for ComposerMount {
-    fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
-        self.0.borrow_mut().on(ev)
-    }
 }
 
 /// Sends `text` to the Agent unchanged and records the submission as awaiting its answer. The
@@ -325,7 +289,7 @@ impl Composer {
         if opens_agents {
             self.ui
                 .borrow_mut()
-                .dispatch(UiAction::OpenPicker(PickerKind::Agents));
+                .dispatch(UiAction::OpenPicker(PickerRequest::Agents));
         }
     }
 
@@ -358,7 +322,7 @@ impl Composer {
         self.ui
             .borrow()
             .select(picker_open)
-            .filter(|kind| matches!(kind, PickerKind::Commands | PickerKind::Files))
+            .filter(|kind| !kind.is_modal())
     }
 
     /// Forwards the keys the open Composer Picker takes to it as UI Store requests: Up, Down,
@@ -585,7 +549,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                 self.dispatch_edit();
                 self.ui
                     .borrow_mut()
-                    .dispatch(UiAction::OpenPicker(PickerKind::Commands));
+                    .dispatch(UiAction::OpenPicker(PickerRequest::Commands));
             }
             return None;
         }
@@ -596,7 +560,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         {
             self.ui
                 .borrow_mut()
-                .dispatch(UiAction::OpenPicker(PickerKind::Help));
+                .dispatch(UiAction::OpenPicker(PickerRequest::Help));
             return None;
         }
 
@@ -611,7 +575,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             if composer_free(self.agent.borrow().state()) {
                 self.ui
                     .borrow_mut()
-                    .dispatch(UiAction::OpenPicker(PickerKind::Files));
+                    .dispatch(UiAction::OpenPicker(PickerRequest::Files));
             }
             return None;
         }
