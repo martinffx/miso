@@ -2,13 +2,17 @@
 //! stores and the Commands it sends. Asserted through selectors, never private fields.
 
 use super::*;
+use crate::agent::protocol::DecisionRejection;
 use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, Command, UiPicker};
 use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus, UserMessage};
+use crate::agent::types::{PromptFailure, PromptKey, UserTurn, UserTurnStatus};
 use crate::agent::types::{apply_decider, apply_model};
 use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::{awaiting, pending_model};
 use crate::ui::store::test_support::LiveFixture;
-use crate::ui::store::turn::TurnAction;
+use crate::ui::store::turn::{
+    SessionTurnMemo, TurnAction, TurnState, TurnSummary, shown_turn, write_turn,
+};
 use crate::ui::store::ui::{PickerRequest, UiAction, permissions_open, picker_open, quit};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -561,4 +565,288 @@ fn batch(token: &str) -> Vec<crate::agent::protocol::PreparationFailure> {
         token: token.into(),
         reason: crate::agent::protocol::PreparationFailureReason::MissingFile,
     }]
+}
+
+#[test]
+fn a_decision_the_agent_did_not_apply_tells_the_user_why_once() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    for (reason, wording) in [
+        (
+            DecisionRejection::AlreadyDecided,
+            "that call was already decided and can no longer be changed",
+        ),
+        (
+            DecisionRejection::NotWaiting,
+            "that call is no longer waiting for a decision",
+        ),
+        (
+            DecisionRejection::RulesRefused,
+            "the rules for this call could not be added: the decision was not applied",
+        ),
+    ] {
+        rig.publish(|session| {
+            let session_id = session.id();
+            session.live_mut().fail_prompt(
+                PromptKey {
+                    session_id,
+                    tool_item_id: uuid::Uuid::new_v4(),
+                },
+                PromptFailure::Decision(reason),
+            )
+        });
+        assert_eq!(rig.notice().as_deref(), Some(wording));
+
+        // The same failure is still published on the next frames: it is not told again.
+        rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
+        rig.observe();
+        assert_eq!(rig.notice(), None, "{reason:?}");
+    }
+}
+
+#[test]
+fn a_question_reply_the_agent_did_not_apply_is_told_unless_that_question_is_the_one_shown() {
+    let mut rig = Rig::new();
+    let mut ids = Vec::new();
+    rig.publish(|session| {
+        let (mut asked, asked_ids) = crate::ui::store::test_support::asking(2);
+        asked.set_id_for_test(session.id());
+        *session = asked;
+        ids = asked_ids;
+    });
+    let fail = |rig: &mut Rig, id| {
+        rig.publish(|session| {
+            let session_id = session.id();
+            session.live_mut().fail_prompt(
+                PromptKey {
+                    session_id,
+                    tool_item_id: id,
+                },
+                PromptFailure::Question(AgentError::Other("disk full".into())),
+            )
+        })
+    };
+
+    // The first question is on screen: its prompt shows the failure itself.
+    fail(&mut rig, ids[0]);
+    assert_eq!(rig.notice(), None);
+
+    // The second is not: the user is told why it came back.
+    fail(&mut rig, ids[1]);
+    assert_eq!(
+        rig.notice().as_deref(),
+        Some("the answer was not applied: disk full")
+    );
+}
+
+fn user_turn(status: UserTurnStatus) -> Turn {
+    Turn::User(UserTurn::for_test(
+        uuid::Uuid::new_v4(),
+        chrono::Utc::now(),
+        &["steer"],
+        status,
+    ))
+}
+
+fn assistant(status: TurnStatus) -> Turn {
+    Turn::Assistant(AssistantTurn::for_test(status, chrono::Utc::now(), vec![]))
+}
+
+impl Rig {
+    /// The Agent publishes these turns in place of the Session's.
+    fn publish_turns(&mut self, turns: Vec<Turn>) {
+        self.publish(|session| {
+            let mut slot = session.turns_mut_for_test();
+            slot.clear();
+            for turn in turns {
+                slot.push(turn);
+            }
+        });
+    }
+
+    /// What the Interrupter does for a Ctrl-C on work: holds the open turn's ordinal and writes
+    /// Interrupted over the turn inputs.
+    fn interrupt(&mut self) {
+        let ordinal = TurnState::hold_ordinal(self.agent.borrow().root());
+        self.dispatch(UiAction::Turn(TurnAction::Hold(Some(ordinal))));
+        write_turn(&self.agent, &self.ui, TurnSummary::Interrupted);
+    }
+
+    fn shown(&self) -> TurnSummary {
+        let state = self.ui.borrow().select(|state| state.turn.clone());
+        shown_turn(
+            &self.agent.borrow(),
+            &state,
+            &mut SessionTurnMemo::default(),
+        )
+        .summary
+    }
+}
+
+#[test]
+fn a_steering_turn_coalesced_with_the_cancel_shows_work_once_the_cancelled_turn_settles() {
+    let mut rig = Rig::new();
+    rig.publish_turns(vec![
+        assistant(TurnStatus::Streaming),
+        user_turn(UserTurnStatus::Ready),
+    ]);
+    rig.interrupt();
+    assert_eq!(rig.shown(), TurnSummary::Interrupted);
+
+    rig.publish_turns(vec![
+        assistant(TurnStatus::Interrupted),
+        user_turn(UserTurnStatus::Submitting),
+    ]);
+
+    assert_eq!(rig.shown(), TurnSummary::Streaming);
+}
+
+#[test]
+fn the_hold_follows_the_open_assistant_turn_not_the_turn_index() {
+    let mut rig = Rig::new();
+    let earlier = || {
+        [
+            user_turn(UserTurnStatus::Done),
+            assistant(TurnStatus::Finalized),
+            user_turn(UserTurnStatus::Done),
+        ]
+    };
+    rig.publish_turns([earlier().to_vec(), vec![assistant(TurnStatus::Streaming)]].concat());
+    rig.interrupt();
+    assert_eq!(rig.shown(), TurnSummary::Interrupted);
+
+    // The cancelled stream still drains: the turn is open, so the hold stays.
+    rig.publish_turns([earlier().to_vec(), vec![assistant(TurnStatus::Streaming)]].concat());
+    assert_eq!(rig.shown(), TurnSummary::Interrupted);
+
+    rig.publish_turns(
+        [
+            earlier().to_vec(),
+            vec![
+                assistant(TurnStatus::Interrupted),
+                user_turn(UserTurnStatus::Submitting),
+            ],
+        ]
+        .concat(),
+    );
+    assert_eq!(rig.shown(), TurnSummary::Streaming);
+}
+
+#[test]
+fn a_steering_reply_already_streaming_after_the_cancel_shows_work() {
+    let mut rig = Rig::new();
+    rig.publish_turns(vec![assistant(TurnStatus::Streaming)]);
+    rig.interrupt();
+
+    rig.publish_turns(vec![
+        assistant(TurnStatus::Interrupted),
+        assistant(TurnStatus::Streaming),
+    ]);
+
+    assert_eq!(rig.shown(), TurnSummary::Streaming);
+}
+
+#[test]
+fn a_stale_view_of_the_cancel_still_releases_for_the_steering_turn() {
+    let mut rig = Rig::new();
+    rig.publish_turns(vec![
+        user_turn(UserTurnStatus::Submitting),
+        user_turn(UserTurnStatus::Ready),
+    ]);
+    rig.interrupt();
+    assert_eq!(rig.shown(), TurnSummary::Interrupted);
+
+    rig.publish_turns(vec![
+        user_turn(UserTurnStatus::Done),
+        assistant(TurnStatus::Interrupted),
+        user_turn(UserTurnStatus::Submitting),
+    ]);
+
+    assert_eq!(rig.shown(), TurnSummary::Streaming);
+}
+
+#[test]
+fn a_session_that_reports_the_interruption_releases_the_override_for_later_work() {
+    let mut rig = Rig::new();
+    rig.publish_turns(vec![assistant(TurnStatus::Streaming)]);
+    rig.interrupt();
+
+    rig.publish_turns(vec![assistant(TurnStatus::Interrupted)]);
+    assert_eq!(rig.shown(), TurnSummary::Interrupted);
+
+    // A later streaming turn is genuine work again.
+    rig.publish(|session| {
+        session
+            .turns_mut_for_test()
+            .push(assistant(TurnStatus::Streaming))
+    });
+    assert_eq!(rig.shown(), TurnSummary::Streaming);
+}
+
+#[test]
+fn a_published_error_or_failure_notice_survives_a_publish_that_appends_a_turn() {
+    let append = |rig: &mut Rig| {
+        rig.publish(|session| {
+            session
+                .turns_mut_for_test()
+                .push(assistant(TurnStatus::Finalized))
+        })
+    };
+    let boom = TurnSummary::Error("boom".into());
+
+    let mut rig = Rig::new();
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_error(AgentError::Other("boom".into()))
+    });
+    assert_eq!(rig.shown(), boom);
+    append(&mut rig);
+    assert_eq!(rig.shown(), boom);
+
+    let mut rig = Rig::new();
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(batch("@missing"))
+    });
+    let notice = TurnSummary::Error("@missing: file not found".into());
+    assert_eq!(rig.shown(), notice);
+    append(&mut rig);
+    assert_eq!(rig.shown(), notice);
+}
+
+#[test]
+fn a_live_error_wins_over_a_preparation_failure_from_the_same_publish_or_from_a_child() {
+    let boom = TurnSummary::Error("boom".into());
+
+    let mut rig = Rig::new();
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_error(AgentError::Other("boom".into()));
+        session
+            .live_mut()
+            .set_preparation_failures(batch("@missing"));
+    });
+    assert_eq!(rig.shown(), boom);
+    rig.publish(|session| {
+        session
+            .turns_mut_for_test()
+            .push(assistant(TurnStatus::Finalized))
+    });
+    assert_eq!(rig.shown(), boom);
+
+    let mut rig = Rig::new();
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_error(AgentError::Other("boom".into()))
+    });
+    rig.publish(|session| {
+        let mut child = Session::default();
+        child.live_mut().set_preparation_failures(batch("@child"));
+        session.live_mut().put_child(child);
+    });
+    assert_eq!(rig.shown(), boom);
 }

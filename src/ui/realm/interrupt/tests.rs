@@ -350,6 +350,51 @@ fn carrying_out_a_drawn_approval_cancels_the_root_session() {
 }
 
 #[test]
+fn carrying_out_a_child_approval_denies_its_open_calls_only_and_never_cancels() {
+    use crate::agent::protocol::Decision;
+    use crate::agent::types::Session;
+    let mut scene = Scene::over(settled());
+    let root = scene.agent.borrow().root().unwrap().clone();
+    let metadata = test_support::child_with_outcome(&root, "Reviewer", None)
+        .delegation()
+        .unwrap()
+        .clone();
+    let (waiting, ids) = test_support::approving(3);
+    let child = Session::delegated_from(waiting, metadata);
+    let child_id = child.id();
+    scene
+        ._live
+        .live
+        .edit_for_test(|root| root.live_mut().put_child(child));
+    scene.agent.borrow_mut().pin_root();
+    scene.agent.borrow_mut().observe_children();
+    scene.agent.borrow_mut().observe_prompts();
+    // One call was already decided: its decision is on its way.
+    assert!(
+        scene
+            .agent
+            .borrow_mut()
+            .decide(ids[0], Decision::Approve { note: None })
+    );
+    scene.sent();
+
+    scene.interrupter().press(Esc, true);
+
+    let denial = |id| Command::SessionCommand {
+        session_id: child_id,
+        command: Box::new(Command::ToolApproval {
+            tool_item_id: id,
+            decision: Decision::Deny { note: None },
+        }),
+    };
+    assert_eq!(scene.sent(), vec![denial(ids[1]), denial(ids[2])]);
+
+    // Every call is decided now: a repeated interrupt sends nothing.
+    scene.interrupter().press(Esc, true);
+    assert_eq!(scene.sent(), vec![]);
+}
+
+#[test]
 fn carrying_out_the_draft_and_exit_steps() {
     let scene = Scene::over(settled()).drafting("keep");
     scene.interrupter().press(CtrlC, false);

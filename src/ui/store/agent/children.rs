@@ -312,6 +312,37 @@ mod tests {
         assert!(view.session().live().error().is_some());
     }
 
+    #[test]
+    fn the_next_version_of_a_child_without_the_error_clears_it() {
+        let (mut store, mut fixture) = store();
+        let child = child_with_outcome(fixture.live.session(), "general", None);
+        let id = child.id();
+        let mut failed = child.clone();
+        failed
+            .live_mut()
+            .set_error(AgentError::Other("boom".into()));
+        publish_child(&mut fixture, &mut store, failed);
+        assert!(
+            self::child(store.state(), id)
+                .unwrap()
+                .session()
+                .live()
+                .error()
+                .is_some()
+        );
+
+        assert!(publish_child(&mut fixture, &mut store, child));
+
+        assert!(
+            self::child(store.state(), id)
+                .unwrap()
+                .session()
+                .live()
+                .error()
+                .is_none()
+        );
+    }
+
     fn progress(text: &str) -> crate::tool::context::ToolProgress {
         crate::tool::context::ToolProgress {
             text: text.into(),

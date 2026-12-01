@@ -321,6 +321,58 @@ fn a_question_failure_in_the_session_clears_the_sent_mark_and_keeps_its_text() {
 }
 
 #[test]
+fn a_failure_for_a_question_of_another_session_changes_nothing_here() {
+    let (mut store, _rx, mut fixture) = store();
+    let (mut root, ids) = asking(1);
+    root.set_id_for_test(fixture.live.session().id());
+    publish(&mut fixture, &mut store, &root, &[]);
+    assert_eq!(
+        store.reply(answer(&root, ids[0], QuestionReply::Declined {})),
+        ReplyOutcome::Sent
+    );
+
+    // The Agent reports a refusal for a question of an earlier root Session.
+    fixture.live.edit_for_test(|live| {
+        live.live_mut().fail_prompt(
+            PromptKey {
+                session_id: Uuid::new_v4(),
+                tool_item_id: Uuid::new_v4(),
+            },
+            PromptFailure::Question(AgentError::Other("stale".into())),
+        )
+    });
+    store.pin_root();
+    store.take_prompt_failures();
+    store.observe_prompts();
+
+    assert_eq!(
+        head_items(&store).unwrap().1,
+        vec![(ids[0], ItemState::Sent)]
+    );
+    assert_eq!(question_failure(store.state(), ids[0]), None);
+}
+
+#[test]
+fn a_plain_error_in_the_session_leaves_a_sent_decision_sent() {
+    let (mut store, _rx, mut fixture) = store();
+    let (mut root, ids) = approving(1);
+    root.set_id_for_test(fixture.live.session().id());
+    publish(&mut fixture, &mut store, &root, &[]);
+    assert!(store.decide(ids[0], approve()));
+
+    fixture
+        .live
+        .edit_for_test(|live| live.live_mut().set_error(AgentError::Other("boom".into())));
+    store.pin_root();
+    store.observe_prompts();
+
+    assert_eq!(
+        head_items(&store).unwrap().1,
+        vec![(ids[0], ItemState::Sent)]
+    );
+}
+
+#[test]
 fn a_question_declined_with_the_agent_gone_stays_hidden_until_a_new_session() {
     let (mut store, rx, mut fixture) = store();
     let (mut root, ids) = asking(1);

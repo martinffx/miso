@@ -356,4 +356,202 @@ mod tests {
         inspector.handle_key(KeyEvent::new(Key::Left, KeyModifiers::NONE));
         assert_eq!(viewed(&ui), Some(second));
     }
+
+    /// An inspector over real stores: children whose transcripts are numbered lines, drawn at a
+    /// width of 40 and the height the test gives each draw.
+    struct Viewer {
+        inspector: AgentInspector,
+        ui: Shared<UiStore>,
+        agent: Shared<AgentStore>,
+        fixture: crate::ui::store::test_support::LiveFixture,
+    }
+
+    fn transcript(prefix: &str, count: usize) -> crate::agent::types::Turn {
+        use crate::agent::types::{AssistantTurn, Item, ResponseItem, Turn, TurnStatus};
+        let text = (1..=count)
+            .map(|line| format!("{prefix} line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::Finalized,
+            chrono::Utc::now(),
+            vec![Item::Response(ResponseItem::for_test(&text))],
+        ))
+    }
+
+    impl Viewer {
+        /// Lists a settled child with `count` lines of `prefix`; returns it as published.
+        fn list(&mut self, prefix: &str, count: usize) -> crate::agent::types::Session {
+            use crate::ui::store::test_support::{child_with_outcome, publish_child};
+            let mut child = child_with_outcome(self.fixture.live.session(), prefix, None);
+            child.turns_mut_for_test().push(transcript(prefix, count));
+            publish_child(
+                &mut self.fixture,
+                &mut self.agent.borrow_mut(),
+                child.clone(),
+            );
+            child
+        }
+
+        /// The Agent publishes `child` again with one more line, `later line 1`.
+        fn grow(&mut self, mut child: crate::agent::types::Session) {
+            child.turns_mut_for_test().push(transcript("later", 1));
+            crate::ui::store::test_support::publish_child(
+                &mut self.fixture,
+                &mut self.agent.borrow_mut(),
+                child,
+            );
+        }
+
+        /// Opens the child as the Agents picker does.
+        fn open(&mut self, child: uuid::Uuid) {
+            open(&mut self.inspector, child);
+        }
+
+        fn key(&mut self, code: Key) {
+            self.inspector.on(&key(code));
+        }
+
+        /// Draws the inspector in `height` rows; the rows between the title and the hint.
+        fn body(&mut self, height: u16) -> Vec<String> {
+            use crate::ui::realm::components::prompt::test_support::rows;
+            self.ui.borrow_mut().dispatch(UiAction::Resized(40, height));
+            let rows = rows(40, height, |frame| self.inspector.view(frame, frame.area()));
+            rows[1..rows.len() - 1].to_vec()
+        }
+    }
+
+    fn viewer() -> Viewer {
+        let fixture = crate::ui::store::test_support::LiveFixture::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let agent = Shared::new(AgentStore::new(fixture.view.clone(), tx));
+        let ui = Shared::<UiStore>::default();
+        Viewer {
+            inspector: AgentInspector::new(agent.clone(), ui.clone()),
+            ui,
+            agent,
+            fixture,
+        }
+    }
+
+    /// A viewer opened on a settled child with a 30-line transcript.
+    fn on_a_long_transcript() -> Viewer {
+        let mut viewer = viewer();
+        let child = viewer.list("transcript", 30);
+        viewer.open(child.id());
+        viewer
+    }
+
+    fn shows(body: &[String], text: &str) -> bool {
+        body.iter().any(|row| row.contains(text))
+    }
+
+    #[test]
+    fn end_then_up_moves_exactly_one_line_even_in_one_wake() {
+        let mut viewer = on_a_long_transcript();
+        viewer.body(12);
+        viewer.key(Key::End);
+        let at_end = viewer.body(12);
+        assert!(shows(&at_end, "transcript line 30"), "{at_end:?}");
+
+        viewer.key(Key::Up);
+        let up_one = viewer.body(12);
+        assert_eq!(up_one[1..], at_end[..at_end.len() - 1]);
+        assert_ne!(up_one[0], at_end[0]);
+
+        // End and Up handled before the next draw: still one line from the end.
+        viewer.key(Key::Home);
+        viewer.body(12);
+        viewer.key(Key::End);
+        viewer.key(Key::Up);
+        assert_eq!(viewer.body(12), up_one);
+
+        // Past the bottom and back in one wake: still one line.
+        viewer.key(Key::End);
+        viewer.body(12);
+        viewer.key(Key::Down);
+        viewer.key(Key::Down);
+        viewer.key(Key::Up);
+        assert_eq!(viewer.body(12), up_one);
+    }
+
+    #[test]
+    fn end_before_the_first_draw_lands_at_the_bottom() {
+        let mut viewer = on_a_long_transcript();
+        viewer.key(Key::End);
+        assert!(shows(&viewer.body(12), "transcript line 30"));
+    }
+
+    #[test]
+    fn end_after_a_sibling_key_in_one_batch_reaches_the_siblings_bottom() {
+        let mut viewer = on_a_long_transcript();
+        viewer.list("other", 60);
+        viewer.body(12);
+
+        viewer.key(Key::Right);
+        viewer.key(Key::End);
+
+        let body = viewer.body(12);
+        assert!(shows(&body, "other line 60"), "{body:?}");
+    }
+
+    #[test]
+    fn the_scroll_is_a_row_that_a_resize_keeps_consistent_with_the_drawn_frame() {
+        let mut viewer = on_a_long_transcript();
+        viewer.body(12);
+        viewer.key(Key::End);
+        let at_end = viewer.body(12);
+
+        // Shrinking keeps the first row on show, not the end.
+        let shrunk = viewer.body(8);
+        assert_eq!(shrunk[0], at_end[0], "the scroll is a row, not the end");
+
+        // Growing back past the content anchors at the end, and Up moves one line from there.
+        viewer.body(12);
+        viewer.key(Key::End);
+        viewer.body(12);
+        let taller = viewer.body(20);
+        assert!(shows(&taller, "transcript line 30"), "{taller:?}");
+        viewer.key(Key::Up);
+        let up_one = viewer.body(20);
+        assert_eq!(up_one[1..], taller[..taller.len() - 1]);
+    }
+
+    #[test]
+    fn a_child_publish_updates_the_transcript_but_a_root_only_publish_does_not() {
+        let mut viewer = viewer();
+        let child = viewer.list("first", 3);
+        viewer.open(child.id());
+        let before = viewer.body(12);
+        assert!(shows(&before, "first line 1") && !shows(&before, "later line 1"));
+
+        // A publish that touches only the root changes nothing on screen.
+        viewer
+            .fixture
+            .live
+            .edit_for_test(|root| root.live_mut().set_mode("plan"));
+        viewer.agent.borrow_mut().pin_root();
+        assert_eq!(viewer.body(12), before);
+
+        viewer.grow(child);
+        let after = viewer.body(12);
+        assert!(
+            shows(&after, "first line 1") && shows(&after, "later line 1"),
+            "{after:?}"
+        );
+    }
+
+    #[test]
+    fn a_transcript_scrolled_to_the_end_does_not_follow_the_child_as_it_grows() {
+        let mut viewer = viewer();
+        let child = viewer.list("transcript", 30);
+        viewer.open(child.id());
+        viewer.body(12);
+        viewer.key(Key::End);
+        let at_end = viewer.body(12);
+
+        viewer.grow(child);
+
+        assert_eq!(viewer.body(12), at_end);
+    }
 }

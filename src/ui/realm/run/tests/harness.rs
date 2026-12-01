@@ -121,11 +121,6 @@ impl UiHarness {
         );
     }
 
-    /// Esc reaches whichever component has focus.
-    pub(super) fn esc(&mut self) {
-        self.key(tuirealm::event::Key::Esc);
-    }
-
     /// Asks for the picker `kind` as the Composer or the Agent does, and lets the Picker act on it.
     pub(super) fn open_picker(&mut self, kind: PickerKind) {
         open_picker(&mut self.model, kind);
@@ -227,33 +222,6 @@ impl UiHarness {
         }
     }
 
-    /// The Agent publishes that it did not apply the decision or reply on `owner`'s `item`.
-    pub(super) fn fail_prompt(
-        &mut self,
-        owner: uuid::Uuid,
-        item: uuid::Uuid,
-        failure: PromptFailure,
-    ) {
-        self.model.update_published(|session| {
-            session.live_mut().fail_prompt(
-                crate::agent::types::PromptKey {
-                    session_id: owner,
-                    tool_item_id: item,
-                },
-                failure,
-            );
-        });
-    }
-
-    pub(super) fn reject(
-        &mut self,
-        owner: uuid::Uuid,
-        item: uuid::Uuid,
-        reason: DecisionRejection,
-    ) {
-        self.fail_prompt(owner, item, PromptFailure::Decision(reason));
-    }
-
     /// Commands sent to the agent loop since the last call, in order.
     pub(super) fn commands(&mut self) -> Vec<Command> {
         std::iter::from_fn(|| self.commands_rx.try_recv().ok()).collect()
@@ -333,13 +301,6 @@ impl UiHarness {
             .map(|row| buffer_row_string(buffer, row))
             .collect::<Vec<_>>()
             .join("\n")
-    }
-
-    /// The picker's status-area rows, reusing `rendered_picker`'s layout
-    /// math. See `rendered_picker` for how a picker's kind and selection
-    /// are identified from this text.
-    pub(super) fn picker(&mut self) -> Vec<String> {
-        rendered_picker(&mut self.model)
     }
 
     pub(super) fn focus(&self) -> Option<Id> {
@@ -615,11 +576,5 @@ impl<T: MisoTerminal> Runtime<T> {
     pub(super) fn layout_at(&mut self, width: u16, height: u16) -> Layout {
         let screen = self.screen();
         app::measure(&mut self.app, &screen, (width, height)).layout
-    }
-
-    /// Rows the shown prompt wants at `width`.
-    pub(super) fn prompt_rows(&mut self, width: u16) -> Option<u16> {
-        let prompt = self.screen().prompt;
-        app::prompt_rows(&mut self.app, prompt, width)
     }
 }
