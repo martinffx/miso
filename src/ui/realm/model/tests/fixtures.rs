@@ -131,15 +131,36 @@ pub(super) fn set_composer_lines<T: MisoTerminal>(model: &mut Model<T>, lines: u
         .edit(&"x\n".repeat(lines - 1), 0);
 }
 
-pub(super) fn finish_file_search<T: MisoTerminal>(model: &mut Model<T>, files: &[&str]) {
-    model.update(UiMsg::FileReferenceSearchFinished {
-        generation: model.pickers.file_search().generation(),
-        files: files
+/// The Picker component, as mounted.
+pub(super) fn picker<T: MisoTerminal>(model: &Model<T>) -> &Picker {
+    model
+        .app
+        .get_component(&Id::Picker)
+        .and_then(|component| component.as_any().downcast_ref::<Picker>())
+        .unwrap()
+}
+
+/// A File Reference search numbered `generation` finds `files`; the next Tick takes them in.
+pub(super) fn deliver_file_search<T: MisoTerminal>(
+    model: &mut Model<T>,
+    generation: u64,
+    files: &[&str],
+) {
+    picker(model).deliver_search(
+        generation,
+        files
             .iter()
             .copied()
             .map(FileReference::from_path)
             .collect(),
-    });
+    );
+    model.forward_to_subscribers(&tuirealm::event::Event::Tick);
+}
+
+/// The latest File Reference search finishes with `files`.
+pub(super) fn finish_file_search<T: MisoTerminal>(model: &mut Model<T>, files: &[&str]) {
+    let generation = picker(model).search_generation();
+    deliver_file_search(model, generation, files);
 }
 
 /// Renders one frame and returns the todo view's header row plus its first

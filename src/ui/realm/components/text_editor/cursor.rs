@@ -176,17 +176,6 @@ impl TextEditor {
                 .is_some_and(|ch| ch.is_whitespace())
     }
 
-    pub(crate) fn char_before_cursor(&self) -> Option<char> {
-        let text = self.text();
-        let chars = text.chars().collect::<Vec<_>>();
-        let cursor_hint = self.cursor_index_hint.or(self.cursor_column_hint)?;
-        let cursor = cursor_hint.min(chars.len());
-        cursor
-            .checked_sub(1)
-            .and_then(|index| chars.get(index))
-            .copied()
-    }
-
     pub(super) fn update_cursor_hint_after_paste(
         &mut self,
         previous_text: &str,

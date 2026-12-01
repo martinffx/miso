@@ -5,6 +5,11 @@ fn command_picker_requested(composer: &Composer) -> bool {
     composer.ui.borrow().select(picker_open) == Some(PickerKind::Commands)
 }
 
+/// Whether the UI Store has the File Reference picker asked for.
+fn file_picker_requested(composer: &Composer) -> bool {
+    composer.ui.borrow().select(picker_open) == Some(PickerKind::Files)
+}
+
 /// The keys the Composer forwarded to the Picker and the Picker has not handled.
 fn forwarded(composer: &Composer) -> Vec<PickerKey> {
     composer.ui.borrow().select(picker_requests).keys
@@ -37,10 +42,8 @@ fn typing_slash_inside_text_remains_normal_input() {
 fn typing_at_from_empty_opens_file_picker_and_inserts_at() {
     let mut composer = Composer::detached();
 
-    assert_eq!(
-        composer.on(&key(Key::Char('@'))),
-        Some(UiMsg::OpenPicker(PickerKind::Files))
-    );
+    assert_eq!(composer.on(&key(Key::Char('@'))), None);
+    assert!(file_picker_requested(&composer));
     assert_eq!(composer_text(&composer), "@");
 }
 
@@ -51,10 +54,8 @@ fn typing_at_after_space_opens_file_picker_and_inserts_at() {
         composer.on(&key(Key::Char(ch)));
     }
 
-    assert_eq!(
-        composer.on(&key(Key::Char('@'))),
-        Some(UiMsg::OpenPicker(PickerKind::Files))
-    );
+    assert_eq!(composer.on(&key(Key::Char('@'))), None);
+    assert!(file_picker_requested(&composer));
     assert_eq!(composer_text(&composer), "hello @");
 }
 
@@ -64,10 +65,8 @@ fn typing_at_after_newline_opens_file_picker_and_inserts_at() {
     composer.on(&key(Key::Char('h')));
     composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
 
-    assert_eq!(
-        composer.on(&key(Key::Char('@'))),
-        Some(UiMsg::OpenPicker(PickerKind::Files))
-    );
+    assert_eq!(composer.on(&key(Key::Char('@'))), None);
+    assert!(file_picker_requested(&composer));
     assert_eq!(composer_text(&composer), "h\n@");
 }
 
@@ -78,10 +77,8 @@ fn typing_at_after_multiline_space_opens_file_picker_and_inserts_at() {
     composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
     composer.on(&key(Key::Char(' ')));
 
-    assert_eq!(
-        composer.on(&key(Key::Char('@'))),
-        Some(UiMsg::OpenPicker(PickerKind::Files))
-    );
+    assert_eq!(composer.on(&key(Key::Char('@'))), None);
+    assert!(file_picker_requested(&composer));
     assert_eq!(composer_text(&composer), "h\n @");
 }
 
@@ -93,10 +90,8 @@ fn typing_at_after_word_deletion_opens_file_picker() {
     }
     composer.on(&ctrl_key(Key::Char('w')));
 
-    assert_eq!(
-        composer.on(&key(Key::Char('@'))),
-        Some(UiMsg::OpenPicker(PickerKind::Files))
-    );
+    assert_eq!(composer.on(&key(Key::Char('@'))), None);
+    assert!(file_picker_requested(&composer));
     assert_eq!(composer_text(&composer), "hello @");
 }
 
@@ -109,10 +104,8 @@ fn typing_at_after_word_forward_navigation_opens_file_picker() {
     composer.on(&ctrl_key(Key::Char('a')));
     composer.on(&alt_key(Key::Char('f')));
 
-    assert_eq!(
-        composer.on(&key(Key::Char('@'))),
-        Some(UiMsg::OpenPicker(PickerKind::Files))
-    );
+    assert_eq!(composer.on(&key(Key::Char('@'))), None);
+    assert!(file_picker_requested(&composer));
     assert_eq!(composer_text(&composer), "hello @world");
 }
 
@@ -128,16 +121,14 @@ fn typing_at_after_vertical_navigation_opens_file_picker() {
     }
     composer.on(&key(Key::Up));
 
-    assert_eq!(
-        composer.on(&key(Key::Char('@'))),
-        Some(UiMsg::OpenPicker(PickerKind::Files))
-    );
+    assert_eq!(composer.on(&key(Key::Char('@'))), None);
+    assert!(file_picker_requested(&composer));
     assert_eq!(composer_text(&composer), "top @\nword");
 }
 
 #[test]
 fn rejected_vertical_move_preserves_file_reference_trigger_position() {
-    let (mut composer, route) = composer_with_route();
+    let mut composer = Composer::detached();
     for ch in "top \nword".chars() {
         composer.on(&key(Key::Char(ch)));
     }
@@ -145,20 +136,12 @@ fn rejected_vertical_move_preserves_file_reference_trigger_position() {
     composer.on(&key(Key::Down));
     composer.on(&key(Key::Down));
 
-    assert_eq!(
-        composer.on(&key(Key::Char('@'))),
-        Some(UiMsg::OpenPicker(PickerKind::Files))
-    );
+    assert_eq!(composer.on(&key(Key::Char('@'))), None);
+    assert!(file_picker_requested(&composer));
 
-    route.set(PickerRoute::Files);
-    assert_eq!(
-        composer.on(&key(Key::Backspace)),
-        Some(UiMsg::FilePickerBackspace {
-            trigger_removed: true,
-            query_changed: false,
-        })
-    );
+    assert_eq!(composer.on(&key(Key::Backspace)), None);
     assert_eq!(composer_lines(&composer).len(), 2);
+    assert_eq!(composer_text(&composer), "top \nword");
 }
 
 #[test]
@@ -191,9 +174,7 @@ fn typing_email_address_does_not_open_file_picker() {
 
 #[test]
 fn modified_enter_still_inserts_newline_instead_of_selecting_file() {
-    let (mut composer, route) = composer_with_route();
-    composer.on(&key(Key::Char('@')));
-    route.set(PickerRoute::Files);
+    let mut composer = composer_with_file_picker();
 
     assert_eq!(
         composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
@@ -202,6 +183,7 @@ fn modified_enter_still_inserts_newline_instead_of_selecting_file() {
     assert_in_step(&composer);
     assert_eq!(composer_lines(&composer).len(), 2);
     assert_eq!(composer_text(&composer), "@\n");
+    assert!(forwarded(&composer).is_empty());
 }
 
 #[test]
@@ -292,81 +274,82 @@ fn active_picker_consumes_filter_and_navigation_keys() {
     assert!(composer_text(&composer).is_empty());
 }
 
-#[test]
-fn active_file_picker_keeps_query_characters_in_composer_text() {
-    let (mut composer, route) = composer_with_route();
+/// A Composer beside an open File Reference picker: `@` was typed and the Picker is asked for.
+fn composer_with_file_picker() -> Composer {
+    let mut composer = Composer::detached();
     composer.on(&key(Key::Char('@')));
-    route.set(PickerRoute::Files);
-
-    assert_eq!(
-        composer.on(&key(Key::Char('s'))),
-        Some(UiMsg::FilePickerAppend { ch: 's' })
-    );
-    assert_eq!(composer_lines(&composer).len(), 1);
-    assert_eq!(
-        composer.on(&key(Key::Char('r'))),
-        Some(UiMsg::FilePickerAppend { ch: 'r' })
-    );
-    assert_eq!(composer_lines(&composer).len(), 1);
-
-    assert_eq!(composer_text(&composer), "@sr");
+    assert!(file_picker_requested(&composer));
+    composer
 }
 
 #[test]
-fn active_file_picker_paste_keeps_sanitized_query_in_composer_text() {
-    let (mut composer, route) = composer_with_route();
-    composer.on(&key(Key::Char('@')));
-    route.set(PickerRoute::Files);
+fn the_file_picker_leaves_typing_backspace_and_paste_to_the_composer() {
+    let mut composer = composer_with_file_picker();
+
+    assert_eq!(composer.on(&key(Key::Char('s'))), None);
+    assert_eq!(composer.on(&key(Key::Char('r'))), None);
+    assert_in_step(&composer);
+    assert_eq!(composer_lines(&composer).len(), 1);
+    assert_eq!(composer_text(&composer), "@sr");
+    assert_eq!(composer.store.borrow().cursor(), 3);
+
+    assert_eq!(composer.on(&key(Key::Backspace)), None);
+    assert_eq!(composer_text(&composer), "@s");
 
     assert_eq!(
         composer.on(&Event::Paste("tests\u{1b}[31m main".to_string())),
-        Some(UiMsg::FilePickerPaste {
-            text: "tests main".to_string()
-        })
+        None
     );
+    assert_in_step(&composer);
     assert_eq!(composer_lines(&composer).len(), 1);
-    assert_eq!(composer_text(&composer), "@tests main");
+    assert_eq!(composer_text(&composer), "@stests main");
+    assert!(forwarded(&composer).is_empty(), "edits are not forwarded");
 }
 
 #[test]
-fn file_reference_replacement_spans_multi_word_query() {
+fn the_file_picker_gets_its_navigation_keys_through_the_ui_store() {
     let mut composer = Composer::detached();
-    for ch in "@tests main".chars() {
-        composer.on(&key(Key::Char(ch)));
+    remember(&composer, "earlier");
+    composer.on(&key(Key::Char('@')));
+
+    for (event, forward) in [
+        (key(Key::Down), PickerKey::Next),
+        (ctrl_key(Key::Char('n')), PickerKey::Next),
+        (key(Key::Up), PickerKey::Previous),
+        (ctrl_key(Key::Char('p')), PickerKey::Previous),
+        (key(Key::Enter), PickerKey::Select),
+        (key(Key::Esc), PickerKey::Close),
+        (ctrl_key(Key::Char('c')), PickerKey::Close),
+    ] {
+        assert_eq!(composer.on(&event), None, "{event:?}");
+        assert_eq!(forwarded(&composer).last(), Some(&forward), "{event:?}");
+    }
+    assert_eq!(forwarded(&composer).len(), 7);
+    assert_eq!(composer_text(&composer), "@", "no key but typing edits");
+    assert_eq!(
+        draft(&composer),
+        "@",
+        "history is not recalled behind the picker"
+    );
+}
+
+#[test]
+fn the_file_picker_ignores_other_keys() {
+    let mut composer = composer_with_file_picker();
+
+    for event in [
+        key(Key::Left),
+        key(Key::Home),
+        key(Key::BackTab),
+        key(Key::Tab),
+        ctrl_key(Key::Char('a')),
+    ] {
+        assert_eq!(composer.on(&event), None, "{event:?}");
     }
 
-    composer.insert_file_reference("tests/main.rs");
-
-    assert_eq!(composer_text(&composer), "@tests/main.rs ");
-}
-
-#[test]
-fn file_reference_replacement_quotes_unquoted_path_terminators() {
-    let mut composer = Composer::detached();
-    composer.on(&key(Key::Char('@')));
-
-    composer.insert_file_reference("report,final.rs");
-
-    assert_eq!(composer_text(&composer), "@\"report,final.rs\" ");
-}
-
-#[test]
-fn active_file_picker_backspace_updates_composer_text() {
-    let (mut composer, route) = composer_with_route();
-    composer.on(&key(Key::Char('@')));
-    route.set(PickerRoute::Files);
-    composer.on(&key(Key::Char('s')));
-
-    assert_eq!(
-        composer.on(&key(Key::Backspace)),
-        Some(UiMsg::FilePickerBackspace {
-            trigger_removed: false,
-            query_changed: true,
-        })
-    );
-    assert_eq!(composer_lines(&composer).len(), 1);
-
     assert_eq!(composer_text(&composer), "@");
+    assert_eq!(composer.store.borrow().cursor(), 1);
+    assert!(forwarded(&composer).is_empty());
 }
 
 #[test]

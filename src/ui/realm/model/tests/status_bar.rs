@@ -369,14 +369,12 @@ fn a_probe_result_is_applied_by_the_frame_tick_without_a_wake_event() {
 fn file_search_results_from_the_background_are_applied_by_the_frame_tick_without_a_wake_event() {
     let temp = TempDir::new().unwrap();
     let mut model = model_with_cwd(temp.path());
-    model.update(UiMsg::OpenPicker(PickerKind::Files));
-    model
-        .background_tx
-        .send(UiMsg::FileReferenceSearchFinished {
-            generation: model.pickers.file_search().generation(),
-            files: vec![FileReference::from_path("src/main.rs")],
-        })
-        .unwrap();
+    type_text(&mut model, "@");
+    picker(&model).deliver_search(
+        picker(&model).search_generation(),
+        vec![FileReference::from_path("src/main.rs")],
+    );
+    model.forward_to_subscribers(&tuirealm::event::Event::Tick);
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
     let rows = rendered_picker(&mut model);

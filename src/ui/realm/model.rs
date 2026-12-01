@@ -246,7 +246,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub fn set_agent_catalog(&mut self, catalog: Arc<crate::agent::definitions::AgentCatalog>) {
-        self.pickers.set_agent_catalog(catalog);
+        if let Some(picker) = self.component_mut::<Picker>(Id::Picker) {
+            picker.set_agent_catalog(catalog);
+        }
     }
 
     fn new(opts: ModelOpts<T>) -> io::Result<Self> {
@@ -271,7 +273,7 @@ impl<T: MisoTerminal> Model<T> {
                 name: theme_name,
                 theme: opts.theme.clone(),
             })));
-        let pickers = Pickers::new(parts.spawn_file_reference_search, background_tx.clone());
+        let pickers = Pickers::new();
         let agent = Shared::new(opts.agent);
         let composer_store =
             Shared::new(ComposerStore::new(opts.selection_metadata.skills.clone()));
@@ -330,7 +332,7 @@ impl<T: MisoTerminal> Model<T> {
         };
         model.mount_checklist()?;
         model.mount_inspector()?;
-        model.mount_footer()?;
+        model.mount_footer(parts.spawn_file_reference_search)?;
         model.mount_prompts()?;
         model.read_terminal_size();
         Ok(model)
@@ -360,7 +362,7 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Mounts the Activity Row, Status Bar, Mode Line and Picker, which hold handles to the
     /// stores they select from.
-    fn mount_footer(&mut self) -> ApplicationResult<()> {
+    fn mount_footer(&mut self, spawn_file_search: bool) -> ApplicationResult<()> {
         self.app.mount(
             Id::ActivityRow,
             Box::new(ActivityRow::new(
@@ -408,13 +410,20 @@ impl<T: MisoTerminal> Model<T> {
         // forwarded as soon as the event that caused it is handled.
         self.app.mount(
             Id::Picker,
-            Box::new(Picker::new(
-                self.agent.clone(),
-                self.ui.clone(),
-                self.composer_store.clone(),
-                self.session_turn.clone(),
-                self.selection_metadata.skills.clone(),
-            )),
+            Box::new(
+                Picker::new(
+                    self.agent.clone(),
+                    self.ui.clone(),
+                    self.composer_store.clone(),
+                    self.session_turn.clone(),
+                    self.selection_metadata.skills.clone(),
+                )
+                .with_file_search(
+                    PathBuf::from(&self.selection_metadata.current_working_directory),
+                    Duration::from_millis(self.selection_metadata.file_reference_git_timeout_ms),
+                    spawn_file_search,
+                ),
+            ),
             vec![Sub::new(EventClause::Any, SubClause::Always)],
         )
     }
@@ -939,26 +948,6 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
             UiMsg::PickerAppend(ch) => self.picker_input(PickerInput::Append(ch)),
             UiMsg::PickerBackspace => self.picker_input(PickerInput::Backspace),
-            UiMsg::FilePickerAppend { ch, .. } => {
-                self.picker_input(PickerInput::Append(ch));
-            }
-            UiMsg::FilePickerPaste { text, .. } => {
-                self.picker_input(PickerInput::Paste(text));
-            }
-            UiMsg::FilePickerBackspace {
-                trigger_removed,
-                query_changed,
-                ..
-            } => {
-                if trigger_removed {
-                    self.close_picker();
-                } else if query_changed {
-                    self.picker_input(PickerInput::Backspace);
-                }
-            }
-            UiMsg::FileReferenceSearchFinished { generation, files } => {
-                self.pickers.search_finished(generation, files);
-            }
             UiMsg::PickerMoveNext => self.picker_input(PickerInput::Next),
             UiMsg::PickerMovePrevious => self.picker_input(PickerInput::Previous),
             UiMsg::PickerSelect => self.picker_select(),
@@ -1252,10 +1241,6 @@ impl<T: MisoTerminal> Model<T> {
                     self.refresh_agent_picker();
                 }
             }
-            PickerEffect::InsertReference(path) => {
-                self.composer.borrow_mut().insert_file_reference(&path);
-                self.close_picker();
-            }
             PickerEffect::CredentialMissing(message) => {
                 self.write_turn(TurnSummary::Error(message));
                 self.finish_close_picker();
@@ -1278,10 +1263,8 @@ impl<T: MisoTerminal> Model<T> {
         if self.prompt_active() {
             return;
         }
-        if kind == PickerKind::Commands {
-            self.ui
-                .borrow_mut()
-                .dispatch(UiAction::OpenPicker(PickerKind::Commands));
+        if matches!(kind, PickerKind::Commands | PickerKind::Files) {
+            self.ui.borrow_mut().dispatch(UiAction::OpenPicker(kind));
             return;
         }
         let theme_name = self.current_theme_name();

@@ -8,7 +8,7 @@ fn opening_file_picker_builds_results_from_current_working_directory() {
     write_file(temp.path(), ".hidden.rs");
     let mut model = model_with_cwd(temp.path());
 
-    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    type_text(&mut model, "@");
     finish_file_search(&mut model, &["README.md", "src/main.rs"]);
 
     let rows = rendered_picker(&mut model);
@@ -30,7 +30,7 @@ fn opening_file_picker_shows_loading_without_scan_completion() {
     write_file(temp.path(), "src/main.rs");
     let mut model = model_with_cwd(temp.path());
 
-    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    type_text(&mut model, "@");
 
     let rows = rendered_picker(&mut model);
     assert!(
@@ -50,7 +50,7 @@ fn selecting_loading_file_picker_row_closes_without_inserting() {
         loading.iter().any(|row| row.contains("scanning files")),
         "{loading:?}"
     );
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert_eq!(model.composer_text(), "@");
     assert!(
@@ -64,11 +64,8 @@ fn file_reference_search_completion_populates_results() {
     let temp = TempDir::new().unwrap();
     let mut model = model_with_cwd(temp.path());
 
-    model.update(UiMsg::OpenPicker(PickerKind::Files));
-    model.update(UiMsg::FileReferenceSearchFinished {
-        generation: 1,
-        files: vec![FileReference::from_path("src/main.rs")],
-    });
+    type_text(&mut model, "@");
+    deliver_file_search(&mut model, 1, &["src/main.rs"]);
 
     let rows = rendered_picker(&mut model);
     assert!(
@@ -85,13 +82,10 @@ fn closing_file_picker_ignores_late_search_completion() {
     let temp = TempDir::new().unwrap();
     let mut model = model_with_cwd(temp.path());
 
-    model.update(UiMsg::OpenPicker(PickerKind::Files));
-    model.update(UiMsg::PickerClose);
-    assert!(model.pickers.file_search().is_cancelled());
-    model.update(UiMsg::FileReferenceSearchFinished {
-        generation: 1,
-        files: vec![FileReference::from_path("src/main.rs")],
-    });
+    type_text(&mut model, "@");
+    send_key(&mut model, tuirealm::event::Key::Esc);
+    assert!(picker(&model).search_cancelled());
+    deliver_file_search(&mut model, 1, &["src/main.rs"]);
 
     assert!(
         !frame_text(&mut model).contains("src/main.rs"),
@@ -104,15 +98,9 @@ fn search_completion_preserves_current_file_query() {
     let temp = TempDir::new().unwrap();
     let mut model = model_with_cwd(temp.path());
 
-    model.update(UiMsg::OpenPicker(PickerKind::Files));
-    model.update(UiMsg::FilePickerAppend { ch: 't' });
-    model.update(UiMsg::FileReferenceSearchFinished {
-        generation: 1,
-        files: vec![
-            FileReference::from_path("src/main.rs"),
-            FileReference::from_path("tests/main.rs"),
-        ],
-    });
+    type_text(&mut model, "@");
+    type_text(&mut model, "t");
+    deliver_file_search(&mut model, 1, &["src/main.rs", "tests/main.rs"]);
 
     let rows = rendered_picker(&mut model);
     assert!(
@@ -129,12 +117,9 @@ fn stale_file_reference_search_generation_is_ignored() {
     let temp = TempDir::new().unwrap();
     let mut model = model_with_cwd(temp.path());
 
-    model.update(UiMsg::OpenPicker(PickerKind::Files));
-    model.update(UiMsg::FilePickerAppend { ch: 't' });
-    model.update(UiMsg::FileReferenceSearchFinished {
-        generation: 0,
-        files: vec![FileReference::from_path("tests/main.rs")],
-    });
+    type_text(&mut model, "@");
+    type_text(&mut model, "t");
+    deliver_file_search(&mut model, 0, &["tests/main.rs"]);
 
     let rows = rendered_picker(&mut model);
     assert!(
@@ -144,13 +129,7 @@ fn stale_file_reference_search_generation_is_ignored() {
 
     // Ignoring the stale completion must leave the picker open with its
     // query intact: the current generation's results still arrive and rank.
-    model.update(UiMsg::FileReferenceSearchFinished {
-        generation: 1,
-        files: vec![
-            FileReference::from_path("src/main.rs"),
-            FileReference::from_path("tests/main.rs"),
-        ],
-    });
+    deliver_file_search(&mut model, 1, &["src/main.rs", "tests/main.rs"]);
     let rows = rendered_picker(&mut model);
     assert!(
         rows.iter().any(|row| {
@@ -167,7 +146,7 @@ fn bare_file_picker_query_shows_results_after_scan_completion() {
     write_file(temp.path(), "src/main.rs");
     let mut model = model_with_cwd(temp.path());
 
-    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    type_text(&mut model, "@");
     finish_file_search(&mut model, &["src/main.rs"]);
 
     let rows = rendered_picker(&mut model);
@@ -187,11 +166,9 @@ fn file_picker_query_updates_ranked_results() {
     write_file(temp.path(), "tests/main.rs");
     let mut model = model_with_cwd(temp.path());
 
-    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    type_text(&mut model, "@");
     finish_file_search(&mut model, &["src/main.rs", "tests/main.rs"]);
-    for ch in "tests main".chars() {
-        model.update(UiMsg::PickerAppend(ch));
-    }
+    type_text(&mut model, "tests main");
 
     let rows = rendered_picker(&mut model);
     assert!(
@@ -224,7 +201,7 @@ fn pasting_file_reference_query_updates_picker_query_and_results() {
         "pasting the query must rank tests/main.rs first:\n{rows:?}"
     );
 
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert_eq!(model.composer_text(), "@tests/main.rs ");
 }
@@ -426,10 +403,8 @@ fn file_picker_enter_with_no_match_closes_without_submit() {
     })
     .unwrap();
 
-    model.update(UiMsg::OpenPicker(PickerKind::Files));
-    for ch in "zzzz".chars() {
-        model.update(UiMsg::PickerAppend(ch));
-    }
+    type_text(&mut model, "@");
+    type_text(&mut model, "zzzz");
     assert!(
         !rendered_picker(&mut model)
             .iter()
@@ -437,10 +412,10 @@ fn file_picker_enter_with_no_match_closes_without_submit() {
         "no row must be selected when the query has no match"
     );
 
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert!(
-        model.pickers.file_search().is_cancelled(),
+        picker(&model).search_cancelled(),
         "PickerSelect with no match must close the Files picker"
     );
     assert!(rx.try_recv().is_err());

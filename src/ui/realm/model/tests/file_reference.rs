@@ -19,8 +19,9 @@ fn typed_and_pasted_agent_mentions_submit_the_same_unnormalized_text() {
             paste_text(&mut model, text);
         } else {
             type_text(&mut model, text);
+            // The last `@` left the File Reference picker open; Escape dismisses it.
+            send_key(&mut model, tuirealm::event::Key::Esc);
         }
-        model.close_picker();
         send_key(&mut model, tuirealm::event::Key::Enter);
         let Command::SubmitComposer {
             text: submitted, ..
@@ -60,7 +61,7 @@ fn typed_and_pasted_agent_mentions_select_without_launching() {
             type_text(&mut model, "gen");
         }
         finish_file_search(&mut model, &["general"]);
-        model.update(UiMsg::PickerSelect);
+        send_key(&mut model, tuirealm::event::Key::Enter);
         assert_eq!(model.composer_text(), "@general ");
         assert!(rx.try_recv().is_err());
     }
@@ -91,7 +92,7 @@ fn selecting_file_reference_replaces_active_token_without_submitting() {
     type_text(&mut model, "@sr");
     finish_file_search(&mut model, &["src/main.rs"]);
     clock.advance(Duration::from_millis(500));
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Enter);
     // The blink restarts: shown, and a full period passes before it hides again.
     assert!(cursor_shown(&mut model));
     clock.advance(Duration::from_millis(250));
@@ -99,7 +100,7 @@ fn selecting_file_reference_replaces_active_token_without_submitting() {
 
     assert_eq!(model.composer_text(), "@src/main.rs ");
     assert!(
-        model.pickers.file_search().is_cancelled(),
+        picker(&model).search_cancelled(),
         "selecting a file reference must close the Files picker"
     );
     assert!(
@@ -122,7 +123,7 @@ fn selecting_file_reference_replaces_complete_multi_word_query() {
 
     type_text(&mut model, "open @tests main");
     finish_file_search(&mut model, &["tests/main.rs"]);
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert_eq!(model.composer_text(), "open @tests/main.rs ");
 }
@@ -135,7 +136,7 @@ fn selecting_file_reference_quotes_whitespace_paths() {
 
     type_text(&mut model, "@path");
     finish_file_search(&mut model, &["path with space.rs"]);
-    model.update(UiMsg::PickerSelect);
+    send_key(&mut model, tuirealm::event::Key::Enter);
 
     assert_eq!(model.composer_text(), "@\"path with space.rs\" ");
 }
@@ -153,7 +154,7 @@ fn closing_file_reference_picker_without_selection_leaves_query_unchanged() {
             .any(|row| row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)),
         "no row must be selected when the query has no match"
     );
-    model.update(UiMsg::PickerClose);
+    send_key(&mut model, tuirealm::event::Key::Esc);
 
     assert_eq!(model.composer_text(), "@zzzz");
 }

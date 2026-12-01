@@ -1,4 +1,3 @@
-use crate::ui::realm::file_reference::FileReference;
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::views::footer::GitSnapshot;
 use tuirealm::application::Application;
@@ -55,20 +54,6 @@ pub enum UiMsg {
     OpenPicker(PickerKind),
     PickerAppend(char),
     PickerBackspace,
-    FilePickerAppend {
-        ch: char,
-    },
-    FilePickerPaste {
-        text: String,
-    },
-    FilePickerBackspace {
-        trigger_removed: bool,
-        query_changed: bool,
-    },
-    FileReferenceSearchFinished {
-        generation: u64,
-        files: Vec<FileReference>,
-    },
     PickerMoveNext,
     PickerMovePrevious,
     PickerSelect,

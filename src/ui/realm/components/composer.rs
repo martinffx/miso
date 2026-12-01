@@ -58,26 +58,20 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
     }
 }
 
-/// How the composer routes keys for the pickers the Model still holds: none open, a non-file
-/// picker open (agents, help, models, modes, themes, providers), or the file-reference picker
-/// open. Only `Files` reacts to backspace and typed characters as picker-query edits. The
-/// composer does not hold this: it reads it from whoever owns the open picker, as keys arrive.
-/// The Command Picker is not here: the Composer reads it from the UI Store.
+/// How the composer routes keys for the pickers the Model still holds: none open, or a Modal
+/// picker open (agents, help, models, modes, themes, providers). The composer does not hold
+/// this: it reads it from whoever owns the open picker, as keys arrive. The Command Picker and
+/// the File Reference picker are not here: the Composer reads them from the UI Store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PickerRoute {
     #[default]
     Closed,
     Open,
-    Files,
 }
 
 impl PickerRoute {
     fn is_open(self) -> bool {
         self != PickerRoute::Closed
-    }
-
-    fn is_file(self) -> bool {
-        self == PickerRoute::Files
     }
 }
 
@@ -277,37 +271,6 @@ impl Composer {
         }
     }
 
-    /// Replaces the `@` token before the cursor with a reference to `path`.
-    fn replace_active_file_reference_token(&mut self, path: &str) {
-        let chars = self.editor.text().chars().collect::<Vec<_>>();
-        let cursor = self.editor.cursor().unwrap_or(chars.len()).min(chars.len());
-        let Some(token_start) = chars[..cursor]
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, ch)| {
-                (*ch == '@' && (index == 0 || chars[index - 1].is_whitespace())).then_some(index)
-            })
-        else {
-            return;
-        };
-        let replacement = format!("{} ", Self::format_file_reference_token(path));
-        self.editor.replace_range(token_start..cursor, &replacement);
-        self.dispatch_edit();
-    }
-
-    fn format_file_reference_token(path: &str) -> String {
-        if path.chars().any(|character| {
-            character.is_whitespace()
-                || matches!(character, ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}')
-        }) && !path.contains('"')
-        {
-            format!("@\"{path}\"")
-        } else {
-            format!("@{path}")
-        }
-    }
-
     /// A Checklist key: Ctrl-T toggles it, but only when there are todos; a page is the UI
     /// Store's to ignore while the Checklist is compact. Returns whether the key was one.
     fn checklist_key(&self, key: &KeyEvent) -> bool {
@@ -340,14 +303,6 @@ impl Composer {
             }
         }
         true
-    }
-
-    /// Replaces the `@` token at the cursor with `path`; a locked Composer ignores it.
-    pub(crate) fn insert_file_reference(&mut self, path: &str) {
-        if !self.locked() {
-            self.resync();
-            self.replace_active_file_reference_token(path);
-        }
     }
 
     /// Shows the cursor and restarts its blink, as after a picker selection.
@@ -420,36 +375,44 @@ impl Composer {
         }
     }
 
-    /// Whether the Command Picker is open beside the Composer.
-    fn command_picker_open(&self) -> bool {
-        self.ui.borrow().select(picker_open) == Some(PickerKind::Commands)
+    /// The inline picker open beside the Composer, if the UI Store has one asked for.
+    fn inline_picker(&self) -> Option<PickerKind> {
+        self.ui
+            .borrow()
+            .select(picker_open)
+            .filter(|kind| matches!(kind, PickerKind::Commands | PickerKind::Files))
     }
 
-    /// A key while the Command Picker is open. Typing and Backspace edit the draft, which the
-    /// Picker reads its query from; Up, Down, Enter, Esc, Ctrl-N, Ctrl-P and Ctrl-C go to the
-    /// Picker as UI Store requests; every other key does nothing.
-    fn command_picker_key(&mut self, key: &KeyEvent) {
+    /// Forwards the keys the open inline picker takes to it as UI Store requests: Up, Down,
+    /// Enter, Esc, Ctrl-N, Ctrl-P and Ctrl-C. Returns whether `key` was one.
+    fn forward_picker_key(&mut self, key: &KeyEvent) -> bool {
         let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let is_modified = key
             .modifiers
             .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
         let forwarded = match key.code {
-            Key::Char('c' | 'C') if is_ctrl => Some(PickerKey::Close),
-            Key::Enter if !is_modified => Some(PickerKey::Select),
-            Key::Esc => Some(PickerKey::Close),
-            Key::Up => Some(PickerKey::Previous),
-            Key::Char('p' | 'P') if is_ctrl => Some(PickerKey::Previous),
-            Key::Down => Some(PickerKey::Next),
-            Key::Char('n' | 'N') if is_ctrl => Some(PickerKey::Next),
-            _ => None,
+            Key::Char('c' | 'C') if is_ctrl => PickerKey::Close,
+            Key::Enter if !is_modified => PickerKey::Select,
+            Key::Esc => PickerKey::Close,
+            Key::Up => PickerKey::Previous,
+            Key::Char('p' | 'P') if is_ctrl => PickerKey::Previous,
+            Key::Down => PickerKey::Next,
+            Key::Char('n' | 'N') if is_ctrl => PickerKey::Next,
+            _ => return false,
         };
-        if let Some(forwarded) = forwarded {
-            if matches!(forwarded, PickerKey::Select | PickerKey::Close) {
-                self.editor.reset_cursor();
-            }
-            self.ui
-                .borrow_mut()
-                .dispatch(UiAction::PickerKey(forwarded));
+        if matches!(forwarded, PickerKey::Select | PickerKey::Close) {
+            self.editor.reset_cursor();
+        }
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::PickerKey(forwarded));
+        true
+    }
+
+    /// A key while the Command Picker is open. Typing and Backspace edit the draft, which the
+    /// Picker reads its query from; the keys it takes go to it; every other key does nothing.
+    fn command_picker_key(&mut self, key: &KeyEvent) {
+        if self.forward_picker_key(key) {
             return;
         }
         let edit = match key.code {
@@ -458,6 +421,34 @@ impl Composer {
                 EditAction::Type(ch)
             }
             _ => return,
+        };
+        let result = self.editor.edit(&edit);
+        self.edited(result);
+    }
+
+    /// A key while the File Reference picker is open. The query is typed in the draft, so
+    /// typing, Backspace and a modified Enter (a newline) edit it; the keys the Picker takes go
+    /// to it; every other key does nothing.
+    fn file_picker_key(&mut self, key: &KeyEvent) {
+        if let Some(ComposerAction::Edit(edit)) = key_to_action(key)
+            && !self.editor.admits(&edit)
+        {
+            return;
+        }
+        let is_modified_enter = matches!(key.code, Key::Enter)
+            && key
+                .modifiers
+                .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let edit = match key.code {
+            Key::Enter if is_modified_enter => EditAction::Newline,
+            Key::Backspace => EditAction::Delete,
+            Key::Char(ch) if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
+                EditAction::Type(ch)
+            }
+            _ => {
+                self.forward_picker_key(key);
+                return;
+            }
         };
         let result = self.editor.edit(&edit);
         self.edited(result);
@@ -595,22 +586,27 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
 
         if let Event::Paste(text) = ev {
             // The Command Picker reads its query from one typed token and a Modal hides the
-            // Composer, so a paste there would be misread or land unseen.
-            if (picker.is_open() && !picker.is_file()) || self.command_picker_open() {
+            // Composer, so a paste there would be misread or land unseen. The File Reference
+            // picker reads whatever was typed after its `@`, so a paste is its query.
+            if picker.is_open() || self.inline_picker() == Some(PickerKind::Commands) {
                 return None;
             }
-            let sanitized = self.editor.paste(text)?;
+            self.editor.paste(text)?;
             self.dispatch_edit();
-            if picker.is_file() {
-                return Some(UiMsg::FilePickerPaste { text: sanitized });
-            }
             return None;
         }
 
         let key = ev.as_keyboard()?;
-        if self.command_picker_open() {
-            self.command_picker_key(key);
-            return None;
+        match self.inline_picker() {
+            Some(PickerKind::Commands) => {
+                self.command_picker_key(key);
+                return None;
+            }
+            Some(PickerKind::Files) => {
+                self.file_picker_key(key);
+                return None;
+            }
+            _ => {}
         }
         if !picker.is_open()
             && let Some(step) = self.history_step(key)
@@ -628,40 +624,8 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                 && key
                     .modifiers
                     .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
-            if is_modified_enter && !picker.is_file() {
-                return None;
-            }
             if is_modified_enter {
-                let result = self.editor.edit(&EditAction::Newline);
-                self.edited(result);
                 return None;
-            }
-
-            if picker.is_file() {
-                match key {
-                    KeyEvent {
-                        code: Key::Backspace,
-                        ..
-                    } => {
-                        let deleted_char = self.editor.char_before_cursor();
-                        let _ = self.editor.edit(&EditAction::Delete);
-                        self.dispatch_edit();
-                        return Some(UiMsg::FilePickerBackspace {
-                            trigger_removed: deleted_char == Some('@'),
-                            query_changed: deleted_char
-                                .is_some_and(|ch| ch != '@' && ch != '\n' && ch != '\r'),
-                        });
-                    }
-                    KeyEvent {
-                        code: Key::Char(ch),
-                        ..
-                    } if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
-                        let _ = self.editor.edit(&EditAction::Type(*ch));
-                        self.dispatch_edit();
-                        return Some(UiMsg::FilePickerAppend { ch: *ch });
-                    }
-                    _ => {}
-                }
             }
 
             return self.picker_msg(key);
@@ -700,7 +664,14 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         {
             let _ = self.editor.edit(&EditAction::Type('@'));
             self.dispatch_edit();
-            return Some(UiMsg::OpenPicker(PickerKind::Files));
+            // Keys queued behind the one that showed a prompt can still arrive here; the prompt
+            // owns the keys, so the `@` is text and opens nothing.
+            if composer_free(self.agent.borrow().state()) {
+                self.ui
+                    .borrow_mut()
+                    .dispatch(UiAction::OpenPicker(PickerKind::Files));
+            }
+            return None;
         }
 
         match action? {
