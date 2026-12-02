@@ -71,6 +71,24 @@ impl Provider for ChildProvider {
     }
 }
 
+/// A child provider whose single response completes at once.
+pub(super) struct CompletingChild;
+impl Provider for CompletingChild {
+    async fn stream(
+        &self,
+        _: uuid::Uuid,
+        _: &PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        Box::pin(futures::stream::iter(vec![
+            ProviderEvent::TextDelta("done".into()),
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ]))
+    }
+}
+
 struct DeliveryProvider(
     mpsc::UnboundedSender<(PromptProjection, mpsc::UnboundedSender<ProviderEvent>)>,
 );

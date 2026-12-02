@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use super::super::provider_switch_tests::{
     Behaviour, Resolution, Switching, calls, inert_child, model, resolution_started, switching,
 };
-use super::super::root_subagent_tests::terminal_child;
+use super::super::root_subagent_tests::{CompletingChild, RootProvider};
 
 fn rejected(reason: Rejection) -> Reply {
     Reply::Rejected { reason }
@@ -288,23 +288,27 @@ async fn a_rule_change_past_the_rule_limit_is_rejected() {
 
 #[tokio::test]
 async fn a_command_for_a_finished_child_is_rejected_as_not_waiting() {
-    let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
-    let child = terminal_child(
-        s.harness.root,
-        crate::agent::types::RunOutcome::Completed {
-            response: "answer".into(),
-        },
+    // A child the coordinator really ran to its end: it is known, but cannot act.
+    let mut harness = LoopHarness::root(
+        RootProvider(std::sync::atomic::AtomicUsize::new(0), false),
+        Arc::new(CompletingChild),
+        Vec::new(),
     );
-    let child_id = child.id();
-    super::super::harness::seed(&s.harness.store, &child);
-    s.harness.finish_child(child);
-    s.harness
-        .session_until(|s| s.live().children().iter().any(|(id, _)| *id == child_id))
+    harness.send(submit("delegate"));
+    // The root imports a child's result once the coordinator has recorded it as finished.
+    let session = harness
+        .session_until(|session| {
+            session
+                .turns()
+                .iter()
+                .any(|turn| matches!(&**turn, Turn::DelegatedResult(_)))
+        })
         .await;
+    let child_id = session.live().children()[0].0;
 
     let command = |action| {
         let (reply, receiver) = crate::agent::protocol::ReplySender::channel();
-        s.harness.send_command(Command::Request {
+        harness.send_command(Command::Request {
             request_id: uuid::Uuid::new_v4(),
             session_id: child_id,
             reply,
