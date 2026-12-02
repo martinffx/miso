@@ -84,7 +84,7 @@ pub(super) async fn dispatch_command<P: Provider>(
         } => acknowledge_restorations(live, session_id, &turn_ids).await,
         Action::QuestionResponse(response) => {
             if let Some(applied) = answer(live, response) {
-                applied.settle(live, work, call);
+                applied.settle(live, work);
             }
         }
         Action::SubmitComposer {
@@ -143,7 +143,7 @@ pub(super) async fn dispatch_command<P: Provider>(
             decision,
         } => {
             if let Some(applied) = decide(live, &[tool_item_id], decision, env.rules.as_ref()) {
-                applied.settle(live, work, call);
+                applied.settle(live, work);
             }
         }
         Action::Cancel { .. } => {

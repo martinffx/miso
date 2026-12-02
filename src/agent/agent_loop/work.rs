@@ -143,6 +143,9 @@ pub(super) struct Work {
     /// The loop runs one Assignment of a Subagent: a stop ends it, so a User Turn queued behind
     /// the stop waits for the next Assignment instead of starting a call.
     delegated: bool,
+    /// The turn is interrupted once its admitted tools settle: a response that overflowed its
+    /// limits ended with calls still open.
+    deferred_interrupt: bool,
     /// What a User Turn's file references and Skills are read with. `/reload` swaps both.
     limits: ToolLimits,
     catalog: Option<Arc<AgentCatalog>>,
@@ -168,6 +171,7 @@ impl Work {
             shell_answer_due: false,
             interrupting: InterruptCause::Steering,
             delegated: session.delegation().is_some(),
+            deferred_interrupt: false,
         }
     }
 
@@ -280,6 +284,7 @@ impl Work {
         for invocation in outcome.admit {
             self.admit(invocation);
         }
+        self.deferred_interrupt |= outcome.defer_interrupt;
         match outcome.after {
             AfterEvent::Unchanged => {}
             AfterEvent::Close => self.close(),
@@ -314,25 +319,21 @@ impl Work {
     /// A scheduler result settled calls the Session may still hold open (a call awaiting a tool
     /// response), so the scheduler going idle is what runs the interrupt a response that
     /// overflowed its limits deferred until its admitted calls had results.
-    pub(super) fn after_scheduler_event(
-        &mut self,
-        live: &mut LiveSession,
-        call: &mut ProviderCall,
-    ) {
-        if self.is_idle() && call.take_interrupt() {
+    pub(super) fn after_scheduler_event(&mut self, live: &mut LiveSession) {
+        if self.is_idle() && std::mem::take(&mut self.deferred_interrupt) {
             live.change(|draft| self.interrupt(draft));
         }
     }
 
     /// A decision or an answer settled a call: the response is settled once no tool item is
     /// open, so run the deferred interrupt, or else continue the turn (see `settle_turn`).
-    pub(super) fn after_decision(&mut self, live: &mut LiveSession, call: &mut ProviderCall) {
+    pub(super) fn after_decision(&mut self, live: &mut LiveSession) {
         let cause = self.interrupting;
         live.change(|draft| {
             if draft.session().has_open_tool_item() {
                 return;
             }
-            if call.take_interrupt() {
+            if std::mem::take(&mut self.deferred_interrupt) {
                 self.interrupt(draft);
             } else {
                 self.open_if(draft.settle_turn(cause).opens_latch());
@@ -342,10 +343,16 @@ impl Work {
 
     /// A command arrived while idle with no work in flight: nothing is left for a deferred
     /// interrupt to wait on, so it is dropped.
-    pub(super) fn after_idle_command(&mut self, call: &mut ProviderCall) {
+    pub(super) fn after_idle_command(&mut self) {
         if self.is_idle() {
-            call.take_interrupt();
+            self.deferred_interrupt = false;
         }
+    }
+
+    /// A provider call was requested: the interrupt a previous response deferred is moot, and must
+    /// not end the turn while the stream is still opening.
+    pub(super) fn call_requested(&mut self) {
+        self.deferred_interrupt = false;
     }
 
     /// Runs the interrupt a response that overflowed its tool call limit deferred.
@@ -661,6 +668,7 @@ impl Work {
     ) -> Result<(), AgentError> {
         live.change(|draft| draft.apply_certain_decider(Session::revert_child_results));
         self.shell_answer_due = false;
+        self.deferred_interrupt = false;
         // Shutdown is a crash to the Daemon; every other stop is the user's.
         let cause = match at {
             StopPoint::Shutdown => InterruptCause::Restart,

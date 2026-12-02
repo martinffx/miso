@@ -40,13 +40,12 @@ pub(super) enum CallEvent {
 
 /// The phase of a Provider Call. Which of stream and tool-call assembly
 /// exist is encoded in the variant, so a live stream can never lack an
-/// assembly to feed its tool-call events into, and the "interrupt once the
-/// tools settle" flag only exists while tools are draining.
+/// assembly to feed its tool-call events into.
 enum CallPhase {
     /// No stream, and no tool calls left over from a previous one.
     Idle,
     /// The provider is opening a stream. `prior` is the phase it replaced (`Idle` or
-    /// `DrainingTools`), which comes back if the startup is dropped.
+    /// `DrainingTools`).
     Starting {
         startup: Startup,
         /// The Model this call was requested on, which prices its usage even if a same-provider
@@ -64,15 +63,13 @@ enum CallPhase {
         model: ModelId,
         tools: ToolCallAssembly,
     },
-    /// The stream ended (or was cancelled) but its tool calls may still await
+    /// The stream ended but its tool calls may still await
     /// approval or execution.
-    DrainingTools {
-        tools: ToolCallAssembly,
-        interrupt_after_tools_settle: bool,
-    },
+    DrainingTools { tools: ToolCallAssembly },
 }
 
-/// The phase a startup replaced: only a call that is not streaming can start another. Its tools stay reachable while the startup is pending.
+/// The phase a startup replaced: only a call that is not streaming can start another. Its tools
+/// stay reachable while the startup is pending.
 enum Prior {
     Idle,
     DrainingTools { tools: Box<ToolCallAssembly> },
@@ -102,6 +99,8 @@ pub(super) struct CallOutcome {
     pub(super) admit: Vec<ToolInvocation>,
     /// What follows the event: a start latch move, or the stream-failure drain.
     pub(super) after: AfterEvent,
+    /// Interrupt the turn once the response's admitted tools settle: `Work` holds the deferral.
+    pub(super) defer_interrupt: bool,
     /// The stream failure this event revealed: a stream error, an unterminated
     /// stream or a tool-call-limit overflow.
     pub(super) failure: Option<String>,
@@ -278,8 +277,8 @@ impl ProviderCall {
             return Ok(CallOutcome::default());
         };
         let (outcome, ended) = apply_event(live, event, tools, &self.models, model)?;
-        if let Some(interrupt_after_tools_settle) = ended {
-            self.stop_stream(interrupt_after_tools_settle);
+        if ended {
+            self.stop_stream();
             if let CallPhase::DrainingTools { tools, .. } = &self.phase {
                 self.calls_this_turn = tools.calls_seen();
             }
@@ -287,43 +286,28 @@ impl ProviderCall {
         Ok(outcome)
     }
 
-    fn stop_stream(&mut self, interrupt_after_tools_settle: bool) {
+    fn stop_stream(&mut self) {
         self.phase = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
-            CallPhase::Streaming { tools, .. } => CallPhase::DrainingTools {
-                tools,
-                interrupt_after_tools_settle,
-            },
+            CallPhase::Streaming { tools, .. } => CallPhase::DrainingTools { tools },
             other => other,
         };
     }
 
-    /// Stop the call from any phase: drops a startup, the stream, the assembly and any deferred
-    /// interrupt.
+    /// Stop the call from any phase: drops a startup, the stream and the assembly.
     pub(super) fn stop(&mut self) {
         self.phase = CallPhase::Idle;
     }
-
-    /// Takes the interrupt deferred until the response's tools settle, if one is waiting.
-    pub(super) fn take_interrupt(&mut self) -> bool {
-        match &mut self.phase {
-            CallPhase::DrainingTools {
-                interrupt_after_tools_settle,
-                ..
-            } => std::mem::take(interrupt_after_tools_settle),
-            _ => false,
-        }
-    }
 }
 
-/// Apply `maybe_event` to the Session. The second value is `Some` when the
-/// stream is over, carrying whether to interrupt once its tools settle.
+/// Apply `maybe_event` to the Session. The second value is true when the
+/// stream is over.
 fn apply_event(
     live: &mut LiveSession,
     maybe_event: Option<ProviderEvent>,
     tool_calls: &mut ToolCallAssembly,
     models: &ModelCatalog,
     model: &ModelId,
-) -> Result<(CallOutcome, Option<bool>), AgentError> {
+) -> Result<(CallOutcome, bool), AgentError> {
     if live.session().has_submitting_child_results()
         && matches!(
             &maybe_event,
@@ -338,7 +322,6 @@ fn apply_event(
         live.change(|draft| draft.apply_certain_decider(Session::revert_child_results));
     }
     let mut outcome = CallOutcome::default();
-    let mut interrupt_after_tools_settle = false;
     let ended = match maybe_event {
         Some(ProviderEvent::TextDelta(delta)) => {
             live.change(|draft| assistant_turns::accept_and_stream_text(draft, &delta))?;
@@ -426,7 +409,7 @@ fn apply_event(
                 // waiting is withdrawn rather than offered.
                 live.change(|draft| draft.apply_certain_decider(|s| s.withdraw_asked_questions()));
                 if live.session().has_open_tool_item() {
-                    interrupt_after_tools_settle = true;
+                    outcome.defer_interrupt = true;
                     AfterEvent::Close
                 } else {
                     live.change(|draft| {
@@ -462,7 +445,7 @@ fn apply_event(
     if tool_calls.overflowed() && outcome.failure.is_none() {
         outcome.failure = Some(TOOL_CALL_LIMIT_ERROR.into());
     }
-    Ok((outcome, ended.then_some(interrupt_after_tools_settle)))
+    Ok((outcome, ended))
 }
 
 /// Prices one call: Billed when the Provider billed it, else Estimated from the catalog's price,

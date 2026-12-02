@@ -216,7 +216,7 @@ pub(super) fn sync_top<P: Provider + Send + Sync + 'static>(
     live: &mut LiveSession,
     env: &LoopEnv,
     work: &mut Work,
-    call: &mut ProviderCall,
+    call: &ProviderCall,
     auto_approval: Option<&AutoApproval<P>>,
     reviews: &mut Reviews,
     last_review_session: &mut Option<Session>,
@@ -231,7 +231,7 @@ pub(super) fn sync_top<P: Provider + Send + Sync + 'static>(
         if !live.session().gated_calls().is_empty()
             && let Some(applied) = prompt_decisions::recheck(live, env.rules.as_ref())
         {
-            applied.settle(live, work, call);
+            applied.settle(live, work);
         }
         if auto_approval.is_some_and(AutoApproval::is_enabled) {
             begin_reviews(live);

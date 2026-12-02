@@ -94,6 +94,7 @@ mod child_user_shell;
 mod delegated_messages;
 mod integration;
 mod later_assignment;
+mod overflow_interrupt;
 mod publishing;
 mod reference_materialization;
 mod refusals;

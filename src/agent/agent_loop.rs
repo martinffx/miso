@@ -553,7 +553,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 live,
                 &env,
                 &mut state.work,
-                &mut state.call,
+                &state.call,
                 state.auto_approval.as_ref(),
                 &mut state.reviews,
                 &mut last_review_session,
@@ -629,7 +629,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 other => {
                     let next = dispatch_command(role, &env, live, other, state, stage, command_rx).await?;
                     if stage == CallStage::Idle {
-                        state.work.after_idle_command(&mut state.call);
+                        state.work.after_idle_command();
                     }
                     next
                 }
@@ -663,7 +663,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 if rules_changed
                     && let Some(applied) = recheck(live, &env.rules)
                 {
-                    applied.settle(live, &mut state.work, &mut state.call);
+                    applied.settle(live, &mut state.work);
                 }
                 Next::Continue
             }
@@ -682,7 +682,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             }
             scheduler_event = state.work.next_event(), if !state.work.is_idle() => {
                 state.work.reduce(live, scheduler_event)?;
-                state.work.after_scheduler_event(live, &mut state.call);
+                state.work.after_scheduler_event(live);
                 Next::Continue
             }
             (item_id, ticket, ruling) = state.reviews.next(),
@@ -696,7 +696,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                     ticket,
                     ruling,
                 ) {
-                    applied.settle(live, &mut state.work, &mut state.call);
+                    applied.settle(live, &mut state.work);
                 }
                 Next::Continue
             }
@@ -781,6 +781,7 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
         env.tool_limits.clone(),
         continuation_start,
     );
+    state.work.call_requested();
 }
 
 /// Records the restorations a Cancel queued (those past the first `before`) as its reply's outcome.
