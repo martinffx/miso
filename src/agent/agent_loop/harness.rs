@@ -112,11 +112,52 @@ pub(super) struct LoopHarness {
     run: JoinHandle<Result<Session, AgentError>>,
     /// Providers the child resolver was asked for, in launch order.
     requested_providers: Arc<std::sync::Mutex<Vec<String>>>,
-    /// Scripts a child's terminal event into a root built with a provider switch.
+    /// Scripts child events into a root built with a provider switch or `script_child_events`.
     child_events: Option<mpsc::UnboundedSender<ChildEvent>>,
 }
 
+/// How a root harness departs from the defaults.
+#[derive(Default)]
+pub(super) struct RootOptions {
+    /// One tool admission shared by the root's tools and its children (default: separate).
+    pub(super) admission: Option<SharedAdmission>,
+    /// Script child events through `send_child_event` instead of relying on real children.
+    pub(super) script_child_events: bool,
+    /// The root's own tool limits.
+    pub(super) limits: ToolLimits,
+}
+
 impl LoopHarness {
+    /// A fresh root loop built with `options`.
+    pub(super) fn root_with_options<P, C>(
+        provider: P,
+        child_provider: Arc<C>,
+        tools: Vec<Arc<dyn Tool>>,
+        options: RootOptions,
+    ) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let store = SessionStore::for_test_in(&dir);
+        let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        Self::spawn_root(
+            dir,
+            store,
+            runtime,
+            provider,
+            child_provider,
+            tools,
+            Arc::default(),
+            LoopRules::None,
+            CallSettings::on_openai(),
+            None,
+            ModelCatalog::empty(),
+            options,
+        )
+    }
+
     /// A root loop with its own subagent coordinator, wired to `child_provider`.
     pub(super) fn root<P, C>(provider: P, child_provider: Arc<C>, tools: Vec<Arc<dyn Tool>>) -> Self
     where
@@ -152,6 +193,7 @@ impl LoopHarness {
             CallSettings::on_openai(),
             None,
             ModelCatalog::empty(),
+            RootOptions::default(),
         )
     }
 
@@ -182,6 +224,7 @@ impl LoopHarness {
             CallSettings::on_openai(),
             None,
             ModelCatalog::empty(),
+            RootOptions::default(),
         )
     }
 
@@ -233,6 +276,7 @@ impl LoopHarness {
             settings,
             None,
             models,
+            RootOptions::default(),
         )
     }
 
@@ -280,20 +324,31 @@ impl LoopHarness {
             CallSettings::on_openai(),
             Some(switch),
             ModelCatalog::empty(),
+            RootOptions::default(),
         )
     }
 
-    /// Delivers a finished child to the root; needs a root built with a provider switch.
-    pub(super) fn finish_child(&self, child: Session) {
+    /// Delivers `event` to the root; needs a root with scripted child events.
+    pub(super) fn send_child_event(&self, event: ChildEvent) {
         self.child_events
             .as_ref()
             .expect("harness built without scripted child events")
-            .send(ChildEvent::Finished {
-                delegating_session_id: self.root,
-                child_session_id: child.id(),
-                result: Ok(child),
-            })
+            .send(event)
             .unwrap();
+    }
+
+    /// Delivers a finished child to the root; needs a root with scripted child events.
+    pub(super) fn finish_child(&self, child: Session) {
+        self.send_child_event(ChildEvent::Finished {
+            delegating_session_id: self.root,
+            child_session_id: child.id(),
+            result: Ok(child),
+        });
+    }
+
+    /// Whether the loop has already ended.
+    pub(super) fn run_is_finished(&self) -> bool {
+        self.run.is_finished()
     }
 
     /// Providers the child resolver was asked for, in launch order.
@@ -341,6 +396,7 @@ impl LoopHarness {
             CallSettings::on_openai(),
             None,
             ModelCatalog::empty(),
+            RootOptions::default(),
         )
     }
 
@@ -374,6 +430,7 @@ impl LoopHarness {
             CallSettings::on_openai(),
             None,
             ModelCatalog::empty(),
+            RootOptions::default(),
         );
         (harness, faults)
     }
@@ -436,6 +493,7 @@ impl LoopHarness {
             CallSettings::on_openai(),
             None,
             ModelCatalog::empty(),
+            RootOptions::default(),
         )
     }
 
@@ -455,6 +513,7 @@ impl LoopHarness {
         settings: CallSettings,
         providers: Option<ProviderSwitch<P>>,
         models: ModelCatalog,
+        options: RootOptions,
     ) -> Self
     where
         P: Provider + Send + Sync + 'static,
@@ -481,6 +540,10 @@ impl LoopHarness {
         let catalog = Arc::new(AgentCatalog::default());
         let factory_store = store.clone();
         let factory_catalog = catalog.clone();
+        let admission = options.admission;
+        let child_admission = admission
+            .clone()
+            .unwrap_or_else(|| SharedAdmission::new(NonZeroUsize::new(4).unwrap()));
         let requested_providers: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
         let requested_log = requested_providers.clone();
         let child_models = models.clone();
@@ -498,7 +561,7 @@ impl LoopHarness {
                         store: factory_store.clone(),
                         catalog: factory_catalog.clone(),
                         limits: ToolLimits::default(),
-                        admission: SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
+                        admission: child_admission.clone(),
                         max_concurrent: 4,
                         shell_rules: child_shell_rules.clone(),
                         models,
@@ -513,8 +576,8 @@ impl LoopHarness {
                 )
             }),
         );
-        // A harness with a provider switch scripts child events instead of running children.
-        let child_events = providers.is_some().then(|| {
+        // A harness with a provider switch, or one asked to, scripts child events.
+        let child_events = (providers.is_some() || options.script_child_events).then(|| {
             let (events_tx, events_rx) = mpsc::unbounded_channel();
             children.replace_events(events_rx);
             events_tx
@@ -536,9 +599,11 @@ impl LoopHarness {
         });
         let run = tokio::spawn(run_agent_loop(LoopConfig {
             settings,
+            limits: options.limits,
             skills,
             wiring: LoopWiring {
                 config,
+                admission,
                 catalog: Some(catalog),
                 subagents: Some(children),
                 rules,

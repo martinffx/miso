@@ -1,4 +1,6 @@
-use super::harness::{HoldTool, LoopHarness, RootCommands, cancel_latest, root_channel, seed};
+use super::harness::{
+    HoldTool, LoopHarness, RootCommands, RootOptions, cancel_latest, root_channel, seed,
+};
 use super::root_subagents::CoordinatorFactory;
 use super::*;
 use crate::agent::agent_loop::harness::follower::Follower;
