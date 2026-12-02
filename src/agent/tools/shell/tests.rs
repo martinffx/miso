@@ -521,8 +521,8 @@ async fn shell_execution_closes_stdin() {
     let result = execute_shell(
         &ShellInput {
             command: "cat".to_string(),
-            // Spawning the shell counts against this budget, so keep it well above load jitter;
-            // a stdin left open still fails, as `cat` then blocks until the timeout.
+            // Shell and cat startup run inside this budget, so keep it well above load jitter;
+            // a stdin left open makes cat block until the timeout.
             timeout_ms: 5_000,
         },
         workspace.path(),
