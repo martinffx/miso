@@ -108,6 +108,27 @@ pub enum Rejection {
     SwitchCancelled,
     #[error("{0}")]
     SwitchFailed(String),
+    #[error("unsupported mode '{0}'")]
+    UnknownMode(String),
+    #[error("no config is loaded")]
+    ConfigMissing,
+    #[error("{key} is set by {var} and cannot be saved")]
+    ConfigLocked { key: String, var: String },
+    #[error("finish or stop the current turn first")]
+    NotIdle,
+    #[error("provider switching is unavailable")]
+    ProviderUnavailable,
+    #[error("a provider switch is in progress")]
+    SwitchInProgress,
+    #[error("that child is not waiting for this command")]
+    ChildNotWaiting,
+    #[error("the turn has moved on")]
+    TurnMoved,
+    /// A reply to a question that was refused or failed validation.
+    #[error("{0}")]
+    QuestionFailed(String),
+    #[error("no Session with that id is owned here")]
+    UnknownSession,
 }
 
 impl From<crate::agent::protocol::DecisionRejection> for Rejection {

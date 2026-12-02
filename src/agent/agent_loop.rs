@@ -20,7 +20,7 @@ use crate::agent::shell_permissions::{
 };
 use crate::agent::subagents::{ChildEvent, CoordinatorConfig, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
-use crate::agent::types::event::SessionDraft;
+use crate::agent::types::event::{Rejection, SessionDraft};
 use crate::agent::types::{CallSettings, Session, SessionKind};
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
@@ -504,10 +504,11 @@ enum SessionRuleChange {
 /// Session and the live rules as they were.
 fn apply_session_rule_change(rules: &LoopRules, live: &mut LiveSession, change: SessionRuleChange) {
     let Some(writer) = rules.writer() else {
-        return send_error(
+        send_error(
             live,
             AgentError::Other("shell permission rules are not available here".to_string()),
         );
+        return live.record_rejection(Rejection::RulesRefused);
     };
     let mut prepared = live.draft();
     let changed = match change {
@@ -518,7 +519,8 @@ fn apply_session_rule_change(rules: &LoopRules, live: &mut LiveSession, change: 
     };
     match changed {
         Err(error) => {
-            return send_error(live, AgentError::Other(error.request_message()));
+            send_error(live, AgentError::Other(error.request_message()));
+            return live.record_rejection(Rejection::RulesRefused);
         }
         Ok(false) => return,
         Ok(true) => {}
@@ -701,7 +703,7 @@ async fn dispatch_command<P>(
             Action::ToolResponse { .. } => "tool responses require a paused assistant turn",
             _ => "that question is not waiting",
         };
-        refuse_reply(live, cmd, reason);
+        refuse_reply(live, cmd, reason, Rejection::NotIdle);
         return Ok(Next::Continue);
     }
     match cmd {
@@ -752,6 +754,7 @@ async fn dispatch_command<P>(
                 draft.apply_decider(|s| s.complete_tool_item(tool_item_id, response))
             }) {
                 send_error(live, AgentError::from(err));
+                live.record_rejection(Rejection::NotWaiting);
             } else {
                 work.after_tool_response(live);
             }
@@ -904,9 +907,9 @@ fn revert_submitting_user_turns(draft: &mut SessionDraft) -> Result<(), AgentErr
 }
 
 /// Reports a refused model switch as an error and records it as the open request's rejection.
-fn refuse_switch(live: &mut LiveSession, message: String) {
-    send_error(live, AgentError::Other(message.clone()));
-    live.record_rejection(crate::agent::types::event::Rejection::SwitchFailed(message));
+fn refuse_switch(live: &mut LiveSession, rejection: Rejection) {
+    send_error(live, AgentError::Other(rejection.to_string()));
+    live.record_rejection(rejection);
 }
 
 /// Records an error in the Session's live state, where the UI (root) or the root (child) reads it.

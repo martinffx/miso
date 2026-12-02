@@ -91,6 +91,7 @@ pub(super) fn rejection_of(
 mod approval_decisions;
 mod publishing;
 mod reference_materialization;
+mod refusals;
 mod request_replies;
 mod shell_protocol_errors;
 mod shell_stream_failure;
