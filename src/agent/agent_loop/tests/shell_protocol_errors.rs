@@ -209,7 +209,7 @@ async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_sh
             .unwrap();
 
         harness.send(match action {
-            "cancel" => Action::Cancel,
+            "cancel" => harness.cancel_action(),
             _ => Action::SubmitComposer {
                 submission_id: uuid::Uuid::new_v4(),
                 text: "/clear".into(),

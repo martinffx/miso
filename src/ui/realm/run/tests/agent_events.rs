@@ -225,6 +225,7 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     child
         .turns_mut_for_test()
         .push(assistant_turn("Child only", TurnStatus::Finalized));
+    let child_cancel = crate::ui::store::test_support::cancel_of(&child);
     let child_id = harness.child(root_id, child);
 
     harness.key(Key::Down);
@@ -249,7 +250,7 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
 
     harness.key_with_modifiers(Key::Char('c'), KeyModifiers::CONTROL);
-    assert_eq!(harness.requests(), vec![(child_id, Action::Cancel)]);
+    assert_eq!(harness.requests(), vec![(child_id, child_cancel)]);
 
     harness.key(Key::Esc);
     harness.frame();

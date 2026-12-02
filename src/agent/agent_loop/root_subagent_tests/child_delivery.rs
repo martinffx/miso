@@ -123,7 +123,9 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         let child_id = child.id();
         seed(&store, &child);
         if scenario == "cancel" {
-            commands.send(Action::Cancel).unwrap();
+            commands
+                .send(cancel_latest(&session_view.observe()))
+                .unwrap();
         }
         if scenario == "switch" {
             commands

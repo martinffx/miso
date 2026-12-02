@@ -273,7 +273,13 @@ fn esc_on_a_root_prompt_over_a_draft_cancels_the_turn_and_keeps_the_draft() {
 
     harness.key(tuirealm::event::Key::Esc);
 
-    assert_eq!(harness.requests(), vec![(root, Action::Cancel)]);
+    assert_eq!(
+        harness.requests(),
+        vec![(
+            root,
+            crate::ui::store::test_support::cancel_of(harness.model.agent.borrow().root().unwrap())
+        )]
+    );
     assert_eq!(harness.model.composer_text(), "x");
 }
 

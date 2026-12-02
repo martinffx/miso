@@ -434,7 +434,11 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
     tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
         .await
         .unwrap();
-    commands.send(Action::Cancel).unwrap();
+    commands
+        .send(Action::Cancel {
+            turn_id: uuid::Uuid::nil(),
+        })
+        .unwrap();
     assert!(!task.is_finished());
     flush.flush().await.unwrap();
     assert!(
@@ -532,7 +536,11 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
         tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
             .await
             .unwrap();
-        commands.send(Action::Cancel).unwrap();
+        commands
+            .send(Action::Cancel {
+                turn_id: uuid::Uuid::nil(),
+            })
+            .unwrap();
         let final_session = tokio::time::timeout(std::time::Duration::from_secs(2), task)
             .await
             .unwrap()

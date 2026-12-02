@@ -34,7 +34,13 @@ fn locked_composer_preserves_text_and_only_allows_interrupt() {
     // The awaited submission is active work: the interrupt cancels it.
     let root = fixture.live.session().id();
     let sent: Vec<_> = std::iter::from_fn(|| rx.try_recv_to().ok()).collect();
-    assert_eq!(sent.last(), Some(&(root, Action::Cancel)));
+    assert_eq!(
+        sent.last(),
+        Some(&(
+            root,
+            crate::ui::store::test_support::cancel_of(fixture.live.session())
+        ))
+    );
     assert_eq!(composer_text(&composer), "submitted");
     assert_eq!(draft(&composer), "submitted");
 }

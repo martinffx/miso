@@ -3,10 +3,12 @@ use super::{LoopEnv, SessionRuleChange, apply_session_rule_change, send_error};
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Command, DecisionRejection};
 use crate::agent::shell_permissions::LoopRules;
-use crate::agent::subagents::{ChildCommand, ChildEvent, LaunchContext, SubagentCoordinator};
+use crate::agent::subagents::{
+    ChildCommand, ChildEvent, LaunchContext, StopStatus, SubagentCoordinator,
+};
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
 use crate::agent::types::event::Rejection;
-use crate::agent::types::{CallSettings, ItemId, Session};
+use crate::agent::types::{CallSettings, ItemId, Session, SessionKind, TurnId};
 use crate::agent::types::{PromptFailure, PromptKey};
 use crate::config::ModelId;
 use crate::prompt::PromptMode;
@@ -232,11 +234,21 @@ pub(super) fn cancels_stream(cmd: &Command, live: &LiveSession) -> bool {
         Command::Request {
             request_id,
             session_id,
-            action: Action::Cancel,
+            action: Action::Cancel { turn_id },
             ..
-        } => !live.knows_request(*request_id) && *session_id == live.session().id(),
+        } => {
+            !live.knows_request(*request_id)
+                && *session_id == live.session().id()
+                && names_current_turn(live.session(), *turn_id)
+        }
         _ => false,
     }
+}
+
+/// Whether a Cancel naming `turn_id` stops `session`'s current turn. A child's loop is told by its
+/// root, which has already checked, so it takes any Cancel.
+fn names_current_turn(session: &Session, turn_id: TurnId) -> bool {
+    matches!(session.kind(), SessionKind::Delegated(_)) || session.current_turn_id() == turn_id
 }
 
 /// What the root loop handles after routing.
@@ -270,22 +282,40 @@ pub(super) async fn route_command(
         if !live.begin_request(request_id, reply) {
             return None;
         }
-        if matches!(action, Action::Cancel) {
+        if let Action::Cancel { turn_id } = &action {
+            if !names_current_turn(live.session(), *turn_id) {
+                live.record_rejection(Rejection::TurnMoved);
+                return None;
+            }
             cancel_children(subagents, live);
         }
         return Some(Routed::Action(action));
     }
-    if matches!(action, Action::Cancel) {
+    if let Action::Cancel { turn_id } = &action {
         if !live.begin_request(request_id, reply) {
             return None;
         }
+        let moved = live.session().live().children().iter().any(|(id, child)| {
+            *id == session_id
+                && (child.current_turn_id() != *turn_id
+                    || child.delegation().is_some_and(|run| run.is_settled()))
+        });
+        if moved {
+            live.record_rejection(Rejection::TurnMoved);
+            return None;
+        }
         let stopped = match subagents.as_deref() {
-            Some(children) => children.owner.handle().stop(session_id).await.map(|_| ()),
+            Some(children) => children.owner.handle().stop(session_id).await,
             None => Err(AgentError::Other("unknown child Session".into())),
         };
-        if let Err(error) = stopped {
-            live.change(|draft| draft.live_mut().fail_child(session_id, error));
-            live.record_rejection(Rejection::UnknownSession);
+        match stopped {
+            Ok(StopStatus::Cancelling) => {}
+            // The child already finished: no turn of it is left to stop.
+            Ok(StopStatus::Terminal(_)) => live.record_rejection(Rejection::TurnMoved),
+            Err(error) => {
+                live.change(|draft| draft.live_mut().fail_child(session_id, error));
+                live.record_rejection(Rejection::UnknownSession);
+            }
         }
         return None;
     }

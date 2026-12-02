@@ -11,7 +11,13 @@ fn root_approval_interrupt_sends_session_scoped_cancel() {
 
     // An interrupt on the root's own approval cancels the root session, addressed to its id like
     // every other approval action.
-    assert_eq!(harness.requests(), vec![(root, Action::Cancel)]);
+    assert_eq!(
+        harness.requests(),
+        vec![(
+            root,
+            crate::ui::store::test_support::cancel_of(harness.model.agent.borrow().root().unwrap())
+        )]
+    );
 }
 
 #[test]

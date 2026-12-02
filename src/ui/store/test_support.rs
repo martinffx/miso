@@ -167,6 +167,13 @@ impl ActionReceiver {
     }
 }
 
+/// The Cancel the UI sends for `session`: it names the Session's latest turn.
+pub(crate) fn cancel_of(session: &Session) -> crate::agent::protocol::Action {
+    crate::agent::protocol::Action::Cancel {
+        turn_id: session.current_turn_id(),
+    }
+}
+
 /// A command sink for an Agent Store and the receiver a test reads its requests from.
 pub(crate) fn command_channel() -> (crate::ui::store::agent::AgentCommandSink, ActionReceiver) {
     let (sink, receiver) = tokio::sync::mpsc::unbounded_channel();

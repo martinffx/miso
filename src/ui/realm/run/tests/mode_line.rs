@@ -272,7 +272,10 @@ fn esc_still_cancels_active_work() {
 
     assert_eq!(
         rx.try_recv_to().unwrap(),
-        (model.agent.borrow().root().unwrap().id(), Action::Cancel)
+        (
+            model.agent.borrow().root().unwrap().id(),
+            crate::ui::store::test_support::cancel_of(model.agent.borrow().root().unwrap())
+        )
     );
     assert_eq!(activity_text(&model), "interrupted");
 }

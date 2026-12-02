@@ -345,7 +345,13 @@ fn carrying_out_a_cancel_sends_it_holds_the_interruption_and_disarms_the_exit() 
 
     scene.interrupter().press(CtrlC, false);
 
-    assert_eq!(scene.requests(), vec![(scene.root_id(), Action::Cancel)]);
+    assert_eq!(
+        scene.requests(),
+        vec![(
+            scene.root_id(),
+            crate::ui::store::test_support::cancel_of(scene.agent.borrow().root().unwrap())
+        )]
+    );
     assert_eq!(
         crate::ui::store::turn::shown_turn(
             &scene.agent.borrow(),
@@ -370,7 +376,13 @@ fn carrying_out_a_drawn_approval_cancels_the_root_session() {
 
     scene.interrupter().press(Esc, true);
 
-    assert_eq!(scene.requests(), vec![(scene.root_id(), Action::Cancel)]);
+    assert_eq!(
+        scene.requests(),
+        vec![(
+            scene.root_id(),
+            crate::ui::store::test_support::cancel_of(scene.agent.borrow().root().unwrap())
+        )]
+    );
 }
 
 #[test]

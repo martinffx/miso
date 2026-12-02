@@ -112,7 +112,9 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
     tokio::time::timeout(std::time::Duration::from_secs(3), child_started.notified())
         .await
         .unwrap();
-    commands.send(Action::Cancel).unwrap();
+    commands
+        .send(cancel_latest(&session_view.observe()))
+        .unwrap();
     let cancelled =
         tokio::time::timeout(std::time::Duration::from_secs(1), child_dropped.notified()).await;
     assert!(!run.is_finished());
@@ -351,7 +353,9 @@ async fn cancel_arriving_with_a_child_completion_cancels_children_and_starts_no_
 
     let (finished_id, finished) = finished_child(root.root, &root.store, "answer");
     // Neither send yields, so both are ready the next time the loop selects.
-    root.commands.send(Action::Cancel).unwrap();
+    root.commands
+        .send(cancel_latest(&root.session_view.observe()))
+        .unwrap();
     root.child_tx.send(finished).unwrap();
 
     tokio::time::timeout(
@@ -467,7 +471,9 @@ async fn cancel_arriving_with_a_child_completion_in_idle_starts_no_call() {
 
     let (_, finished) = finished_child(root.root, &root.store, "child answer");
     // Neither send yields, so both are ready the next time the loop selects.
-    root.commands.send(Action::Cancel).unwrap();
+    root.commands
+        .send(cancel_latest(&root.session_view.observe()))
+        .unwrap();
     root.child_tx.send(finished).unwrap();
 
     assert!(

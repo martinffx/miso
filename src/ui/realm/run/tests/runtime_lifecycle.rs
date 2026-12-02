@@ -195,7 +195,13 @@ fn model_dispatches_existing_agent_command_protocol() {
             }
         )
     );
-    assert_eq!(rx.try_recv_to().unwrap(), (root, Action::Cancel));
+    assert_eq!(
+        rx.try_recv_to().unwrap(),
+        (
+            root,
+            crate::ui::store::test_support::cancel_of(model.agent.borrow().root().unwrap())
+        )
+    );
 }
 
 #[test]

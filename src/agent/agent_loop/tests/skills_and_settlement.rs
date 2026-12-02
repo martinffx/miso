@@ -311,7 +311,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
                 .await
                 .unwrap();
-            harness.send(Action::Cancel);
+            harness.send(harness.cancel_action());
             hold.release.notify_one();
         }
 

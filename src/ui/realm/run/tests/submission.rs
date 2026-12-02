@@ -121,7 +121,10 @@ fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
     ctrl_c(&mut model);
     assert_eq!(
         rx.try_recv_to().unwrap(),
-        (model.agent.borrow().root().unwrap().id(), Action::Cancel)
+        (
+            model.agent.borrow().root().unwrap().id(),
+            crate::ui::store::test_support::cancel_of(model.agent.borrow().root().unwrap())
+        )
     );
     assert_eq!(model.composer_text(), "newer");
 }
@@ -264,7 +267,10 @@ fn interrupt_sends_cancel_when_work_is_active() {
 
     assert_eq!(
         rx.try_recv_to().unwrap(),
-        (model.agent.borrow().root().unwrap().id(), Action::Cancel)
+        (
+            model.agent.borrow().root().unwrap().id(),
+            crate::ui::store::test_support::cancel_of(model.agent.borrow().root().unwrap())
+        )
     );
     assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
 }
@@ -283,7 +289,10 @@ fn interrupt_sends_cancel_when_waiting_for_tool_response() {
 
     assert_eq!(
         rx.try_recv_to().unwrap(),
-        (model.agent.borrow().root().unwrap().id(), Action::Cancel)
+        (
+            model.agent.borrow().root().unwrap().id(),
+            crate::ui::store::test_support::cancel_of(model.agent.borrow().root().unwrap())
+        )
     );
     assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
 }
