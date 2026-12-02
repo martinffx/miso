@@ -11,7 +11,7 @@ use crate::agent::types::{
     PromptFailure, PromptKey, Session, SubmissionOutcome, Turn, TurnStatus, UserTurnStatus,
 };
 use crate::identity::{Same, same_map, same_vec_by};
-use crate::ui::store::agent::WaitingKind;
+use crate::ui::store::agent::{WaitingKind, replies_settled};
 use crate::ui::store::ui::UiAction;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use std::collections::HashMap;
@@ -77,10 +77,12 @@ pub(crate) struct TurnInputs {
     submission: Option<Arc<SubmissionOutcome>>,
     prompt_failures: imbl::HashMap<PromptKey, Arc<PromptFailure>>,
     preparation_epoch: u64,
+    /// How many outcome-bearing replies had settled in the Agent Store.
+    replies_settled: u64,
 }
 
 impl TurnInputs {
-    pub(crate) fn of(session: &Session) -> Self {
+    pub(crate) fn of(session: &Session, replies_settled: u64) -> Self {
         let live = session.live();
         Self {
             id: session.id(),
@@ -89,11 +91,12 @@ impl TurnInputs {
             submission: live.submission().cloned(),
             prompt_failures: live.prompt_failures().clone(),
             preparation_epoch: live.preparation_epoch(),
+            replies_settled,
         }
     }
 
-    /// Whether `session` has the same inputs as when these were captured.
-    pub(crate) fn holds_for(&self, session: &Session) -> bool {
+    /// Whether `session` and the settled-reply count `replies_settled` are the inputs captured.
+    pub(crate) fn holds_for(&self, session: &Session, replies_settled: u64) -> bool {
         let live = session.live();
         self.id == session.id()
             && same_vec_by(&self.turns, session.turns(), Arc::ptr_eq)
@@ -101,6 +104,7 @@ impl TurnInputs {
             && self.submission.same(&live.submission().cloned())
             && same_map(&self.prompt_failures, live.prompt_failures())
             && self.preparation_epoch == live.preparation_epoch()
+            && self.replies_settled == replies_settled
     }
 }
 
@@ -114,9 +118,9 @@ pub(crate) struct TurnOverride {
 }
 
 impl TurnOverride {
-    fn applies_to(&self, session: Option<&Session>) -> bool {
+    fn applies_to(&self, session: Option<&Session>, replies_settled: u64) -> bool {
         match (&self.inputs, session) {
-            (Some(inputs), Some(session)) => inputs.holds_for(session),
+            (Some(inputs), Some(session)) => inputs.holds_for(session, replies_settled),
             (None, None) => true,
             _ => false,
         }
@@ -126,7 +130,10 @@ impl TurnOverride {
 /// The UI writes a summary. It applies until the turn inputs change, so the last writer wins
 /// until the Session moves on. A free function over the two handles, so no store calls another.
 pub(crate) fn write_turn(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, summary: TurnSummary) {
-    let inputs = agent.borrow().select(TurnInputs::of);
+    let settled = replies_settled(agent.borrow().state());
+    let inputs = agent
+        .borrow()
+        .select(|session| TurnInputs::of(session, settled));
     ui.borrow_mut()
         .dispatch(UiAction::Turn(TurnAction::Override(TurnOverride {
             summary,
@@ -309,8 +316,9 @@ pub(crate) fn shown_turn(
     state: &TurnState,
     memo: &mut SessionTurnMemo,
 ) -> ShownTurn {
+    let settled = replies_settled(agent.state());
     let shown = |session: Option<&Session>, from_session: SessionTurn| ShownTurn {
-        summary: shown_summary(state, session, from_session.summary.clone()),
+        summary: shown_summary(state, session, settled, from_session.summary.clone()),
         materializing: from_session.materializing,
         own: from_session.summary,
     };
@@ -332,10 +340,11 @@ pub(crate) fn selected_turn(
 fn shown_summary(
     state: &TurnState,
     session: Option<&Session>,
+    replies_settled: u64,
     from_session: TurnSummary,
 ) -> TurnSummary {
     if let Some(turn_override) = &state.turn_override
-        && turn_override.applies_to(session)
+        && turn_override.applies_to(session, replies_settled)
     {
         return turn_override.summary.clone();
     }
@@ -399,7 +408,7 @@ mod tests {
     fn written(summary: TurnSummary, over: &Session) -> TurnState {
         TurnState::default().reduce(TurnAction::Override(TurnOverride {
             summary,
-            inputs: Some(TurnInputs::of(over)),
+            inputs: Some(TurnInputs::of(over, 0)),
         }))
     }
 
@@ -408,7 +417,7 @@ mod tests {
         let session = with_error(&Session::default(), "boom");
         let state = written(TurnSummary::Interrupted, &session);
 
-        let shown = shown_summary(&state, Some(&session), TurnSummary::Idle);
+        let shown = shown_summary(&state, Some(&session), 0, TurnSummary::Idle);
 
         assert_eq!(shown, TurnSummary::Interrupted);
     }
@@ -419,7 +428,7 @@ mod tests {
         let state = written(TurnSummary::Interrupted, &session);
         let next = with_error(&session, "again");
 
-        let shown = shown_summary(&state, Some(&next), TurnSummary::Idle);
+        let shown = shown_summary(&state, Some(&next), 0, TurnSummary::Idle);
 
         assert_eq!(shown, TurnSummary::Error("again".into()));
     }
@@ -432,11 +441,11 @@ mod tests {
         }));
 
         assert_eq!(
-            shown_summary(&state, None, TurnSummary::Idle),
+            shown_summary(&state, None, 0, TurnSummary::Idle),
             TurnSummary::Interrupted
         );
         assert_eq!(
-            shown_summary(&state, Some(&Session::default()), TurnSummary::Idle),
+            shown_summary(&state, Some(&Session::default()), 0, TurnSummary::Idle),
             TurnSummary::Idle
         );
     }
@@ -446,7 +455,7 @@ mod tests {
         let state = TurnState::default();
         let errored = with_error(&Session::default(), "boom");
         assert_eq!(
-            shown_summary(&state, Some(&errored), TurnSummary::Idle),
+            shown_summary(&state, Some(&errored), 0, TurnSummary::Idle),
             TurnSummary::Error("boom".into())
         );
 
@@ -454,7 +463,7 @@ mod tests {
         cleared.live_mut().clear_error();
 
         assert_eq!(
-            shown_summary(&state, Some(&cleared), TurnSummary::Idle),
+            shown_summary(&state, Some(&cleared), 0, TurnSummary::Idle),
             TurnSummary::Idle
         );
     }
@@ -467,21 +476,58 @@ mod tests {
             .reduce(TurnAction::Notice(Some("notice".into())));
 
         assert_eq!(
-            shown_summary(&state, Some(&session), TurnSummary::Streaming),
+            shown_summary(&state, Some(&session), 0, TurnSummary::Streaming),
             TurnSummary::Error("notice".into())
         );
         let errored = with_error(&session, "boom");
         assert_eq!(
-            shown_summary(&state, Some(&errored), TurnSummary::Streaming),
+            shown_summary(&state, Some(&errored), 0, TurnSummary::Streaming),
             TurnSummary::Error("boom".into())
         );
         let held = TurnState::default().reduce(TurnAction::Hold(Some(0)));
         assert_eq!(
-            shown_summary(&held, Some(&session), TurnSummary::Streaming),
+            shown_summary(&held, Some(&session), 0, TurnSummary::Streaming),
             TurnSummary::Interrupted
         );
         assert_eq!(
-            shown_summary(&held, Some(&session), TurnSummary::Idle),
+            shown_summary(&held, Some(&session), 0, TurnSummary::Idle),
+            TurnSummary::Idle
+        );
+    }
+
+    #[test]
+    fn a_turn_override_lapses_when_a_request_reply_settles() {
+        use crate::agent::protocol::Reply;
+        use crate::ui::store::test_support::{LiveFixture, command_channel};
+        let fixture = LiveFixture::new();
+        let (tx, mut rx) = command_channel();
+        let mut store = AgentStore::new(fixture.view.clone(), tx);
+        store.pin_root();
+        let settled = replies_settled(store.state());
+        let inputs = store.select(|session| TurnInputs::of(session, settled));
+        let state = TurnState::default().reduce(TurnAction::Override(TurnOverride {
+            summary: TurnSummary::Interrupted,
+            inputs,
+        }));
+        let mut memo = SessionTurnMemo::default();
+        assert!(store.cancel(None));
+        rx.try_recv().unwrap();
+        let id = rx.last_request_id().unwrap();
+
+        assert_eq!(
+            shown_turn(&store, &state, &mut memo).summary,
+            TurnSummary::Interrupted
+        );
+        rx.reply_to(
+            id,
+            Reply::Failed {
+                message: "no".into(),
+            },
+        );
+        assert!(store.drain_replies());
+
+        assert_eq!(
+            shown_turn(&store, &state, &mut memo).summary,
             TurnSummary::Idle
         );
     }
@@ -497,8 +543,8 @@ mod tests {
         use crate::agent::protocol::{AcceptedSubmission, PreparationFailure};
         use crate::agent::types::{PromptFailure, PromptKey, UserMessage};
         let base = Session::default();
-        let inputs = TurnInputs::of(&base);
-        assert!(inputs.holds_for(&base.clone()));
+        let inputs = TurnInputs::of(&base, 0);
+        assert!(inputs.holds_for(&base.clone(), 0));
 
         let changes: Vec<(&str, Session)> = vec![
             ("id", Session::default()),
@@ -548,13 +594,13 @@ mod tests {
         ];
         for (slice, changed) in &changes {
             assert!(
-                !inputs.holds_for(changed),
+                !inputs.holds_for(changed, 0),
                 "{slice} should lapse the override"
             );
         }
 
         let unrelated = moved(&base, |s| apply_model(s, "openai/other".parse().unwrap()));
-        assert!(inputs.holds_for(&unrelated));
+        assert!(inputs.holds_for(&unrelated, 0));
     }
 
     fn session_with_last_turn(status: crate::agent::types::TurnStatus) -> Session {
