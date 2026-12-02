@@ -478,13 +478,16 @@ async fn shell_execution_kills_term_ignoring_descendant_after_timeout() {
     let pid = wait_for_pid(&pid_file).await;
     let result = execution.await.unwrap();
 
-    assert!(matches!(
-        result,
-        ShellResult::Completed {
-            timed_out: true,
-            ..
-        }
-    ));
+    assert!(
+        matches!(
+            result,
+            ShellResult::Completed {
+                timed_out: true,
+                ..
+            }
+        ),
+        "{result:?}"
+    );
     wait_for_process_exit(pid, 300).await;
 }
 
@@ -518,7 +521,9 @@ async fn shell_execution_closes_stdin() {
     let result = execute_shell(
         &ShellInput {
             command: "cat".to_string(),
-            timeout_ms: 100,
+            // Spawning the shell counts against this budget, so keep it well above load jitter;
+            // a stdin left open still fails, as `cat` then blocks until the timeout.
+            timeout_ms: 5_000,
         },
         workspace.path(),
         Path::new("/bin/sh"),
