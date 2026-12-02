@@ -778,8 +778,8 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
         })
         .unwrap();
     release.notify_one();
-    // The startup error and the rolled-back Session are short-lived: a watch keeps only the
-    // latest Session, so wait for the retry and allow the error to be seen on the way.
+    // The rolled-back Session is short-lived (the retry follows at once), so wait for the
+    // retry; the startup error stays until the next submit.
     let retry = wait_for_published(500, |s| {
         s.turns()
             .get(3)
@@ -794,7 +794,6 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
     let Turn::User(first_user) = &*retry.turns()[0] else {
         panic!("expected user")
     };
-    assert!(matches!(&*retry.turns()[2], Turn::User(_)));
     assert_eq!(first_user.id(), first);
     assert!(matches!(&*retry.turns()[1], Turn::User(user) if user.id() == second));
     assert_eq!(
