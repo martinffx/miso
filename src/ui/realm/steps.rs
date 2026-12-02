@@ -179,29 +179,43 @@ fn preparation(previous: Option<&Session>, now: &Session) -> bool {
 }
 
 /// Error and hold release steps: the turn summary's inputs moved. A child's progress is none of
-/// them.
+/// them. (A settled outcome-bearing reply to the root also releases the hold; `apply` adds that.)
 fn turn_inputs(previous: Option<&Session>, now: &Session) -> bool {
-    !previous.is_some_and(|previous| TurnInputs::of(previous).holds_for(now))
+    !previous.is_some_and(|previous| TurnInputs::of(previous, 0).holds_for(now, 0))
 }
 
-/// One frame's look at the Agent: pins its root and, when that is not the Session `observed`
-/// holds, applies it and remembers it. An unchanged Session is ignored. Returns whether the
-/// keyboard is to be given again.
+/// One frame's look at the Agent: drains the replies that settled, pins its root and, when that
+/// is not the Session `observed` holds, applies it and remembers it. An unchanged Session is
+/// ignored, except that a settled reply can still release the Interrupted hold. Returns whether
+/// the keyboard is to be given again.
+///
+/// The drain comes before the pin_root: a reply sent after its publish is never seen before that
+/// publish. Pinned first, a frame could pin a Session older than a reply it then drains, and
+/// release a hold on a reply whose publish it has not applied.
 pub(super) fn observe(
     observed: &mut Option<Session>,
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
     composer: &Shared<ComposerStore>,
 ) -> bool {
+    let reply_settled = agent.borrow_mut().drain_replies();
     agent.borrow_mut().pin_root();
     let Some(session) = agent.borrow().select(Session::clone) else {
         return false;
     };
     if observed.as_ref().is_some_and(|seen| seen.same(&session)) {
+        release_hold(reply_settled, &session, ui);
         return false;
     }
     let previous = observed.replace(session.clone());
-    apply(previous.as_ref(), &session, agent, ui, composer)
+    apply(
+        previous.as_ref(),
+        &session,
+        reply_settled,
+        agent,
+        ui,
+        composer,
+    )
 }
 
 /// Applies a published root that is not the one last applied, running each named step whose slice
@@ -211,6 +225,7 @@ pub(super) fn observe(
 fn apply(
     previous: Option<&Session>,
     session: &Session,
+    reply_settled: bool,
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
     composer: &Shared<ComposerStore>,
@@ -246,7 +261,7 @@ fn apply(
     }
     let inputs_moved = turn_inputs(previous, session);
     apply_error(previous, session, inputs_moved, agent, ui);
-    release_hold(inputs_moved, session, ui);
+    release_hold(reply_settled || inputs_moved, session, ui);
     refocus
 }
 
@@ -295,6 +310,7 @@ pub(super) fn agent_closed(
         return;
     }
     agent.borrow_mut().abandon_awaiting();
+    agent.borrow_mut().fail_pending_replies();
     flush_restorations(agent, composer);
     // Unlocks the shown question: a reply sent but never answered would stay locked.
     if let Some(id) = shown_question_id(agent) {

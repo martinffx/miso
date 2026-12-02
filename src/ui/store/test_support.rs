@@ -208,10 +208,15 @@ pub(crate) fn skill_catalog(
 }
 
 /// What the Agent receives from a test UI: each request's Action, with the Session it names.
-/// The request's id is fresh and its reply has no reader.
-pub(crate) struct ActionReceiver(
-    tokio::sync::mpsc::UnboundedReceiver<crate::agent::protocol::Command>,
-);
+/// The receiver keeps each request's reply sender, so a request stays pending until the test
+/// answers it with `reply_to` (a dropped sender would settle it as failed).
+pub(crate) struct ActionReceiver {
+    commands: tokio::sync::mpsc::UnboundedReceiver<crate::agent::protocol::Command>,
+    held: Vec<(
+        crate::agent::protocol::RequestId,
+        crate::agent::protocol::ReplySender,
+    )>,
+}
 
 impl ActionReceiver {
     /// The next request's target Session and Action.
@@ -219,10 +224,16 @@ impl ActionReceiver {
         &mut self,
     ) -> Result<(uuid::Uuid, crate::agent::protocol::Action), tokio::sync::mpsc::error::TryRecvError>
     {
-        match self.0.try_recv()? {
+        match self.commands.try_recv()? {
             crate::agent::protocol::Command::Request {
-                session_id, action, ..
-            } => Ok((session_id, action)),
+                request_id,
+                session_id,
+                reply,
+                action,
+            } => {
+                self.held.push((request_id, reply));
+                Ok((session_id, action))
+            }
             other => panic!("the UI sent {other:?}, not a request"),
         }
     }
@@ -233,10 +244,34 @@ impl ActionReceiver {
     ) -> Result<crate::agent::protocol::Action, tokio::sync::mpsc::error::TryRecvError> {
         self.try_recv_to().map(|(_, action)| action)
     }
+
+    /// The Request Id of the request received last.
+    pub(crate) fn last_request_id(&self) -> Option<crate::agent::protocol::RequestId> {
+        self.held.last().map(|(id, _)| *id)
+    }
+
+    /// Answers the received request `id` with `reply`.
+    pub(crate) fn reply_to(
+        &self,
+        id: crate::agent::protocol::RequestId,
+        reply: crate::agent::protocol::Reply,
+    ) {
+        for (held, sender) in &self.held {
+            if *held == id {
+                sender.send(reply.clone());
+            }
+        }
+    }
 }
 
 /// A command sink for an Agent Store and the receiver a test reads its requests from.
 pub(crate) fn command_channel() -> (crate::ui::store::agent::AgentCommandSink, ActionReceiver) {
     let (sink, receiver) = tokio::sync::mpsc::unbounded_channel();
-    (sink, ActionReceiver(receiver))
+    (
+        sink,
+        ActionReceiver {
+            commands: receiver,
+            held: Vec::new(),
+        },
+    )
 }
