@@ -325,37 +325,21 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
         })
         .unwrap();
     wait_for_submission_accepted(second_steering).await;
-    let materializing = wait_for_snapshot(500, |session| {
-        session
-            .turns()
-            .get(2)
-            .map(|turn| &**turn)
-            .and_then(user_turn_status)
-            == Some(UserTurnStatus::Materializing)
-    })
-    .await;
+    // Materializing is short-lived and a watch keeps only the latest Session, so wait for the
+    // settled Ready turn that carries the second steering text.
     let ready = wait_for_snapshot(500, |session| {
-        session
-            .turns()
-            .get(2)
-            .map(|turn| &**turn)
-            .and_then(user_turn_status)
-            == Some(UserTurnStatus::Ready)
+        session.turns().get(2).is_some_and(|turn| {
+            user_turn_status(turn) == Some(UserTurnStatus::Ready)
+                && user_turn_text(turn).as_deref() == Some("first steering\n\nadd @context.txt")
+        })
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(
-        materializing.open_accumulation_turn_id(),
-        Some(open_turn_id)
-    );
-    assert_eq!(materializing.turns().len(), 3);
-    assert_eq!(
-        user_turn_text(&materializing.turns()[2]).as_deref(),
-        Some("first steering\n\nadd @context.txt")
-    );
+    assert_eq!(ready.open_accumulation_turn_id(), Some(open_turn_id));
+    assert_eq!(ready.turns().len(), 3);
     assert_eq!(
         ready
             .turns()
@@ -794,13 +778,9 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
         })
         .unwrap();
     release.notify_one();
-    let rolled_back = wait_for_error_and_snapshot(500, |s| {
-        // The later turn's read settles quickly, so only its existence is awaited here; that
-        // the first two turns went back to Ready is shown by the retry prompt below.
-        s.turns().len() == 3
-    })
-    .await;
-    let retry = wait_for_snapshot(500, |s| {
+    // The startup error and the rolled-back Session are short-lived: a watch keeps only the
+    // latest Session, so wait for the retry and allow the error to be seen on the way.
+    let retry = wait_for_published(500, |s| {
         s.turns()
             .get(3)
             .map(|turn| &**turn)
@@ -814,16 +794,9 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
     let Turn::User(first_user) = &*retry.turns()[0] else {
         panic!("expected user")
     };
-    let Turn::User(later_user) = &*retry.turns()[2] else {
-        panic!("expected user")
-    };
-    let Turn::User(rolled_back_user) = &*rolled_back.turns()[2] else {
-        panic!("expected user")
-    };
+    assert!(matches!(&*retry.turns()[2], Turn::User(_)));
     assert_eq!(first_user.id(), first);
     assert!(matches!(&*retry.turns()[1], Turn::User(user) if user.id() == second));
-    assert!(matches!(&*rolled_back.turns()[1], Turn::User(user) if user.id() == second));
-    assert_eq!(later_user.id(), rolled_back_user.id());
     assert_eq!(
         retry
             .turns()
