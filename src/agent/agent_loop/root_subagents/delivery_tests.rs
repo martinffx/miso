@@ -128,8 +128,7 @@ impl Rig {
         loop {
             let event = tokio::time::timeout(WAIT, self.children().recv_event())
                 .await
-                .expect("the Subagent finishes")
-                .unwrap();
+                .expect("the Subagent finishes");
             if matches!(event, ChildEvent::Finished { .. }) {
                 return (id, event);
             }
@@ -165,8 +164,7 @@ impl Rig {
         loop {
             let event = tokio::time::timeout(WAIT, self.children().recv_event())
                 .await
-                .expect("the held message settles")
-                .unwrap();
+                .expect("the held message settles");
             if let ChildEvent::MessageSettled {
                 message_id,
                 outcome,
