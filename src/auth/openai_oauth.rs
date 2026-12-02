@@ -1,4 +1,7 @@
-use crate::auth::{AuthError, OAuthCredentials, SecretValue, store_openai_oauth_record};
+use crate::auth::{
+    AuthError, OAuthCredentials, OPENAI_OAUTH_PROVIDER, SecretValue, load_auth_store,
+    store_openai_oauth_record,
+};
 use base64::Engine;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
@@ -353,6 +356,15 @@ where
     F: FnOnce(&str) -> Fut,
     Fut: Future<Output = Result<RefreshTokenResponse, AuthError>>,
 {
+    // A logout removes the record; refreshing must not write it back.
+    if load_auth_store(&auth_path)?
+        .get(OPENAI_OAUTH_PROVIDER)
+        .is_none()
+    {
+        return Err(AuthError::MissingCredentials(
+            "OpenAI login was removed; run `miso auth openai`".to_string(),
+        ));
+    }
     let tokens = refresh_tokens(refresh.expose_secret()).await?;
     let next_refresh = tokens
         .refresh_token

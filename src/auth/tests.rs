@@ -443,6 +443,7 @@ async fn startup_credential_resolution_refreshes_expiring_oauth_records() {
             account_id: Some("acct-1".to_string()),
         },
     );
+    store.write_to(&path).unwrap();
 
     let resolved = resolve_credentials_for_startup_with(
         &config,
@@ -561,6 +562,7 @@ async fn startup_reports_the_refresh_failure_when_an_expired_login_has_no_env_ke
             account_id: Some("acct-1".to_string()),
         },
     );
+    store.write_to(&path).unwrap();
 
     let err = resolve_credentials_for_startup_with(
         &config,
@@ -681,4 +683,64 @@ fn unusable_oauth_record_without_an_env_key_reports_the_oauth_problem() {
             hint: text.to_string()
         }
     );
+}
+
+fn oauth_record() -> AuthRecord {
+    AuthRecord::OAuth {
+        access: secret("access"),
+        refresh: secret("refresh"),
+        expires: 42,
+        account_id: Some("acct".to_string()),
+    }
+}
+
+fn api_key_record() -> AuthRecord {
+    AuthRecord::ApiKey {
+        key: secret("sk-or"),
+    }
+}
+
+#[test]
+fn remove_auth_records_for_openai_drops_oauth_and_legacy_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let mut store = AuthStore::default();
+    store.insert(OPENAI_OAUTH_PROVIDER, oauth_record());
+    store.insert(LEGACY_OPENAI_PROVIDER, oauth_record());
+    store.insert(OPENROUTER_PROVIDER, api_key_record());
+    store.write_to(&path).unwrap();
+
+    remove_auth_records(&path, ProviderKind::OpenAi).unwrap();
+
+    let store = load_auth_store(&path).unwrap();
+    assert_eq!(store.get(OPENAI_OAUTH_PROVIDER), None);
+    assert_eq!(store.get(LEGACY_OPENAI_PROVIDER), None);
+    assert_eq!(store.get(OPENROUTER_PROVIDER), Some(&api_key_record()));
+}
+
+#[test]
+fn remove_auth_records_for_openrouter_keeps_openai_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let mut store = AuthStore::default();
+    store.insert(OPENAI_OAUTH_PROVIDER, oauth_record());
+    store.insert(OPENROUTER_PROVIDER, api_key_record());
+    store.write_to(&path).unwrap();
+
+    remove_auth_records(&path, ProviderKind::OpenRouter).unwrap();
+
+    let store = load_auth_store(&path).unwrap();
+    assert_eq!(store.get(OPENROUTER_PROVIDER), None);
+    assert_eq!(store.get(OPENAI_OAUTH_PROVIDER), Some(&oauth_record()));
+}
+
+#[test]
+fn remove_auth_records_without_a_record_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+
+    let err = remove_auth_records(&path, ProviderKind::OpenAi).unwrap_err();
+
+    assert!(matches!(err, AuthError::MissingCredentials(_)));
+    assert!(!path.exists());
 }

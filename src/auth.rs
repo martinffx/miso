@@ -215,6 +215,10 @@ impl AuthStore {
         self.records.insert(provider.into(), record);
     }
 
+    fn remove(&mut self, provider: &str) -> bool {
+        self.records.remove(provider).is_some()
+    }
+
     fn migrate_legacy_openai_oauth(&mut self) -> bool {
         if self.records.contains_key(OPENAI_OAUTH_PROVIDER) {
             return false;
@@ -489,6 +493,28 @@ pub fn store_openrouter_api_key<P: AsRef<Path>>(path: P, key: String) -> Result<
     })?;
     let mut store = load_auth_store(path)?;
     store.insert(OPENROUTER_PROVIDER, AuthRecord::ApiKey { key });
+    store.write_to(path)
+}
+
+/// Removes every AuthRecord for `kind`, failing when there is none. OpenAI
+/// also drops the legacy `openai` record, which would otherwise be migrated
+/// back into `openai_oauth` on the next load.
+pub fn remove_auth_records<P: AsRef<Path>>(path: P, kind: ProviderKind) -> Result<(), AuthError> {
+    let path = path.as_ref();
+    let keys: &[&str] = match kind {
+        ProviderKind::OpenAi => &[OPENAI_OAUTH_PROVIDER, LEGACY_OPENAI_PROVIDER],
+        ProviderKind::OpenRouter => &[OPENROUTER_PROVIDER],
+    };
+    let mut store = load_auth_store(path)?;
+    let mut removed = false;
+    for key in keys {
+        removed |= store.remove(key);
+    }
+    if !removed {
+        return Err(AuthError::MissingCredentials(format!(
+            "no saved credential for {kind}"
+        )));
+    }
     store.write_to(path)
 }
 

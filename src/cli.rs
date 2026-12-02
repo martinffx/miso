@@ -1,3 +1,4 @@
+use crate::config::ProviderKind;
 use clap::{ArgGroup, Parser, Subcommand};
 use std::ffi::OsString;
 use std::path::Path;
@@ -10,6 +11,7 @@ pub enum Command {
     Resume(Uuid),
     AuthOpenAi,
     AuthOpenRouter,
+    AuthLogout(ProviderKind),
 }
 
 #[derive(Debug, Parser)]
@@ -73,6 +75,11 @@ enum Commands {
 enum AuthCommands {
     Openai,
     Openrouter,
+    /// Remove the saved credential for a provider.
+    Logout {
+        #[arg(value_parser = ProviderKind::parse)]
+        provider: ProviderKind,
+    },
 }
 
 pub fn parse_from<I, T>(args: I) -> Result<Command, clap::Error>
@@ -91,6 +98,9 @@ where
         Some(Commands::Auth {
             command: AuthCommands::Openrouter,
         }) => Command::AuthOpenRouter,
+        Some(Commands::Auth {
+            command: AuthCommands::Logout { provider },
+        }) => Command::AuthLogout(provider),
     })
 }
 
@@ -136,6 +146,31 @@ mod tests {
         let err = parse_from(["miso", "--version"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
         assert!(err.to_string().contains(env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn auth_logout_parses_each_provider() {
+        assert_eq!(
+            parse_from(["miso", "auth", "logout", "openai"]).unwrap(),
+            Command::AuthLogout(ProviderKind::OpenAi)
+        );
+        assert_eq!(
+            parse_from(["miso", "auth", "logout", "openrouter"]).unwrap(),
+            Command::AuthLogout(ProviderKind::OpenRouter)
+        );
+        assert_eq!(
+            parse_from(["miso", "auth", "logout", "openai_oauth"]).unwrap(),
+            Command::AuthLogout(ProviderKind::OpenAi)
+        );
+    }
+
+    #[test]
+    fn auth_logout_rejects_unknown_or_missing_provider() {
+        let err = parse_from(["miso", "auth", "logout", "nope"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+
+        let err = parse_from(["miso", "auth", "logout"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 
     #[test]

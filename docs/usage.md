@@ -212,6 +212,9 @@ and an agent definition's `model` all take a Model ID.
 | `openai` (default) | `miso auth openai`, or `OPENAI_API_KEY` |
 | `openrouter` | `miso auth openrouter` or `OPENROUTER_API_KEY` |
 
+`miso auth logout <provider>` removes that provider's saved credential.
+Environment variables are unaffected.
+
 `openai` uses your ChatGPT login (OAuth) when one is stored and otherwise falls
 back to `OPENAI_API_KEY`. It also falls back to the key when the stored login is
 unusable or cannot be refreshed, and logs a warning.
@@ -220,8 +223,7 @@ unusable or cannot be refreshed, and logs a warning.
 with `MISO_MODEL`) give the same provider and model as before. The provider names
 `openai_oauth` and `openai_api_key` are accepted as aliases of `openai`.
 `openai_api_key` no longer means "API key only": a stored ChatGPT login is used
-before `OPENAI_API_KEY`. To use the key instead, delete the `openai_oauth` entry
-from `miso/auth.json` in your data directory (`$XDG_DATA_HOME`, usually `~/.local/share`). A `model` that already starts with
+before `OPENAI_API_KEY`. To use the key instead, run `miso auth logout openai`. A `model` that already starts with
 `openai/` is not doubled. A `model` with no recognised provider prefix and no
 `provider` key is a model for the default provider.
 With a legacy `provider` key in `miso.toml`, `MISO_MODEL` is read as a bare model
