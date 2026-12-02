@@ -19,32 +19,6 @@ pub(super) fn assert_no_exception_in_status_bar<T: MisoTerminal>(model: &Runtime
     );
 }
 
-pub(super) fn write_file(root: &Path, relative: &str) {
-    let path = root.join(relative);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, "content").unwrap();
-}
-
-pub(super) fn model_with_cwd(cwd: &Path) -> Runtime<FakeTerminal> {
-    Runtime::new_test(RuntimeOpts {
-        agent: AgentStore::detached(),
-        clock: system_clock(),
-        terminal: Some(FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        }),
-        theme: crate::ui::theme::default_theme(),
-        selection_metadata: StartupSelectionMetadata {
-            skills: Arc::default(),
-            current_working_directory: cwd.display().to_string(),
-            ..StartupSelectionMetadata::default()
-        },
-    })
-    .unwrap()
-}
-
 /// Ctrl-T through the Composer: expands or collapses the Checklist.
 pub(super) fn toggle_todos<T: MisoTerminal>(model: &mut Runtime<T>) {
     send_key_with_modifiers(
@@ -150,29 +124,6 @@ pub(super) fn picker_rows<T: MisoTerminal>(model: &mut Runtime<T>) -> u16 {
         .component_mut::<Picker>(Id::Picker)
         .unwrap()
         .desired_height(80)
-}
-
-/// A File Reference search numbered `generation` finds `files`; the next Tick takes them in.
-pub(super) fn deliver_file_search<T: MisoTerminal>(
-    model: &mut Runtime<T>,
-    generation: u64,
-    files: &[&str],
-) {
-    picker(model).deliver_search(
-        generation,
-        files
-            .iter()
-            .copied()
-            .map(FileReference::from_path)
-            .collect(),
-    );
-    model.forward_to_picker(&tuirealm::event::Event::Tick);
-}
-
-/// The latest File Reference search finishes with `files`.
-pub(super) fn finish_file_search<T: MisoTerminal>(model: &mut Runtime<T>, files: &[&str]) {
-    let generation = picker(model).search_generation();
-    deliver_file_search(model, generation, files);
 }
 
 /// Renders one frame and returns the todo view's header row plus its first

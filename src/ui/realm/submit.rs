@@ -59,17 +59,13 @@ mod tests {
         turn: Shared<SessionTurnMemo>,
     }
 
-    fn stores(sink_open: bool) -> (Stores, UnboundedReceiver<Command>) {
+    fn stores() -> (Stores, UnboundedReceiver<Command>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let stores = Stores {
             agent: Shared::new(AgentStore::detached().with_sink(tx)),
             ui: Shared::default(),
             turn: Shared::default(),
         };
-        if !sink_open {
-            drop(rx);
-            return (stores, tokio::sync::mpsc::unbounded_channel().1);
-        }
         (stores, rx)
     }
 
@@ -85,7 +81,7 @@ mod tests {
 
     #[test]
     fn the_text_is_sent_unchanged_and_awaits_the_answer() {
-        let (stores, mut rx) = stores(true);
+        let (stores, mut rx) = stores();
 
         assert!(send(&stores, "/unknown"));
 
@@ -99,7 +95,8 @@ mod tests {
 
     #[test]
     fn a_closed_channel_sends_nothing_awaits_nothing_and_says_so() {
-        let (stores, _rx) = stores(false);
+        let (stores, rx) = stores();
+        drop(rx);
 
         assert!(!send(&stores, "hello"));
 
@@ -114,17 +111,18 @@ mod tests {
 
     #[test]
     fn quit_quits_locally_when_the_channel_is_closed_or_the_agent_is_gone() {
-        let (closed, _rx) = stores(false);
+        let (closed, rx) = stores();
+        drop(rx);
         assert!(!send(&closed, "/quit"));
         assert!(closed.ui.borrow().select(quit));
 
-        let (gone, mut rx) = stores(true);
+        let (gone, mut rx) = stores();
         gone.agent.borrow_mut().mark_closed();
         assert!(!send(&gone, "/quit"));
         assert!(gone.ui.borrow().select(quit));
         assert!(rx.try_recv().is_err(), "there is no Agent to ask");
 
-        let (gone, _rx) = stores(true);
+        let (gone, _rx) = stores();
         gone.agent.borrow_mut().mark_closed();
         assert!(!send(&gone, "hello"));
         assert!(!gone.ui.borrow().select(quit), "only /quit is honoured");
@@ -132,7 +130,7 @@ mod tests {
 
     #[test]
     fn quit_is_the_agents_to_accept_while_it_is_connected() {
-        let (stores, mut rx) = stores(true);
+        let (stores, mut rx) = stores();
 
         assert!(send(&stores, "/quit"));
 

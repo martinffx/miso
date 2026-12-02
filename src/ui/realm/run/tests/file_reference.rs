@@ -70,3 +70,30 @@ fn picker_state_changes_do_not_affect_projection_state() {
         before_projection
     );
 }
+
+fn write_file(root: &Path, relative: &str) {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, "content").unwrap();
+}
+
+/// A File Reference search numbered `generation` finds `files`; the next Tick takes them in.
+fn deliver_file_search<T: MisoTerminal>(model: &mut Runtime<T>, generation: u64, files: &[&str]) {
+    picker(model).deliver_search(
+        generation,
+        files
+            .iter()
+            .copied()
+            .map(FileReference::from_path)
+            .collect(),
+    );
+    model.forward_to_picker(&tuirealm::event::Event::Tick);
+}
+
+/// The latest File Reference search finishes with `files`.
+fn finish_file_search<T: MisoTerminal>(model: &mut Runtime<T>, files: &[&str]) {
+    let generation = picker(model).search_generation();
+    deliver_file_search(model, generation, files);
+}

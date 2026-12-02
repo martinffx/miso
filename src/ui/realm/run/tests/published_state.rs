@@ -374,7 +374,10 @@ fn the_shown_prompt_is_measured_at_the_frames_width() {
     harness.clear_waiting(root);
     harness.waiting(root, vec![asked_two_questions(uuid::Uuid::new_v4())]);
     let frame = harness.frame();
-    assert_eq!(harness.model.waiting_prompt(), Some(WaitingKind::Question));
+    assert_eq!(
+        crate::ui::store::agent::waiting_kind(harness.model.agent.borrow().state()),
+        Some(WaitingKind::Question)
+    );
     let question = prompt_rows_shown(&frame);
     assert_ne!(question, narrow, "a question wants rows of its own");
 }
@@ -449,4 +452,14 @@ fn ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change() {
             .push(assistant_turn("more", TurnStatus::Streaming))
     });
     assert_eq!(activity_text(&model), "error: boom");
+}
+
+/// A `question` call with two questions, "a" and "b", waiting for the user's answer.
+fn asked_two_questions(tool_item_id: uuid::Uuid) -> Item {
+    let input = serde_json::json!({"questions":[
+        {"id":"a","question":"Choose language","options":[{"label":"Rust"},{"label":"Go"}]},
+        {"id":"b","question":"Choose editor","options":[{"label":"Vim"}]},
+    ]})
+    .to_string();
+    Item::Tool(ToolItem::fixture_asked(input).with_id(tool_item_id))
 }

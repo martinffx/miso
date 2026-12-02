@@ -5,28 +5,26 @@ use super::*;
 use crate::agent::protocol::DecisionRejection;
 use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, Command, UiPicker};
 use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus, UserMessage};
-use crate::agent::types::{PromptFailure, PromptKey, UserTurn, UserTurnStatus};
+use crate::agent::types::{PromptFailure, PromptKey};
 use crate::agent::types::{apply_decider, apply_model};
 use crate::ui::store::agent::SubmissionSource;
-use crate::ui::store::agent::{awaiting, pending_model};
+use crate::ui::store::agent::{awaiting, is_awaiting, pending_model};
 use crate::ui::store::test_support::LiveFixture;
-use crate::ui::store::turn::{
-    SessionTurnMemo, TurnAction, TurnState, TurnSummary, shown_turn, write_turn,
-};
+use crate::ui::store::turn::{TurnAction, TurnSummary};
 use crate::ui::store::ui::{PickerRequest, UiAction, permissions_open, picker_open, quit};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-struct Rig {
+pub(super) struct Rig {
     fixture: LiveFixture,
-    agent: Shared<AgentStore>,
-    ui: Shared<UiStore>,
+    pub(super) agent: Shared<AgentStore>,
+    pub(super) ui: Shared<UiStore>,
     composer: Shared<ComposerStore>,
     observed: Option<Session>,
     sent: UnboundedReceiver<Command>,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let fixture = LiveFixture::new();
         let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
         let agent = Shared::new(AgentStore::new(fixture.view.clone(), tx));
@@ -42,7 +40,7 @@ impl Rig {
 
     /// The Agent changes its Session, the UI pins it and runs the steps once; returns whether
     /// the keyboard is to be given again.
-    fn publish(&mut self, change: impl FnOnce(&mut Session)) -> bool {
+    pub(super) fn publish(&mut self, change: impl FnOnce(&mut Session)) -> bool {
         self.fixture.live.edit_for_test(change);
         self.observe()
     }
@@ -59,7 +57,7 @@ impl Rig {
 
     /// What a frame does with the Session: the steps, then the shown-prompt step that follows
     /// them when the keys are derived.
-    fn observe(&mut self) -> bool {
+    pub(super) fn observe(&mut self) -> bool {
         let refocus = observe(&mut self.observed, &self.agent, &self.ui, &self.composer);
         shown_prompt(&self.agent, &self.ui);
         refocus
@@ -82,7 +80,7 @@ impl Rig {
         self.ui.borrow().select(|state| state.turn.notice.clone())
     }
 
-    fn dispatch(&self, action: UiAction) {
+    pub(super) fn dispatch(&self, action: UiAction) {
         self.ui.borrow_mut().dispatch(action);
     }
 
@@ -194,6 +192,23 @@ fn a_rejected_submission_shows_the_failure_and_keeps_the_draft() {
 }
 
 #[test]
+fn a_failed_outcome_for_another_submission_leaves_the_wait_alone() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let id = rig.submit("hello");
+
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_submission(uuid::Uuid::new_v4(), Err(AgentError::Other("other".into())))
+    });
+
+    assert!(is_awaiting(rig.agent.borrow().state(), id));
+    assert_eq!(rig.draft(), "hello");
+    assert_eq!(rig.notice(), None);
+}
+
+#[test]
 fn a_builtin_outcome_opens_a_picker_the_permissions_panel_or_quits() {
     for (builtin, check) in [
         (
@@ -273,8 +288,9 @@ fn restored_turns_land_ahead_of_the_draft_and_are_acknowledged_once() {
         .filter(|command| matches!(command, Command::AcknowledgeRestoration { .. }))
         .count();
     assert_eq!(acks, 1);
-    rig.publish(|_| {});
+    rig.publish(|session| session.live_mut().set_mode("plan"));
     assert_eq!(rig.draft(), "old\n\nnext");
+    assert_eq!(rig.sent(), vec![], "no second acknowledgement");
 }
 
 #[test]
@@ -612,7 +628,7 @@ fn the_agent_going_away_ends_the_wait_for_a_submission_and_is_handled_once() {
     );
 }
 
-fn batch(token: &str) -> Vec<crate::agent::protocol::PreparationFailure> {
+pub(super) fn batch(token: &str) -> Vec<crate::agent::protocol::PreparationFailure> {
     vec![crate::agent::protocol::PreparationFailure {
         token: token.into(),
         reason: crate::agent::protocol::PreparationFailureReason::MissingFile,
@@ -689,216 +705,4 @@ fn a_question_reply_the_agent_did_not_apply_is_told_unless_that_question_is_the_
         rig.notice().as_deref(),
         Some("the answer was not applied: disk full")
     );
-}
-
-fn user_turn(status: UserTurnStatus) -> Turn {
-    Turn::User(UserTurn::for_test(
-        uuid::Uuid::new_v4(),
-        chrono::Utc::now(),
-        &["steer"],
-        status,
-    ))
-}
-
-fn assistant(status: TurnStatus) -> Turn {
-    Turn::Assistant(AssistantTurn::for_test(status, chrono::Utc::now(), vec![]))
-}
-
-impl Rig {
-    /// The Agent publishes these turns in place of the Session's.
-    fn publish_turns(&mut self, turns: Vec<Turn>) {
-        self.publish(|session| {
-            let mut slot = session.turns_mut_for_test();
-            slot.clear();
-            for turn in turns {
-                slot.push(turn);
-            }
-        });
-    }
-
-    /// What the Interrupter does for a Ctrl-C on work: holds the open turn's ordinal and writes
-    /// Interrupted over the turn inputs.
-    fn interrupt(&mut self) {
-        let ordinal = TurnState::hold_ordinal(self.agent.borrow().root());
-        self.dispatch(UiAction::Turn(TurnAction::Hold(Some(ordinal))));
-        write_turn(&self.agent, &self.ui, TurnSummary::Interrupted);
-    }
-
-    fn shown(&self) -> TurnSummary {
-        let state = self.ui.borrow().select(|state| state.turn.clone());
-        shown_turn(
-            &self.agent.borrow(),
-            &state,
-            &mut SessionTurnMemo::default(),
-        )
-        .summary
-    }
-}
-
-#[test]
-fn a_steering_turn_coalesced_with_the_cancel_shows_work_once_the_cancelled_turn_settles() {
-    let mut rig = Rig::new();
-    rig.publish_turns(vec![
-        assistant(TurnStatus::Streaming),
-        user_turn(UserTurnStatus::Ready),
-    ]);
-    rig.interrupt();
-    assert_eq!(rig.shown(), TurnSummary::Interrupted);
-
-    rig.publish_turns(vec![
-        assistant(TurnStatus::Interrupted),
-        user_turn(UserTurnStatus::Submitting),
-    ]);
-
-    assert_eq!(rig.shown(), TurnSummary::Streaming);
-}
-
-#[test]
-fn the_hold_follows_the_open_assistant_turn_not_the_turn_index() {
-    let mut rig = Rig::new();
-    let earlier = || {
-        [
-            user_turn(UserTurnStatus::Done),
-            assistant(TurnStatus::Finalized),
-            user_turn(UserTurnStatus::Done),
-        ]
-    };
-    rig.publish_turns([earlier().to_vec(), vec![assistant(TurnStatus::Streaming)]].concat());
-    rig.interrupt();
-    assert_eq!(rig.shown(), TurnSummary::Interrupted);
-
-    // The cancelled stream still drains: the turn is open, so the hold stays.
-    rig.publish_turns([earlier().to_vec(), vec![assistant(TurnStatus::Streaming)]].concat());
-    assert_eq!(rig.shown(), TurnSummary::Interrupted);
-
-    rig.publish_turns(
-        [
-            earlier().to_vec(),
-            vec![
-                assistant(TurnStatus::Interrupted),
-                user_turn(UserTurnStatus::Submitting),
-            ],
-        ]
-        .concat(),
-    );
-    assert_eq!(rig.shown(), TurnSummary::Streaming);
-}
-
-#[test]
-fn a_steering_reply_already_streaming_after_the_cancel_shows_work() {
-    let mut rig = Rig::new();
-    rig.publish_turns(vec![assistant(TurnStatus::Streaming)]);
-    rig.interrupt();
-
-    rig.publish_turns(vec![
-        assistant(TurnStatus::Interrupted),
-        assistant(TurnStatus::Streaming),
-    ]);
-
-    assert_eq!(rig.shown(), TurnSummary::Streaming);
-}
-
-#[test]
-fn a_stale_view_of_the_cancel_still_releases_for_the_steering_turn() {
-    let mut rig = Rig::new();
-    rig.publish_turns(vec![
-        user_turn(UserTurnStatus::Submitting),
-        user_turn(UserTurnStatus::Ready),
-    ]);
-    rig.interrupt();
-    assert_eq!(rig.shown(), TurnSummary::Interrupted);
-
-    rig.publish_turns(vec![
-        user_turn(UserTurnStatus::Done),
-        assistant(TurnStatus::Interrupted),
-        user_turn(UserTurnStatus::Submitting),
-    ]);
-
-    assert_eq!(rig.shown(), TurnSummary::Streaming);
-}
-
-#[test]
-fn a_session_that_reports_the_interruption_releases_the_override_for_later_work() {
-    let mut rig = Rig::new();
-    rig.publish_turns(vec![assistant(TurnStatus::Streaming)]);
-    rig.interrupt();
-
-    rig.publish_turns(vec![assistant(TurnStatus::Interrupted)]);
-    assert_eq!(rig.shown(), TurnSummary::Interrupted);
-
-    // A later streaming turn is genuine work again.
-    rig.publish(|session| {
-        session
-            .turns_mut_for_test()
-            .push(assistant(TurnStatus::Streaming))
-    });
-    assert_eq!(rig.shown(), TurnSummary::Streaming);
-}
-
-#[test]
-fn a_published_error_or_failure_notice_survives_a_publish_that_appends_a_turn() {
-    let append = |rig: &mut Rig| {
-        rig.publish(|session| {
-            session
-                .turns_mut_for_test()
-                .push(assistant(TurnStatus::Finalized))
-        })
-    };
-    let boom = TurnSummary::Error("boom".into());
-
-    let mut rig = Rig::new();
-    rig.publish(|session| {
-        session
-            .live_mut()
-            .set_error(AgentError::Other("boom".into()))
-    });
-    assert_eq!(rig.shown(), boom);
-    append(&mut rig);
-    assert_eq!(rig.shown(), boom);
-
-    let mut rig = Rig::new();
-    rig.publish(|session| {
-        session
-            .live_mut()
-            .set_preparation_failures(batch("@missing"))
-    });
-    let notice = TurnSummary::Error("@missing: file not found".into());
-    assert_eq!(rig.shown(), notice);
-    append(&mut rig);
-    assert_eq!(rig.shown(), notice);
-}
-
-#[test]
-fn a_live_error_wins_over_a_preparation_failure_from_the_same_publish_or_from_a_child() {
-    let boom = TurnSummary::Error("boom".into());
-
-    let mut rig = Rig::new();
-    rig.publish(|session| {
-        session
-            .live_mut()
-            .set_error(AgentError::Other("boom".into()));
-        session
-            .live_mut()
-            .set_preparation_failures(batch("@missing"));
-    });
-    assert_eq!(rig.shown(), boom);
-    rig.publish(|session| {
-        session
-            .turns_mut_for_test()
-            .push(assistant(TurnStatus::Finalized))
-    });
-    assert_eq!(rig.shown(), boom);
-
-    let mut rig = Rig::new();
-    rig.publish(|session| {
-        session
-            .live_mut()
-            .set_error(AgentError::Other("boom".into()))
-    });
-    rig.publish(|session| {
-        let mut child = Session::default();
-        child.live_mut().set_preparation_failures(batch("@child"));
-        session.live_mut().put_child(child);
-    });
-    assert_eq!(rig.shown(), boom);
 }

@@ -7,7 +7,7 @@ use crate::auth::CredentialStatus;
 use crate::config::ProviderKind;
 use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::submit::send_submission;
-use crate::ui::store::agent::{SubmissionSource, mode};
+use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
 use crate::ui::store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
 use crate::ui::store::ui::ActiveTheme;
@@ -126,28 +126,6 @@ fn selecting_a_mode_sends_set_mode_and_closes() {
 
     assert_eq!(fixture.sent_commands(), [Command::SetMode("plan".into())]);
     assert!(!fixture.is_open());
-}
-
-#[test]
-fn a_picked_mode_is_shown_only_once_a_session_carries_it() {
-    let mut live = LiveFixture::new();
-    let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
-    let mut agent = AgentStore::new(live.view.clone(), tx);
-    agent.pin_root();
-    let mut fixture = fixture_over(agent, sent);
-    fixture.asks_for(PickerKind::Modes);
-
-    fixture.presses(Key::Down);
-    fixture.presses(Key::Enter);
-
-    assert_eq!(fixture.sent_commands(), [Command::SetMode("plan".into())]);
-    assert_eq!(mode(&fixture.agent.borrow(), "code"), "code");
-
-    live.live
-        .edit_for_test(|session| session.live_mut().set_mode("plan"));
-    fixture.agent.borrow_mut().pin_root();
-
-    assert_eq!(mode(&fixture.agent.borrow(), "code"), "plan");
 }
 
 #[test]
