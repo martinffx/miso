@@ -16,7 +16,8 @@ use tokio::sync::watch;
 /// Replaces the Session for `/clear` arriving in `stage`: cancels and drains work, recovers the
 /// old Session (its final state is saved as the switch happens), ends its reviews, tells the
 /// provider the old Session ended, then starts the new one; the request is answered once the new
-/// Session is published.
+/// Session is published. A closed subagent coordinator fails the loop before any work is stopped:
+/// the turn is left unsettled and the request unanswered.
 pub(super) async fn begin_fresh_session<P: Provider>(
     role: &mut LoopRole,
     live: &mut LiveSession,
@@ -30,7 +31,7 @@ pub(super) async fn begin_fresh_session<P: Provider>(
     // The /clear request is put aside so the Interrupted turn and the children's writes reach
     // the log now, not when the request settles.
     let suspended = live.suspend_request();
-    cancel_children(role.root_subagents_mut(), live);
+    cancel_children(role.root_subagents_mut())?;
     work.stop(live, StopPoint::NewSession(stage)).await?;
     drain_children(role.root_subagents_mut(), live, rules).await?;
     reviews.stop().await;
