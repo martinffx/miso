@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 
 /// What the index knows of a request.
 pub(super) enum Known {
-    /// Settled, its batch queued behind a barrier that has not been acked: a retry waits here and
-    /// gets the same final reply as the original.
+    /// Suspended, or settled with its batch queued behind a barrier that has not been acked: a
+    /// retry waits here and gets the same final reply as the original.
     Pending(Vec<ReplySender>),
     Settled(Reply),
 }
@@ -56,15 +56,15 @@ impl LiveSession {
         }
     }
 
-    /// Whether this Live Session has seen the request id, settled or still awaiting its ack.
+    /// Whether this Live Session has seen the request id, settled, suspended or awaiting its ack.
     pub(crate) fn knows_request(&self, request_id: RequestId) -> bool {
         lock(&self.requests).contains_key(&request_id)
     }
 
     /// Starts a request. A known id is answered from the index (a retry of a request still
-    /// awaiting its ack waits for the same reply), and `false` says the Session is not to be
-    /// touched. A new id opens a scope: every commit until `finish_request`
-    /// is held and written as one batch carrying the id, with the one reply sent once the writer
+    /// awaiting its ack, or suspended, waits for the same reply), and `false` says the Session
+    /// is not to be touched. A new id opens a scope: every commit until `finish_request` is
+    /// held and written as one batch carrying the id, with the one reply sent once the writer
     /// has it. Opening a request finishes the one before it.
     pub(crate) fn begin_request(&mut self, request_id: RequestId, reply: ReplySender) -> bool {
         self.finish_request();
@@ -99,7 +99,8 @@ impl LiveSession {
     }
 
     /// Puts the open request aside, so what is handled next is not part of it: its commits and
-    /// rejections go to their own request, or are written as they come.
+    /// rejections go to their own request, or are written as they come. Its id is indexed as
+    /// `Pending`, so a retry meanwhile waits for the original's reply and does not act.
     pub(crate) fn suspend_request(&mut self) -> SuspendedRequest {
         // A held request's events are not yet written: a nested command writing directly would
         // land in the log ahead of them and reorder the log relative to memory.
@@ -109,7 +110,13 @@ impl LiveSession {
                 .is_none_or(|o| o.before.is_none()),
             "a request holding events was suspended"
         );
-        SuspendedRequest(self.open_request.take())
+        let open = self.open_request.take();
+        if let Some(open) = &open {
+            lock(&self.requests)
+                .entry(open.id)
+                .or_insert_with(|| Known::Pending(Vec::new()));
+        }
+        SuspendedRequest(open)
     }
 
     /// Reopens a suspended request. Any request opened since must be finished.
@@ -183,11 +190,18 @@ impl LiveSession {
                     },
                     _ => reply,
                 };
-                lock(&self.requests).insert(open.id, Known::Settled(reply.clone()));
-                return Some(Box::new(move || open.reply.send(reply)));
+                let waiting = settle(&self.requests, open.id, reply.clone());
+                return Some(Box::new(move || {
+                    for waiting in waiting {
+                        waiting.send(reply.clone());
+                    }
+                    open.reply.send(reply);
+                }));
             }
         };
-        lock(&self.requests).insert(open.id, Known::Pending(Vec::new()));
+        lock(&self.requests)
+            .entry(open.id)
+            .or_insert_with(|| Known::Pending(Vec::new()));
         let requests = Arc::clone(&self.requests);
         Some(Box::new(move || {
             let reply = match ack.wait() {
