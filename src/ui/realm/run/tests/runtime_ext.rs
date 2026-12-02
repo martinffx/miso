@@ -54,14 +54,6 @@ impl<T: MisoTerminal> Runtime<T> {
         crate::ui::store::agent::awaiting(self.agent.borrow().state()).is_some()
     }
 
-    pub(super) fn waiting_prompt(&self) -> Option<WaitingKind> {
-        steps::waiting_prompt_kind(&self.agent)
-    }
-
-    pub(super) fn prompt_active(&self) -> bool {
-        self.waiting_prompt().is_some()
-    }
-
     pub(super) fn new_test(opts: RuntimeOpts<T>) -> ApplicationResult<Self> {
         let parts = RuntimeParts {
             listener_cfg: EventListenerCfg::default(),

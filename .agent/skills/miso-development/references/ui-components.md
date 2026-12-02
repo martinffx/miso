@@ -54,7 +54,7 @@ reads it too. The Runtime gets mount and frame wiring only.
 1. The component whose Screen `keys` match handles the key in its `on`: it changes its own state or dispatches to the store it holds. Do not add a `UiMsg` variant: `UiMsg` is only `Tick` and `GitProbeFinished`.
 2. If the effect needs state another component owns, lift that state into a store both can reach instead of routing through the Runtime.
 3. If the Agent must act, call the named Agent Store action (`submit`, `decide`, `set_setting`, ...); read the returned state's error where a draft must be kept. Never touch the Session.
-4. Test through `UiHarness::key` and assert on commands sent and frames.
+4. Test the component through its stores and assert on commands sent and frames.
 
 ## Checklist: add or change a prompt
 
@@ -63,6 +63,6 @@ UI prompt (a question or approval panel):
 1. Panels are components in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted directly; `config_prompt.rs` is the Config Prompt (`ConfigPrompt`, also mounted directly): four `PromptTab`s of forms that send `Command::SetSetting`; `permissions.rs` is the `/permissions` panel). Ownership is in `src/ui/store/agent/prompt_queue.rs` (`Owner`, `PromptQueue`); hot selectors use `waiting_kind`, not `prompt_head`, which copies the head.
 2. The prompt's arming and dwell are the prompt's own state, against the `Clock`.
 3. Who has the keys is `Screen::keys`, derived in `src/ui/store/screen.rs` (a prompt band, once shown, has the keys and replaces the Composer; there is no Ctrl-O handoff).
-4. Outcomes leave as `Command`s; test through `UiHarness` with a scripted Session.
+4. Outcomes leave as `Command`s; test the component through its stores with a scripted Session.
 
 System prompt (model-facing text): modes are `src/prompts/code.md` and `src/prompts/plan.md`, loaded by `src/prompt.rs` through `include_str!`; instruction files go through `src/instructions.rs`. Prompts are glossary-bound (see `src/agent/CONTEXT.md`); update tests in `src/prompt.rs` when wording is asserted.

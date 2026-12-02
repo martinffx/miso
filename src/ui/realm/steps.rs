@@ -616,4 +616,7 @@ fn release_hold(inputs_moved: bool, session: &Session, ui: &Shared<UiStore>) {
 mod apply_tests;
 
 #[cfg(test)]
+mod hold_tests;
+
+#[cfg(test)]
 mod tests;

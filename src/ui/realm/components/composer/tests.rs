@@ -39,22 +39,12 @@ fn sending_composer() -> (Composer, UnboundedReceiver<Command>) {
 /// a terminal escape and a line break.
 fn skill_composer() -> Composer {
     let root = tempfile::tempdir().unwrap();
-    for (name, hint) in [("review", "<path>"), ("focus", "<path>\\e[31m\\nfocus")] {
-        let package = root.path().join(".agents/skills").join(name);
-        std::fs::create_dir_all(&package).unwrap();
-        std::fs::write(
-            package.join("SKILL.md"),
-            format!(
-                "---\nname: {name}\ndescription: Review code\nargument-hint: \"{hint}\"\n---\nBody"
-            ),
-        )
-        .unwrap();
-    }
-    let skills = crate::skills::SkillCatalog::discover(
-        None,
+    let skills = crate::ui::store::test_support::skill_catalog(
         root.path(),
-        None,
-        &crate::config::ToolLimits::default(),
+        &[
+            ("review", "argument-hint: \"<path>\"\n"),
+            ("focus", "argument-hint: \"<path>\\e[31m\\nfocus\"\n"),
+        ],
     );
     Composer::over(AgentStore::detached(), ComposerStore::new(Arc::new(skills)))
 }

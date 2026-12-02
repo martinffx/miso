@@ -68,18 +68,9 @@ mod tests {
     #[test]
     fn a_skill_that_failed_to_load_is_named_in_the_banner() {
         let root = tempfile::tempdir().unwrap();
-        let package = root.path().join(".agents/skills/broken");
-        std::fs::create_dir_all(&package).unwrap();
-        std::fs::write(
-            package.join("SKILL.md"),
-            "---\nname: wrong\ndescription: Review code\n---\nBody",
-        )
-        .unwrap();
-        let skills = SkillCatalog::discover(
-            None,
+        let skills = crate::ui::store::test_support::skill_catalog(
             root.path(),
-            None,
-            &crate::config::ToolLimits::default(),
+            &[("broken", "name: wrong\n")],
         );
 
         let text: Vec<String> = lines("openai", "gpt", ".", "default", &skills)

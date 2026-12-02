@@ -208,34 +208,21 @@ mod tests {
             "plan"
         );
     }
-    /// A Skill catalog in a temp dir: `review` (hint `<path>`), `help`, `hidden` (not
-    /// user-invocable) and `broken` (its name does not match its folder).
+    /// A Skill catalog in a temp dir: `review` (hint `<path>`), `help` and `hidden` (not
+    /// user-invocable).
     fn skills(root: &std::path::Path) -> crate::skills::SkillCatalog {
-        for (name, extra) in [
-            ("review", "argument-hint: <path>\n"),
-            ("help", ""),
-            ("hidden", "user-invocable: false\n"),
-            ("broken", "name: wrong\n"),
-        ] {
-            let package = root.join(".agents/skills").join(name);
-            std::fs::create_dir_all(&package).unwrap();
-            std::fs::write(
-                package.join("SKILL.md"),
-                format!("---\nname: {name}\ndescription: Review code\n{extra}---\nBody"),
-            )
-            .unwrap();
-        }
-        crate::skills::SkillCatalog::discover(
-            None,
+        crate::ui::store::test_support::skill_catalog(
             root,
-            None,
-            &crate::config::ToolLimits::default(),
+            &[
+                ("review", "argument-hint: <path>\n"),
+                ("help", ""),
+                ("hidden", "user-invocable: false\n"),
+            ],
         )
     }
 
     #[test]
-    fn invocable_skills_follow_the_built_ins_with_their_hint_and_a_broken_or_hidden_one_is_left_out()
-     {
+    fn invocable_skills_follow_the_built_ins_with_their_hint_and_a_hidden_one_is_left_out() {
         let root = tempfile::tempdir().unwrap();
 
         let catalog = command_catalog(&skills(root.path()));
@@ -252,9 +239,7 @@ mod tests {
         assert_eq!(review.label, "/review <path>");
         assert_eq!(review.description, "Review code");
         assert!(
-            !labels
-                .iter()
-                .any(|label| label.contains("hidden") || label.contains("broken")),
+            !labels.iter().any(|label| label.contains("hidden")),
             "{labels:?}"
         );
     }

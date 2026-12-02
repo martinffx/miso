@@ -453,3 +453,21 @@ fn the_probe_gets_the_working_directory_and_configured_timeout() {
         Some((PathBuf::from("/work/tree"), Duration::from_millis(250)))
     );
 }
+
+fn model_with_cwd(cwd: &Path) -> Runtime<FakeTerminal> {
+    Runtime::new_test(RuntimeOpts {
+        agent: AgentStore::detached(),
+        clock: system_clock(),
+        terminal: Some(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+        theme: crate::ui::theme::default_theme(),
+        selection_metadata: StartupSelectionMetadata {
+            skills: Arc::default(),
+            current_working_directory: cwd.display().to_string(),
+            ..StartupSelectionMetadata::default()
+        },
+    })
+    .unwrap()
+}

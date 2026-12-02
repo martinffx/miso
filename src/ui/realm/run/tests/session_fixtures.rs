@@ -145,16 +145,6 @@ pub(super) fn asked_item(tool_item_id: uuid::Uuid) -> Item {
     Item::Tool(ToolItem::fixture_asked(input).with_id(tool_item_id))
 }
 
-/// A `question` call with two questions, "a" and "b", waiting for the user's answer.
-pub(super) fn asked_two_questions(tool_item_id: uuid::Uuid) -> Item {
-    let input = serde_json::json!({"questions":[
-        {"id":"a","question":"Choose language","options":[{"label":"Rust"},{"label":"Go"}]},
-        {"id":"b","question":"Choose editor","options":[{"label":"Vim"}]},
-    ]})
-    .to_string();
-    Item::Tool(ToolItem::fixture_asked(input).with_id(tool_item_id))
-}
-
 pub(super) fn streaming_root() -> Session {
     let mut session = Session::default();
     session

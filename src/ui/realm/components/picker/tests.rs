@@ -27,20 +27,9 @@ fn fixture() -> Fixture {
 /// A Picker over `agent`, whose Commands arrive on `sent`.
 fn fixture_over(agent: AgentStore, sent: UnboundedReceiver<Command>) -> Fixture {
     let root = tempfile::tempdir().unwrap();
-    for (name, hint) in [("review", "argument-hint: <path>\n"), ("help", "")] {
-        let package = root.path().join(".agents/skills").join(name);
-        std::fs::create_dir_all(&package).unwrap();
-        std::fs::write(
-            package.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: Review code\n{hint}---\nBody"),
-        )
-        .unwrap();
-    }
-    let skills = Arc::new(crate::skills::SkillCatalog::discover(
-        None,
+    let skills = Arc::new(crate::ui::store::test_support::skill_catalog(
         root.path(),
-        None,
-        &crate::config::ToolLimits::default(),
+        &[("review", "argument-hint: <path>\n"), ("help", "")],
     ));
     let agent = Shared::new(agent);
     let ui = Shared::new(UiStore::default());

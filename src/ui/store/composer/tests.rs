@@ -7,24 +7,13 @@ fn store() -> ComposerStore {
 
 fn store_with_skills() -> (ComposerStore, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
-    for (name, extra) in [
-        ("review", "argument-hint: <path>\n"),
-        ("help", ""),
-        ("hidden", "user-invocable: false\n"),
-    ] {
-        let package = root.path().join(".agents/skills").join(name);
-        std::fs::create_dir_all(&package).unwrap();
-        std::fs::write(
-            package.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: Review code\n{extra}---\nBody"),
-        )
-        .unwrap();
-    }
-    let skills = crate::skills::SkillCatalog::discover(
-        None,
+    let skills = crate::ui::store::test_support::skill_catalog(
         root.path(),
-        None,
-        &crate::config::ToolLimits::default(),
+        &[
+            ("review", "argument-hint: <path>\n"),
+            ("help", ""),
+            ("hidden", "user-invocable: false\n"),
+        ],
     );
     (ComposerStore::new(Arc::new(skills)), root)
 }
