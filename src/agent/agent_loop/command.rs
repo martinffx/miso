@@ -110,8 +110,7 @@ pub(super) async fn dispatch_command<P: Provider>(
                 SubmissionStep::Handled => {}
                 SubmissionStep::NewSession => {
                     // The open stream goes before the old Session is announced as ended.
-                    call.drop_startup();
-                    call.cancel();
+                    call.stop();
                     begin_fresh_session(
                         role,
                         live,
@@ -122,9 +121,6 @@ pub(super) async fn dispatch_command<P: Provider>(
                         stage,
                     )
                     .await?;
-                    if !idle {
-                        return Ok(Next::Abandon);
-                    }
                 }
             }
         }
@@ -152,13 +148,10 @@ pub(super) async fn dispatch_command<P: Provider>(
         }
         Action::Cancel { .. } => {
             let point = StopPoint::Cancel(stage);
-            call.drop_startup();
+            call.stop();
             let before = live.session().pending_restorations().len();
             work.stop(live, point).await?;
             record_restored(live, before);
-            if !idle {
-                return Ok(Next::Abandon);
-            }
         }
         Action::AddSessionShellRules(added) => {
             apply_session_rule_change(env.rules.as_ref(), live, SessionRuleChange::Add(added));

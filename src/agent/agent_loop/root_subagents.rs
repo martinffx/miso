@@ -346,24 +346,6 @@ fn finished_child(event: &ChildEvent, live: &LiveSession) -> Option<(uuid::Uuid,
     }
 }
 
-/// Whether `cmd` is a Cancel for this Session that must drop the stream before it is handled. A
-/// retried request is answered from the index and changes nothing, so it leaves the stream alone.
-pub(super) fn cancels_stream(cmd: &Command, live: &LiveSession) -> bool {
-    match cmd {
-        Command::Request {
-            request_id,
-            session_id,
-            action: Action::Cancel { turn_id },
-            ..
-        } => {
-            !live.knows_request(*request_id)
-                && *session_id == live.session().id()
-                && names_active_work(live.session(), *turn_id)
-        }
-        _ => false,
-    }
-}
-
 /// Whether a Cancel naming `turn_id` stops `session`'s active work: the named turn is the latest,
 /// or only work the Client had not seen followed it (User Turns, Delegated Messages and a running
 /// Assistant Turn). A nil id says the Client saw no turns. A coordinator-driven Cancel for a
