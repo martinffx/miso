@@ -622,6 +622,20 @@ async fn begin_fresh_session(
     Ok(())
 }
 
+/// Records the restorations a Cancel queued (those past the first `before`) as its reply's outcome.
+fn record_restored(live: &mut LiveSession, before: usize) {
+    let turn_ids: Vec<crate::agent::types::TurnId> = live
+        .session()
+        .pending_restorations()
+        .iter()
+        .skip(before)
+        .map(|turn| turn.turn_id)
+        .collect();
+    if !turn_ids.is_empty() {
+        live.record_outcome(Outcome::Restored { turn_ids });
+    }
+}
+
 /// What the loop does after a command.
 enum Next {
     Continue,
@@ -753,7 +767,9 @@ async fn dispatch_command<P>(
         Action::Cancel { .. } => {
             let point = StopPoint::Cancel(stage);
             call.drop_startup();
+            let before = live.session().pending_restorations().len();
             work.stop(live, point).await?;
+            record_restored(live, before);
             if !idle {
                 return Ok(Next::Abandon);
             }

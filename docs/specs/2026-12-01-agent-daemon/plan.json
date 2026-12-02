@@ -303,7 +303,7 @@
             "docs/specs/2026-12-01-agent-daemon/design.md User Stories US-5, API Design: Reply Restored",
             "src/ui/store/agent/restorations.rs"
           ],
-          "description": "The reply to a Cancel that restored input carries Outcome::Restored{turn_ids}; the restoration step inserts only restorations named by its own replies. Restorations without a request (crash recovery) go to the first Client that acknowledges them.",
+          "description": "The reply to a Cancel that restored input carries Outcome::Restored{turn_ids}; the restoration step inserts only restorations named by its own replies. Restorations without a request (crash recovery) go to the first Client that acknowledges them. Decided: P1 only adds Restored{turn_ids} to the Cancel reply; a store still inserts every pending restoration, because file-reference rejections land after their submit's reply and only one Client exists before P3. Who-inserts filtering moves to T26.",
           "files": {
             "reuse": [],
             "create": [],
@@ -317,7 +317,7 @@
           "new_abstractions": [],
           "validation": {
             "tests": [
-              "two stores on one Session: only the one that cancelled inserts and acknowledges",
+              "a Cancel that restored input replies Accepted{Restored{turn_ids}} naming the restored turns",
               "a restoration from recovery is inserted once"
             ],
             "acceptance": [
@@ -985,7 +985,7 @@
           "inputs": [
             "docs/specs/2026-12-01-agent-daemon/design.md Architecture 5"
           ],
-          "description": "The Agent Store's remote transport folds root updates with update, stream and live, and puts replies into PendingReplies; the Runtime drains the Client channel each frame.",
+          "description": "The Agent Store's remote transport folds root updates with update, stream and live, and puts replies into PendingReplies; the Runtime drains the Client channel each frame. Also (moved from T8): a store inserts only restorations named by its own Cancel replies, plus recovery and file-reference-rejection restorations, which need a way to reach their submitter (e.g. Accepted{UserTurn} carrying the turn id).",
           "files": {
             "reuse": [],
             "create": [],
@@ -998,7 +998,8 @@
           "new_abstractions": [],
           "validation": {
             "tests": [
-              "fake transport: snapshot, commit, delta, live change, closed, lagged"
+              "fake transport: snapshot, commit, delta, live change, closed, lagged",
+              "two stores on one Session: only the one that cancelled inserts and acknowledges a restoration; a rejected file reference still returns to its submitter"
             ],
             "acceptance": [
               "Actions and selectors keep their signatures",
