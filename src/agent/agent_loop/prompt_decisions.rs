@@ -9,6 +9,7 @@ use super::work::Work;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Decision, DecisionRejection, QuestionResponse};
 use crate::agent::shell_permissions::{LoopRules, Verdict};
+use crate::agent::types::event::Rejection;
 use crate::agent::types::{
     ApprovalNote, Approver, ItemId, PromptFailure, PromptKey, SessionKind, ToolItemStatus,
 };
@@ -86,7 +87,8 @@ fn send_question_failed(
     id: crate::agent::protocol::QuestionId,
     message: impl Into<String>,
 ) {
-    let error = AgentError::Other(message.into());
+    let message = message.into();
+    let error = AgentError::Other(message.clone());
     let key = PromptKey {
         session_id: id.session_id,
         tool_item_id: id.tool_item_id,
@@ -96,18 +98,28 @@ fn send_question_failed(
             .live_mut()
             .fail_prompt(key, PromptFailure::Question(error));
     });
+    live.record_rejection(Rejection::QuestionFailed(message));
 }
 
 /// Refuses a reply that cannot be applied now, in the form its sender expects so a decision or
 /// answer is offered again rather than left marked as sent: a decision is rejected as not
-/// waiting, an answer fails with `reason`, and any other command reports `reason` as an error.
-pub(super) fn refuse_reply(live: &mut LiveSession, command: Action, reason: &str) {
+/// waiting, an answer fails with `reason`, and any other command reports `reason` as an error and
+/// is rejected as `other`.
+pub(super) fn refuse_reply(
+    live: &mut LiveSession,
+    command: Action,
+    reason: &str,
+    other: Rejection,
+) {
     match command {
         Action::ToolApproval { tool_item_id, .. } => {
             reject_decision(live, tool_item_id, DecisionRejection::NotWaiting);
         }
         Action::QuestionResponse(response) => send_question_failed(live, response.id, reason),
-        _ => send_error(live, AgentError::Other(reason.to_string())),
+        _ => {
+            send_error(live, AgentError::Other(reason.to_string()));
+            live.record_rejection(other);
+        }
     }
 }
 

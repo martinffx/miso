@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 
 /// Sends `action` to the loop's Session as request `request_id` and returns the receiver of its
 /// reply.
-fn send_request(
+pub(super) fn send_request(
     harness: &LoopHarness,
     request_id: RequestId,
     action: Action,
@@ -26,21 +26,21 @@ fn send_request(
     receiver
 }
 
-async fn reply_of(receiver: oneshot::Receiver<Reply>) -> Reply {
+pub(super) async fn reply_of(receiver: oneshot::Receiver<Reply>) -> Reply {
     tokio::time::timeout(std::time::Duration::from_secs(3), receiver)
         .await
         .expect("a reply arrives")
         .expect("the reply is sent")
 }
 
-fn submit(text: &str) -> Action {
+pub(super) fn submit(text: &str) -> Action {
     Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: text.into(),
     }
 }
 
-fn user_turns(session: &Session) -> usize {
+pub(super) fn user_turns(session: &Session) -> usize {
     session
         .turns()
         .iter()
@@ -48,12 +48,12 @@ fn user_turns(session: &Session) -> usize {
         .count()
 }
 
-async fn log_of(harness: &LoopHarness) -> Vec<LogLine> {
+pub(super) async fn log_of(harness: &LoopHarness) -> Vec<LogLine> {
     harness.flush().await;
     read_log(&harness.store.log_path(harness.id)).unwrap()
 }
 
-fn seeded_store() -> (tempfile::TempDir, SessionStore, uuid::Uuid) {
+pub(super) fn seeded_store() -> (tempfile::TempDir, SessionStore, uuid::Uuid) {
     let state = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(
         state.path().to_path_buf(),
