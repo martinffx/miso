@@ -362,6 +362,14 @@ fn html_error_escapes_callback_error_text() {
 async fn refresh_oauth_record_updates_expiring_tokens() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
+    store_openai_oauth_record(
+        &path,
+        "old-access".to_string(),
+        "old-refresh".to_string(),
+        1_000,
+        Some("acct-1".to_string()),
+    )
+    .unwrap();
 
     let refreshed = refresh_oauth_record_if_needed(
         &path,
@@ -393,6 +401,25 @@ async fn refresh_oauth_record_updates_expiring_tokens() {
             account_id: "acct-1".to_string(),
         }
     );
+}
+
+#[tokio::test]
+async fn refresh_oauth_record_fails_after_logout_without_writing_the_login_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+
+    let err = refresh_oauth_record(
+        &path,
+        secret("old-refresh"),
+        "acct-1".to_string(),
+        1_000,
+        |_refresh| async { panic!("must not call the token endpoint") },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(err, AuthError::MissingCredentials(_)));
+    assert!(!path.exists());
 }
 
 #[test]

@@ -151,7 +151,7 @@ async fn stale_unauthorized_streams_reuse_new_credentials_and_retry_only_once() 
                 expires: u64::MAX,
                 account_id: "acct".to_string(),
             },
-            dir.path().join("auth.json"),
+            saved_login(&dir),
         )
         .unwrap();
         let mut policy = responses_policy(OpenAiBackend::ChatGptCodex);
@@ -224,7 +224,7 @@ async fn concurrent_unauthorized_requests_refresh_each_generation_only_once() {
             expires: u64::MAX,
             account_id: "acct".to_string(),
         },
-        dir.path().join("auth.json"),
+        saved_login(&dir),
     )
     .unwrap();
     let OpenAiCredentials::OAuth(session) = provider.credentials else {
@@ -256,7 +256,7 @@ async fn concurrent_unauthorized_requests_refresh_each_generation_only_once() {
 #[tokio::test]
 async fn oauth_session_refresh_updates_credentials_before_requests() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
+    let path = saved_login(&dir);
     let initial_client = build_client("old-access", Some("acct-1")).unwrap();
     let mut session = OAuthSession {
         generation: 0,
@@ -675,4 +675,18 @@ fn oauth_provider_construction_rejects_blank_access_token() {
     .unwrap_err();
 
     assert_eq!(err.to_string(), "OpenAI credentials must not be empty");
+}
+
+/// An auth.json holding an OpenAI login, which a refresh requires.
+fn saved_login(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    let path = dir.path().join("auth.json");
+    crate::auth::store_openai_oauth_record(
+        &path,
+        "access".to_string(),
+        "refresh".to_string(),
+        u64::MAX,
+        Some("acct".to_string()),
+    )
+    .unwrap();
+    path
 }

@@ -37,7 +37,7 @@ A Credential source record built from one API key secret.
 _Avoid_: OAuth credential.
 
 **Auth Command**:
-The CLI flow used to acquire or store credentials for a Provider.
+The CLI flow used to acquire, store or remove credentials for a Provider.
 _Avoid_: Session resume, login in the generic product sense.
 
 ## Example Dialogue

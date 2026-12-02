@@ -51,7 +51,9 @@ fn startup_session_mode(
         miso::cli::Command::Resume(session_id) => Some(
             miso::agent::live_session::StartupSessionMode::Resume(*session_id),
         ),
-        miso::cli::Command::AuthOpenAi | miso::cli::Command::AuthOpenRouter => None,
+        miso::cli::Command::AuthOpenAi
+        | miso::cli::Command::AuthOpenRouter
+        | miso::cli::Command::AuthLogout(_) => None,
     }
 }
 
@@ -87,7 +89,9 @@ fn startup_resolve_error(
 fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
     matches!(
         command,
-        miso::cli::Command::AuthOpenAi | miso::cli::Command::AuthOpenRouter
+        miso::cli::Command::AuthOpenAi
+            | miso::cli::Command::AuthOpenRouter
+            | miso::cli::Command::AuthLogout(_)
     )
 }
 
@@ -269,6 +273,18 @@ fn run() -> std::io::Result<()> {
                 tracing::error!(error = %e, "openrouter auth command failed");
                 std::io::Error::other(e.to_string())
             })?;
+            return Ok(());
+        }
+        miso::cli::Command::AuthLogout(kind) => {
+            let auth_path = miso::auth::auth_store_path().map_err(|e| {
+                tracing::error!(error = %e, "failed to resolve auth store path");
+                startup_error(std::io::ErrorKind::InvalidData, e)
+            })?;
+            miso::auth::remove_auth_records(auth_path, kind).map_err(|e| {
+                tracing::error!(error = %e, "auth logout command failed");
+                std::io::Error::other(e.to_string())
+            })?;
+            println!("Logged out of {kind}.");
             return Ok(());
         }
     }
@@ -601,6 +617,12 @@ mod tests {
         assert_eq!(startup_session_mode(&miso::cli::Command::AuthOpenAi), None);
         assert_eq!(
             startup_session_mode(&miso::cli::Command::AuthOpenRouter),
+            None
+        );
+        assert_eq!(
+            startup_session_mode(&miso::cli::Command::AuthLogout(
+                miso::config::ProviderKind::OpenAi
+            )),
             None
         );
     }
