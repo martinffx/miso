@@ -52,6 +52,13 @@ pub(crate) fn last_published() -> Session {
     last_view().observe()
 }
 
+/// A Cancel naming the latest turn of the Session most recently published.
+pub(crate) fn cancel_current() -> Action {
+    Action::Cancel {
+        turn_id: last_published().current_turn_id(),
+    }
+}
+
 pub(super) fn last_view() -> SessionView {
     LAST_VIEW
         .with(|last| last.borrow().clone())

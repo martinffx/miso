@@ -304,7 +304,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
             .iter()
             .any(|chunk| matches!(chunk, ShellOutputChunk::Stdout(output) if output == "partial"))
     );
-    cmd_tx.send(Action::Cancel).unwrap();
+    cmd_tx.send(cancel_current()).unwrap();
 
     let session = wait_for_snapshot(5_000, |session| {
         session

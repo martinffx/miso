@@ -73,7 +73,7 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
         })
         .unwrap();
     let submitting = wait_for_snapshot(500, |session| session.turns().len() == 1).await;
-    cmd_tx.send(Action::Cancel).unwrap();
+    cmd_tx.send(cancel_current()).unwrap();
 
     let cancelled = wait_for_snapshot(500, |session| {
         session.turns().len() == 1 && !session.is_in_flight() && session.has_ready_user_turn()
@@ -124,7 +124,7 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     let submitting = wait_for_snapshot(500, |session| session.has_submitting_user_turn()).await;
     stream_ready.notified().await;
 
-    cmd_tx.send(Action::Cancel).unwrap();
+    cmd_tx.send(cancel_current()).unwrap();
 
     let cancelled = wait_for_snapshot(500, |session| {
         !session.has_submitting_user_turn() && session.has_ready_user_turn()
@@ -299,7 +299,7 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
     .await;
     tokio::task::yield_now().await;
 
-    cmd_tx.send(Action::Cancel).unwrap();
+    cmd_tx.send(cancel_current()).unwrap();
     let _ = wait_for_snapshot(500, |session| {
         !session.is_in_flight()
             && !session.has_submitting_user_turn()

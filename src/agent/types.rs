@@ -164,6 +164,15 @@ impl Turn {
         }
     }
 
+    pub fn id(&self) -> TurnId {
+        match self {
+            Turn::User(user) => user.id(),
+            Turn::Assistant(assistant) => assistant.id,
+            Turn::DelegatedResult(result) => result.id,
+            Turn::Summary(summary) => summary.id,
+        }
+    }
+
     pub fn as_assistant_mut(&mut self) -> Option<&mut AssistantTurn> {
         match self {
             Turn::Assistant(assistant) => Some(assistant),
@@ -237,6 +246,11 @@ impl Session {
 
     pub fn turns(&self) -> &imbl::Vector<Arc<Turn>> {
         &self.turns
+    }
+
+    /// The latest turn's id, or the nil id (which no turn has) while the Session has no turns.
+    pub fn current_turn_id(&self) -> TurnId {
+        self.turns.back().map(|turn| turn.id()).unwrap_or_default()
     }
 
     /// A root Session with no turns is never written as a new record, so resuming never lands on

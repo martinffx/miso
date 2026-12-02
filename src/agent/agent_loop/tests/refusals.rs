@@ -354,7 +354,9 @@ async fn a_request_for_an_unknown_session_is_rejected_and_changes_nothing() {
     let actions = [
         submit("changed?"),
         Action::SetMode("plan".into()),
-        Action::Cancel,
+        Action::Cancel {
+            turn_id: uuid::Uuid::nil(),
+        },
         Action::ToolApproval {
             tool_item_id: uuid::Uuid::new_v4(),
             decision: crate::agent::protocol::Decision::Approve { note: None },

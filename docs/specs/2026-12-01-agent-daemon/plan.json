@@ -263,7 +263,7 @@
             "docs/specs/2026-12-01-agent-daemon/design.md API Design: Reply",
             "steps.rs settle and built-in outcomes (:375-438)"
           ],
-          "description": "Reply::Accepted carries an Outcome (UserTurn, NewSession, Exit, Providers, Config). Delete LiveState.submission and its id cursor; the settle and built-in steps read the reply from PendingReplies.",
+          "description": "Reply::Accepted carries an Outcome (UserTurn, NewSession, Exit, Providers, Config). Delete LiveState.submission and its id cursor; the settle and built-in steps read the reply from PendingReplies. Also: when a Cancel's reply is Rejected (e.g. TurnMoved from an Esc that named the previous turn), drop the interrupt hold so the 'interrupted' label does not stay over a turn that keeps running.",
           "files": {
             "reuse": [],
             "create": [],
@@ -283,7 +283,8 @@
             "tests": [
               "an accepted submit clears an unchanged draft and records history",
               "built-in outcomes open Config, Permissions or quit",
-              "run/tests/submission.rs and run/tests/interrupt_hold.rs pass unchanged"
+              "run/tests/submission.rs and run/tests/interrupt_hold.rs pass unchanged",
+              "a Cancel whose reply is Rejected{TurnMoved} releases the interrupt hold"
             ],
             "acceptance": [
               "No UI code reads live().submission()",

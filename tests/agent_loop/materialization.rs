@@ -445,7 +445,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     tokio::task::yield_now().await;
     flush_store(&store).await;
     let after_set_model = store.read(streaming.id()).unwrap();
-    cmd_tx.send(Action::Cancel).unwrap();
+    cmd_tx.send(cancel_current()).unwrap();
     let _ = wait_for_snapshot(500, |session| {
         session
             .turns()
@@ -495,7 +495,7 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
         CallSettings::default(),
     );
     let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
-    // Queue commands before polling the loop so cancellation wins over read starts.
+    // Queue both submissions before polling the loop, so they accumulate into one turn.
     for text in ["read @context.txt", "and explain it"] {
         cmd_tx
             .send(Action::SubmitComposer {
@@ -504,7 +504,6 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
             })
             .unwrap();
     }
-    cmd_tx.send(Action::Cancel).unwrap();
     let handle = tokio::spawn(run_agent_loop(workspace_config(
         cmd_rx,
         BlockingStartupProvider,
@@ -512,6 +511,9 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
         workspace.path().to_path_buf(),
         ToolLimits::default(),
     )));
+    // A Cancel names a turn, so it can only follow the turn it stops.
+    let _ = wait_for_published(2000, |session| !session.turns().is_empty()).await;
+    cmd_tx.send(cancel_current()).unwrap();
     let restored_session =
         wait_for_published(2000, |session| !session.pending_restorations().is_empty()).await;
     let restored = restored_session

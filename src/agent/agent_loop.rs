@@ -536,7 +536,7 @@ fn child_action_allowed(session: &Session, action: &Action) -> bool {
     matches!(session.kind(), SessionKind::Root { .. })
         || matches!(
             action,
-            Action::Cancel | Action::ToolApproval { .. } | Action::ToolResponse { .. }
+            Action::Cancel { .. } | Action::ToolApproval { .. } | Action::ToolResponse { .. }
         )
 }
 
@@ -768,7 +768,7 @@ async fn dispatch_command<P>(
                 applied.settle(live, work, call);
             }
         }
-        Action::Cancel => {
+        Action::Cancel { .. } => {
             let point = StopPoint::Cancel(stage);
             call.drop_startup();
             work.stop(live, point).await?;

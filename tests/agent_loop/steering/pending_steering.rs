@@ -261,7 +261,7 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
     })
     .await;
 
-    cmd_tx.send(Action::Cancel).unwrap();
+    cmd_tx.send(cancel_current()).unwrap();
 
     let session = wait_for_snapshot(500, |session| {
         session
@@ -416,7 +416,7 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
     })
     .await;
 
-    cmd_tx.send(Action::Cancel).unwrap();
+    cmd_tx.send(cancel_current()).unwrap();
 
     let session = wait_for_snapshot(500, |session| {
         session.turns().len() == 3

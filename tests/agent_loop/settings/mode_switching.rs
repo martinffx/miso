@@ -103,7 +103,7 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
         })
         .unwrap();
     let _ = wait_for_snapshot(500, |session| session.turns().len() == 3).await;
-    cmd_tx.send(Action::Cancel).unwrap();
+    cmd_tx.send(cancel_current()).unwrap();
     let _ = wait_for_snapshot(500, |session| session.turns().len() == 4).await;
 
     drop(cmd_tx);

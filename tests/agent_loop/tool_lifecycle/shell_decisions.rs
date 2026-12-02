@@ -190,7 +190,7 @@ async fn shell_cancellation_revokes_the_authority_of_waiting_calls() {
         })
         .unwrap();
     let waiting = wait_for_awaiting_approvals().await;
-    agent.commands.send(Action::Cancel).unwrap();
+    agent.commands.send(cancel_current()).unwrap();
     let session = wait_for_snapshot(500, |session| {
         session
             .turns()

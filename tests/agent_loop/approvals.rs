@@ -582,7 +582,7 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
     assert_eq!(*executions.lock().unwrap(), [0]);
 
     // Cancelling frees the slot. The queued call must not start into it.
-    commands.send(Action::Cancel).unwrap();
+    commands.send(cancel_current()).unwrap();
     let settled = wait_for_snapshot(5000, |session| {
         session.tool_item_status(gated) == Some(ToolItemStatus::Cancelled)
             && !session.has_open_tool_item()

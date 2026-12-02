@@ -286,7 +286,7 @@ async fn interrupting_withdraws_a_waiting_question_without_declining_it() {
     );
     submit(&agent, "ask");
     let (id, _) = wait_for_question().await;
-    agent.commands.send(Action::Cancel).unwrap();
+    agent.commands.send(cancel_current()).unwrap();
     let stopped = wait_for_snapshot(5000, |s| {
         !s.has_open_tool_item() && s.asked_questions().is_empty()
     })
@@ -825,9 +825,9 @@ async fn a_reply_and_a_cancellation_in_either_order_leave_nothing_waiting() {
         let (id, _) = wait_for_question().await;
         let reply = decline(id);
         let commands = if cancel_first {
-            [Action::Cancel, reply]
+            [cancel_current(), reply]
         } else {
-            [reply, Action::Cancel]
+            [reply, cancel_current()]
         };
         for command in commands {
             agent.commands.send(command).unwrap();

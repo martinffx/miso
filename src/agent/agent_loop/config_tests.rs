@@ -325,7 +325,7 @@ async fn a_cancel_right_after_a_setting_mid_stream_takes_effect_and_the_save_sti
 
     s.harness
         .send(Action::SetSetting(Setting::Theme("dracula".into())));
-    s.harness.send(Action::Cancel);
+    s.harness.send(s.harness.cancel_action());
     let session = s
         .harness
         .session_until(|x| saved(x).theme == "dracula" && !x.has_active_assistant_turn())
@@ -344,7 +344,7 @@ async fn a_cancel_during_a_provider_switch_saves_nothing() {
         "openrouter/moonshotai/kimi-k3",
     ))));
     resolution_started(&s).await;
-    s.harness.send(Action::Cancel);
+    s.harness.send(s.harness.cancel_action());
     let session = settle(&mut s.harness).await;
 
     assert_eq!(saved(&session).model, before);
@@ -393,7 +393,7 @@ async fn a_child_does_not_act_on_set_setting() {
     );
 
     child.send(Action::SetSetting(Setting::Theme("dracula".into())));
-    child.send(Action::Cancel);
+    child.send(child.cancel_action());
     let session = child.run_ended().await.ok();
 
     let session = session.unwrap_or_else(|| child.view().observe());

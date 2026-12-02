@@ -157,7 +157,10 @@ fn escape_cancels_active_work() {
 
     assert_eq!(
         rx.try_recv_to().unwrap(),
-        (fixture.live.session().id(), Action::Cancel)
+        (
+            fixture.live.session().id(),
+            crate::ui::store::test_support::cancel_of(fixture.live.session())
+        )
     );
 }
 

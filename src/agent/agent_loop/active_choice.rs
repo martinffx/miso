@@ -282,7 +282,7 @@ impl<P> ActiveChoice<P> {
                     .await;
                     let change = match routed {
                         Some(Routed::Shutdown) => Some(Change::Shutdown),
-                        Some(Routed::Action(Action::Cancel)) => Some(Change::Unchanged),
+                        Some(Routed::Action(Action::Cancel { .. })) => Some(Change::Unchanged),
                         Some(Routed::Action(other)) => {
                             answer_while_switching(other, wait.skills, live);
                             None

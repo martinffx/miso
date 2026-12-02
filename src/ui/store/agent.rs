@@ -186,10 +186,24 @@ impl AgentStore {
     /// Cancels the active work of `session` (the root Session when none) and says whether the
     /// Cancel reached the Agent.
     pub(crate) fn cancel(&mut self, session: Option<Uuid>) -> bool {
-        match session {
-            Some(session_id) => self.dispatch_to(session_id, Action::Cancel),
-            None => self.dispatch(Action::Cancel),
-        }
+        let session_id = session
+            .or_else(|| self.select(Session::id))
+            .unwrap_or_default();
+        let turn_id = self
+            .select(|root| {
+                if root.id() == session_id {
+                    Some(root.current_turn_id())
+                } else {
+                    root.live()
+                        .children()
+                        .iter()
+                        .find(|(id, _)| *id == session_id)
+                        .map(|(_, child)| child.current_turn_id())
+                }
+            })
+            .flatten()
+            .unwrap_or_default();
+        self.dispatch_to(session_id, Action::Cancel { turn_id })
     }
 
     /// Asks the Agent to switch to the prompt Mode `mode` and says whether it reached the Agent.
@@ -249,7 +263,7 @@ mod tests {
 
         assert!(store.cancel(None));
         assert_eq!(agent_error(store.state()), None);
-        assert!(matches!(rx.try_recv().unwrap(), Action::Cancel));
+        assert!(matches!(rx.try_recv().unwrap(), Action::Cancel { .. }));
     }
 
     #[test]
@@ -361,6 +375,32 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_names_the_latest_turn_of_the_session_it_targets() {
+        use crate::ui::store::test_support::{cancel_of, child_with_outcome, publish_child};
+        let (mut store, mut rx, mut fixture, _, _) = waiting_store(true);
+        let root = fixture.live.session();
+        let mut child = child_with_outcome(root, "inspect", None);
+        child
+            .turns_mut_for_test()
+            .push(crate::ui::store::test_support::running_tool_turn(
+                Uuid::new_v4(),
+            ));
+        publish_child(&mut fixture, &mut store, child.clone());
+
+        assert!(store.cancel(None));
+        assert!(store.cancel(Some(child.id())));
+
+        let (_, of_root) = rx.try_recv_to().unwrap();
+        let (to_child, of_child) = rx.try_recv_to().unwrap();
+        assert_eq!(of_root, cancel_of(fixture.live.session()));
+        assert_eq!(
+            (to_child, of_child.clone()),
+            (child.id(), cancel_of(&child))
+        );
+        assert_ne!(of_root, of_child);
+    }
+
+    #[test]
     fn each_action_sends_exactly_one_request_to_its_session() {
         use crate::agent::protocol::{Decision, QuestionId, QuestionResponse};
         use crate::agent::question::QuestionReply;
@@ -388,11 +428,16 @@ mod tests {
                     },
                     true,
                 ),
-                (Box::new(|s| s.cancel(None)), None, Action::Cancel, true),
+                (
+                    Box::new(|s| s.cancel(None)),
+                    None,
+                    Action::Cancel { turn_id: nil },
+                    true,
+                ),
                 (
                     Box::new(move |s| s.cancel(Some(id))),
                     Some(id),
-                    Action::Cancel,
+                    Action::Cancel { turn_id: nil },
                     true,
                 ),
                 (
@@ -484,6 +529,14 @@ mod tests {
             );
             if matches!(expected, Action::SubmitComposer { .. }) {
                 assert!(matches!(&action, Action::SubmitComposer { text, .. } if text == "hi"));
+            } else if matches!(expected, Action::Cancel { .. }) {
+                // A Cancel names the target's latest turn: the root's, or nil for a child the
+                // store does not know.
+                let named = match target {
+                    None => crate::ui::store::test_support::cancel_of(fixture.live.session()),
+                    Some(_) => expected,
+                };
+                assert_eq!(action, named);
             } else {
                 assert_eq!(action, expected);
             }
