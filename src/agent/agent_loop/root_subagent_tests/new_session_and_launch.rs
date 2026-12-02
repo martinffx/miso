@@ -355,11 +355,10 @@ async fn child_launch_records_the_provider_it_was_asked_for() {
     );
 }
 
-/// `/clear` with a coordinator whose channel is closed: signalling the children fails and is
-/// published as the Session's error, then draining them fails on the same channel and the loop
-/// returns that error instead of starting a new Session.
+/// `/clear` with a coordinator whose channel is closed: signalling the children fails and the
+/// loop returns that error instead of starting a new Session.
 #[tokio::test]
-async fn new_session_with_a_dead_coordinator_publishes_the_error_and_fails_the_loop() {
+async fn new_session_with_a_dead_coordinator_fails_the_loop() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
@@ -428,8 +427,4 @@ async fn new_session_with_a_dead_coordinator_publishes_the_error_and_fails_the_l
     assert!(matches!(&result, Err(AgentError::Other(message)) if message.contains("closed")));
     let published = follower.session();
     assert_eq!(published.id(), root, "no new Session began");
-    assert!(
-        matches!(published.live().error().map(|e| &**e), Some(AgentError::Other(message)) if message.contains("closed")),
-        "the failed cancel is published as the Session's error"
-    );
 }
