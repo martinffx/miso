@@ -5,12 +5,12 @@ use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::slash::ModeCatalogEntry;
-use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::submit::send_submission;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::{awaiting, composer_free, mode};
 use crate::ui::store::turn::SessionTurnMemo;
+use crate::ui::store::ui::PickerKind;
 use crate::ui::store::ui::{
     ActiveTheme, PickerKey, PickerRequest, UiAction, modal_picker_open, picker_open, picker_opens,
 };

@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use super::text_editor::TextEditor;
 use crate::ui::store::ui::ActiveTheme;
-use crate::ui::theme::UiTheme;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
 mod render;
@@ -142,9 +141,8 @@ enum Arming {
 pub(crate) struct PromptPanel<K> {
     clock: Clock,
     dwell: Duration,
-    theme: UiTheme,
-    /// The name of the theme the panel was last restyled to, so a follow compares names, not themes.
-    theme_name: Option<&'static str>,
+    /// The theme the panel is styled to; a follow compares names, not themes.
+    theme: ActiveTheme,
     body_list: ScrollList,
     option_list: ScrollList,
     chip: String,
@@ -168,19 +166,18 @@ pub(crate) struct PromptPanel<K> {
 }
 
 impl<K: Copy + Eq + Hash> PromptPanel<K> {
-    pub(crate) fn new(theme: UiTheme, clock: Clock) -> Self {
+    pub(crate) fn new(theme: ActiveTheme, clock: Clock) -> Self {
         Self {
             clock,
             dwell: DWELL,
             body_list: ScrollList::default(),
             option_list: ScrollList::default(),
-            theme: theme.clone(),
-            theme_name: None,
+            editor: TextEditor::new(theme.theme.clone()),
+            theme,
             chip: String::new(),
             tabs: Vec::new(),
             selected: None,
             drafts: HashMap::new(),
-            editor: TextEditor::new(theme),
             editing: false,
             arming: Arming::Disarmed,
             drawn: None,
@@ -248,16 +245,15 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
 
     /// Restyles the panel to the `active` theme when its name is not the one it has; a no-op otherwise.
     pub(crate) fn follow_theme(&mut self, active: ActiveTheme) {
-        if self.theme_name != Some(active.name) {
-            self.theme_name = Some(active.name);
-            self.set_theme(active.theme);
+        if self.theme.name != active.name {
+            self.set_theme(active);
         }
     }
 
     /// Restyles the panel and its note editor. Drafts are kept.
-    fn set_theme(&mut self, theme: UiTheme) {
-        self.theme = theme.clone();
-        self.editor = TextEditor::new(theme);
+    fn set_theme(&mut self, theme: ActiveTheme) {
+        self.editor = TextEditor::new(theme.theme.clone());
+        self.theme = theme;
         self.load_note();
         self.body_list.invalidate();
         self.option_list.invalidate();
@@ -278,6 +274,8 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.selected = None;
         self.drafts.clear();
         self.editing = false;
+        self.editor_label = None;
+        self.editor_error = None;
         self.arming = Arming::Disarmed;
         self.drawn = None;
         self.load_note();

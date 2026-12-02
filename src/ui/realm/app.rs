@@ -84,13 +84,12 @@ fn picker_footer(app: &mut RealmApp, width: u16, modal: bool) -> Option<PickerFo
 /// The frame's layout at `width` by `height`.
 pub(super) fn measure(
     app: &mut RealmApp,
-    prompt: Option<PromptKind>,
-    modal: bool,
+    screen: &Screen,
     (width, height): (u16, u16),
 ) -> Measured {
     let stream_lines = rows_of::<Stream>(app, Id::Stream, width);
-    let prompt_wanted = prompt_rows(app, prompt, width);
-    let picker = picker_footer(app, width, modal);
+    let prompt_wanted = prompt_rows(app, screen.prompt, width);
+    let picker = picker_footer(app, width, screen.modal_picker);
     let inputs = LayoutInputs {
         terminal_height: height,
         composer_lines: rows_of::<Composer>(app, Id::Composer, width),
@@ -116,7 +115,6 @@ pub(super) fn view<T: MisoTerminal>(
     app: &mut RealmApp,
     terminal: &mut T,
     screen: &Screen,
-    modal: bool,
     size: (u16, u16),
 ) -> io::Result<()> {
     let inspecting = matches!(screen.base, Base::Inspector(_));
@@ -125,11 +123,11 @@ pub(super) fn view<T: MisoTerminal>(
         return view_inspector(app, terminal, screen.prompt, size);
     }
     let (_, height) = size;
-    let measured = measure(app, screen.prompt, modal, size);
+    let measured = measure(app, screen, size);
     let (metrics, picker) = (measured.layout, measured.picker);
     let prompt_wanted = measured.prompt_wanted.unwrap_or(0);
     let prompt_rows = prompt_wanted.min(layout::PROMPT_MAX_HEIGHT);
-    let modal = picker.is_some_and(|picker| picker.modal);
+    let modal_shown = picker.is_some_and(|picker| picker.modal);
     let permissions_open = screen.base == Base::Permissions;
     // A prompt squeezed below a usable height cannot show what it asks about, so it takes
     // the whole frame and can be read.
@@ -172,7 +170,7 @@ pub(super) fn view<T: MisoTerminal>(
         if let Some(id) = &prompt {
             app.view(id, frame, areas.prompt);
         }
-        if !modal {
+        if !modal_shown {
             app.view(&Id::Composer, frame, areas.composer);
         }
         if picker.is_some() {

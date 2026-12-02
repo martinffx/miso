@@ -316,6 +316,11 @@ pub(crate) fn checklist_expanded(state: &UiState) -> bool {
     state.checklist_expanded
 }
 
+/// Selector: the active theme, name and colours.
+pub(crate) fn active_theme(state: &UiState) -> ActiveTheme {
+    state.theme.clone()
+}
+
 /// Selector: the resolved theme.
 pub(crate) fn theme(state: &UiState) -> UiTheme {
     state.theme.theme.clone()

@@ -4,8 +4,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
-use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::slash::{PickerItem, PickerState};
+use crate::ui::store::ui::PickerKind;
 use crate::ui::theme::UiTheme;
 use crate::ui::views::text::sanitize_terminal_text;
 

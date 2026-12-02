@@ -66,21 +66,21 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         }
         let mut spans = Vec::new();
         if many {
-            spans.push(Span::styled("← ", self.theme.secondary));
+            spans.push(Span::styled("← ", self.theme.theme.secondary));
         }
         for (index, text) in cells.iter().enumerate().skip(start) {
             if index > start {
                 spans.push(Span::raw(" "));
             }
             let style = if index == selected {
-                self.theme.accent_reversed
+                self.theme.theme.accent_reversed
             } else {
-                self.theme.primary
+                self.theme.theme.primary
             };
             spans.push(Span::styled(text.clone(), style));
         }
         if many {
-            spans.push(Span::styled(" →", self.theme.secondary));
+            spans.push(Span::styled(" →", self.theme.theme.secondary));
         }
         Line::from(spans)
     }
@@ -96,7 +96,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             rows.into_iter()
                 .map(|row| {
                     Line::from(vec![
-                        Span::styled(BAR, self.theme.secondary),
+                        Span::styled(BAR, self.theme.theme.secondary),
                         Span::styled(row, style),
                     ])
                 })
@@ -114,13 +114,13 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 .split('\n')
                 .flat_map(|logical| wrap_to_width(logical, text_width))
                 .collect();
-            lines.extend(barred(rows, self.theme.secondary));
+            lines.extend(barred(rows, self.theme.theme.secondary));
         }
         let mut required = lines.len();
         let logical_lines = tab.body.iter().flat_map(|line| {
             let style = match line.tone {
-                Tone::Strong => self.theme.primary_bold,
-                Tone::Muted => self.theme.secondary,
+                Tone::Strong => self.theme.theme.primary_bold,
+                Tone::Muted => self.theme.theme.secondary,
             };
             sanitize_terminal_text(&line.text)
                 .split('\n')
@@ -158,9 +158,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 selected_row = lines.len();
             }
             let (style, marker) = if selected {
-                (self.theme.accent_bold, "❯")
+                (self.theme.theme.accent_bold, "❯")
             } else {
-                (self.theme.primary, " ")
+                (self.theme.theme.primary, " ")
             };
             lines.extend(wrapped_lines(
                 &format!("{marker} {}. {}", index + 1, option.label),
@@ -168,7 +168,11 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 style,
             ));
             if let Some(description) = &option.description {
-                lines.extend(hanging_lines(description, width, self.theme.secondary));
+                lines.extend(hanging_lines(
+                    description,
+                    width,
+                    self.theme.theme.secondary,
+                ));
             }
             if selected {
                 selected_end = lines.len();
@@ -181,7 +185,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 lines.extend(hanging_lines(
                     &format!("note: {note}"),
                     width,
-                    self.theme.secondary,
+                    self.theme.theme.secondary,
                 ));
             }
         }
@@ -222,7 +226,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     /// The error hung under the open editor, wrapped like a description.
     fn error_lines(&self, width: u16) -> Vec<Line<'static>> {
         match (&self.editor_error, self.editing) {
-            (Some(error), true) => hanging_lines(error, width, self.theme.accent_bold),
+            (Some(error), true) => hanging_lines(error, width, self.theme.theme.accent_bold),
             _ => Vec::new(),
         }
     }
@@ -251,11 +255,11 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let mut block = Block::default()
             .borders(Borders::TOP | Borders::BOTTOM)
             .padding(Padding::horizontal(PANEL_PADDING))
-            .border_style(self.theme.accent_bold);
+            .border_style(self.theme.theme.accent_bold);
         if !self.chip.is_empty() {
             block = block.title(Line::styled(
                 format!("── {} ", sanitize_terminal_text(&self.chip)),
-                self.theme.accent_bold,
+                self.theme.theme.accent_bold,
             ));
         }
         let inner = block.inner(area);
@@ -325,7 +329,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             && let Some(banner) = self.selected_tab().and_then(|tab| tab.banner.as_deref())
         {
             frame.render_widget(
-                Paragraph::new(sanitize_terminal_text(banner)).style(self.theme.accent_bold),
+                Paragraph::new(sanitize_terminal_text(banner)).style(self.theme.theme.accent_bold),
                 row(banner_height),
             );
         }
@@ -347,7 +351,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             let label = label_text.chars().count() as u16;
             if editor.width > indent + label {
                 frame.render_widget(
-                    Paragraph::new(label_text).style(self.theme.secondary),
+                    Paragraph::new(label_text).style(self.theme.theme.secondary),
                     Rect::new(editor.x + indent, editor.y, label, 1),
                 );
                 self.editor.view(
@@ -386,7 +390,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             || (options_shown && self.body_list.has_seen_required());
         if footer_height > 0 {
             frame.render_widget(
-                Paragraph::new(self.footer(shown)).style(self.theme.secondary),
+                Paragraph::new(self.footer(shown)).style(self.theme.theme.secondary),
                 row(footer_height),
             );
         }

@@ -3,7 +3,7 @@
 
 use super::UiStore;
 use crate::agent::types::Session;
-use crate::ui::views::agent_header::SessionTurns;
+use crate::ui::store::turn::SessionTurns;
 use crate::ui::views::projection::render_session_lines_with_style_and_tick;
 use crate::ui::views::{StreamProps, SyncInputs};
 use ratatui::text::Line;

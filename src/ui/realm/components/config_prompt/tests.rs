@@ -5,7 +5,6 @@ use crate::config::EnvLock;
 use crate::ui::realm::components::prompt::{system_clock, test_support};
 use crate::ui::store::test_support::LiveFixture;
 use crate::ui::store::ui::{UiAction, config_open};
-use crate::ui::theme::default_theme;
 use std::collections::BTreeMap;
 use std::path::Path;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -67,7 +66,6 @@ fn rig(config: Option<ConfigState>) -> Rig {
                 ModeCatalogEntry::new("code", "Code"),
                 ModeCatalogEntry::new("plan", "Plan"),
             ],
-            default_theme(),
             system_clock(),
         ),
         _fixture: fixture,

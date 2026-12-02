@@ -15,7 +15,7 @@ fn a_commit_disarms_and_the_keys_stay_inert_until_the_panel_is_armed_again() {
 
 #[test]
 fn a_new_panel_is_disarmed_until_it_is_drawn() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(&["a"]));
     assert_eq!(tap(&mut panel, Key::Enter), None);
     panel.arm();
@@ -31,7 +31,7 @@ fn an_armed_digit_commits_that_option() {
 #[test]
 fn an_early_digit_only_highlights_and_enter_after_arming_commits_it() {
     let (clock, now) = test_clock();
-    let mut panel = PromptPanel::new(default_theme(), clock);
+    let mut panel = PromptPanel::new(ActiveTheme::default(), clock);
     panel.set_tabs("chip", open(&["a"]));
     screen(&mut panel, 80, 24);
 
@@ -188,7 +188,7 @@ fn moving_between_tabs_disarms_and_stops_at_the_ends() {
 
 #[test]
 fn a_commit_moves_to_the_next_open_tab() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs(
         "chip",
         vec![
@@ -204,14 +204,14 @@ fn a_commit_moves_to_the_next_open_tab() {
 
 #[test]
 fn a_sent_tab_cannot_be_committed_but_answered_and_rejected_ones_can() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab("a", TabState::Sent)]);
     panel.arm();
     assert_eq!(tap(&mut panel, Key::Enter), None);
 
     // An answered tab can be answered again, and so can one the agent refused.
     for state in [TabState::Answered, TabState::Rejected("no".into())] {
-        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![tab("a", state)]);
         panel.arm();
         assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
@@ -324,7 +324,7 @@ fn open_editor_after_a_commit_commits_the_typed_text_once_drawn() {
 
 #[test]
 fn staying_on_commit_keeps_the_selected_tab() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock())
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock())
         .without_dwell()
         .staying_on_commit();
     panel.set_tabs("chip", open(&["a", "b"]));
@@ -388,7 +388,7 @@ fn escape_leaves_the_note_editor_before_it_interrupts() {
 #[test]
 fn an_empty_panel_ignores_every_key_but_the_interrupts() {
     let mut panel =
-        PromptPanel::<&'static str>::new(default_theme(), system_clock()).without_dwell();
+        PromptPanel::<&'static str>::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", Vec::new());
     panel.arm();
     assert_eq!(tap(&mut panel, Key::Enter), None);
