@@ -225,9 +225,10 @@ impl LoopRole {
     ///
     /// Re-reads `self` on every call rather than capturing a receiver up front, so it stays
     /// correct across `RootSubagents::refresh` swapping in a new receiver (and across tests that
-    /// call `replace_events`). With no children the future never resolves, so the arm is
-    /// naturally excluded from a `select!` without an `if` guard.
-    async fn next_child_event(&mut self) -> Option<ChildEvent> {
+    /// call `replace_events`). With no children, or once the child-event channel closes, the
+    /// future never resolves, so the arm is naturally excluded from a `select!` without an `if`
+    /// guard.
+    async fn next_child_event(&mut self) -> ChildEvent {
         match self {
             LoopRole::Root(Some(children)) => children.recv_event().await,
             LoopRole::Root(None) | LoopRole::Child(_) => std::future::pending().await,
@@ -508,9 +509,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 Next::Continue
             }
             child_event = role.next_child_event() => {
-                if let Some(event) = child_event {
-                    forward_and_wake(role, event, live, env.rules)?;
-                }
+                forward_and_wake(role, child_event, live, env.rules)?;
                 Next::Continue
             }
             rules_changed = rule_watch.changed(),
