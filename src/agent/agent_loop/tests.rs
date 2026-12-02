@@ -5,6 +5,7 @@ use crate::agent::live_session::StartupSessionMode;
 use crate::agent::types::ItemId;
 use crate::agent::types::ToolItemStatus;
 use crate::agent::types::Turn;
+use crate::agent::types::event::SessionDraft;
 use crate::identity::Same;
 use crate::project::Project;
 use crate::provider::types::ProviderEvent;

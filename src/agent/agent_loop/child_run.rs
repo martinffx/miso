@@ -1,6 +1,5 @@
 //! The run state of a delegated child loop and how it settles.
 
-use super::fresh_child_assignment;
 use super::provider_call::CallOutcome;
 use super::work::Work;
 use super::{LoopConfig, LoopWiring, run_agent_loop};
@@ -60,7 +59,7 @@ pub(crate) async fn child_task_with_handoff<P: Provider + Send + Sync + 'static>
     remember: Option<RememberSink>,
     handoff: Option<crate::agent::subagents::ChildHandoff>,
 ) -> Result<Session, AgentError> {
-    if !fresh_child_assignment(live.session()) {
+    if !live.session().has_fresh_child_assignment() {
         return Err(AgentError::Config(
             "child execution requires a fresh delegated Session".into(),
         ));

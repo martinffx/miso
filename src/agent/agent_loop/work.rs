@@ -10,9 +10,7 @@
 
 use super::assistant_turns;
 use super::provider_call::{AfterEvent, CallOutcome, CallStage, ProviderCall};
-use super::{
-    LoopEnv, fresh_child_assignment, revert_submitting_user_turns, send_error, settle_turn,
-};
+use super::{LoopEnv, send_error};
 use crate::agent::live_session::LiveSession;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::protocol::{AgentError, SubmissionId};
@@ -55,27 +53,10 @@ pub(super) enum StopPoint {
     NewSession(CallStage),
 }
 
-/// Whether a provider call has something to run on: a fresh assignment, a queued User Turn or
-/// child result with no turn open, or a continuation ready.
-fn can_start_provider_call(session: &Session) -> bool {
-    fresh_child_assignment(session)
-        || ((session.has_ready_user_turn()
-            || session.has_submitting_user_turn()
-            || session.has_pending_child_results())
-            && !session.has_active_assistant_turn())
-        || session.has_assistant_continuation_ready()
-}
-
-fn has_user_turn_provider_start(session: &Session) -> bool {
-    fresh_child_assignment(session)
-        || session.has_ready_user_turn()
-        || session.has_submitting_user_turn()
-}
-
 fn recover_startup_gap_user_turn(draft: &mut SessionDraft) -> Result<(), AgentError> {
     draft.apply_certain_decider(Session::revert_child_results);
     if draft.session().has_submitting_user_turn() {
-        revert_submitting_user_turns(draft)?;
+        draft.apply_decider(Session::revert_all_submitting_user_turns_to_ready)?;
     }
     Ok(())
 }
@@ -161,7 +142,7 @@ impl Work {
             scheduler,
             materialization: None,
             submission: None,
-            start_latch: has_user_turn_provider_start(session),
+            start_latch: session.has_user_turn_start(),
         }
     }
 
@@ -184,7 +165,7 @@ impl Work {
 
     /// Re-read from the Session: open when a User Turn is ready to start.
     pub(super) fn resync(&mut self, session: &Session) {
-        self.start_latch = has_user_turn_provider_start(session);
+        self.start_latch = session.has_user_turn_start();
     }
 
     /// Opened by a settled call; never closed by one.
@@ -216,7 +197,7 @@ impl Work {
 
     /// Whether the loop may start a provider call now.
     pub(super) fn may_start(&self, session: &Session) -> bool {
-        self.start_latch && can_start_provider_call(session)
+        self.start_latch && session.can_start_provider_call()
     }
 
     // --- running ---
@@ -266,7 +247,7 @@ impl Work {
     /// Opens the start latch if settling the turn lets it continue, or a queued User Turn
     /// interrupts it.
     pub(super) fn after_tool_response(&mut self, live: &mut LiveSession) {
-        self.open_if(live.change(settle_turn).opens_latch());
+        self.open_if(live.change(SessionDraft::settle_turn).opens_latch());
     }
 
     /// A scheduler result settled calls the Session may still hold open (a call awaiting a tool
@@ -292,7 +273,7 @@ impl Work {
             if call.take_interrupt() {
                 self.interrupt(draft);
             } else {
-                self.open_if(settle_turn(draft).opens_latch());
+                self.open_if(draft.settle_turn().opens_latch());
             }
         });
     }
@@ -417,14 +398,14 @@ impl Work {
                             }
                         }
                         draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
-                        let allow = settle_turn(&mut draft).opens_latch();
+                        let allow = draft.settle_turn().opens_latch();
                         draft.live_mut().prune_tool_progress(item_id);
                         live.commit_or_report(draft);
                         allow
                     } else {
                         live.change(|draft| {
                             draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
-                            let allow = settle_turn(draft).opens_latch();
+                            let allow = draft.settle_turn().opens_latch();
                             draft.live_mut().prune_tool_progress(item_id);
                             Ok::<_, AgentError>(allow)
                         })?
@@ -567,7 +548,9 @@ impl Work {
                     self.after_interrupt(live.session());
                 } else {
                     if live.session().has_submitting_user_turn() {
-                        live.change(revert_submitting_user_turns)?;
+                        live.change(|draft| {
+                            draft.apply_decider(Session::revert_all_submitting_user_turns_to_ready)
+                        })?;
                     }
                     self.close();
                 }

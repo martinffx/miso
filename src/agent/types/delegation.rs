@@ -318,6 +318,31 @@ impl Session {
         }
     }
 
+    /// A delegated child's assignment that no turn has begun.
+    pub(in crate::agent) fn has_fresh_child_assignment(&self) -> bool {
+        self.delegation()
+            .is_some_and(|metadata| !metadata.is_settled())
+            && self.turns.is_empty()
+    }
+
+    /// Whether a User Turn is ready or submitting, or the child's assignment is fresh.
+    pub(in crate::agent) fn has_user_turn_start(&self) -> bool {
+        self.has_fresh_child_assignment()
+            || self.has_ready_user_turn()
+            || self.has_submitting_user_turn()
+    }
+
+    /// Whether a provider call has something to run on: a fresh assignment, a queued User Turn or
+    /// child result with no turn open, or a continuation ready.
+    pub(in crate::agent) fn can_start_provider_call(&self) -> bool {
+        self.has_fresh_child_assignment()
+            || ((self.has_ready_user_turn()
+                || self.has_submitting_user_turn()
+                || self.has_pending_child_results())
+                && !self.has_active_assistant_turn())
+            || self.has_assistant_continuation_ready()
+    }
+
     pub(in crate::agent) fn has_pending_child_results(&self) -> bool {
         self.has_child_delivery(ResultDeliveryState::Pending)
     }

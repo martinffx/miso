@@ -438,6 +438,13 @@ impl Session {
         self.decide_submitting_batch(turn_ids, UserTurnStatus::Ready)
     }
 
+    /// Puts every submitting User Turn back to Ready, after a call that never accepted them.
+    pub fn revert_all_submitting_user_turns_to_ready(
+        &self,
+    ) -> Result<Decided<()>, UserTurnUpdateError> {
+        self.revert_submitting_user_turns_to_ready(&self.submitting_user_turn_ids())
+    }
+
     /// Reopens accumulation on an existing turn (e.g. a `Pending` turn found
     /// again after session restore, where the runtime-only pointer was
     /// reset). Creating a turn opens accumulation itself; use this only to

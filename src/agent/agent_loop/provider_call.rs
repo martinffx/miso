@@ -1,8 +1,6 @@
 use super::assistant_turns;
 use super::tool_call_assembly::{TOOL_CALL_LIMIT_ERROR, ToolCallAssembly};
-use super::{
-    AgentError, fresh_child_assignment, revert_submitting_user_turns, send_error, settle_turn,
-};
+use super::{AgentError, send_error};
 use crate::agent::live_session::LiveSession;
 use crate::agent::types::event::SessionDraft;
 use crate::agent::types::{ItemId, Session};
@@ -337,7 +335,7 @@ fn apply_event(
     if live.session().has_submitting_child_results()
         && matches!(&maybe_event, Some(event) if !matches!(event, ProviderEvent::Error(_)))
     {
-        live.change(accept_submitting_turn_on_first_provider_event)?;
+        live.change(SessionDraft::accept_submitting_turn_on_first_provider_event)?;
     }
     let rejected_children = live.session().has_submitting_child_results()
         && matches!(&maybe_event, None | Some(ProviderEvent::Error(_)));
@@ -352,17 +350,17 @@ fn apply_event(
             false
         }
         Some(ProviderEvent::ReasoningSummaryDelta { provider_id, delta }) => {
-            live.change(accept_submitting_turn_on_first_provider_event)?;
+            live.change(SessionDraft::accept_submitting_turn_on_first_provider_event)?;
             assistant_turns::stream_reasoning(live, provider_id, &delta)?;
             false
         }
         Some(ProviderEvent::ReasoningStarted { provider_id }) => {
-            live.change(accept_submitting_turn_on_first_provider_event)?;
+            live.change(SessionDraft::accept_submitting_turn_on_first_provider_event)?;
             assistant_turns::start_reasoning(live, provider_id)?;
             false
         }
         Some(ProviderEvent::ReasoningDone(reasoning)) => {
-            live.change(accept_submitting_turn_on_first_provider_event)?;
+            live.change(SessionDraft::accept_submitting_turn_on_first_provider_event)?;
             assistant_turns::complete_reasoning(
                 live,
                 reasoning.provider_id,
@@ -374,7 +372,7 @@ fn apply_event(
         }
         Some(ProviderEvent::ReasoningTextDelta { .. }) => {
             // Provider-only event support is intentionally ahead of Agent persistence and rendering.
-            live.change(accept_submitting_turn_on_first_provider_event)?;
+            live.change(SessionDraft::accept_submitting_turn_on_first_provider_event)?;
             false
         }
         Some(ProviderEvent::ToolCallStarted {
@@ -383,7 +381,7 @@ fn apply_event(
             name,
         }) => {
             let assembled = live.change(|draft| {
-                accept_submitting_turn_on_first_provider_event(draft)?;
+                draft.accept_submitting_turn_on_first_provider_event()?;
                 Ok::<_, AgentError>(tool_calls.start(draft, item_id, call_id, name))
             })?;
             if let Err(error) = assembled {
@@ -393,7 +391,7 @@ fn apply_event(
         }
         Some(ProviderEvent::ToolCallArgumentsDelta { item_id, delta }) => {
             let assembled = live.change(|draft| {
-                accept_submitting_turn_on_first_provider_event(draft)?;
+                draft.accept_submitting_turn_on_first_provider_event()?;
                 Ok::<_, AgentError>(tool_calls.append_delta(draft, &item_id, delta))
             })?;
             if let Err(error) = assembled {
@@ -404,7 +402,7 @@ fn apply_event(
         }
         Some(ProviderEvent::ToolCallArgumentsDone { item_id, arguments }) => {
             let assembled = live.change(|draft| {
-                accept_submitting_turn_on_first_provider_event(draft)?;
+                draft.accept_submitting_turn_on_first_provider_event()?;
                 Ok::<_, AgentError>(tool_calls.complete(draft, &item_id, arguments))
             })?;
             if let Err(error) = assembled {
@@ -417,7 +415,7 @@ fn apply_event(
             let had_tool_calls = tool_calls.has_calls();
             let overflowed = tool_calls.overflowed();
             live.change(|draft| {
-                accept_submitting_turn_on_first_provider_event(draft)?;
+                draft.accept_submitting_turn_on_first_provider_event()?;
                 tool_calls.fail_incomplete(draft);
                 Ok::<(), AgentError>(())
             })?;
@@ -436,7 +434,7 @@ fn apply_event(
                 }
             } else if live.session().has_open_tool_item() || had_tool_calls {
                 let _ = live.change(assistant_turns::await_tools);
-                AfterEvent::OpenIf(live.change(settle_turn).opens_latch())
+                AfterEvent::OpenIf(live.change(SessionDraft::settle_turn).opens_latch())
             } else {
                 live.change(assistant_turns::finalize)?;
                 AfterEvent::AfterInterrupt
@@ -475,7 +473,9 @@ fn stream_failed(
         && !live.session().is_in_flight()
     {
         if live.session().has_submitting_user_turn() {
-            live.change(revert_submitting_user_turns)?;
+            live.change(|draft| {
+                draft.apply_decider(Session::revert_all_submitting_user_turns_to_ready)
+            })?;
         }
         if let Some(error) = error {
             send_error(live, AgentError::Provider(error));
@@ -483,27 +483,4 @@ fn stream_failed(
         return Ok(AfterEvent::Close);
     }
     Ok(AfterEvent::DrainThenFail(error))
-}
-
-pub(super) fn accept_submitting_turn_on_first_provider_event(
-    draft: &mut SessionDraft,
-) -> Result<(), AgentError> {
-    let accepted_child_results = draft.apply_certain_decider(Session::accept_child_results);
-    let session = draft.session();
-    if fresh_child_assignment(session)
-        || (accepted_child_results && !session.has_active_assistant_turn())
-    {
-        assistant_turns::start(draft)?;
-    }
-    let session = draft.session();
-    if session.has_submitting_user_turn()
-        && (!session.has_active_assistant_turn() || accepted_child_results)
-    {
-        draft
-            .apply_decider(|s| s.mark_submitting_user_turns_done(&s.submitting_user_turn_ids()))?;
-        if !draft.session().has_active_assistant_turn() {
-            assistant_turns::start(draft)?;
-        }
-    }
-    Ok(())
 }
