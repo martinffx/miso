@@ -658,7 +658,8 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
 
 /// Replaces the Session for `/clear` arriving in `stage`: cancels and drains work, recovers the
 /// old Session (its final state is saved as the switch happens), then starts the new one and
-/// replies to `requester` once the new Session is published.
+/// replies to `requester` once the new Session is published. A closed subagent coordinator fails
+/// the loop before anything is stopped, so the old Session is left as it was.
 async fn begin_fresh_session(
     role: &mut LoopRole,
     live: &mut LiveSession,
@@ -670,7 +671,7 @@ async fn begin_fresh_session(
     // The /clear request is put aside so the Interrupted turn and the children's writes reach
     // the log now, not when the request settles.
     let suspended = live.suspend_request();
-    cancel_children(role.root_subagents_mut(), live);
+    cancel_children(role.root_subagents_mut())?;
     work.stop(live, StopPoint::NewSession(stage)).await?;
     drain_children(role.root_subagents_mut(), live, rules).await?;
     live.resume_request(suspended);

@@ -282,7 +282,9 @@ pub(super) async fn route_command(
             action,
         } => (request_id, session_id, reply, action),
         Command::Shutdown => {
-            cancel_children(subagents, live);
+            if let Err(error) = cancel_children(subagents) {
+                send_error(live, error);
+            }
             return Some(Routed::Shutdown);
         }
     };
@@ -295,7 +297,11 @@ pub(super) async fn route_command(
                 live.record_rejection(Rejection::TurnMoved);
                 return None;
             }
-            cancel_children(subagents, live);
+            // A dead coordinator is reported rather than fatal here (`/clear` fails fast,
+            // see `begin_fresh_session`).
+            if let Err(error) = cancel_children(subagents) {
+                send_error(live, error);
+            }
         }
         return Some(Routed::Action(action));
     }
@@ -396,14 +402,13 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
     reply.send(refusal);
 }
 
-/// Asks every running child to stop; a failure is recorded as the Session's error.
-pub(super) fn cancel_children(subagents: Option<&mut RootSubagents>, live: &mut LiveSession) {
+/// Asks every running child to stop; fails when the subagent coordinator is closed.
+pub(super) fn cancel_children(subagents: Option<&mut RootSubagents>) -> Result<(), AgentError> {
     if let Some(children) = subagents {
         children.signal.raise_cancel();
-        if let Err(error) = children.owner.request_cancel_all() {
-            send_error(live, error);
-        }
+        children.owner.request_cancel_all()?;
     }
+    Ok(())
 }
 
 // review-decision: announce_child and the failure path look the child up before put_child or
