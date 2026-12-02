@@ -271,26 +271,20 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
         runtime,
     ));
 
-    let first_submission = Uuid::new_v4();
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: first_submission,
-            text: "first".into(),
-        })
-        .unwrap();
-    wait_for_submission_accepted(first_submission).await;
+    let sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "first".into(),
+    });
+    wait_for_submission_accepted(sent).await;
     let _ = wait_for_snapshot(500, |session| session.turns().len() == 1).await;
     tokio::task::yield_now().await;
     assert_eq!(*stream_count.lock().unwrap(), 1);
 
-    let startup_gap_submission = Uuid::new_v4();
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: startup_gap_submission,
-            text: "second".into(),
-        })
-        .unwrap();
-    wait_for_submission_accepted(startup_gap_submission).await;
+    let sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "second".into(),
+    });
+    wait_for_submission_accepted(sent).await;
     let _ = wait_for_snapshot(500, |session| {
         session.turns().len() == 2
             && session.has_submitting_user_turn()

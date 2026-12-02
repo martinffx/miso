@@ -71,7 +71,7 @@ async fn a_submit_retried_with_the_same_id_returns_the_original_reply_and_adds_n
     let id = uuid::Uuid::new_v4();
     let first = reply_of(send_request(&harness, id, submit("hello"))).await;
     assert!(
-        matches!(first, Reply::Accepted { ref seqs } if !seqs.is_empty()),
+        matches!(first, Reply::Accepted { ref seqs, .. } if !seqs.is_empty()),
         "{first:?}"
     );
     harness.session_until(|s| user_turns(s) == 1).await;
@@ -125,7 +125,7 @@ async fn a_rejected_approval_retried_returns_the_same_rejection() {
 }
 
 #[tokio::test]
-async fn after_reopening_the_log_a_retry_still_returns_the_original_reply() {
+async fn after_reopening_the_log_a_retry_returns_the_original_seqs_without_the_outcome() {
     let (_state, store, session_id) = seeded_store();
     let mut first_run = LoopHarness::root_resumed(
         tempfile::tempdir().unwrap(),
@@ -152,7 +152,18 @@ async fn after_reopening_the_log_a_retry_still_returns_the_original_reply() {
     );
     let retried = reply_of(send_request(&reopened, id, submit("hello"))).await;
 
-    assert_eq!(retried, original);
+    // The log keeps the lines the request wrote, not what the submission became.
+    let Reply::Accepted { seqs, outcome } = original else {
+        panic!("the original was not accepted");
+    };
+    assert_eq!(outcome, Some(crate::agent::protocol::Outcome::UserTurn));
+    assert_eq!(
+        retried,
+        Reply::Accepted {
+            seqs,
+            outcome: None
+        }
+    );
     let session = reopened.session_until(|s| user_turns(s) >= 1).await;
     assert_eq!(user_turns(&session), 1, "the retry added no turn");
 }
@@ -236,7 +247,13 @@ async fn an_enveloped_command_commits_one_batch_carrying_its_request_id() {
         "the batch is contiguous"
     );
     // The Accepted range holds the request's own events, and the log's `Created` is not one.
-    assert_eq!(reply, Reply::Accepted { seqs: first..=last });
+    assert_eq!(
+        reply,
+        Reply::Accepted {
+            seqs: first..=last,
+            outcome: Some(crate::agent::protocol::Outcome::UserTurn),
+        }
+    );
 }
 
 /// The event channel of the provider call the loop makes next.
@@ -449,7 +466,7 @@ mod provider_switch {
         snapshot_with_model(&mut s.harness, &picked).await;
         let reply = reply_of(switch).await;
         assert!(
-            matches!(reply, Reply::Accepted { ref seqs } if !seqs.is_empty()),
+            matches!(reply, Reply::Accepted { ref seqs, .. } if !seqs.is_empty()),
             "{reply:?}"
         );
     }
@@ -489,7 +506,7 @@ mod provider_switch {
         gate.notify_one();
         let reply = reply_of(switch).await;
         assert!(
-            matches!(reply, Reply::Accepted { ref seqs } if !seqs.is_empty()),
+            matches!(reply, Reply::Accepted { ref seqs, .. } if !seqs.is_empty()),
             "{reply:?}"
         );
         snapshot_with_model(&mut s.harness, &picked).await;
@@ -519,7 +536,7 @@ mod provider_switch {
         let first = reply_of(original).await;
         let retried = reply_of(retry).await;
         assert!(
-            matches!(first, Reply::Accepted { ref seqs } if !seqs.is_empty()),
+            matches!(first, Reply::Accepted { ref seqs, .. } if !seqs.is_empty()),
             "{first:?}"
         );
         assert_eq!(retried, first);

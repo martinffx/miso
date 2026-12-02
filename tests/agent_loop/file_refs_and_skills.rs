@@ -36,15 +36,11 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
             3 => fs::write(workspace.path().join("context.txt"), "original").unwrap(),
             _ => {}
         }
-        let submission_id = Uuid::new_v4();
-        agent
-            .commands
-            .send(Action::SubmitComposer {
-                submission_id,
-                text: text.into(),
-            })
-            .unwrap();
-        wait_for_submission_accepted(submission_id).await;
+        let sent = agent.commands.request(Action::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: text.into(),
+        });
+        wait_for_submission_accepted(sent).await;
         let snapshot = wait_for_snapshot(2000, |session| {
             session
                 .turns()
@@ -157,15 +153,11 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
     fs::write(workspace.path().join("valid.txt"), "must not leak").unwrap();
     let agent = ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
     let text = "keep my text @valid.txt and @missing.txt";
-    let submission_id = Uuid::new_v4();
-    agent
-        .commands
-        .send(Action::SubmitComposer {
-            submission_id,
-            text: text.into(),
-        })
-        .unwrap();
-    wait_for_submission_accepted(submission_id).await;
+    let sent = agent.commands.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: text.into(),
+    });
+    wait_for_submission_accepted(sent).await;
     let restored =
         wait_for_published(2000, |session| !session.pending_restorations().is_empty()).await;
     assert_eq!(restored.pending_restorations().len(), 1);

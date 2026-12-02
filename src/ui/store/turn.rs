@@ -7,9 +7,7 @@
 //! `last_shown`, `shown_prompt` and the reported `preparation` epochs).
 
 use crate::agent::protocol::AgentError;
-use crate::agent::types::{
-    PromptFailure, PromptKey, Session, SubmissionOutcome, Turn, TurnStatus, UserTurnStatus,
-};
+use crate::agent::types::{PromptFailure, PromptKey, Session, Turn, TurnStatus, UserTurnStatus};
 use crate::identity::{Same, same_map, same_vec_by};
 use crate::ui::store::agent::{WaitingKind, replies_settled};
 use crate::ui::store::ui::UiAction;
@@ -74,7 +72,6 @@ pub(crate) struct TurnInputs {
     id: uuid::Uuid,
     turns: imbl::Vector<Arc<Turn>>,
     error: Option<Arc<AgentError>>,
-    submission: Option<Arc<SubmissionOutcome>>,
     prompt_failures: imbl::HashMap<PromptKey, Arc<PromptFailure>>,
     preparation_epoch: u64,
     /// How many outcome-bearing replies had settled in the Agent Store.
@@ -88,7 +85,6 @@ impl TurnInputs {
             id: session.id(),
             turns: session.turns().clone(),
             error: live.error().cloned(),
-            submission: live.submission().cloned(),
             prompt_failures: live.prompt_failures().clone(),
             preparation_epoch: live.preparation_epoch(),
             replies_settled,
@@ -101,7 +97,6 @@ impl TurnInputs {
         self.id == session.id()
             && same_vec_by(&self.turns, session.turns(), Arc::ptr_eq)
             && self.error.same(&live.error().cloned())
-            && self.submission.same(&live.submission().cloned())
             && same_map(&self.prompt_failures, live.prompt_failures())
             && self.preparation_epoch == live.preparation_epoch()
             && self.replies_settled == replies_settled
@@ -536,7 +531,7 @@ mod tests {
                 message: "no".into(),
             },
         );
-        assert!(store.drain_replies());
+        assert!(store.drain_replies().moved);
 
         assert_eq!(
             shown_turn(&store, &state, &mut memo).summary,
@@ -552,7 +547,7 @@ mod tests {
 
     #[test]
     fn each_turn_input_slice_lapses_an_override_and_nothing_else_does() {
-        use crate::agent::protocol::{AcceptedSubmission, PreparationFailure};
+        use crate::agent::protocol::PreparationFailure;
         use crate::agent::types::{PromptFailure, PromptKey, UserMessage};
         let base = Session::default();
         let inputs = TurnInputs::of(&base, 0);
@@ -571,13 +566,6 @@ mod tests {
                 "error",
                 moved(&base, |s| {
                     s.live_mut().set_error(AgentError::Other("e".into()))
-                }),
-            ),
-            (
-                "submission",
-                moved(&base, |s| {
-                    s.live_mut()
-                        .set_submission(uuid::Uuid::new_v4(), Ok(AcceptedSubmission::UserTurn))
                 }),
             ),
             (

@@ -1,7 +1,8 @@
 //! The Agent Store's pending replies: each Session-changing request keeps the receiver of its
-//! reply. A per-frame drain settles the replies that arrived, and every settled reply to an
-//! outcome-bearing request (submit, decision, answer, cancel) addressed to the root Session moves
-//! a counter, so what reads the counter (the turn inputs) notices an outcome landed.
+//! reply. A per-frame drain settles the replies that arrived and hands the steps what they act on
+//! (the submission's reply, a refused Cancel); a settled reply keeps nothing. Every settled reply
+//! to an outcome-bearing request (submit, decision, answer, cancel) addressed to the root Session
+//! also moves a counter, so what reads the counter (the turn inputs) notices an outcome landed.
 
 use super::{AgentState, AgentStore};
 use crate::agent::protocol::{Action, Command, Reply, ReplySender, RequestId};
@@ -18,6 +19,29 @@ struct Pending {
     /// `outcome_bearing`) and the request was addressed to the root Session. A reply to a request
     /// sent to a child settles but moves nothing, as a child's progress lapses no override.
     moves_counter: bool,
+    /// What a step reads from the reply.
+    watched: Watched,
+}
+
+/// The replies a step acts on when they settle.
+#[derive(Debug, Clone, Copy)]
+enum Watched {
+    /// The reply to the submission `id`.
+    Submission(Uuid),
+    /// The reply to a Cancel to the root.
+    Cancel,
+    Nothing,
+}
+
+/// What settled in one drain.
+#[derive(Debug, Default)]
+pub(crate) struct Settled {
+    /// An outcome-bearing reply to the root settled.
+    pub moved: bool,
+    /// The reply to a submission, with the id the UI sent it under.
+    pub submission: Option<(Uuid, Reply)>,
+    /// A Cancel to the root was refused, so the turn it named keeps running.
+    pub cancel_refused: bool,
 }
 
 /// Whether the reply to `action` can change what the turn shows: it settles a submission, a
@@ -40,8 +64,8 @@ fn outcome_bearing(action: &Action) -> bool {
 }
 
 /// The receivers of the requests the UI sent and have no reply yet, by Request Id, and how many
-/// outcome-bearing replies to the root have settled. A settled request keeps nothing: the steps
-/// that will read replies (T7, T8, T10) add their storage with its reader and drop rule.
+/// outcome-bearing replies to the root have settled. A settled request keeps nothing: the drain
+/// hands the steps what they read in the frame it settles (T8 and T10 read more of it).
 #[derive(Debug, Default)]
 pub(super) struct PendingReplies {
     pending: HashMap<RequestId, Pending>,
@@ -50,21 +74,30 @@ pub(super) struct PendingReplies {
 }
 
 impl PendingReplies {
-    /// Settles every pending entry whose reply arrived or whose sender was dropped. Returns
-    /// whether one that moves the counter did.
-    fn drain(&mut self) -> bool {
-        let before = self.outcomes;
-        let mut outcomes = 0;
+    /// Settles every pending entry whose reply arrived or whose sender was dropped.
+    fn drain(&mut self) -> Settled {
+        let mut settled = Settled::default();
         self.pending
             .retain(|_, entry| match entry.receiver.try_recv() {
                 Err(TryRecvError::Empty) => true,
-                Ok(_) | Err(TryRecvError::Closed) => {
-                    outcomes += u64::from(entry.moves_counter);
+                Ok(reply) => {
+                    settled.moved |= entry.moves_counter;
+                    match entry.watched {
+                        Watched::Submission(id) => settled.submission = Some((id, reply)),
+                        Watched::Cancel => {
+                            settled.cancel_refused |= matches!(reply, Reply::Rejected { .. });
+                        }
+                        Watched::Nothing => {}
+                    }
+                    false
+                }
+                Err(TryRecvError::Closed) => {
+                    settled.moved |= entry.moves_counter;
                     false
                 }
             });
-        self.outcomes += outcomes;
-        self.outcomes != before
+        self.outcomes += u64::from(settled.moved);
+        settled
     }
 
     /// Settles every pending entry as failed.
@@ -90,6 +123,11 @@ impl AgentStore {
         };
         let to_root = self.select(Session::id).unwrap_or_default() == session_id;
         let moves_counter = to_root && outcome_bearing(&action);
+        let watched = match &action {
+            Action::SubmitComposer { submission_id, .. } => Watched::Submission(*submission_id),
+            Action::Cancel { .. } if to_root => Watched::Cancel,
+            _ => Watched::Nothing,
+        };
         let request_id = Uuid::new_v4();
         let (reply, receiver) = ReplySender::channel();
         let command = Command::Request {
@@ -106,14 +144,14 @@ impl AgentStore {
             Pending {
                 receiver,
                 moves_counter,
+                watched,
             },
         );
         true
     }
 
-    /// The per-frame drain: settles the replies that arrived. Returns whether an outcome-bearing
-    /// reply to the root settled.
-    pub(crate) fn drain_replies(&mut self) -> bool {
+    /// The per-frame drain: settles the replies that arrived and returns what the steps act on.
+    pub(crate) fn drain_replies(&mut self) -> Settled {
         self.state.replies.drain()
     }
 

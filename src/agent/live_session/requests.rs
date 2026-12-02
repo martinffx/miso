@@ -2,7 +2,7 @@
 //! batch carrying its id, then the one reply is sent and indexed so a retry gets it again.
 
 use super::{LiveSession, Written, lock};
-use crate::agent::protocol::{Reply, ReplySender};
+use crate::agent::protocol::{Outcome, Reply, ReplySender};
 use crate::agent::types::Session;
 use crate::agent::types::event::{Rejection, SessionEvent};
 use crate::session_store::log::RequestId;
@@ -36,6 +36,8 @@ pub(super) struct OpenRequest {
     /// The Session before the first commit that carried events, for a `Created` line.
     pub(super) before: Option<Session>,
     pub(super) events: Vec<SessionEvent>,
+    /// What the request's submission became, carried by an `Accepted` reply.
+    outcome: Option<Outcome>,
 }
 
 /// An open request put aside while the loop answers another command, restored by
@@ -84,6 +86,7 @@ impl LiveSession {
             reply,
             before: None,
             events: Vec::new(),
+            outcome: None,
         });
         true
     }
@@ -95,6 +98,14 @@ impl LiveSession {
             let reason = reason.into();
             self.change(|draft| draft.apply([SessionEvent::Rejected { reason }]))
                 .expect("a rejection folds into any Session");
+        }
+    }
+
+    /// Records what the open request's submission became, for its reply. Without a request there
+    /// is nobody to tell.
+    pub(crate) fn record_outcome(&mut self, outcome: Outcome) {
+        if let Some(open) = &mut self.open_request {
+            open.outcome = Some(outcome);
         }
     }
 
@@ -145,7 +156,7 @@ impl LiveSession {
     /// the delivery, which waits for the ack, writes the final reply; the caller runs the
     /// delivery before it shuts the writer down.
     pub(super) fn settle_request(&mut self) -> Option<Delivery> {
-        let open = self.open_request.take()?;
+        let mut open = self.open_request.take()?;
         let rejection = open.events.iter().find_map(|event| match event {
             SessionEvent::Rejected { reason } => Some(reason.clone()),
             _ => None,
@@ -171,7 +182,10 @@ impl LiveSession {
                 }
             }
             (Ok(_), Some(reason)) => Reply::Rejected { reason },
-            (Ok(written), None) => Reply::Accepted { seqs: written.own },
+            (Ok(written), None) => Reply::Accepted {
+                seqs: written.own,
+                outcome: open.outcome.take(),
+            },
         };
         let barrier = if wrote {
             lock(&self.flusher)

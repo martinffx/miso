@@ -17,14 +17,11 @@ async fn pending_steering_preempts_continuation_after_tools_settle_before_done()
     let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
-    let first_submission = Uuid::new_v4();
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: first_submission,
-            text: "first".into(),
-        })
-        .unwrap();
-    wait_for_submission_accepted(first_submission).await;
+    let sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "first".into(),
+    });
+    wait_for_submission_accepted(sent).await;
     let _ = wait_for_snapshot(500, |session| {
         session
             .turns()
@@ -330,14 +327,11 @@ async fn submitting_while_streaming_prepares_user_turns_immediately() {
     })
     .await;
 
-    let steering_submission = Uuid::new_v4();
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: steering_submission,
-            text: "second".into(),
-        })
-        .unwrap();
-    wait_for_submission_accepted(steering_submission).await;
+    let sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "second".into(),
+    });
+    wait_for_submission_accepted(sent).await;
 
     let session = wait_for_snapshot(500, |session| {
         session.turns().len() == 3 && has_unanswered_user_turn(session)
@@ -385,24 +379,18 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
-    let first_submission = Uuid::new_v4();
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: first_submission,
-            text: "first".into(),
-        })
-        .unwrap();
-    wait_for_submission_accepted(first_submission).await;
+    let sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "first".into(),
+    });
+    wait_for_submission_accepted(sent).await;
     wait_for_snapshot(500, Session::is_in_flight).await;
 
-    let second_submission = Uuid::new_v4();
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: second_submission,
-            text: "second".into(),
-        })
-        .unwrap();
-    wait_for_submission_accepted(second_submission).await;
+    let sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "second".into(),
+    });
+    wait_for_submission_accepted(sent).await;
     cmd_tx
         .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),

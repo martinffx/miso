@@ -127,33 +127,18 @@ pub(crate) async fn wait_for_mode_changed(timeout_ms: u64) -> String {
     .to_owned()
 }
 
-/// Waits until the Agent records the outcome for `expected` in the published Session, and
-/// panics when that outcome is a failure.
-pub(crate) async fn wait_for_submission_accepted(expected: Uuid) {
-    let mut view = last_view();
-    let outcome = tokio::time::timeout(
-        tokio::time::Duration::from_secs(5),
-        view.wait_for(|session| {
-            session
-                .live()
-                .submission()
-                .is_some_and(|outcome| outcome.id == expected)
-        }),
-    )
-    .await
-    .expect("timed out waiting for the submission outcome");
+/// Waits for the reply to a submission and panics when it is not an acceptance.
+pub(crate) async fn wait_for_submission_accepted(
+    sent: tokio::sync::oneshot::Receiver<miso::agent::protocol::Reply>,
+) {
+    let reply = tokio::time::timeout(tokio::time::Duration::from_secs(5), sent)
+        .await
+        .expect("timed out waiting for the submission reply")
+        .expect("the Live Session ended before the submission was answered");
     assert!(
-        outcome,
-        "the Live Session ended before the submission was answered"
+        matches!(reply, miso::agent::protocol::Reply::Accepted { .. }),
+        "submission was not accepted: {reply:?}"
     );
-    let result = view
-        .observe()
-        .live()
-        .submission()
-        .expect("outcome was awaited")
-        .result
-        .clone();
-    assert!(result.is_ok(), "submission was not accepted: {result:?}");
 }
 
 /// The first published Session that satisfies `predicate` while an error is also published.

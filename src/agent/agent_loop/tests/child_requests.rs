@@ -131,7 +131,7 @@ async fn an_approval_to_a_waiting_child_replies_accepted_with_the_childs_seqs() 
 
     let reply = reply_of(request_to(&harness, child, id, approve(item))).await;
 
-    let Reply::Accepted { seqs } = reply else {
+    let Reply::Accepted { seqs, .. } = reply else {
         panic!("expected Accepted, got {reply:?}");
     };
     let child_log = log_at(harness.store.child_log_path(harness.root, child));
@@ -169,7 +169,7 @@ async fn a_retried_approval_to_a_child_is_answered_once_and_does_not_act_twice()
         .iter()
         .filter(|line| line.request_id == Some(id))
         .count();
-    let Reply::Accepted { seqs } = first else {
+    let Reply::Accepted { seqs, .. } = first else {
         unreachable!()
     };
     assert_eq!(batch, seqs.count(), "the retry committed nothing");

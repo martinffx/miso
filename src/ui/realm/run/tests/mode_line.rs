@@ -123,6 +123,7 @@ fn input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick() {
         panic!("submission");
     };
     model.fail_published(
+        &rx,
         submission_id,
         crate::agent::protocol::SubmissionError::TooLarge.into(),
     );

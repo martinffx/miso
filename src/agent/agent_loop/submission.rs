@@ -1,22 +1,22 @@
-//! Composer Submission: resolves one raw submission, records its answer where the UI reads it,
+//! Composer Submission: resolves one raw submission, records its outcome in the request's reply,
 //! and accepts ordinary input as a Pending User Turn.
 
 use super::active_choice::ActiveChoice;
 use super::work::Work;
-use super::{LoopEnv, TurnActivity, record_submission};
+use super::{LoopEnv, TurnActivity};
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{AcceptedSubmission, AgentError, Builtin, SubmissionId, UiPicker};
-use crate::agent::types::event::SessionDraft;
+use crate::agent::protocol::{AgentError, Builtin, Outcome};
+use crate::agent::types::event::{Rejection, SessionDraft};
 use crate::agent::types::{SessionKind, TurnId, UserItem, UserMessage, UserTurnStatus};
 
 /// What the calling phase does after one raw submission was handled.
 pub(super) enum SubmissionStep {
     /// Accepted or rejected, including relayed pickers and `/quit`; the phase carries on.
     Handled,
-    /// `/clear`: the phase replaces the Session, then acknowledges the submission.
+    /// `/clear`: the phase replaces the Session, then records the outcome.
     NewSession,
 }
 
@@ -29,7 +29,6 @@ pub(super) async fn handle_submission<P>(
     choice: &ActiveChoice<P>,
     live: &mut LiveSession,
     work: &mut Work,
-    submission_id: SubmissionId,
     text: &str,
     activity: TurnActivity,
 ) -> Result<SubmissionStep, AgentError> {
@@ -42,11 +41,10 @@ pub(super) async fn handle_submission<P>(
     }
     match resolve_submission(text, env.skills) {
         Err(error) => {
-            live.record_rejection(error.clone());
-            record_submission(live, submission_id, Err(error.into()));
+            live.record_rejection(error);
         }
         Ok(ResolvedSubmission::UserInput(message)) => {
-            accept_user_message(env, live, work, submission_id, message).await?;
+            accept_user_message(env, live, work, message).await?;
         }
         Ok(ResolvedSubmission::Builtin(Builtin::NewSession)) => {
             return Ok(SubmissionStep::NewSession);
@@ -54,33 +52,22 @@ pub(super) async fn handle_submission<P>(
         Ok(ResolvedSubmission::Builtin(Builtin::OpenConfig(_))) => {
             let current = live.session().settings().model.provider();
             let entries = choice.provider_entries(current).unwrap_or_default();
-            record_submission(
-                live,
-                submission_id,
-                Ok(AcceptedSubmission::Builtin(Builtin::OpenConfig(entries))),
-            );
+            live.record_outcome(Outcome::Config(entries));
         }
         Ok(ResolvedSubmission::Builtin(Builtin::ChooseProvider)) => {
             let current = live.session().settings().model.provider();
-            let picker = choice
-                .choose_provider(current, activity)
-                .map(|entries| {
-                    AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Providers(entries)))
-                })
-                .map_err(|rejection| {
-                    let error = AgentError::Other(rejection.to_string());
-                    live.record_rejection(rejection);
-                    error
-                });
-            record_submission(live, submission_id, picker);
+            match choice.choose_provider(current, activity) {
+                Ok(entries) => live.record_outcome(Outcome::Providers(entries)),
+                Err(rejection) => live.record_rejection(rejection),
+            }
         }
-        Ok(ResolvedSubmission::Builtin(command)) => {
-            record_submission(
-                live,
-                submission_id,
-                Ok(AcceptedSubmission::Builtin(command)),
-            );
+        Ok(ResolvedSubmission::Builtin(Builtin::OpenPicker(picker))) => {
+            live.record_outcome(Outcome::Picker(picker));
         }
+        Ok(ResolvedSubmission::Builtin(Builtin::OpenPermissions)) => {
+            live.record_outcome(Outcome::Permissions);
+        }
+        Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => live.record_outcome(Outcome::Exit),
     }
     Ok(SubmissionStep::Handled)
 }
@@ -143,24 +130,17 @@ async fn accept_user_message(
     env: LoopEnv<'_>,
     live: &mut LiveSession,
     work: &mut Work,
-    submission_id: SubmissionId,
     message: UserMessage,
 ) -> Result<(), AgentError> {
     let LoopEnv { catalog, .. } = env;
     if !crate::input_limits::input_fits(&message.content) {
-        record_submission(
-            live,
-            submission_id,
-            Err(AgentError::Other(
-                crate::input_limits::INPUT_LIMIT_ERROR.into(),
-            )),
-        );
+        live.record_rejection(Rejection::TooLarge);
         return Ok(());
     }
     let mut draft = live.draft();
     let turn_id = append_pending_user_turn(catalog, &mut draft, message)?;
     live.commit_or_report(draft);
-    record_submission(live, submission_id, Ok(AcceptedSubmission::UserTurn));
+    live.record_outcome(Outcome::UserTurn);
 
     let prepare = live
         .session()

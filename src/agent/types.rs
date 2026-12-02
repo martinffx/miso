@@ -43,7 +43,7 @@ pub(crate) use decider::{
     apply_start_reasoning,
 };
 pub use decider::{apply_response_text, apply_start_assistant_turn};
-pub use live::{LiveState, PromptFailure, PromptKey, SubmissionOutcome};
+pub use live::{LiveState, PromptFailure, PromptKey};
 pub use settings::{CallSettings, Effort};
 pub use text::Text;
 pub(crate) use user_turn::Accumulation;

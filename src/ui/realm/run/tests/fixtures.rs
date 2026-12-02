@@ -228,10 +228,11 @@ pub(super) fn submit_pasted(
 
 pub(super) fn accept(
     model: &mut Runtime<FakeTerminal>,
+    rx: &crate::ui::store::test_support::ActionReceiver,
     submission_id: uuid::Uuid,
-    accepted: crate::agent::protocol::AcceptedSubmission,
+    accepted: crate::agent::protocol::Outcome,
 ) {
-    model.accept_published(submission_id, accepted);
+    model.accept_published(rx, submission_id, accepted);
     // A picker the built-in asks for opens on the next event.
     tick_picker(model);
 }
@@ -278,11 +279,7 @@ pub(super) fn submit_and_accept(
     text: &str,
 ) {
     let id = submit_pasted(model, rx, text);
-    accept(
-        model,
-        id,
-        crate::agent::protocol::AcceptedSubmission::UserTurn,
-    );
+    accept(model, rx, id, crate::agent::protocol::Outcome::UserTurn);
     assert_eq!(model.composer_text(), "", "acceptance clears the Composer");
 }
 
