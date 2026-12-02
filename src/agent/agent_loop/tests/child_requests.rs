@@ -1,0 +1,223 @@
+//! A request addressed to a child Session is answered by the child's loop, on what the child did,
+//! and a retry of its id is answered once without acting again.
+use super::super::harness::HoldTool;
+use super::super::root_subagent_tests::{ChildProvider, RootProvider};
+use super::request_replies::reply_of;
+use super::*;
+use crate::agent::protocol::{Decision, Reply, ReplySender};
+use crate::agent::types::event::Rejection;
+use crate::session_store::log::{LogLine, read_log};
+use tokio::sync::oneshot;
+
+/// A child provider whose first response is one call to the approval-gated `shell` tool.
+struct ShellCallChild(std::sync::atomic::AtomicUsize);
+impl Provider for ShellCallChild {
+    async fn stream(
+        &self,
+        _: uuid::Uuid,
+        _: &crate::agent::projection::PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            return Box::pin(futures::stream::pending());
+        }
+        Box::pin(futures::stream::iter(vec![
+            ProviderEvent::ToolCallStarted {
+                item_id: "shell-item".into(),
+                call_id: "shell-call".into(),
+                name: "shell".into(),
+            },
+            ProviderEvent::ToolCallArgumentsDone {
+                item_id: "shell-item".into(),
+                arguments: "{}".into(),
+            },
+            ProviderEvent::Done {
+                stop_reason: crate::provider::types::StopReason::EndTurn,
+            },
+        ]))
+    }
+}
+
+fn gated_shell() -> Arc<HoldTool> {
+    Arc::new(HoldTool::new("shell").approval(shell_approval()))
+}
+
+fn rejected(reason: Rejection) -> Reply {
+    Reply::Rejected { reason }
+}
+
+fn approve(tool_item_id: ItemId) -> Action {
+    Action::ToolApproval {
+        tool_item_id,
+        decision: Decision::Approve { note: None },
+    }
+}
+
+/// Sends `action` to Session `session_id` as request `request_id`.
+fn request_to(
+    harness: &LoopHarness,
+    session_id: uuid::Uuid,
+    request_id: uuid::Uuid,
+    action: Action,
+) -> oneshot::Receiver<Reply> {
+    let (reply, receiver) = ReplySender::channel();
+    harness.send_command(Command::Request {
+        request_id,
+        session_id,
+        reply,
+        action,
+    });
+    receiver
+}
+
+fn log_at(path: std::path::PathBuf) -> Vec<LogLine> {
+    read_log(&path).unwrap()
+}
+
+/// A root whose child is waiting for approval of a `shell` call.
+async fn root_with_waiting_child() -> (LoopHarness, Arc<HoldTool>, uuid::Uuid, ItemId) {
+    let shell = gated_shell();
+    let mut harness = LoopHarness::root(
+        RootProvider(std::sync::atomic::AtomicUsize::new(0), false),
+        Arc::new(ShellCallChild(std::sync::atomic::AtomicUsize::new(0))),
+        vec![shell.clone() as Arc<dyn crate::tool::Tool>],
+    );
+    harness.send(submit_action("delegate"));
+    let session = harness
+        .session_until(|session| {
+            session
+                .live()
+                .children()
+                .iter()
+                .any(|(_, child)| !child.awaiting_approvals().is_empty())
+        })
+        .await;
+    let (child, item) = session
+        .live()
+        .children()
+        .iter()
+        .find_map(|(id, child)| Some((*id, child.awaiting_approvals().first()?.id())))
+        .unwrap();
+    (harness, shell, child, item)
+}
+
+/// A root whose child has been launched and is still streaming its first response.
+async fn root_with_streaming_child() -> (LoopHarness, uuid::Uuid) {
+    let (launched, mut launches) = mpsc::unbounded_channel();
+    let harness = LoopHarness::root(
+        RootProvider(std::sync::atomic::AtomicUsize::new(0), false),
+        Arc::new(ChildProvider(launched)),
+        Vec::new(),
+    );
+    harness.send(submit_action("delegate"));
+    let (child, _, _) = tokio::time::timeout(std::time::Duration::from_secs(3), launches.recv())
+        .await
+        .expect("the child launches")
+        .expect("launch notice");
+    (harness, child)
+}
+
+fn submit_action(text: &str) -> Action {
+    Action::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: text.into(),
+    }
+}
+
+#[tokio::test]
+async fn an_approval_to_a_waiting_child_replies_accepted_with_the_childs_seqs() {
+    let (mut harness, shell, child, item) = root_with_waiting_child().await;
+    let id = uuid::Uuid::new_v4();
+
+    let reply = reply_of(request_to(&harness, child, id, approve(item))).await;
+
+    let Reply::Accepted { seqs } = reply else {
+        panic!("expected Accepted, got {reply:?}");
+    };
+    let child_log = log_at(harness.store.child_log_path(harness.root, child));
+    let committed: Vec<_> = child_log
+        .iter()
+        .filter(|line| line.request_id == Some(id))
+        .map(|line| line.seq)
+        .collect();
+    assert!(!committed.is_empty());
+    assert_eq!(committed, seqs.collect::<Vec<_>>());
+    // The root did not settle the request on delivery: nothing of it is in the root's log.
+    harness.flush().await;
+    let root_log = log_at(harness.store.log_path(harness.root));
+    assert!(root_log.iter().all(|line| line.request_id != Some(id)));
+    shell.entered.notified().await;
+    shell.release.notify_one();
+    harness.send_command(Command::Shutdown);
+    harness.run_ended().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_retried_approval_to_a_child_is_answered_once_and_does_not_act_twice() {
+    let (mut harness, shell, child, item) = root_with_waiting_child().await;
+    let id = uuid::Uuid::new_v4();
+
+    let first = reply_of(request_to(&harness, child, id, approve(item))).await;
+    shell.entered.notified().await;
+    let retried = reply_of(request_to(&harness, child, id, approve(item))).await;
+
+    assert!(matches!(first, Reply::Accepted { .. }), "{first:?}");
+    assert_eq!(retried, first);
+    assert_eq!(shell.executions(), 1);
+    let child_log = log_at(harness.store.child_log_path(harness.root, child));
+    let batch = child_log
+        .iter()
+        .filter(|line| line.request_id == Some(id))
+        .count();
+    let Reply::Accepted { seqs } = first else {
+        unreachable!()
+    };
+    assert_eq!(batch, seqs.count(), "the retry committed nothing");
+    shell.release.notify_one();
+    harness.send_command(Command::Shutdown);
+    harness.run_ended().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_approval_to_a_child_that_is_not_waiting_is_rejected_as_not_waiting() {
+    let (mut harness, child) = root_with_streaming_child().await;
+
+    let reply = reply_of(request_to(
+        &harness,
+        child,
+        uuid::Uuid::new_v4(),
+        approve(uuid::Uuid::new_v4()),
+    ))
+    .await;
+
+    assert_eq!(reply, rejected(Rejection::NotWaiting));
+    harness.send_command(Command::Shutdown);
+    harness.run_ended().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_non_approval_action_to_a_child_that_is_not_waiting_is_rejected_as_child_not_waiting() {
+    let (mut harness, child) = root_with_streaming_child().await;
+    let id = uuid::Uuid::new_v4();
+
+    let reply = reply_of(request_to(
+        &harness,
+        child,
+        id,
+        Action::SetMode("plan".into()),
+    ))
+    .await;
+
+    assert_eq!(reply, rejected(Rejection::ChildNotWaiting));
+    // A retry of the refused request gets the same reply.
+    let retried = reply_of(request_to(
+        &harness,
+        child,
+        id,
+        Action::SetMode("plan".into()),
+    ))
+    .await;
+    assert_eq!(retried, reply);
+    harness.send_command(Command::Shutdown);
+    harness.run_ended().await.unwrap();
+}

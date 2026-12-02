@@ -358,7 +358,7 @@ async fn root_owner_drop_closes_cloned_handles_and_drains_children() {
     assert!(handle.spawn(request(), context()).await.is_err());
 }
 #[tokio::test]
-async fn only_owned_child_approval_commands_are_routed() {
+async fn a_command_is_delivered_only_to_a_running_child() {
     let (_dir, owner, _events, _store) = fixture(1);
     let id = owner
         .handle()
@@ -366,44 +366,22 @@ async fn only_owned_child_approval_commands_are_routed() {
         .await
         .unwrap()
         .child_session_id;
-    assert!(
-        owner
-            .command(
-                id,
-                Action::SubmitComposer {
-                    submission_id: Uuid::new_v4(),
-                    text: "/clear".into(),
-                }
-            )
-            .await
-            .is_err()
+    let approval = || Action::ToolApproval {
+        tool_item_id: Uuid::new_v4(),
+        decision: Decision::Approve { note: None },
+    };
+    let command = |id, action| {
+        let (reply, _receiver) = ReplySender::channel();
+        owner.command(id, Uuid::new_v4(), reply, action)
+    };
+    assert_eq!(
+        command(id, approval()).await.unwrap(),
+        ChildCommand::Delivered
     );
-    // Rule commands belong to the root Session, so a child is never a valid target.
-    let rule =
-        crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();
-    assert!(
-        owner
-            .command(id, Action::AddSessionShellRules(vec![rule.clone()]))
-            .await
-            .is_err()
+    assert_eq!(
+        command(Uuid::new_v4(), approval()).await.unwrap(),
+        ChildCommand::Unknown
     );
-    assert!(
-        owner
-            .command(id, Action::RemoveSessionShellRule(rule))
-            .await
-            .is_err()
-    );
-    assert!(owner.command(Uuid::new_v4(), Action::Cancel).await.is_err());
-    owner
-        .command(
-            id,
-            Action::ToolApproval {
-                tool_item_id: Uuid::new_v4(),
-                decision: Decision::Approve { note: None },
-            },
-        )
-        .await
-        .unwrap();
     owner.shutdown().await.unwrap();
 }
 #[tokio::test]
@@ -484,6 +462,19 @@ async fn model_execution_observes_durable_startup_and_completion_releases_capaci
         StopStatus::Terminal(RunOutcome::Completed {
             response: "done".into()
         })
+    );
+    let (reply, _receiver) = ReplySender::channel();
+    assert_eq!(
+        owner
+            .command(
+                first.child_session_id,
+                Uuid::new_v4(),
+                reply,
+                Action::Cancel
+            )
+            .await
+            .unwrap(),
+        ChildCommand::NotWaiting
     );
     let second = owner.handle().spawn(request(), context()).await.unwrap();
     assert_ne!(first.child_session_id, second.child_session_id);

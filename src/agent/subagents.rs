@@ -1,6 +1,6 @@
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{Action, AgentError, Command};
+use crate::agent::protocol::{Action, AgentError, Command, ReplySender, RequestId};
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{
     AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, RunOutcome,
@@ -51,6 +51,17 @@ pub(crate) enum StopStatus {
     Terminal(RunOutcome),
 }
 
+/// What became of a command addressed to a child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChildCommand {
+    /// The child is running and now owns the request: it answers on its own effect.
+    Delivered,
+    /// The child's loop has ended: it cannot act on the command.
+    NotWaiting,
+    /// No running child has this id.
+    Unknown,
+}
+
 /// Root identity is immutable even when these messages are consumed after navigation.
 #[derive(Debug)]
 pub(crate) enum ChildEvent {
@@ -88,7 +99,7 @@ type Reply<T> = oneshot::Sender<Result<T, AgentError>>;
 enum Request {
     Spawn(SpawnRequest, Box<LaunchContext>, Reply<SpawnReceipt>),
     Stop(Uuid, Reply<StopStatus>),
-    Command(Uuid, Action, Reply<()>),
+    Command(Uuid, Box<Command>, Reply<ChildCommand>),
     Drain {
         close: bool,
         reply: Option<Reply<()>>,
@@ -188,16 +199,26 @@ impl SubagentCoordinator {
             handle.flush().await.unwrap();
         }
     }
-    pub async fn command(&self, id: Uuid, action: Action) -> Result<(), AgentError> {
-        if !matches!(action, Action::ToolApproval { .. }) {
-            return Err(AgentError::Other(
-                "children accept only approval commands".into(),
-            ));
-        }
+    /// Hands a request addressed to child `id` to that child's loop, which opens the request
+    /// scope and sends the one reply. Nothing is replied here: `NotWaiting` and `Unknown`
+    /// leave `reply` unsent for the caller to answer.
+    pub async fn command(
+        &self,
+        id: Uuid,
+        request_id: RequestId,
+        reply: ReplySender,
+        action: Action,
+    ) -> Result<ChildCommand, AgentError> {
+        let command = Command::Request {
+            request_id,
+            session_id: id,
+            reply,
+            action,
+        };
         let (tx, rx) = oneshot::channel();
         self.handle
             .tx
-            .send(Request::Command(id, action, tx))
+            .send(Request::Command(id, Box::new(command), tx))
             .map_err(|_| closed())?;
         rx.await.map_err(|_| closed())?
     }
@@ -427,9 +448,18 @@ async fn coordinate<P, F, Fut>(
                         });
                     }
                 }
-                Some(Request::Command(id, action, reply)) => {
-                    let result = active.get(&id).ok_or_else(unknown).and_then(|commands| commands.send(Command::request(id, action)).map_err(|_| closed()));
-                    let _ = reply.send(result);
+                Some(Request::Command(id, command, reply)) => {
+                    let outcome = match active.get(&id) {
+                        // A send error means the child's loop ended; the reply sender in the
+                        // dropped command settles as failed in the UI.
+                        Some(commands) => match commands.send(*command) {
+                            Ok(()) => ChildCommand::Delivered,
+                            Err(_) => ChildCommand::NotWaiting,
+                        },
+                        None if terminal.contains_key(&id) => ChildCommand::NotWaiting,
+                        None => ChildCommand::Unknown,
+                    };
+                    let _ = reply.send(Ok(outcome));
                 }
                 Some(Request::Drain { close, reply }) => {
                     lifecycle.request_drain(close);

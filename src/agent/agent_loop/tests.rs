@@ -89,6 +89,7 @@ pub(super) fn rejection_of(
 }
 
 mod approval_decisions;
+mod child_requests;
 mod publishing;
 mod reference_materialization;
 mod refusals;

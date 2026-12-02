@@ -688,6 +688,7 @@ async fn dispatch_command<P>(
         None => return Ok(Next::Shutdown),
     };
     if !child_action_allowed(live.session(), &cmd) {
+        live.record_rejection(Rejection::ChildNotWaiting);
         return Ok(Next::Continue);
     }
     let idle = stage == CallStage::Idle;
