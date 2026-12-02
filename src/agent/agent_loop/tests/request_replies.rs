@@ -445,4 +445,68 @@ mod provider_switch {
         );
         snapshot_with_model(&mut s.harness, &picked).await;
     }
+
+    #[tokio::test]
+    async fn a_switch_retried_while_suspended_gets_the_one_original_reply_and_one_effect() {
+        let gate = gate();
+        let picked = model("openrouter/moonshotai/kimi-k3");
+        let mut s = switching(
+            Behaviour::Answer,
+            Resolution::Gated(gate, Behaviour::Answer),
+            inert_child(),
+        );
+        run_turn(&mut s.harness, "hello").await;
+        let id = uuid::Uuid::new_v4();
+        let original = send_request(&s.harness, id, Action::SetModel(picked.clone()));
+        resolution_started(&s).await;
+
+        let retry = send_request(&s.harness, id, Action::SetModel(picked.clone()));
+        // A command sent after the retry is answered while the switch waits, so the retry
+        // has been handled by then.
+        let marker = send_request(&s.harness, uuid::Uuid::new_v4(), approval());
+        reply_of(marker).await;
+        gate.notify_one();
+
+        let first = reply_of(original).await;
+        let retried = reply_of(retry).await;
+        assert!(
+            matches!(first, Reply::Accepted { ref seqs } if !seqs.is_empty()),
+            "{first:?}"
+        );
+        assert_eq!(retried, first);
+        snapshot_with_model(&mut s.harness, &picked).await;
+        let lines = log_of(&s.harness)
+            .await
+            .into_iter()
+            .filter(|line| line.request_id == Some(id))
+            .count();
+        assert_eq!(lines, 1, "the retry is answered without a second commit");
+    }
+
+    #[tokio::test]
+    async fn a_switch_retried_while_suspended_and_then_cancelled_gets_the_one_original_reply() {
+        let gate = gate();
+        let picked = model("openrouter/moonshotai/kimi-k3");
+        let s = switching(
+            Behaviour::Answer,
+            Resolution::Gated(gate, Behaviour::Answer),
+            inert_child(),
+        );
+        let id = uuid::Uuid::new_v4();
+        let original = send_request(&s.harness, id, Action::SetModel(picked.clone()));
+        resolution_started(&s).await;
+
+        let retry = send_request(&s.harness, id, Action::SetModel(picked));
+        let cancel = send_request(&s.harness, uuid::Uuid::new_v4(), Action::Cancel);
+        reply_of(cancel).await;
+
+        let first = reply_of(original).await;
+        let retried = reply_of(retry).await;
+        assert!(matches!(first, Reply::Rejected { .. }), "{first:?}");
+        assert_eq!(retried, first);
+        assert!(
+            !s.harness.store.log_path(s.harness.id).exists(),
+            "no turn ran, so there is no log and no barrier"
+        );
+    }
 }
