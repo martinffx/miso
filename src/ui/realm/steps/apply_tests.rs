@@ -81,6 +81,23 @@ impl Rig {
         self.ui.borrow_mut().dispatch(action);
     }
 
+    /// The Agent answers a request the UI sends with `action`; no frame has drained it yet.
+    fn settle_reply_to(&mut self, send: impl FnOnce(&mut AgentStore) -> bool) {
+        assert!(send(&mut self.agent.borrow_mut()));
+        self.sent.try_recv().unwrap();
+        let id = self.sent.last_request_id().unwrap();
+        self.sent.reply_to(
+            id,
+            crate::agent::protocol::Reply::Rejected {
+                reason: crate::agent::types::event::Rejection::Blank,
+            },
+        );
+    }
+
+    fn hold(&self) -> Option<usize> {
+        self.ui.borrow().select(|state| state.turn.hold)
+    }
+
     fn sent(&mut self) -> Vec<Action> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
     }
@@ -344,37 +361,152 @@ fn an_agent_error_drops_the_pending_model_once_and_a_later_pick_survives_it() {
 
 #[test]
 fn the_interrupted_hold_is_released_once_the_cancelled_turn_settles() {
-    let turn =
-        |status| Turn::Assistant(AssistantTurn::for_test(status, chrono::Utc::now(), vec![]));
     let mut rig = Rig::new();
     rig.publish(|session| {
         session
             .turns_mut_for_test()
-            .push(turn(TurnStatus::Streaming))
+            .push(turn_of(TurnStatus::Streaming))
     });
     rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
-    let hold = |rig: &Rig| rig.ui.borrow().select(|state| state.turn.hold);
 
     // The Agent drains the cancelled stream: the turn inputs move, the turn is still open.
     rig.publish(|session| {
         session.turns_mut_for_test().clear();
         session
             .turns_mut_for_test()
-            .push(turn(TurnStatus::Streaming));
+            .push(turn_of(TurnStatus::Streaming));
     });
-    assert_eq!(hold(&rig), Some(0));
+    assert_eq!(rig.hold(), Some(0));
 
     // A publish that moves no turn input does not release it either.
     rig.publish(|session| session.live_mut().set_mode("plan"));
-    assert_eq!(hold(&rig), Some(0));
+    assert_eq!(rig.hold(), Some(0));
 
     rig.publish(|session| {
         session.turns_mut_for_test().clear();
         session
             .turns_mut_for_test()
-            .push(turn(TurnStatus::Finalized));
+            .push(turn_of(TurnStatus::Finalized));
     });
-    assert_eq!(hold(&rig), None);
+    assert_eq!(rig.hold(), None);
+}
+
+fn turn_of(status: TurnStatus) -> Turn {
+    Turn::Assistant(AssistantTurn::for_test(status, chrono::Utc::now(), vec![]))
+}
+
+#[test]
+fn a_reply_settling_with_the_session_unchanged_keeps_the_hold_over_an_open_turn() {
+    let mut rig = Rig::new();
+    rig.publish(|session| {
+        session
+            .turns_mut_for_test()
+            .push(turn_of(TurnStatus::Streaming))
+    });
+    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
+    rig.settle_reply_to(|agent| agent.cancel(None));
+
+    rig.observe();
+
+    assert_eq!(rig.hold(), Some(0));
+}
+
+#[test]
+fn a_reply_settling_with_the_session_unchanged_releases_a_hold_over_a_finalized_turn() {
+    let mut rig = Rig::new();
+    rig.publish(|session| {
+        session
+            .turns_mut_for_test()
+            .push(turn_of(TurnStatus::Finalized))
+    });
+    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
+    rig.observe();
+    assert_eq!(rig.hold(), Some(0), "nothing moved, so nothing is released");
+    rig.settle_reply_to(|agent| agent.cancel(None));
+
+    rig.observe();
+
+    assert_eq!(rig.hold(), None);
+}
+
+#[test]
+fn a_reply_settling_in_the_frame_of_an_unrelated_publish_releases_the_hold() {
+    let mut rig = Rig::new();
+    rig.publish(|session| {
+        session
+            .turns_mut_for_test()
+            .push(turn_of(TurnStatus::Finalized))
+    });
+    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
+    rig.observe();
+    assert_eq!(rig.hold(), Some(0));
+    rig.settle_reply_to(|agent| agent.cancel(None));
+
+    rig.publish(|session| {
+        apply_decider(session, |s| {
+            s.replace_todos(vec![crate::agent::todo::TodoItem {
+                content: "unrelated".into(),
+                status: crate::agent::todo::TodoStatus::Todo,
+            }])
+        })
+        .unwrap();
+    });
+
+    assert_eq!(rig.hold(), None);
+}
+
+#[test]
+fn a_reply_that_arrives_after_the_link_closed_does_not_lapse_the_closed_link_error() {
+    use crate::ui::store::agent::AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
+    use crate::ui::store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
+    let mut rig = Rig::new();
+    rig.publish(|session| {
+        session
+            .turns_mut_for_test()
+            .push(turn_of(TurnStatus::Streaming))
+    });
+    rig.composer.borrow_mut().edit("draft", 5);
+    assert!(rig.agent.borrow_mut().cancel(None));
+    rig.sent.try_recv().unwrap();
+    let held = rig.sent.last_request_id().unwrap();
+    drop(rig.fixture.live);
+
+    agent_closed(&rig.agent, &rig.ui, &rig.composer, &Shared::default());
+    rig.sent.reply_to(
+        held,
+        crate::agent::protocol::Reply::Failed {
+            message: "late".into(),
+        },
+    );
+    observe(&mut rig.observed, &rig.agent, &rig.ui, &rig.composer);
+
+    let state = rig.ui.borrow().select(|state| state.turn.clone());
+    let shown = shown_turn(&rig.agent.borrow(), &state, &mut SessionTurnMemo::default()).summary;
+    assert_eq!(
+        shown,
+        TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into())
+    );
+}
+
+#[test]
+fn an_outcome_reply_settling_lapses_an_interrupted_override_and_a_set_mode_reply_does_not() {
+    use crate::ui::store::turn::TurnSummary;
+    use crate::ui::store::turn::{SessionTurnMemo, shown_turn, write_turn};
+    let shown = |rig: &Rig| {
+        let state = rig.ui.borrow().select(|state| state.turn.clone());
+        shown_turn(&rig.agent.borrow(), &state, &mut SessionTurnMemo::default()).summary
+    };
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    write_turn(&rig.agent, &rig.ui, TurnSummary::Interrupted);
+    rig.settle_reply_to(|agent| agent.set_mode("plan".into()));
+    rig.observe();
+    assert_eq!(shown(&rig), TurnSummary::Interrupted);
+
+    rig.settle_reply_to(|agent| agent.cancel(None));
+    rig.observe();
+
+    assert_eq!(shown(&rig), TurnSummary::Idle);
 }
 
 #[test]

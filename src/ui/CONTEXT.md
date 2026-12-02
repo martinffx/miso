@@ -24,7 +24,7 @@ _Avoid_: Model, global state.
 Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or because the Session it publishes closed. It never returns to connected.
 
 **Agent Store**:
-The UI's agent client: what the UI knows about the Agent. It holds the latest published Session and the Agent Link, sends the Agent every Command, and keeps what the Session does not state: the submission awaiting the Agent's answer, the Model ID picked, the child agents' launch order and delivered results, the Waiting Sessions with what the user already answered, and the restored text on its way back to the Composer.
+The UI's agent client: what the UI knows about the Agent. It holds the latest published Session and the Agent Link, sends the Agent every Command, and keeps what the Session does not state: the submission awaiting the Agent's answer, the replies pending to its requests, the Model ID picked, the child agents' launch order and delivered results, the Waiting Sessions with what the user already answered, and the restored text on its way back to the Composer.
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Session View (the unrendered read access it wraps), Agent handle.
 
 **Composer Store**:
@@ -44,7 +44,7 @@ One pass of the UI: it reads the Agent's latest published Session, applies it th
 _Avoid_: Redraw, wake.
 
 **Frame Step**:
-One named part of a Frame that applies one slice of the published Session to the UI, such as the checklist, the prompt queue or the settling of a submission. A Step runs only when its slice differs between the previous published Session and the new one.
+One named part of a Frame that applies one slice of the published Session to the UI, such as the checklist, the prompt queue or the settling of a submission. A Step runs only when its slice differs between the previous published Session and the new one. The interrupt-hold release also runs when an outcome-bearing reply (to a submission, decision, answer or cancel sent to the root Session) settles.
 _Avoid_: Effect, reconcile, sync.
 
 **Runtime**:

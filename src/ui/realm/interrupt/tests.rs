@@ -309,7 +309,8 @@ fn the_interrupt_order_is_prompt_then_work_then_draft_then_exit() {
 
 /// Writes the UI's own summary over the current turn inputs, as an interruption does.
 fn hold(scene: &Scene, summary: TurnSummary) {
-    let inputs = scene.agent.borrow().select(TurnInputs::of);
+    let settled = crate::ui::store::agent::replies_settled(scene.agent.borrow().state());
+    let inputs = scene.agent.borrow().select(|s| TurnInputs::of(s, settled));
     scene
         .ui
         .borrow_mut()
