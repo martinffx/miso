@@ -20,7 +20,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | Interrupt order (`interrupt_action`, `Interrupter`) | `src/ui/realm/interrupt.rs` |
 | Picker: Composer Pickers (`/`, `@`) and Modals (help, agents, models, modes, themes, providers; take the keys from the Screen) | `src/ui/realm/components/picker.rs`, `picker/composer_picker.rs`, `picker/modal.rs` |
 | `UiMsg` (only `Tick` and `GitProbeFinished`), `Id`, `RealmApp` (`NoUserEvent`: no custom user event) | `src/ui/realm/types.rs` |
-| Prompt queue and ownership types (`PromptQueue`, `PromptHead`, `Owner`, `WaitingKind`; held by the Agent Store's prompts slice) | `src/ui/store/agent/prompt_queue.rs`; the interrupt a prompt takes is `src/ui/realm/prompts.rs` |
+| Prompt queue and ownership types (`PromptQueue`, `PromptHead`, `Owner`, `WaitingKind`; held by the Agent Store's prompts slice) | `src/ui/store/agent/prompt_queue.rs`; the interrupt a prompt takes is `prompt_interrupt` in `src/ui/realm/interrupt.rs` |
 | Child sessions and the inspector's state | the children are the Agent Store's (`src/ui/store/agent/children.rs`); the hidden and inspected children are UI Store facts; `src/ui/realm/agents.rs` holds the pure picker rows and inspector props |
 | Theme | `src/ui/theme.rs`; the active theme is a UI Store fact (`ActiveTheme`) that components read in their draw and the Composer selects it too |
 | Composer Store: the draft, the cursor, Composer History and the argument hint; every writer of the draft goes through it | `src/ui/store/composer.rs` (`history.rs`) |

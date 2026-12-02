@@ -18,6 +18,31 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// The turns of a Session as a [`Memo`] key. Turns change only by copy-on-write, so the same
+/// vector with the same turn pointers holds the same turns; anything else counts as changed.
+pub(crate) struct SessionTurns(imbl::Vector<Arc<Turn>>);
+
+impl SessionTurns {
+    pub(crate) fn of(session: &Session) -> Self {
+        Self(session.turns().clone())
+    }
+
+    pub(crate) fn turns(&self) -> &imbl::Vector<Arc<Turn>> {
+        &self.0
+    }
+
+    /// `session_needs_tick_reprojection` for these turns, which are all it reads.
+    pub(crate) fn need_tick_reprojection(&self) -> bool {
+        crate::ui::views::agent_header::turns_need_tick_reprojection(&self.0)
+    }
+}
+
+impl Same for SessionTurns {
+    fn same(&self, other: &Self) -> bool {
+        same_vec_by(&self.0, &other.0, Arc::ptr_eq)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum TurnSummary {
     #[default]

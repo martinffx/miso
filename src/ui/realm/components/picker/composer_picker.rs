@@ -7,10 +7,11 @@ use crate::agent::file_reference::is_agent_reference;
 use crate::input_limits::input_fits;
 use crate::ui::realm::file_reference::{FileReference, rank_file_references};
 use crate::ui::realm::slash::catalog::command_catalog;
-use crate::ui::realm::slash::{PickerItem, PickerKind, PickerState};
+use crate::ui::realm::slash::{PickerItem, PickerState};
 use crate::ui::realm::submit::send_submission;
 use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::composer::CursorPlacement;
+use crate::ui::store::ui::PickerKind;
 use std::collections::HashSet;
 use std::sync::Arc;
 

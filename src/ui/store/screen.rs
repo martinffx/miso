@@ -52,6 +52,8 @@ pub(crate) struct Screen {
     pub base: Base,
     pub prompt: Option<PromptKind>,
     pub keys: Keys,
+    /// Whether a Modal picker is open: it also hides the Composer.
+    pub modal_picker: bool,
 }
 
 impl Screen {
@@ -94,7 +96,12 @@ pub(crate) fn screen(
         (None, Base::Inspector(_)) => Keys::Inspector,
         (None, Base::Root) => Keys::Composer,
     };
-    Screen { base, prompt, keys }
+    Screen {
+        base,
+        prompt,
+        keys,
+        modal_picker,
+    }
 }
 
 /// Selector: the Screen the Agent Store's pinned Session and the UI Store's facts make.

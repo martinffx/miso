@@ -6,8 +6,8 @@ use crate::agent::types::Session;
 use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
 use crate::tool::{ApprovalRequest, GateRequest};
 use crate::ui::store::Shared;
-use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::prompt_head;
+use crate::ui::store::agent::{ApprovalCall, SubmissionSource};
 use crate::ui::store::test_support::LiveFixture;
 use crate::ui::store::turn::{TurnAction, TurnInputs, TurnOverride, TurnSummary};
 use crate::ui::store::ui::{UiAction, exit_armed, quit};
@@ -403,4 +403,77 @@ fn carrying_out_the_draft_and_exit_steps() {
 
     scene.interrupter().press(CtrlC, false);
     assert!(scene.ui.borrow().select(quit));
+}
+
+fn call(id: ItemId) -> ApprovalCall {
+    ApprovalCall {
+        tool_item_id: id,
+        request: crate::tool::ApprovalRequest {
+            shell: None,
+            title: "Run shell command".into(),
+            details: serde_json::json!({"command": "pwd"}),
+        },
+    }
+}
+
+fn calls_head(owner: Owner, calls: Vec<(ItemId, ItemState)>) -> PromptHead {
+    PromptHead {
+        owner,
+        calls: calls
+            .into_iter()
+            .map(|(id, state)| (call(id), state))
+            .collect(),
+        questions: Vec::new(),
+    }
+}
+
+#[test]
+fn an_undrawn_prompt_leaves_the_interrupt_to_the_composer() {
+    let head = calls_head(
+        Owner::Root(uuid::Uuid::new_v4()),
+        vec![(uuid::Uuid::new_v4(), ItemState::Open)],
+    );
+    assert_eq!(prompt_interrupt(Some(&head), false), None);
+    assert_eq!(prompt_interrupt(None, true), None);
+}
+
+#[test]
+fn a_root_prompt_cancels_the_root_turn_and_a_child_prompt_denies_its_open_calls() {
+    let root = uuid::Uuid::new_v4();
+    let head = calls_head(
+        Owner::Root(root),
+        vec![(uuid::Uuid::new_v4(), ItemState::Open)],
+    );
+    assert_eq!(
+        prompt_interrupt(Some(&head), true),
+        Some(InterruptAction::CancelTurn(root))
+    );
+
+    let (open, sent) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let head = calls_head(
+        Owner::Child(uuid::Uuid::new_v4()),
+        vec![(open, ItemState::Open), (sent, ItemState::Sent)],
+    );
+    assert_eq!(
+        prompt_interrupt(Some(&head), true),
+        Some(InterruptAction::DenyCalls(vec![open]))
+    );
+}
+
+#[test]
+fn a_child_whose_decisions_are_all_on_their_way_swallows_a_repeated_interrupt() {
+    let head = calls_head(
+        Owner::Child(uuid::Uuid::new_v4()),
+        vec![(uuid::Uuid::new_v4(), ItemState::Sent)],
+    );
+    assert_eq!(
+        prompt_interrupt(Some(&head), true),
+        Some(InterruptAction::Nothing)
+    );
+}
+
+#[test]
+fn a_question_on_screen_is_not_interrupted() {
+    let head = calls_head(Owner::Root(uuid::Uuid::new_v4()), Vec::new());
+    assert_eq!(prompt_interrupt(Some(&head), true), None);
 }

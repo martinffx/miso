@@ -42,6 +42,15 @@ pub(crate) struct WaitingSession {
 }
 
 impl WaitingSession {
+    /// What the session shows first: its calls come before its questions.
+    fn kind(&self) -> WaitingKind {
+        if self.calls.is_empty() {
+            WaitingKind::Question
+        } else {
+            WaitingKind::Approval
+        }
+    }
+
     fn item_ids(&self) -> impl Iterator<Item = ItemId> + '_ {
         let calls = self.calls.iter().map(|call| call.tool_item_id);
         let questions = self
@@ -197,14 +206,7 @@ impl PromptQueue {
     /// What the session to prompt for shows first, without copying its items: its calls come
     /// before its questions. `None` when nothing waits.
     pub(crate) fn waiting_kind(&self) -> Option<WaitingKind> {
-        let session = self.waiting.first()?;
-        if !session.calls.is_empty() {
-            Some(WaitingKind::Approval)
-        } else if !session.questions.is_empty() {
-            Some(WaitingKind::Question)
-        } else {
-            None
-        }
+        self.waiting.first().map(WaitingSession::kind)
     }
 
     /// The session to prompt for, or `None` when nothing waits.

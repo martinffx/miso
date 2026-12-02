@@ -15,11 +15,11 @@ use crate::ui::realm::agents::{picker_items, toggle_hidden};
 use crate::ui::realm::components::text_editor::EditAction;
 use crate::ui::realm::slash::catalog::picker_model_name;
 use crate::ui::realm::slash::{
-    PickerItem, PickerKind, PickerState, mode_catalog, model_catalog, theme_catalog,
+    PickerItem, PickerState, mode_catalog, model_catalog, theme_catalog,
 };
 use crate::ui::store::agent::{ChildrenSlice, children_slice, mode, model_name};
 use crate::ui::store::turn::{TurnSummary, write_turn};
-use crate::ui::store::ui::{ActiveTheme, UiAction, hidden_children, picker_providers};
+use crate::ui::store::ui::{ActiveTheme, PickerKind, UiAction, hidden_children, picker_providers};
 use std::sync::Arc;
 use tuirealm::event::KeyEvent;
 

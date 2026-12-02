@@ -26,7 +26,7 @@ fn open(keys: &[&'static str]) -> Vec<PromptTab<&'static str>> {
 
 /// A panel over `keys`, drawn once so it is armed.
 fn armed(keys: &[&'static str]) -> PromptPanel<&'static str> {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(keys));
     panel.arm();
     panel

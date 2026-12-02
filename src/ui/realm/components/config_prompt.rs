@@ -24,9 +24,8 @@ use crate::config::{
 };
 use crate::ui::realm::slash::{ModeCatalogEntry, theme_catalog};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{ActiveTheme, UiAction, config_opening};
+use crate::ui::store::ui::{ActiveTheme, UiAction, active_theme, config_opening};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::theme::UiTheme;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -182,9 +181,9 @@ impl ConfigPrompt {
         agent: Shared<AgentStore>,
         ui: Shared<UiStore>,
         modes: Vec<ModeCatalogEntry>,
-        theme: UiTheme,
         clock: Clock,
     ) -> Self {
+        let theme = ui.borrow().select(active_theme);
         let mut prompt = Self {
             panel: Self::fresh_panel(theme, clock),
             agent,
@@ -201,7 +200,7 @@ impl ConfigPrompt {
         prompt
     }
 
-    fn fresh_panel(theme: UiTheme, clock: Clock) -> PromptPanel<TabKey> {
+    fn fresh_panel(theme: ActiveTheme, clock: Clock) -> PromptPanel<TabKey> {
         let mut panel = PromptPanel::new(theme, clock)
             .without_dwell()
             .staying_on_commit();
@@ -211,7 +210,7 @@ impl ConfigPrompt {
 
     /// Follows the UI Store's theme, and gives a prompt opened later the one in force.
     fn follow_theme(&mut self) {
-        let active = self.ui.borrow().select(|ui| ui.theme.clone());
+        let active = self.ui.borrow().select(active_theme);
         self.panel.follow_theme(active);
     }
 
@@ -232,7 +231,6 @@ impl ConfigPrompt {
         if opens != self.opens_seen {
             self.opens_seen = opens;
             self.panel.clear();
-            self.panel.close_editor();
             self.views.clear();
             self.config = self.published_config();
             rebuild = true;

@@ -29,24 +29,21 @@ pub(super) struct Prompts {
 }
 
 impl Prompts {
+    /// The queue, unless a declined question silenced the prompts.
+    fn shown(&self) -> Option<&PromptQueue> {
+        (!self.silenced).then_some(&self.queue)
+    }
+
     fn head(&self) -> Option<PromptHead> {
-        (!self.silenced).then(|| self.queue.head()).flatten()
+        self.shown()?.head()
     }
 
     fn waiting_kind(&self) -> Option<WaitingKind> {
-        if self.silenced {
-            None
-        } else {
-            self.queue.waiting_kind()
-        }
+        self.shown()?.waiting_kind()
     }
 
     fn sessions_waiting(&self) -> usize {
-        if self.silenced {
-            0
-        } else {
-            self.queue.sessions_waiting()
-        }
+        self.shown().map_or(0, PromptQueue::sessions_waiting)
     }
 }
 

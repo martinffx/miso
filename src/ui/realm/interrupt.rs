@@ -3,8 +3,9 @@
 use crate::agent::protocol::Decision;
 use crate::agent::types::ItemId;
 use crate::ui::realm::components::prompt::Clock;
-use crate::ui::realm::prompts;
-use crate::ui::store::agent::{agent_error, agent_gone, awaiting, prompt_head, waiting_kind};
+use crate::ui::store::agent::{
+    ItemState, Owner, PromptHead, agent_error, agent_gone, awaiting, prompt_head, waiting_kind,
+};
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, TurnAction, TurnState, TurnSummary, selected_turn, write_turn,
 };
@@ -39,6 +40,40 @@ pub(crate) struct Press {
     pub now: Instant,
 }
 
+/// What an interrupt does while the approval or question of `head` is on screen; `None` when the
+/// key is not the prompt's and means what the composer's interrupt means. A prompt that
+/// has the keyboard but was never `drawn` did not get this key on purpose, so it is not the
+/// prompt's. A question is never interrupted: its own Esc declines it.
+fn prompt_interrupt(head: Option<&PromptHead>, drawn: bool) -> Option<InterruptAction> {
+    let head = head.filter(|_| drawn)?;
+    // Every call of a child is already decided and its decisions are on their way: a repeated
+    // Esc must neither send them again nor fall through and cancel the root's turn.
+    if matches!(head.owner, Owner::Child(_))
+        && head.has_sent()
+        && !head
+            .calls
+            .iter()
+            .any(|(_, state)| *state == ItemState::Open)
+    {
+        return Some(InterruptAction::Nothing);
+    }
+    if head.calls.is_empty() {
+        return None;
+    }
+    Some(match head.owner {
+        Owner::Root(session_id) => InterruptAction::CancelTurn(session_id),
+        // A child's prompt: deny every waiting call rather than cancelling the child.
+        // Stopping a child remains available only from its own inspector (Ctrl-C there).
+        Owner::Child(_) => InterruptAction::DenyCalls(
+            head.calls
+                .iter()
+                .filter(|(_, state)| *state == ItemState::Open)
+                .map(|(call, _)| call.tool_item_id)
+                .collect(),
+        ),
+    })
+}
+
 /// What `press` does, in order: the prompt on screen (a prompt not yet drawn acts like the
 /// Composer), active work, the draft, then the Exit Confirmation.
 pub(crate) fn interrupt_action(
@@ -49,7 +84,7 @@ pub(crate) fn interrupt_action(
     press: Press,
 ) -> InterruptAction {
     let head = prompt_head(agent.state());
-    if let Some(action) = prompts::interrupt(head.as_ref(), press.prompt_drawn) {
+    if let Some(action) = prompt_interrupt(head.as_ref(), press.prompt_drawn) {
         return action;
     }
     let has_active_work = awaiting(agent.state()).is_some()

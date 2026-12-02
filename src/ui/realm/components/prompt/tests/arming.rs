@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn view_arms_the_panel_so_the_next_enter_commits() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(&["a"]));
     assert_eq!(tap(&mut panel, Key::Enter), None);
 
@@ -12,7 +12,7 @@ fn view_arms_the_panel_so_the_next_enter_commits() {
 
 #[test]
 fn a_panel_with_no_room_does_not_arm() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(&["a"]));
     screen(&mut panel, 80, 2);
     assert_eq!(tap(&mut panel, Key::Enter), None);
@@ -20,7 +20,7 @@ fn a_panel_with_no_room_does_not_arm() {
 
 #[test]
 fn the_body_scrolls_with_home_end_and_ctrl_arrows() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![long_body("a", 60)]);
     assert!(shows(&screen(&mut panel, 80, 24), "command line 0"));
 
@@ -39,7 +39,7 @@ fn the_body_scrolls_with_home_end_and_ctrl_arrows() {
 
 #[test]
 fn enter_is_inert_while_the_required_rows_are_cut_off() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab_with("a", 40, 10)]);
 
     let screen = screen(&mut panel, 80, 12);
@@ -51,7 +51,7 @@ fn enter_is_inert_while_the_required_rows_are_cut_off() {
 
 #[test]
 fn scrolling_through_the_required_rows_arms_the_panel() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab_with("a", 40, 10)]);
     screen(&mut panel, 80, 12);
     assert_eq!(tap(&mut panel, Key::Enter), None);
@@ -70,7 +70,7 @@ fn scrolling_through_the_required_rows_arms_the_panel() {
 
 #[test]
 fn jumping_to_the_end_does_not_count_as_reading_the_start() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab_with("a", 40, 10)]);
     screen(&mut panel, 80, 12);
 
@@ -82,7 +82,7 @@ fn jumping_to_the_end_does_not_count_as_reading_the_start() {
 
 #[test]
 fn required_rows_that_fit_arm_on_the_first_draw() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab_with("a", 40, 5)]);
     screen(&mut panel, 80, 24);
     assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
@@ -90,7 +90,7 @@ fn required_rows_that_fit_arm_on_the_first_draw() {
 
 #[test]
 fn a_panel_too_short_to_show_any_body_never_arms() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab_with("a", 10, 3)]);
     screen(&mut panel, 80, 5);
     assert_eq!(tap(&mut panel, Key::Enter), None);
@@ -100,7 +100,7 @@ fn a_panel_too_short_to_show_any_body_never_arms() {
 fn the_banner_stays_pinned_while_the_body_scrolls() {
     let mut tab = tab_with("a", 40, 3);
     tab.banner = Some("Careful: this runs unsandboxed".into());
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab]);
 
     assert!(shows(&screen(&mut panel, 80, 16), "Careful"));
@@ -115,7 +115,7 @@ const DWELL: Duration = Duration::from_millis(300);
 #[test]
 fn enter_waits_out_the_dwell_after_the_tab_is_first_drawn() {
     let (clock, now) = test_clock();
-    let mut panel = PromptPanel::new(default_theme(), clock);
+    let mut panel = PromptPanel::new(ActiveTheme::default(), clock);
     panel.set_tabs("chip", open(&["a"]));
     screen(&mut panel, 80, 24);
 
@@ -131,7 +131,7 @@ fn enter_waits_out_the_dwell_after_the_tab_is_first_drawn() {
 #[test]
 fn enter_acts_once_the_dwell_has_passed_untouched() {
     let (clock, now) = test_clock();
-    let mut panel = PromptPanel::new(default_theme(), clock);
+    let mut panel = PromptPanel::new(ActiveTheme::default(), clock);
     panel.set_tabs("chip", open(&["a"]));
     screen(&mut panel, 80, 24);
 
@@ -142,7 +142,7 @@ fn enter_acts_once_the_dwell_has_passed_untouched() {
 #[test]
 fn a_commit_that_advances_to_the_next_tab_restarts_the_dwell() {
     let (clock, now) = test_clock();
-    let mut panel = PromptPanel::new(default_theme(), clock);
+    let mut panel = PromptPanel::new(ActiveTheme::default(), clock);
     panel.set_tabs("chip", open(&["a", "b"]));
     screen(&mut panel, 80, 24);
     advance(&now, DWELL);
@@ -159,7 +159,7 @@ fn a_commit_that_advances_to_the_next_tab_restarts_the_dwell() {
 #[test]
 fn a_snapshot_that_moves_the_selection_restarts_the_dwell() {
     let (clock, now) = test_clock();
-    let mut panel = PromptPanel::new(default_theme(), clock);
+    let mut panel = PromptPanel::new(ActiveTheme::default(), clock);
     panel.set_tabs("chip", open(&["a", "b"]));
     screen(&mut panel, 80, 24);
     advance(&now, DWELL);
@@ -176,7 +176,7 @@ fn a_snapshot_that_moves_the_selection_restarts_the_dwell() {
 
 #[test]
 fn a_window_smaller_than_the_scroll_step_can_still_be_read_through() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab_with("a", 40, 10)]);
     // So small that the body window is one or two rows, less than the 3-row step.
     screen(&mut panel, 80, 9);
@@ -209,7 +209,7 @@ fn one_long_line(key: &'static str, words: usize) -> PromptTab<&'static str> {
 
 #[test]
 fn a_long_wrapped_line_cannot_arm_before_its_tail_was_drawn() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![one_long_line("a", 400)]);
 
     let first = screen(&mut panel, 80, 28);
@@ -233,7 +233,7 @@ fn a_long_wrapped_line_cannot_arm_before_its_tail_was_drawn() {
 
 #[test]
 fn widening_mid_read_does_not_credit_rows_that_were_never_drawn() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![one_long_line("a", 90)]);
     screen(&mut panel, 30, 9);
     for _ in 0..3 {
@@ -249,7 +249,7 @@ fn widening_mid_read_does_not_credit_rows_that_were_never_drawn() {
 #[test]
 fn a_digit_inside_the_dwell_moves_the_highlight_and_waits_for_a_pause() {
     let (clock, now) = test_clock();
-    let mut panel = PromptPanel::new(default_theme(), clock);
+    let mut panel = PromptPanel::new(ActiveTheme::default(), clock);
     panel.set_tabs("chip", open(&["a", "b"]));
     screen(&mut panel, 80, 24);
     advance(&now, DWELL);
@@ -268,7 +268,7 @@ fn a_digit_inside_the_dwell_moves_the_highlight_and_waits_for_a_pause() {
 #[test]
 fn an_arrow_inside_the_dwell_restarts_it_like_a_digit() {
     let (clock, now) = test_clock();
-    let mut panel = PromptPanel::new(default_theme(), clock);
+    let mut panel = PromptPanel::new(ActiveTheme::default(), clock);
     panel.set_tabs("chip", open(&["a"]));
     screen(&mut panel, 80, 24);
 
@@ -282,7 +282,7 @@ fn an_arrow_inside_the_dwell_restarts_it_like_a_digit() {
 
 #[test]
 fn a_page_of_scrolling_is_the_height_of_the_body_window() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![one_long_line("a", 3000)]);
     screen(&mut panel, 80, 28);
 
@@ -301,7 +301,7 @@ fn a_page_of_scrolling_is_the_height_of_the_body_window() {
 
 #[test]
 fn an_armed_tab_whose_options_are_no_longer_drawn_is_disarmed_until_they_are() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(&["a"]));
     screen(&mut panel, 80, 24);
 
@@ -315,7 +315,7 @@ fn an_armed_tab_whose_options_are_no_longer_drawn_is_disarmed_until_they_are() {
 
 #[test]
 fn narrowing_an_armed_tab_keeps_the_key_footer_and_the_commit() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![one_long_line("a", 40)]);
     screen(&mut panel, 200, 14);
     assert!(shows(&screen(&mut panel, 200, 14), "Tab note"));
@@ -333,7 +333,7 @@ fn a_row_of_emoji_with_variation_selectors_is_wrapped_by_how_it_is_drawn() {
         "\u{2764}\u{fe0f}".repeat(60)
     ))];
     tab.required_lines = 1;
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab]);
     screen(&mut panel, 80, 28);
 
@@ -353,7 +353,7 @@ fn a_row_of_emoji_with_variation_selectors_is_wrapped_by_how_it_is_drawn() {
 
 #[test]
 fn a_digit_before_the_first_frame_chooses_nothing() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(&["a"]));
 
     assert_eq!(tap(&mut panel, Key::Char('2')), None);
@@ -369,7 +369,7 @@ fn rows_of_text_that_draw_wider_than_they_measure_are_wrapped_by_how_they_are_dr
         let mut tab = tab("a", TabState::Open);
         tab.body = vec![BodyLine::strong(format!("echo {} TAIL", unit.repeat(60)))];
         tab.required_lines = 1;
-        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
         panel.set_tabs("chip", vec![tab]);
         screen(&mut panel, 80, 28);
 
@@ -390,7 +390,7 @@ fn rows_of_text_that_draw_wider_than_they_measure_are_wrapped_by_how_they_are_dr
 
 #[test]
 fn arrows_and_tab_before_the_first_frame_do_nothing() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(&["a"]));
 
     tap(&mut panel, Key::Down);
@@ -402,7 +402,7 @@ fn arrows_and_tab_before_the_first_frame_do_nothing() {
 
 #[test]
 fn a_prompt_squeezed_to_nothing_is_disarmed() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(&["a"]));
     screen(&mut panel, 80, 24);
 
@@ -415,7 +415,7 @@ fn a_prompt_squeezed_to_nothing_is_disarmed() {
 
 #[test]
 fn a_tab_is_drawn_once_a_frame_has_shown_it() {
-    let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(&["a"]));
     assert!(!panel.is_drawn());
     screen(&mut panel, 80, 24);
@@ -425,7 +425,7 @@ fn a_tab_is_drawn_once_a_frame_has_shown_it() {
 #[test]
 fn a_held_enter_never_commits_until_it_pauses() {
     let (clock, now) = test_clock();
-    let mut panel = PromptPanel::new(default_theme(), clock);
+    let mut panel = PromptPanel::new(ActiveTheme::default(), clock);
     panel.set_tabs("chip", open(&["a", "b", "c"]));
     screen(&mut panel, 80, 24);
 

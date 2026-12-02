@@ -6,7 +6,6 @@ mod git_command;
 mod git_probe;
 mod interrupt;
 mod layout;
-pub(crate) mod prompts;
 mod run;
 pub(crate) mod slash;
 mod steps;
