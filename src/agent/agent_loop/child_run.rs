@@ -1,7 +1,6 @@
 //! The run state of a delegated child loop and how it settles.
 
 use super::AutoApproval;
-use super::fresh_child_assignment;
 use super::provider_call::CallOutcome;
 use super::submission::{clear_finished_checklist, message_needs_preparation};
 use super::work::Work;
@@ -70,7 +69,7 @@ pub(super) fn child_action_allowed(session: &Session, action: &Action) -> bool {
 /// Whether a child loop may run on `session`: a fresh Assignment, or an open one that a User Turn
 /// is queued in or the restart handed a command to run. A settled Assignment has nothing to run.
 fn runnable_assignment(session: &Session, handoff: Option<&ChildHandoff>) -> bool {
-    fresh_child_assignment(session)
+    session.has_fresh_child_assignment()
         || (session.delegation().is_some_and(|d| !d.is_settled())
             && (session.has_unanswered_user_turn()
                 || handoff.is_some_and(|handoff| !handoff.start.is_empty())))
@@ -259,8 +258,8 @@ impl ChildRun {
         work: &mut Work,
         message: &Message,
     ) -> Result<(), AgentError> {
-        if fresh_child_assignment(live.session()) {
-            live.change(super::assistant_turns::start)?;
+        if live.session().has_fresh_child_assignment() {
+            live.change(SessionDraft::start_assistant_turn)?;
         }
         if matches!(message.from, Sender::UserShellCall) {
             // A known id (a retry, or taken before a restart) runs nothing.

@@ -20,7 +20,7 @@ fn shell_error(session: &Session, item_id: ItemId) -> serde_json::Value {
 #[test]
 fn correlated_shell_protocol_failures_persist_structured_errors() {
     let mut draft = SessionDraft::new(Session::default());
-    assistant_turns::start(&mut draft).unwrap();
+    draft.start_assistant_turn().unwrap();
     let mut assembly = shell_assembly(vec!["shell".to_string()], ToolLimits::default());
 
     assembly
@@ -79,7 +79,7 @@ fn correlated_shell_protocol_failures_persist_structured_errors() {
 #[test]
 fn oversized_and_ineligible_shell_calls_persist_structured_errors() {
     let mut draft = SessionDraft::new(Session::default());
-    assistant_turns::start(&mut draft).unwrap();
+    draft.start_assistant_turn().unwrap();
     let mut oversized = shell_assembly(
         vec!["shell".to_string()],
         ToolLimits {
