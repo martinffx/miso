@@ -21,9 +21,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-/// What the user reads when a provider switch, or `/provider`, arrives during a turn.
-const TURN_ACTIVE_REFUSAL: &str = "finish or stop the current turn first";
-
 /// How the root swaps providers at runtime: builds the provider for a kind, and
 /// reports each kind's local Credential status. Closures follow the seam of
 /// `SubagentCoordinator::start_with`; `None` in the loop means "unavailable".
@@ -179,10 +176,10 @@ impl<P> ActiveChoice<P> {
         &self,
         current: ProviderKind,
         activity: TurnActivity,
-    ) -> Result<Vec<ProviderEntry>, &'static str> {
+    ) -> Result<Vec<ProviderEntry>, Rejection> {
         match (self.provider_entries(current), activity) {
-            (None, _) => Err("provider switching is unavailable"),
-            (Some(_), TurnActivity::Running) => Err(TURN_ACTIVE_REFUSAL),
+            (None, _) => Err(Rejection::ProviderUnavailable),
+            (Some(_), TurnActivity::Running) => Err(Rejection::NotIdle),
             (Some(entries), TurnActivity::Idle) => Ok(entries),
         }
     }
@@ -195,6 +192,7 @@ impl<P> ActiveChoice<P> {
                 live,
                 AgentError::Config(format!("unsupported mode '{mode_id}'")),
             );
+            live.record_rejection(Rejection::UnknownMode(mode_id.to_string()));
             return Change::Unchanged;
         };
         self.mode = mode.clone();
@@ -251,12 +249,12 @@ impl<P> ActiveChoice<P> {
             return self.apply_model(model, live);
         }
         let Some(mut wait) = wait else {
-            refuse_switch(live, TURN_ACTIVE_REFUSAL.into());
+            refuse_switch(live, Rejection::NotIdle);
             return Change::Unchanged;
         };
         let kind = model.provider();
         let Some(switch) = self.switch.as_ref() else {
-            refuse_switch(live, "provider switching is unavailable".into());
+            refuse_switch(live, Rejection::ProviderUnavailable);
             return Change::Unchanged;
         };
         let mut resolving = (switch.resolve)(kind);
@@ -313,7 +311,7 @@ impl<P> ActiveChoice<P> {
                     "could not switch to {}: credentials unavailable",
                     kind.as_str()
                 );
-                refuse_switch(live, message);
+                refuse_switch(live, Rejection::SwitchFailed(message));
                 Change::Unchanged
             }
         }
@@ -339,8 +337,11 @@ fn answer_while_switching(
                 submission_id,
                 Ok(AcceptedSubmission::Builtin(Builtin::Exit)),
             ),
-            _ => record_submission(live, submission_id, Err(error)),
+            _ => {
+                live.record_rejection(Rejection::SwitchInProgress);
+                record_submission(live, submission_id, Err(error));
+            }
         },
-        other => refuse_reply(live, other, &error.to_string()),
+        other => refuse_reply(live, other, &error.to_string(), Rejection::SwitchInProgress),
     }
 }

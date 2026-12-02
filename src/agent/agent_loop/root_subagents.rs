@@ -5,6 +5,7 @@ use crate::agent::protocol::{Action, AgentError, Command, DecisionRejection};
 use crate::agent::shell_permissions::LoopRules;
 use crate::agent::subagents::{ChildEvent, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
+use crate::agent::types::event::Rejection;
 use crate::agent::types::{CallSettings, ItemId, Session};
 use crate::agent::types::{PromptFailure, PromptKey};
 use crate::config::ModelId;
@@ -290,6 +291,12 @@ pub(super) async fn route_command(
         Err(AgentError::Other("unknown child Session".into()))
     };
     if let Err(error) = result {
+        let owned = live
+            .session()
+            .live()
+            .children()
+            .iter()
+            .any(|(id, _)| *id == session_id);
         // A refused decision is published against its call, under the child's session
         // id, so the UI can offer it again.
         match rejected {
@@ -303,11 +310,22 @@ pub(super) async fn route_command(
                         PromptFailure::Decision(DecisionRejection::NotWaiting),
                     );
                 });
-                live.record_rejection(DecisionRejection::NotWaiting);
+                live.record_rejection(if owned {
+                    Rejection::from(DecisionRejection::NotWaiting)
+                } else {
+                    Rejection::UnknownSession
+                });
             }
-            None => live.change(|draft| {
-                draft.live_mut().fail_child(session_id, error);
-            }),
+            None => {
+                live.change(|draft| {
+                    draft.live_mut().fail_child(session_id, error);
+                });
+                live.record_rejection(if owned {
+                    Rejection::ChildNotWaiting
+                } else {
+                    Rejection::UnknownSession
+                });
+            }
         }
     }
     None

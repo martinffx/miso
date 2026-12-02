@@ -638,9 +638,7 @@ async fn a_switch_request_refused_as_unavailable_is_rejected() {
     assert_eq!(
         reply_of(receiver).await,
         crate::agent::protocol::Reply::Rejected {
-            reason: crate::agent::types::event::Rejection::SwitchFailed(
-                "provider switching is unavailable".into()
-            )
+            reason: crate::agent::types::event::Rejection::ProviderUnavailable
         }
     );
 }

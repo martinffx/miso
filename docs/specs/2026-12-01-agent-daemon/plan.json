@@ -195,7 +195,7 @@
             "root_subagents.rs:298-337",
             "src/agent/subagents.rs SubagentCoordinator::command"
           ],
-          "description": "Carry the Request Id and ReplySender into the child loop so the child's LiveSession opens the request scope and the reply reflects the child's effect, not delivery.",
+          "description": "Carry the Request Id and ReplySender into the child loop so the child's LiveSession opens the request scope and the reply reflects the child's effect, not delivery. child_action_allowed must record a Rejection instead of silently dropping an action, and the coordinator returns a typed unknown/not-waiting result so route_command no longer infers it from the root's published children.",
           "files": {
             "reuse": [],
             "create": [],
@@ -210,7 +210,7 @@
           "validation": {
             "tests": [
               "an approval to a waiting child replies Accepted with the child's seqs",
-              "an approval to a non-waiting child replies Rejected{ChildNotWaiting}"
+              "an approval to a non-waiting child replies Rejected{NotWaiting} (the prompt-failure reason); a non-approval action to a non-waiting child replies Rejected{ChildNotWaiting}"
             ],
             "acceptance": [
               "make lint and make test pass in the default and --all-features builds"

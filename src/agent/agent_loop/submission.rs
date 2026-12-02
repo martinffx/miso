@@ -67,7 +67,11 @@ pub(super) async fn handle_submission<P>(
                 .map(|entries| {
                     AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Providers(entries)))
                 })
-                .map_err(|message| AgentError::Other(message.into()));
+                .map_err(|rejection| {
+                    let error = AgentError::Other(rejection.to_string());
+                    live.record_rejection(rejection);
+                    error
+                });
             record_submission(live, submission_id, picker);
         }
         Ok(ResolvedSubmission::Builtin(command)) => {

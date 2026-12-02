@@ -8,6 +8,7 @@
 use super::send_error;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::AgentError;
+use crate::agent::types::event::Rejection;
 use crate::config::{self, SavedDefaults, Setting, SettingKey};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -36,13 +37,16 @@ pub(super) fn request(setting: Setting, live: &mut LiveSession) -> Option<SaveRe
     let key = setting.key();
     let Some(state) = live.session().live().config().cloned() else {
         send_error(live, AgentError::Config("no config is loaded".into()));
+        live.record_rejection(Rejection::ConfigMissing);
         return None;
     };
     if let Some(lock) = state.env_locks.get(&key) {
-        send_error(
-            live,
-            AgentError::Config(format!("{key} is set by {} and cannot be saved", lock.var)),
-        );
+        let rejection = Rejection::ConfigLocked {
+            key: key.to_string(),
+            var: lock.var.to_string(),
+        };
+        send_error(live, AgentError::Config(rejection.to_string()));
+        live.record_rejection(rejection);
         return None;
     }
     Some(SaveRequest {
