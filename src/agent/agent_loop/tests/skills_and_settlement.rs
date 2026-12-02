@@ -307,11 +307,12 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             tools,
         );
 
+        let mut cancel_reply = None;
         if let Some(hold) = &hold {
             tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
                 .await
                 .unwrap();
-            harness.send(harness.cancel_action());
+            cancel_reply = Some(harness.request(harness.cancel_action()));
             hold.release.notify_one();
         }
 
@@ -339,6 +340,21 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
                 .session_until(|session| !session.pending_restorations().is_empty())
                 .await;
             assert_eq!(restored.pending_restorations()[0].items, [text]);
+            // The Cancel's reply names what it restored, for the Client that sent it.
+            if let Some(reply) = cancel_reply {
+                let reply = tokio::time::timeout(std::time::Duration::from_secs(2), reply)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let crate::agent::protocol::Reply::Accepted {
+                    outcome: Some(crate::agent::protocol::Outcome::Restored { turn_ids }),
+                    ..
+                } = reply
+                else {
+                    panic!("the Cancel's reply names the restoration: {reply:?}");
+                };
+                assert_eq!(turn_ids, [restored.pending_restorations()[0].turn_id]);
+            }
             // The restored text is back in the composer and the live Session has no turns. Until
             // the UI acknowledges the restoration, a record may remain only to hold it: either the
             // restoration itself or the Materializing turn that resume recovers into one.

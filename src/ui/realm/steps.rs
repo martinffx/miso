@@ -431,7 +431,7 @@ fn finish_accepted(
     let prompt_active = waiting_prompt_kind(agent).is_some();
     match outcome {
         // The fresh Session's snapshot already reset the status.
-        None | Some(Outcome::UserTurn | Outcome::NewSession) => {}
+        None | Some(Outcome::UserTurn | Outcome::NewSession | Outcome::Restored { .. }) => {}
         Some(Outcome::Providers(entries)) => {
             if !prompt_active {
                 let picker = UiPicker::Providers(entries);
