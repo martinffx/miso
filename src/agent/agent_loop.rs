@@ -19,7 +19,6 @@ mod rule_changes;
 mod rule_watch;
 mod submission;
 mod tool_call_assembly;
-mod turn_settle;
 mod user_shell;
 mod work;
 use crate::agent::auto_approval::Reviews;
@@ -31,8 +30,6 @@ use crate::agent::subagents::{
 };
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::event::Rejection;
-#[cfg(test)]
-use crate::agent::types::event::SessionDraft;
 use crate::agent::types::{CallSettings, LiveChange, Session, SessionKind};
 use crate::config::{McpConfig, ToolLimits};
 use crate::instructions::InstructionSet;
@@ -68,7 +65,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use submission::{SubmissionStep, handle_submission, prepare_activated_session};
 use tokio::sync::{mpsc, watch};
-use turn_settle::{fresh_child_assignment, revert_submitting_user_turns, settle_turn};
 use work::{StopPoint, TurnActivity, Work};
 
 /// Everything one agent loop needs to run. Tests build it with `LoopConfig::new` and override

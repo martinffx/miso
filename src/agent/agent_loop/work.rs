@@ -11,9 +11,7 @@
 use super::assistant_turns;
 use super::provider_call::{AfterEvent, CallOutcome, CallStage, ProviderCall};
 use super::user_shell::UserShells;
-use super::{
-    LoopEnv, fresh_child_assignment, revert_submitting_user_turns, send_error, settle_turn,
-};
+use super::{LoopEnv, send_error};
 use crate::agent::live_session::LiveSession;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::protocol::{AgentError, SubmissionId};
@@ -60,33 +58,10 @@ pub(super) enum StopPoint {
     NewSession(CallStage),
 }
 
-/// Whether a provider call has something to run on: a fresh assignment, a queued User Turn
-/// (Ready, or Recorded to ride along) or child result with no turn open, or a continuation ready.
-/// A Recorded turn starts a call only when the start latch was opened for it, which a User Shell
-/// Call that ran to its end does; a restart reads Ready turns only.
-fn can_start_provider_call(session: &Session) -> bool {
-    fresh_child_assignment(session)
-        || ((session.has_ready_user_turn()
-            || session.has_recorded_user_turn()
-            || session.has_submitting_user_turn()
-            || session.has_pending_child_results())
-            && !session.has_active_assistant_turn())
-        || session.has_assistant_continuation_ready()
-}
-
-/// Whether a restart or a materialization has a turn to start on. A Recorded turn is not one: it
-/// starts a call only when a User Shell Call that just ran to its end opens the latch, so a
-/// recovered one waits for the next prompt.
-fn has_user_turn_provider_start(session: &Session) -> bool {
-    fresh_child_assignment(session)
-        || session.has_ready_user_turn()
-        || session.has_submitting_user_turn()
-}
-
 fn recover_startup_gap_user_turn(draft: &mut SessionDraft) -> Result<(), AgentError> {
     draft.apply_certain_decider(Session::revert_child_results);
     if draft.session().has_submitting_user_turn() {
-        revert_submitting_user_turns(draft)?;
+        draft.apply_decider(Session::revert_all_submitting_user_turns_to_ready)?;
     }
     Ok(())
 }
@@ -176,7 +151,7 @@ impl Work {
             materialization: None,
             submission: None,
             user_shells: UserShells::default(),
-            start_latch: has_user_turn_provider_start(session),
+            start_latch: session.has_user_turn_start(),
             shell_answer_due: false,
             interrupting: InterruptCause::Steering,
             delegated: session.delegation().is_some(),
@@ -214,7 +189,7 @@ impl Work {
 
     /// Re-read from the Session: open when a User Turn is ready to start.
     pub(super) fn resync(&mut self, session: &Session) {
-        self.start_latch = has_user_turn_provider_start(session);
+        self.start_latch = session.has_user_turn_start();
     }
 
     /// Opened by a settled call; never closed by one.
@@ -248,7 +223,7 @@ impl Work {
     /// fresh call, so a prompt typed meanwhile follows its output; a continuation still starts.
     pub(super) fn may_start(&self, session: &Session) -> bool {
         self.start_latch
-            && can_start_provider_call(session)
+            && session.can_start_provider_call()
             && (session.has_assistant_continuation_ready() || !self.user_shells.is_running())
     }
 
@@ -318,7 +293,7 @@ impl Work {
     /// interrupts it.
     pub(super) fn after_tool_response(&mut self, live: &mut LiveSession) {
         let cause = self.interrupting;
-        self.open_if(live.change(|draft| settle_turn(draft, cause)).opens_latch());
+        self.open_if(live.change(|draft| draft.settle_turn(cause)).opens_latch());
     }
 
     /// A scheduler result settled calls the Session may still hold open (a call awaiting a tool
@@ -345,7 +320,7 @@ impl Work {
             if call.take_interrupt() {
                 self.interrupt(draft);
             } else {
-                self.open_if(settle_turn(draft, cause).opens_latch());
+                self.open_if(draft.settle_turn(cause).opens_latch());
             }
         });
     }
@@ -487,7 +462,7 @@ impl Work {
                             }
                         }
                         draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
-                        let allow = settle_turn(&mut draft, self.interrupting).opens_latch();
+                        let allow = draft.settle_turn(self.interrupting).opens_latch();
                         draft.live_mut().prune_tool_progress(item_id);
                         live.commit_or_report(draft);
                         allow
@@ -495,7 +470,7 @@ impl Work {
                         let cause = self.interrupting;
                         live.change(|draft| {
                             draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
-                            let allow = settle_turn(draft, cause).opens_latch();
+                            let allow = draft.settle_turn(cause).opens_latch();
                             draft.live_mut().prune_tool_progress(item_id);
                             Ok::<_, AgentError>(allow)
                         })?
