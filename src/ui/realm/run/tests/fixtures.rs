@@ -439,10 +439,11 @@ pub(super) fn submit_pasted(
 
 pub(super) fn accept(
     model: &mut Runtime<FakeTerminal>,
+    rx: &crate::ui::store::test_support::ActionReceiver,
     submission_id: uuid::Uuid,
-    accepted: crate::agent::protocol::AcceptedSubmission,
+    accepted: crate::agent::protocol::Outcome,
 ) {
-    model.accept_published(submission_id, accepted);
+    model.accept_published(rx, submission_id, accepted);
     // A picker the built-in asks for opens on the next event.
     tick_picker(model);
 }
@@ -495,11 +496,7 @@ pub(super) fn submit_and_accept(
     text: &str,
 ) {
     let id = submit_pasted(model, rx, text);
-    accept(
-        model,
-        id,
-        crate::agent::protocol::AcceptedSubmission::UserTurn,
-    );
+    accept(model, rx, id, crate::agent::protocol::Outcome::UserTurn);
     assert_eq!(model.composer_text(), "", "acceptance clears the Composer");
 }
 
@@ -670,14 +667,10 @@ pub(super) fn provider_picker_model(
     Runtime<FakeTerminal>,
     crate::ui::store::test_support::ActionReceiver,
 ) {
-    use crate::agent::protocol::{AcceptedSubmission, Builtin, UiPicker};
+    use crate::agent::protocol::Outcome;
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/provider");
-    accept(
-        &mut model,
-        id,
-        AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Providers(entries))),
-    );
+    accept(&mut model, &rx, id, Outcome::Providers(entries));
     (model, rx)
 }
 

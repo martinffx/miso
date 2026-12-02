@@ -42,7 +42,11 @@ fn down_walks_back_and_returns_the_draft_the_user_had() {
 fn a_failed_submission_is_not_recorded() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "rejected");
-    model.fail_published(id, crate::agent::protocol::AgentError::Other("nope".into()));
+    model.fail_published(
+        &rx,
+        id,
+        crate::agent::protocol::AgentError::Other("nope".into()),
+    );
     assert_eq!(model.composer_text(), "rejected");
     for _ in 0.."rejected".len() {
         send_key(&mut model, tuirealm::event::Key::Backspace);
@@ -55,8 +59,8 @@ fn a_failed_submission_is_not_recorded() {
 
 #[test]
 fn a_built_in_run_from_the_command_picker_is_not_recorded() {
-    use crate::agent::protocol::AcceptedSubmission;
-    use crate::agent::protocol::{Builtin, UiPicker};
+    use crate::agent::protocol::Outcome;
+    use crate::agent::protocol::UiPicker;
     let (mut model, mut rx) = sink_model();
     type_text(&mut model, "/");
     send_key(&mut model, tuirealm::event::Key::Enter);
@@ -70,8 +74,9 @@ fn a_built_in_run_from_the_command_picker_is_not_recorded() {
     assert_eq!(text, "/help");
     accept(
         &mut model,
+        &rx,
         submission_id,
-        AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Help)),
+        Outcome::Picker(UiPicker::Help),
     );
     send_key(&mut model, tuirealm::event::Key::Esc);
 
@@ -82,15 +87,11 @@ fn a_built_in_run_from_the_command_picker_is_not_recorded() {
 
 #[test]
 fn a_typed_built_in_that_the_agent_accepts_is_recorded() {
-    use crate::agent::protocol::AcceptedSubmission;
-    use crate::agent::protocol::{Builtin, UiPicker};
+    use crate::agent::protocol::Outcome;
+    use crate::agent::protocol::UiPicker;
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/help");
-    accept(
-        &mut model,
-        id,
-        AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Help)),
-    );
+    accept(&mut model, &rx, id, Outcome::Picker(UiPicker::Help));
     send_key(&mut model, tuirealm::event::Key::Char('q'));
 
     send_key(&mut model, tuirealm::event::Key::Up);
@@ -172,16 +173,11 @@ fn ctrl_n_on_an_empty_composer_does_not_open_the_agents_picker() {
 
 #[test]
 fn history_survives_clear() {
-    use crate::agent::protocol::AcceptedSubmission;
-    use crate::agent::protocol::Builtin;
+    use crate::agent::protocol::Outcome;
     let (mut model, mut rx) = sink_model();
     submit_and_accept(&mut model, &mut rx, "keep");
     let id = submit_pasted(&mut model, &mut rx, "/clear");
-    accept(
-        &mut model,
-        id,
-        AcceptedSubmission::Builtin(Builtin::NewSession),
-    );
+    accept(&mut model, &rx, id, Outcome::NewSession);
 
     send_key(&mut model, tuirealm::event::Key::Up);
     assert_eq!(model.composer_text(), "/clear");

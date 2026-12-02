@@ -83,6 +83,7 @@ fn skill_submissions_are_sent_raw_for_the_agent_to_resolve() {
         };
         assert_eq!(sent, text);
         model.fail_published(
+            &rx,
             submission_id,
             crate::agent::protocol::SubmissionError::SkillNotUserInvocable("hidden".into()).into(),
         );

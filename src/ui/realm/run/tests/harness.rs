@@ -281,10 +281,9 @@ impl UiHarness {
         assert_eq!(text, "/permissions");
         let submission_id = *submission_id;
         self.model.accept_published(
+            &self.commands_rx,
             submission_id,
-            crate::agent::protocol::AcceptedSubmission::Builtin(
-                crate::agent::protocol::Builtin::OpenPermissions,
-            ),
+            crate::agent::protocol::Outcome::Permissions,
         );
     }
 
@@ -305,16 +304,13 @@ impl UiHarness {
         assert_eq!(text, "/config");
         let submission_id = *submission_id;
         self.model.accept_published(
+            &self.commands_rx,
             submission_id,
-            crate::agent::protocol::AcceptedSubmission::Builtin(
-                crate::agent::protocol::Builtin::OpenConfig(vec![
-                    crate::agent::protocol::ProviderEntry {
-                        provider: crate::config::ProviderKind::OpenAi,
-                        status: CredentialStatus::Available,
-                        current: true,
-                    },
-                ]),
-            ),
+            crate::agent::protocol::Outcome::Config(vec![crate::agent::protocol::ProviderEntry {
+                provider: crate::config::ProviderKind::OpenAi,
+                status: CredentialStatus::Available,
+                current: true,
+            }]),
         );
     }
 
@@ -574,22 +570,43 @@ impl<T: MisoTerminal> Runtime<T> {
         self.agent.borrow_mut().attach_view(view);
     }
 
-    /// The Agent accepts a submission: records the outcome in the published Session.
+    /// The Agent accepts submission `id`: answers its request with the outcome and observes.
     pub(super) fn accept_published(
         &mut self,
+        rx: &crate::ui::store::test_support::ActionReceiver,
         id: uuid::Uuid,
-        accepted: crate::agent::protocol::AcceptedSubmission,
+        accepted: crate::agent::protocol::Outcome,
     ) {
-        self.update_published(|session| session.live_mut().set_submission(id, Ok(accepted)));
+        self.reply_to_submission(rx, id, crate::ui::store::test_support::accepted(accepted));
     }
 
-    /// The Agent rejects a submission: records the outcome in the published Session.
+    /// The Agent fails submission `id`: answers its request with the error and observes.
     pub(super) fn fail_published(
         &mut self,
+        rx: &crate::ui::store::test_support::ActionReceiver,
         id: uuid::Uuid,
         error: crate::agent::protocol::AgentError,
     ) {
-        self.update_published(|session| session.live_mut().set_submission(id, Err(error)));
+        self.reply_to_submission(
+            rx,
+            id,
+            crate::agent::protocol::Reply::Failed {
+                message: error.to_string(),
+            },
+        );
+    }
+
+    /// Delivers `reply` to the request that carried submission `id`, then runs a frame.
+    pub(super) fn reply_to_submission(
+        &mut self,
+        rx: &crate::ui::store::test_support::ActionReceiver,
+        id: uuid::Uuid,
+        reply: crate::agent::protocol::Reply,
+    ) {
+        rx.reply_to_submission(id, reply);
+        self.read_terminal_size();
+        self.observe_agent();
+        self.prepare_frame();
     }
 
     /// Publishes `session` and applies it, the way one loop iteration does.

@@ -69,6 +69,9 @@ pub enum Reply {
     /// `Created` line when its commit created the log; empty when it changed nothing durable.
     Accepted {
         seqs: std::ops::RangeInclusive<crate::session_store::log::Seq>,
+        /// What a submission became, for the Client that sent it; none for any other request,
+        /// and none on a reply rebuilt from the log.
+        outcome: Option<Outcome>,
     },
     /// The request changed nothing.
     Rejected { reason: Rejection },
@@ -260,13 +263,24 @@ pub enum SubmissionError {
     BuiltinTakesNoArguments(String),
 }
 
-/// How the Agent accepted a submission.
+/// What an accepted submission became.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AcceptedSubmission {
+pub enum Outcome {
     /// Ordinary input or a Skill request, enqueued as a User Turn.
     UserTurn,
-    /// A built-in completed without creating a User Turn.
-    Builtin(Builtin),
+    /// `/clear`: the Agent replaced the Session.
+    NewSession,
+    /// `/quit`: the UI exits.
+    Exit,
+    /// `/provider`: open the Providers picker.
+    Providers(Vec<ProviderEntry>),
+    /// `/config`: open the Config Panel with the Provider list it shows.
+    Config(Vec<ProviderEntry>),
+    // T9 resolves these two in the Client and deletes them.
+    /// A built-in picker other than Providers.
+    Picker(UiPicker),
+    /// Open the Permissions panel.
+    Permissions,
 }
 
 /// Errors that can occur in the agent loop.

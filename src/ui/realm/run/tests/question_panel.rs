@@ -143,8 +143,9 @@ fn question_focus_survives_delayed_composer_acknowledgment() {
     };
     present_question(&mut model);
     model.accept_published(
+        &rx,
         submission_id,
-        crate::agent::protocol::AcceptedSubmission::UserTurn,
+        crate::agent::protocol::Outcome::UserTurn,
     );
     assert_eq!(model.app.focus(), Some(&Id::Question));
 }

@@ -133,12 +133,8 @@ fn restorations_appear_in_the_publish_that_accepts_the_submission() {
     let (mut model, mut rx) = sink_realm_model();
     let id = submit_draft(&mut model, &mut rx, "submitted");
 
-    model.update_published(|session| {
-        reject_restored_user_turn(session, "restored");
-        session
-            .live_mut()
-            .set_submission(id, Ok(crate::agent::protocol::AcceptedSubmission::UserTurn));
-    });
+    model.update_published_unsynced(|session| reject_restored_user_turn(session, "restored"));
+    model.accept_published(&rx, id, crate::agent::protocol::Outcome::UserTurn);
 
     // The accepted draft is cleared first, then the restoration is put in the empty Composer.
     assert_eq!(model.composer_text(), "restored");
@@ -153,15 +149,12 @@ fn restorations_appear_in_the_publish_that_fails_the_submission() {
     let (mut model, mut rx) = sink_realm_model();
     let id = submit_draft(&mut model, &mut rx, "new draft");
 
-    model.update_published(|session| {
-        reject_restored_user_turn(session, "restored");
-        session.live_mut().set_submission(
-            id,
-            Err(crate::agent::protocol::AgentError::Other(
-                "disk full".into(),
-            )),
-        );
-    });
+    model.update_published_unsynced(|session| reject_restored_user_turn(session, "restored"));
+    model.fail_published(
+        &rx,
+        id,
+        crate::agent::protocol::AgentError::Other("disk full".into()),
+    );
 
     assert_eq!(model.composer_text(), "restored\n\nnew draft");
     assert_eq!(activity_text(&model), "error: disk full");
@@ -174,15 +167,12 @@ fn a_batch_buffered_across_the_wait_lands_behind_the_batch_of_the_settling_publi
     model.update_published(|session| reject_restored_user_turn(session, "A"));
     assert_eq!(model.composer_text(), "draft");
 
-    model.update_published(|session| {
-        reject_restored_user_turn(session, "B");
-        session.live_mut().set_submission(
-            id,
-            Err(crate::agent::protocol::AgentError::Other(
-                "disk full".into(),
-            )),
-        );
-    });
+    model.update_published_unsynced(|session| reject_restored_user_turn(session, "B"));
+    model.fail_published(
+        &rx,
+        id,
+        crate::agent::protocol::AgentError::Other("disk full".into()),
+    );
 
     assert_eq!(model.composer_text(), "B\n\nA\n\ndraft");
 }

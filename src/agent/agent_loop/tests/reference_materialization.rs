@@ -307,42 +307,31 @@ async fn rejected_text_is_kept_as_a_restoration_in_the_published_session() {
 
 #[tokio::test]
 async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
-    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
 
-    let oversized_id = uuid::Uuid::new_v4();
-    harness.send(Action::SubmitComposer {
-        submission_id: oversized_id,
+    let oversized = harness.request(Action::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
         text: "é".repeat(32_001),
     });
-    let outcome = harness
-        .session_until(|session| {
-            session
-                .live()
-                .submission()
-                .is_some_and(|o| o.id == oversized_id)
-        })
-        .await;
-    assert!(outcome.live().submission().unwrap().result.is_err());
+    assert_eq!(
+        super::super::provider_switch_tests::answer(oversized).await,
+        Err(Rejection::TooLarge)
+    );
     harness.flush().await;
     assert!(
         harness.store.read(harness.id).is_err(),
         "oversized input must not persist a turn"
     );
 
-    let accepted_id = uuid::Uuid::new_v4();
-    harness.send(Action::SubmitComposer {
-        submission_id: accepted_id,
+    let accepted = harness.request(Action::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
         text: "é".repeat(32_000),
     });
-    let outcome = harness
-        .session_until(|session| {
-            session
-                .live()
-                .submission()
-                .is_some_and(|o| o.id == accepted_id)
-        })
-        .await;
-    assert!(outcome.live().submission().unwrap().result.is_ok());
+    assert!(
+        super::super::provider_switch_tests::answer(accepted)
+            .await
+            .is_ok()
+    );
     assert_eq!(
         harness.record(harness.id).await.turns().len(),
         1,

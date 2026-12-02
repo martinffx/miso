@@ -13,7 +13,7 @@ Decisions: ADR-0011 (Session as shared state, changed only by Session Events), A
 
 ## Command protocol
 
-`Command` and `Decision` live in `src/agent/protocol.rs`. The UI sends; the Agent decides what each means. A Composer submission is raw text (`SubmitComposer`); `resolve_submission` (`src/agent/command/submission.rs`) turns it into `ResolvedSubmission::{UserInput, Builtin}` once, at the boundary, and `handle_submission` records `AcceptedSubmission` or a `SubmissionError` on the Session.
+`Command` and `Decision` live in `src/agent/protocol.rs`. The UI sends; the Agent decides what each means. A Composer submission is raw text (`SubmitComposer`); `resolve_submission` (`src/agent/command/submission.rs`) turns it into `ResolvedSubmission::{UserInput, Builtin}` once, at the boundary, and `handle_submission` replies with the accepted `Outcome` or a `SubmissionError`.
 
 One `dispatch_command` (`agent_loop.rs`) matches `Command` exhaustively, given the Provider Call's `CallStage` (`Idle`, `Starting`, `Streaming`). The loop has a single biased `select!` in every phase: closed, command, call, child event, rules, scheduler, saves. Children accept only the set in `child_command_allowed`.
 

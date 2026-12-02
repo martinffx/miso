@@ -20,16 +20,12 @@ fn ctrl_c_under_an_approval_overlay_neither_arms_nor_quits() {
 
 #[test]
 fn an_accepted_picker_builtin_does_not_open_over_a_question_that_arrived_meanwhile() {
-    use crate::agent::protocol::{AcceptedSubmission, Builtin, UiPicker};
+    use crate::agent::protocol::{Outcome, UiPicker};
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/help");
     present_question(&mut model);
 
-    accept(
-        &mut model,
-        id,
-        AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Help)),
-    );
+    accept(&mut model, &rx, id, Outcome::Picker(UiPicker::Help));
 
     let frame = frame_text(&mut model);
     assert!(!frame.contains("Help"), "{frame}");

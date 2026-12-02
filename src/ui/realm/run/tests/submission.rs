@@ -36,8 +36,9 @@ fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
     assert_eq!(model.composer_text(), "submitted");
     assert!(rx.try_recv().is_err());
     model.accept_published(
+        &rx,
         submission_id,
-        crate::agent::protocol::AcceptedSubmission::UserTurn,
+        crate::agent::protocol::Outcome::UserTurn,
     );
     assert_eq!(model.composer_text(), "first\n\nsecond");
     assert_eq!(
@@ -77,6 +78,7 @@ fn failed_submission_preserves_draft_before_buffered_restoration() {
     apply_decider(&mut restored, |s| s.reject_user_turn(turn_id)).unwrap();
     model.publish(restored);
     model.fail_published(
+        &rx,
         submission_id,
         crate::agent::protocol::AgentError::Other("disk full".into()),
     );
@@ -162,13 +164,9 @@ fn submission_waits_for_matching_acceptance() {
     send_key(&mut model, tuirealm::event::Key::Enter);
     assert!(rx.try_recv().is_err());
     model.accept_published(
-        uuid::Uuid::new_v4(),
-        crate::agent::protocol::AcceptedSubmission::UserTurn,
-    );
-    assert_eq!(model.composer_text(), "hello");
-    model.accept_published(
+        &rx,
         submission_id,
-        crate::agent::protocol::AcceptedSubmission::UserTurn,
+        crate::agent::protocol::Outcome::UserTurn,
     );
     assert_eq!(model.composer_text(), "");
 }
@@ -237,8 +235,9 @@ fn accepted_submit_clears_and_refocuses_composer() {
     };
 
     model.accept_published(
+        &rx,
         submission_id,
-        crate::agent::protocol::AcceptedSubmission::UserTurn,
+        crate::agent::protocol::Outcome::UserTurn,
     );
     assert_eq!(model.composer_text(), "");
     assert_eq!(model.app.focus(), Some(&Id::Composer));

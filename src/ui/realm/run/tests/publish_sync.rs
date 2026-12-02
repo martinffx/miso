@@ -4,18 +4,17 @@ use crate::agent::types::apply_model;
 
 #[test]
 fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer() {
-    use crate::agent::protocol::{AcceptedSubmission, Builtin};
+    use crate::agent::protocol::Outcome;
     let (mut model, mut rx) = drained_model();
     model.publish(Session::default());
     let id = submit_pasted(&mut model, &mut rx, "/clear");
 
     let fresh = Session::default();
     model.publish_unsynced(fresh.clone());
-    model.update_published_unsynced(|session| {
-        session
-            .live_mut()
-            .set_submission(id, Ok(AcceptedSubmission::Builtin(Builtin::NewSession)))
-    });
+    rx.reply_to_submission(
+        id,
+        crate::ui::store::test_support::accepted(Outcome::NewSession),
+    );
     model.observe_session();
 
     assert_eq!(model.composer_text(), "");
@@ -25,8 +24,9 @@ fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer(
 #[test]
 fn a_frame_with_an_unchanged_session_runs_no_sync_step() {
     let (mut model, mut rx) = sink_model();
+    model.publish(Session::default());
     let id = submit_pasted(&mut model, &mut rx, "hello");
-    model.accept_published(id, crate::agent::protocol::AcceptedSubmission::UserTurn);
+    model.accept_published(&rx, id, crate::agent::protocol::Outcome::UserTurn);
     assert_eq!(model.composer_text(), "");
     // Local state a sync step would overwrite: the typed text, and a turn summary the Session
     // does not know about.
@@ -109,7 +109,7 @@ fn the_prompt_panel_stays_armed_across_frames_when_the_session_is_unchanged() {
 fn an_accepted_submission_clears_the_composer_once_when_the_same_session_is_published_twice() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "hello");
-    model.accept_published(id, crate::agent::protocol::AcceptedSubmission::UserTurn);
+    model.accept_published(&rx, id, crate::agent::protocol::Outcome::UserTurn);
     assert_eq!(model.composer_text(), "");
 
     type_text(&mut model, "next");
@@ -378,7 +378,11 @@ fn an_identical_failure_after_a_resubmit_is_shown_again_even_if_a_version_was_sk
 fn a_failed_submission_message_stays_shown_when_the_session_changes() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "rejected");
-    model.fail_published(id, crate::agent::protocol::AgentError::Other("nope".into()));
+    model.fail_published(
+        &rx,
+        id,
+        crate::agent::protocol::AgentError::Other("nope".into()),
+    );
     assert_eq!(activity_text(&model), "error: nope");
     republish_unrelated(&mut model, 3);
     assert_eq!(activity_text(&model), "error: nope");
@@ -395,7 +399,7 @@ fn republish_unrelated(model: &mut Runtime<FakeTerminal>, times: usize) {
 fn accepted_user_turn_clears_the_composer_once_across_many_frames() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "hello");
-    model.accept_published(id, crate::agent::protocol::AcceptedSubmission::UserTurn);
+    model.accept_published(&rx, id, crate::agent::protocol::Outcome::UserTurn);
     assert_eq!(model.composer_text(), "");
 
     // The user types again; the same outcome stays in the Session for many more frames.
@@ -409,7 +413,11 @@ fn accepted_user_turn_clears_the_composer_once_across_many_frames() {
 fn failed_submission_unlocks_the_composer_and_shows_the_error_once() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "rejected");
-    model.fail_published(id, crate::agent::protocol::AgentError::Other("nope".into()));
+    model.fail_published(
+        &rx,
+        id,
+        crate::agent::protocol::AgentError::Other("nope".into()),
+    );
     assert_eq!(model.composer_text(), "rejected");
     assert_eq!(activity_text(&model), "error: nope");
 
@@ -424,16 +432,14 @@ fn failed_submission_unlocks_the_composer_and_shows_the_error_once() {
 
 #[test]
 fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
-    use crate::agent::protocol::{AcceptedSubmission, Builtin, UiPicker};
+    use crate::agent::protocol::{Outcome, UiPicker};
 
     // A picker opens once; after it is closed, later frames do not reopen it.
     let (mut model, mut rx) = sink_model();
+    model.publish(Session::default());
     let id = submit_pasted(&mut model, &mut rx, "/help");
     let closed = rendered_picker(&mut model);
-    model.accept_published(
-        id,
-        AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Help)),
-    );
+    accept(&mut model, &rx, id, Outcome::Picker(UiPicker::Help));
     assert_ne!(rendered_picker(&mut model), closed);
     send_key(&mut model, tuirealm::event::Key::Esc);
     let after_close = rendered_picker(&mut model);
@@ -443,7 +449,7 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
     // The permissions panel opens once.
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/permissions");
-    model.accept_published(id, AcceptedSubmission::Builtin(Builtin::OpenPermissions));
+    model.accept_published(&rx, id, Outcome::Permissions);
     assert!(model.permissions_open());
     model.ui.borrow_mut().dispatch(UiAction::ClosePermissions);
     republish_unrelated(&mut model, 3);
@@ -452,7 +458,7 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
     // /exit quits once.
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/exit");
-    model.accept_published(id, AcceptedSubmission::Builtin(Builtin::Exit));
+    model.accept_published(&rx, id, Outcome::Exit);
     assert!(model.quit());
     model.ui.borrow_mut().dispatch(UiAction::Quit(false));
     republish_unrelated(&mut model, 3);
@@ -461,7 +467,7 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
     // /clear clears the draft once; what the user types afterwards stays.
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/clear");
-    model.accept_published(id, AcceptedSubmission::Builtin(Builtin::NewSession));
+    model.accept_published(&rx, id, Outcome::NewSession);
     assert_eq!(model.composer_text(), "");
     type_text(&mut model, "fresh");
     republish_unrelated(&mut model, 3);

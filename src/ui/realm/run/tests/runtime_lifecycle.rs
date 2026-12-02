@@ -238,6 +238,7 @@ fn disconnect_after_submission_failure_keeps_draft_available() {
         panic!("expected SubmitComposer");
     };
     model.fail_published(
+        &command_rx,
         submission_id,
         crate::agent::protocol::AgentError::Other("disk full".into()),
     );

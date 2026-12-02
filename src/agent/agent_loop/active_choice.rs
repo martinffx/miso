@@ -4,12 +4,10 @@
 
 use super::prompt_decisions::refuse_reply;
 use super::root_subagents::{RootSubagents, Routed, route_command};
-use super::{TurnActivity, record_submission, refuse_switch, send_error};
+use super::{TurnActivity, refuse_switch, send_error};
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{
-    AcceptedSubmission, Action, AgentError, Builtin, Command, ProviderEntry,
-};
+use crate::agent::protocol::{Action, AgentError, Builtin, Command, Outcome, ProviderEntry};
 use crate::agent::types::CallSettings;
 use crate::agent::types::event::Rejection;
 use crate::auth::{CredentialStatus, credential_status};
@@ -328,19 +326,9 @@ fn answer_while_switching(
 ) {
     let error = AgentError::Other("a provider switch is in progress".into());
     match command {
-        Action::SubmitComposer {
-            submission_id,
-            text,
-        } => match resolve_submission(&text, skills) {
-            Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => record_submission(
-                live,
-                submission_id,
-                Ok(AcceptedSubmission::Builtin(Builtin::Exit)),
-            ),
-            _ => {
-                live.record_rejection(Rejection::SwitchInProgress);
-                record_submission(live, submission_id, Err(error));
-            }
+        Action::SubmitComposer { text, .. } => match resolve_submission(&text, skills) {
+            Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => live.record_outcome(Outcome::Exit),
+            _ => live.record_rejection(Rejection::SwitchInProgress),
         },
         other => refuse_reply(live, other, &error.to_string(), Rejection::SwitchInProgress),
     }

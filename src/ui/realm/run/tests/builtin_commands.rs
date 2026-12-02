@@ -3,8 +3,8 @@ use crate::agent::types::apply_model;
 
 #[test]
 fn builtin_submissions_open_pickers_only_after_the_agent_accepts() {
-    use crate::agent::protocol::AcceptedSubmission;
-    use crate::agent::protocol::{Builtin, UiPicker};
+    use crate::agent::protocol::Outcome;
+    use crate::agent::protocol::UiPicker;
     for (text, picker, marker) in [
         ("/help", UiPicker::Help, "? for help menu"),
         ("/model", UiPicker::Models, "openai/gpt-5.5"),
@@ -29,11 +29,7 @@ fn builtin_submissions_open_pickers_only_after_the_agent_accepts() {
             "{text}: draft stays until accepted"
         );
 
-        accept(
-            &mut model,
-            id,
-            AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)),
-        );
+        accept(&mut model, &rx, id, Outcome::Picker(picker));
 
         assert!(frame_text(&mut model).contains(marker), "{text}");
         assert_ne!(
@@ -57,17 +53,12 @@ fn builtin_submissions_open_pickers_only_after_the_agent_accepts() {
 
 #[test]
 fn clear_acceptance_clears_the_draft_without_a_new_session_command() {
-    use crate::agent::protocol::AcceptedSubmission;
-    use crate::agent::protocol::Builtin;
+    use crate::agent::protocol::Outcome;
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/clear");
 
     model.publish(Session::default());
-    accept(
-        &mut model,
-        id,
-        AcceptedSubmission::Builtin(Builtin::NewSession),
-    );
+    accept(&mut model, &rx, id, Outcome::NewSession);
 
     assert_eq!(model.composer_text(), "");
     assert_eq!(model.turn_summary(), TurnSummary::Idle);
@@ -79,13 +70,12 @@ fn clear_acceptance_clears_the_draft_without_a_new_session_command() {
 
 #[test]
 fn quit_and_exit_end_the_ui_only_after_exit_is_accepted() {
-    use crate::agent::protocol::AcceptedSubmission;
-    use crate::agent::protocol::Builtin;
+    use crate::agent::protocol::Outcome;
     for text in ["/quit", "/exit"] {
         let (mut model, mut rx) = sink_model();
         let id = submit_pasted(&mut model, &mut rx, text);
         assert!(!model.quit(), "{text}: not before the Agent shuts down");
-        accept(&mut model, id, AcceptedSubmission::Builtin(Builtin::Exit));
+        accept(&mut model, &rx, id, Outcome::Exit);
         assert!(model.quit(), "{text}");
     }
 }
@@ -106,6 +96,7 @@ fn failed_submission_keeps_the_text_unlocks_and_shows_the_error() {
     // The UI no longer judges Skills: a disabled one is sent and rejected by the Agent.
     let id = submit_pasted(&mut model, &mut rx, "/hidden");
     model.fail_published(
+        &rx,
         id,
         crate::agent::protocol::SubmissionError::SkillNotUserInvocable("hidden".into()).into(),
     );
@@ -118,24 +109,4 @@ fn failed_submission_keeps_the_text_unlocks_and_shows_the_error() {
         matches!(rx.try_recv(), Ok(Action::SubmitComposer { .. })),
         "the Composer is editable and submittable again"
     );
-}
-
-#[test]
-fn results_for_other_submissions_change_nothing() {
-    use crate::agent::protocol::AcceptedSubmission;
-    let (mut model, mut rx) = sink_model();
-    let id = submit_pasted(&mut model, &mut rx, "hello");
-    let stale = uuid::Uuid::new_v4();
-
-    accept(&mut model, stale, AcceptedSubmission::UserTurn);
-    model.fail_published(
-        stale,
-        crate::agent::protocol::AgentError::Other("late failure".into()),
-    );
-
-    assert_eq!(model.composer_text(), "hello");
-    send_key(&mut model, tuirealm::event::Key::Enter);
-    assert!(rx.try_recv().is_err(), "still awaiting the real answer");
-    accept(&mut model, id, AcceptedSubmission::UserTurn);
-    assert_eq!(model.composer_text(), "");
 }

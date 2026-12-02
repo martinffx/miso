@@ -189,13 +189,15 @@ pub(super) fn inert_child() -> Arc<ChildProvider> {
     Arc::new(ChildProvider(mpsc::unbounded_channel().0))
 }
 
-pub(super) fn submit(harness: &LoopHarness, text: &str) -> SubmissionId {
-    let submission_id = uuid::Uuid::new_v4();
-    harness.send(Action::SubmitComposer {
-        submission_id,
+/// Sends `text` as a submission and returns the receiver of its reply.
+pub(super) fn submit(
+    harness: &LoopHarness,
+    text: &str,
+) -> tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply> {
+    harness.request(Action::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
         text: text.into(),
-    });
-    submission_id
+    })
 }
 
 pub(super) async fn snapshot_with_model(harness: &mut LoopHarness, wanted: &ModelId) -> Session {
@@ -215,20 +217,23 @@ pub(super) async fn error_text(harness: &mut LoopHarness) -> String {
         .to_string()
 }
 
-/// Waits until the answer to submission `id` is published.
-async fn outcome_of(
-    harness: &mut LoopHarness,
-    id: SubmissionId,
-) -> Result<AcceptedSubmission, AgentError> {
-    let session = harness
-        .session_until(|session| {
-            session
-                .live()
-                .submission()
-                .is_some_and(|outcome| outcome.id == id)
-        })
-        .await;
-    session.live().submission().unwrap().result.clone()
+/// What a submission became: its outcome, or why the Agent refused it.
+pub(super) async fn answer(
+    sent: tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply>,
+) -> Result<crate::agent::protocol::Outcome, crate::agent::types::event::Rejection> {
+    use crate::agent::protocol::Reply;
+    let reply = tokio::time::timeout(Duration::from_secs(3), sent)
+        .await
+        .expect("a reply arrives")
+        .expect("the reply is sent");
+    match reply {
+        Reply::Accepted {
+            outcome: Some(outcome),
+            ..
+        } => Ok(outcome),
+        Reply::Rejected { reason } => Err(reason),
+        other => panic!("a submission is accepted with an outcome or rejected, got {other:?}"),
+    }
 }
 
 /// Submits `text` and waits until its answer is finalized.
@@ -412,7 +417,7 @@ async fn cancel_abandons_a_stalled_resolution_and_other_commands_are_refused_mea
         .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
     let refused = submit(&s.harness, "hello");
-    assert!(outcome_of(&mut s.harness, refused).await.is_err());
+    assert!(answer(refused).await.is_err());
     s.harness.send(s.harness.cancel_action());
     run_turn(&mut s.harness, "hello").await;
     assert_eq!(calls(&s.log).len(), 1);
@@ -493,10 +498,7 @@ async fn quit_is_accepted_during_a_stalled_resolution() {
         .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
     let quit = submit(&s.harness, "/quit");
-    assert_eq!(
-        outcome_of(&mut s.harness, quit).await.unwrap(),
-        AcceptedSubmission::Builtin(Builtin::Exit)
-    );
+    assert_eq!(answer(quit).await.unwrap(), Outcome::Exit);
     s.harness.send_command(Command::Shutdown);
     s.harness.run_ended().await.unwrap();
 }
@@ -533,8 +535,10 @@ async fn clear_keeps_the_switched_model_id() {
     );
     s.harness.send(Action::SetModel(picked.clone()));
     snapshot_with_model(&mut s.harness, &picked).await;
+    let old = s.harness.view().observe().id();
     let id = submit(&s.harness, "/clear");
-    outcome_of(&mut s.harness, id).await.unwrap();
+    answer(id).await.unwrap();
+    s.harness.session_until(|session| session.id() != old).await;
     run_turn(&mut s.harness, "hello").await;
     assert_eq!(calls(&s.log), vec![("switched", picked)]);
 }

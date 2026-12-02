@@ -110,6 +110,14 @@ pub(crate) fn running_tool_turn(item_id: uuid::Uuid) -> Turn {
     ))
 }
 
+/// The reply to a request that took effect and changed nothing durable, with `outcome`.
+pub(crate) fn accepted(outcome: crate::agent::protocol::Outcome) -> crate::agent::protocol::Reply {
+    crate::agent::protocol::Reply::Accepted {
+        seqs: std::ops::RangeInclusive::new(1, 0),
+        outcome: Some(outcome),
+    }
+}
+
 /// What the Agent receives from a test UI: each request's Action, with the Session it names.
 /// The receiver keeps each request's reply sender, so a request stays pending until the test
 /// answers it with `reply_to` (a dropped sender would settle it as failed).
@@ -117,6 +125,7 @@ pub(crate) struct ActionReceiver {
     commands: tokio::sync::mpsc::UnboundedReceiver<crate::agent::protocol::Command>,
     held: Vec<(
         crate::agent::protocol::RequestId,
+        Option<uuid::Uuid>,
         crate::agent::protocol::ReplySender,
     )>,
 }
@@ -134,7 +143,13 @@ impl ActionReceiver {
                 reply,
                 action,
             } => {
-                self.held.push((request_id, reply));
+                let submission_id = match &action {
+                    crate::agent::protocol::Action::SubmitComposer { submission_id, .. } => {
+                        Some(*submission_id)
+                    }
+                    _ => None,
+                };
+                self.held.push((request_id, submission_id, reply));
                 Ok((session_id, action))
             }
             other => panic!("the UI sent {other:?}, not a request"),
@@ -150,7 +165,7 @@ impl ActionReceiver {
 
     /// The Request Id of the request received last.
     pub(crate) fn last_request_id(&self) -> Option<crate::agent::protocol::RequestId> {
-        self.held.last().map(|(id, _)| *id)
+        self.held.last().map(|(id, _, _)| *id)
     }
 
     /// Answers the received request `id` with `reply`.
@@ -159,11 +174,21 @@ impl ActionReceiver {
         id: crate::agent::protocol::RequestId,
         reply: crate::agent::protocol::Reply,
     ) {
-        for (held, sender) in &self.held {
+        for (held, _, sender) in &self.held {
             if *held == id {
                 sender.send(reply.clone());
             }
         }
+    }
+
+    /// Answers the received request that carried submission `id`; panics if none did.
+    pub(crate) fn reply_to_submission(&self, id: uuid::Uuid, reply: crate::agent::protocol::Reply) {
+        let (_, _, sender) = self
+            .held
+            .iter()
+            .find(|(_, held, _)| *held == Some(id))
+            .unwrap_or_else(|| panic!("no received request carried submission {id}"));
+        sender.send(reply);
     }
 }
 

@@ -3,8 +3,8 @@ use crate::agent::types::apply_model;
 
 #[test]
 fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
-    use crate::agent::protocol::AcceptedSubmission;
-    use crate::agent::protocol::{Builtin, UiPicker};
+    use crate::agent::protocol::Outcome;
+    use crate::agent::protocol::UiPicker;
     for (query, text, picker, marker) in [
         ("mod", "/model", UiPicker::Models, "openai/gpt-5.5"),
         (
@@ -39,11 +39,7 @@ fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
             "{text}: nothing opened yet"
         );
 
-        accept(
-            &mut model,
-            submission_id,
-            AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)),
-        );
+        accept(&mut model, &rx, submission_id, Outcome::Picker(picker));
         let rows = rendered_picker(&mut model);
         assert_ne!(rows, closed, "{text}: a picker opened");
         assert!(rows.join("\n").contains(marker), "{rows:?}");
@@ -52,8 +48,8 @@ fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
 
 #[test]
 fn command_picker_help_opens_a_read_only_modal_that_hides_the_composer() {
-    use crate::agent::protocol::AcceptedSubmission;
-    use crate::agent::protocol::{Builtin, UiPicker};
+    use crate::agent::protocol::Outcome;
+    use crate::agent::protocol::UiPicker;
     let (mut model, mut rx) = sink_model();
 
     type_text(&mut model, "/");
@@ -68,8 +64,9 @@ fn command_picker_help_opens_a_read_only_modal_that_hides_the_composer() {
     assert_eq!(text, "/help");
     accept(
         &mut model,
+        &rx,
         submission_id,
-        AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Help)),
+        Outcome::Picker(UiPicker::Help),
     );
 
     let help = rendered_picker(&mut model);
@@ -266,8 +263,8 @@ fn slash_picker_previews_the_highlighted_row_and_escape_restores_the_draft() {
 
 #[test]
 fn picker_builtin_runs_without_the_draft_and_the_draft_survives() {
-    use crate::agent::protocol::AcceptedSubmission;
-    use crate::agent::protocol::{Builtin, UiPicker};
+    use crate::agent::protocol::Outcome;
+    use crate::agent::protocol::UiPicker;
     let (mut model, mut rx) = sink_model();
     paste_text(&mut model, "fix the parser");
     send_key(&mut model, tuirealm::event::Key::Home);
@@ -289,8 +286,9 @@ fn picker_builtin_runs_without_the_draft_and_the_draft_survives() {
 
     accept(
         &mut model,
+        &rx,
         submission_id,
-        AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Help)),
+        Outcome::Picker(UiPicker::Help),
     );
     assert_eq!(
         model.composer_text(),
@@ -314,6 +312,7 @@ fn a_failed_picker_builtin_keeps_the_draft_and_unlocks_the_composer() {
     };
 
     model.fail_published(
+        &rx,
         submission_id,
         crate::agent::protocol::AgentError::Other("nope".into()),
     );

@@ -12,13 +12,15 @@
 //! and calls it. The predicates and the moves they return are private to it.
 
 use crate::agent::protocol::{
-    AcceptedSubmission, Builtin, DecisionRejection, PreparationFailure, PreparationFailureReason,
-    ProviderEntry, QuestionId,
+    DecisionRejection, Outcome, PreparationFailure, PreparationFailureReason, ProviderEntry,
+    QuestionId, Reply, UiPicker,
 };
 use crate::agent::types::{PromptFailure, Session};
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::ui::realm::types::SubmissionSource;
-use crate::ui::store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, is_awaiting, prompt_head};
+use crate::ui::store::agent::{
+    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, Settled, is_awaiting, prompt_head,
+};
 use crate::ui::store::screen::{PromptKind, waiting_prompt};
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, TurnAction, TurnInputs, TurnState, TurnSummary, selected_turn,
@@ -114,16 +116,6 @@ fn agents(previous: Option<&Session>, now: &Session) -> AgentsMoved {
     }
 }
 
-/// Settle step: the submission outcome moved.
-fn submission(previous: Option<&Session>, now: &Session) -> bool {
-    moved(
-        previous,
-        now,
-        |s| s.live().submission().cloned(),
-        |a, b| a.same(b),
-    )
-}
-
 /// Restorations step: the pending restorations moved.
 fn restorations(previous: Option<&Session>, now: &Session) -> bool {
     moved(
@@ -185,8 +177,8 @@ fn turn_inputs(previous: Option<&Session>, now: &Session) -> bool {
 
 /// One frame's look at the Agent: drains the replies that settled, pins its root and, when that
 /// is not the Session `observed` holds, applies it and remembers it. An unchanged Session is
-/// ignored, except that a settled reply can still release the Interrupted hold. Returns whether
-/// the keyboard is to be given again.
+/// ignored, except that a settled reply can still release the Interrupted hold or settle the
+/// submission. Returns whether the keyboard is to be given again.
 ///
 /// The drain comes before the pin_root: a reply sent after its publish is never seen before that
 /// publish. Pinned first, a frame could pin a Session older than a reply it then drains, and
@@ -197,24 +189,27 @@ pub(super) fn observe(
     ui: &Shared<UiStore>,
     composer: &Shared<ComposerStore>,
 ) -> bool {
-    let reply_settled = agent.borrow_mut().drain_replies();
+    let settled = agent.borrow_mut().drain_replies();
     agent.borrow_mut().pin_root();
+    // A refused Cancel leaves its turn running, so the hold it set has nothing to wait for.
+    if settled.cancel_refused {
+        dispatch_turn(ui, TurnAction::Hold(None));
+    }
     let Some(session) = agent.borrow().select(Session::clone) else {
-        return false;
+        let mut refocus = false;
+        settle_submission(settled.submission, agent, ui, composer, &mut refocus);
+        return refocus;
     };
     if observed.as_ref().is_some_and(|seen| seen.same(&session)) {
-        release_hold(reply_settled, &session, ui);
-        return false;
+        release_hold(settled.moved, &session, ui);
+        let mut refocus = false;
+        if settle_submission(settled.submission, agent, ui, composer, &mut refocus) {
+            restore_step(&session, agent, composer);
+        }
+        return refocus;
     }
     let previous = observed.replace(session.clone());
-    apply(
-        previous.as_ref(),
-        &session,
-        reply_settled,
-        agent,
-        ui,
-        composer,
-    )
+    apply(previous.as_ref(), &session, settled, agent, ui, composer)
 }
 
 /// Applies a published root that is not the one last applied, running each named step whose slice
@@ -224,7 +219,7 @@ pub(super) fn observe(
 fn apply(
     previous: Option<&Session>,
     session: &Session,
-    reply_settled: bool,
+    settled: Settled,
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
     composer: &Shared<ComposerStore>,
@@ -246,14 +241,11 @@ fn apply(
         agent.borrow_mut().observe_prompts();
     }
     // Settle before restoring: the restored text goes ahead of the draft the settle left.
-    let settled = submission(previous, session)
-        && settle_submission(session, agent, ui, composer, &mut refocus);
-    if restore(previous, session, settled) {
-        flush_restorations(agent, composer);
-        agent
-            .borrow_mut()
-            .offer_restorations(session.id(), session.pending_restorations());
-        flush_restorations(agent, composer);
+    let reply_settled = settled.moved;
+    let submission_settled =
+        settle_submission(settled.submission, agent, ui, composer, &mut refocus);
+    if restore(previous, session, submission_settled) {
+        restore_step(session, agent, composer);
     }
     if prompt_failures(previous, session) {
         apply_prompt_failures(agent, ui);
@@ -262,6 +254,15 @@ fn apply(
     apply_error(previous, session, inputs_moved, agent, ui);
     release_hold(reply_settled || inputs_moved, session, ui);
     refocus
+}
+
+/// Restore step: offers the pending restorations to the Composer.
+fn restore_step(session: &Session, agent: &Shared<AgentStore>, composer: &Shared<ComposerStore>) {
+    flush_restorations(agent, composer);
+    agent
+        .borrow_mut()
+        .offer_restorations(session.id(), session.pending_restorations());
+    flush_restorations(agent, composer);
 }
 
 /// The shown-prompt step: when the approval or question on screen moved, closes the picker and
@@ -378,30 +379,32 @@ fn show_failure(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, message: Strin
     write_turn(agent, ui, TurnSummary::Error(message));
 }
 
-/// Settles the submission the UI is waiting on once its outcome is published: consuming
-/// `awaiting` is the cursor, so a frame that sees the outcome again does nothing. Returns whether
-/// one settled or failed.
+/// Settles the submission the UI is waiting on once its reply settles: consuming `awaiting` is
+/// the cursor, so a reply to a submission no longer awaited does nothing. Returns whether one
+/// settled or failed.
 fn settle_submission(
-    session: &Session,
+    reply: Option<(Uuid, Reply)>,
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
     composer: &Shared<ComposerStore>,
     refocus: &mut bool,
 ) -> bool {
-    let Some(outcome) = session.live().submission() else {
+    let Some((id, reply)) = reply else {
         return false;
     };
-    if !is_awaiting(agent.borrow().state(), outcome.id) {
+    if !is_awaiting(agent.borrow().state(), id) {
         return false;
     }
-    match &outcome.result {
-        Ok(accepted) => finish_accepted(outcome.id, accepted.clone(), agent, ui, composer, refocus),
-        Err(error) => {
-            agent.borrow_mut().abandon_awaiting();
-            show_failure(agent, ui, error.to_string());
-            true
+    let message = match reply {
+        Reply::Accepted { outcome, .. } => {
+            return finish_accepted(id, outcome, agent, ui, composer, refocus);
         }
-    }
+        Reply::Rejected { reason } => reason.to_string(),
+        Reply::Failed { message } => message,
+    };
+    agent.borrow_mut().abandon_awaiting();
+    show_failure(agent, ui, message);
+    true
 }
 
 /// Ends the wait for `id`, records an accepted draft in Composer History and clears it unless the
@@ -409,7 +412,7 @@ fn settle_submission(
 /// submission settled.
 fn finish_accepted(
     id: Uuid,
-    accepted: AcceptedSubmission,
+    outcome: Option<Outcome>,
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
     composer: &Shared<ComposerStore>,
@@ -426,31 +429,33 @@ fn finish_accepted(
     // A Question or Approval that arrived while the built-in was in flight owns the keys; a
     // picker or panel opened now would hide it.
     let prompt_active = waiting_prompt_kind(agent).is_some();
-    match accepted {
-        AcceptedSubmission::UserTurn => {}
-        AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)) => {
+    match outcome {
+        // The fresh Session's snapshot already reset the status.
+        None | Some(Outcome::UserTurn | Outcome::NewSession) => {}
+        Some(Outcome::Providers(entries)) => {
+            if !prompt_active {
+                let picker = UiPicker::Providers(entries);
+                ui.borrow_mut()
+                    .dispatch(UiAction::OpenPicker(picker.into()));
+            }
+        }
+        Some(Outcome::Picker(picker)) => {
             if !prompt_active {
                 ui.borrow_mut()
                     .dispatch(UiAction::OpenPicker(picker.into()));
             }
         }
-        AcceptedSubmission::Builtin(Builtin::OpenConfig(providers)) => {
+        Some(Outcome::Config(providers)) => {
             if !prompt_active {
                 open_config(ui, providers, refocus);
             }
         }
-        AcceptedSubmission::Builtin(Builtin::OpenPermissions) => {
+        Some(Outcome::Permissions) => {
             if !prompt_active {
                 open_permissions(ui, refocus);
             }
         }
-        // The fresh Session's snapshot already reset the status.
-        AcceptedSubmission::Builtin(Builtin::NewSession) => {}
-        // The Agent answers `/provider` with a picker or a failure, never this.
-        AcceptedSubmission::Builtin(Builtin::ChooseProvider) => {}
-        AcceptedSubmission::Builtin(Builtin::Exit) => {
-            ui.borrow_mut().dispatch(UiAction::Quit(true))
-        }
+        Some(Outcome::Exit) => ui.borrow_mut().dispatch(UiAction::Quit(true)),
     }
     true
 }

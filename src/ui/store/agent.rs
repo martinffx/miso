@@ -20,7 +20,7 @@ pub(crate) use children::{
     session_label,
 };
 pub(crate) use prompts::{ReplyOutcome, prompt_head, question_failure, sessions_waiting};
-pub(crate) use replies::replies_settled;
+pub(crate) use replies::{Settled, replies_settled};
 pub(crate) use submission::{awaiting, is_awaiting, pending_model};
 
 /// The Agent's command channel, as the UI holds it.
@@ -601,6 +601,44 @@ mod tests {
     }
 
     #[test]
+    fn a_submission_reply_is_handed_over_once_in_the_frame_it_settles() {
+        let (mut store, mut rx, _fixture, _, _) = waiting_store(true);
+        assert!(submit_text(&mut store));
+        let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+            panic!("expected SubmitComposer");
+        };
+        let id = rx.last_request_id().unwrap();
+        assert!(store.drain_replies().submission.is_none());
+
+        rx.reply_to(id, rejected());
+        let settled = store.drain_replies();
+
+        assert_eq!(settled.submission, Some((submission_id, rejected())));
+        assert!(store.drain_replies().submission.is_none());
+    }
+
+    #[test]
+    fn only_a_refused_cancel_to_the_root_is_flagged() {
+        let (mut store, mut rx, _fixture, _, _) = waiting_store(true);
+        for (reply, refused) in [
+            (rejected(), true),
+            (
+                Reply::Accepted {
+                    seqs: std::ops::RangeInclusive::new(1, 0),
+                    outcome: None,
+                },
+                false,
+            ),
+        ] {
+            assert!(store.cancel(None));
+            rx.try_recv().unwrap();
+            let id = rx.last_request_id().unwrap();
+            rx.reply_to(id, reply);
+            assert_eq!(store.drain_replies().cancel_refused, refused);
+        }
+    }
+
+    #[test]
     fn a_dropped_reply_sender_lapses_an_interrupted_override() {
         let (mut store, rx, _fixture, _, _) = waiting_store(true);
         let state = interrupted(&store);
@@ -654,7 +692,7 @@ mod tests {
         let id = rx.last_request_id().unwrap();
 
         rx.reply_to(id, rejected());
-        assert!(!store.drain_replies());
+        assert!(!store.drain_replies().moved);
 
         assert_eq!(shown(&store, &state), TurnSummary::Interrupted);
     }

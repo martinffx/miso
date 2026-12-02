@@ -557,11 +557,26 @@ impl LoopHarness {
     /// its reply.
     /// The Session is the one the loop publishes now, which `/clear` replaces.
     pub(super) fn send(&self, action: Action) {
-        let id = self
+        drop(self.request(action));
+    }
+
+    /// Like `send`, returning the receiver of the request's reply.
+    pub(super) fn request(
+        &self,
+        action: Action,
+    ) -> tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply> {
+        let session_id = self
             .view
             .as_ref()
             .map_or(self.id, |view| view.observe().id());
-        self.send_command(Command::request(id, action));
+        let (reply, receiver) = crate::agent::protocol::ReplySender::channel();
+        self.send_command(Command::Request {
+            request_id: uuid::Uuid::new_v4(),
+            session_id,
+            reply,
+            action,
+        });
+        receiver
     }
 
     /// A Cancel naming the latest turn of the Session the loop publishes now.

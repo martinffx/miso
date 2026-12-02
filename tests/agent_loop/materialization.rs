@@ -35,16 +35,11 @@ async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
             ToolLimits::default(),
         )
     }));
-    let submission_id = Uuid::new_v4();
-
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id,
-            text: "Use @context.txt".into(),
-        })
-        .unwrap();
-
-    wait_for_submission_accepted(submission_id).await;
+    let sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "Use @context.txt".into(),
+    });
+    wait_for_submission_accepted(sent).await;
     // The read finishes quickly, so wait for its stable end: the turn is past materialization
     // with the file's output attached.
     let settled = wait_for_snapshot(2000, |session| {
@@ -100,15 +95,11 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
             ToolLimits::default(),
         )
     }));
-    let submission_id = Uuid::new_v4();
-
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id,
-            text: "Use @first.txt then @second.txt".into(),
-        })
-        .unwrap();
-    wait_for_submission_accepted(submission_id).await;
+    let sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "Use @first.txt then @second.txt".into(),
+    });
+    wait_for_submission_accepted(sent).await;
     // A ready turn is picked for the provider call at once, so the view may show it submitted.
     let ready = wait_for_snapshot(500, |session| {
         matches!(
@@ -163,15 +154,11 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
             ToolLimits::default(),
         )
     }));
-    let submission_id = Uuid::new_v4();
-
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id,
-            text: "keep this text and missing @does-not-exist.txt".into(),
-        })
-        .unwrap();
-    wait_for_submission_accepted(submission_id).await;
+    let sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "keep this text and missing @does-not-exist.txt".into(),
+    });
+    wait_for_submission_accepted(sent).await;
 
     // The failed read removes the turn at once; the stable end state is no turn, its text
     // restored and the failure published.
@@ -216,16 +203,11 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
-    let submission_id = Uuid::new_v4();
-
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id,
-            text: "plain text".into(),
-        })
-        .unwrap();
-
-    wait_for_submission_accepted(submission_id).await;
+    let sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "plain text".into(),
+    });
+    wait_for_submission_accepted(sent).await;
     let ready = wait_for_snapshot(500, |session| {
         session
             .turns()
@@ -279,14 +261,11 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
         )
     }));
 
-    let initial_submission = Uuid::new_v4();
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: initial_submission,
-            text: "initial".into(),
-        })
-        .unwrap();
-    wait_for_submission_accepted(initial_submission).await;
+    let sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "initial".into(),
+    });
+    wait_for_submission_accepted(sent).await;
     let _ = wait_for_snapshot(500, |session| {
         session
             .turns()
@@ -298,14 +277,11 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
     })
     .await;
 
-    let first_steering = Uuid::new_v4();
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: first_steering,
-            text: "first steering".into(),
-        })
-        .unwrap();
-    wait_for_submission_accepted(first_steering).await;
+    let sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "first steering".into(),
+    });
+    wait_for_submission_accepted(sent).await;
     let ready = wait_for_snapshot(500, |session| {
         session
             .turns()
@@ -317,14 +293,11 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
     .await;
     let open_turn_id = ready.open_accumulation_turn_id().unwrap();
 
-    let second_steering = Uuid::new_v4();
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: second_steering,
-            text: "add @context.txt".into(),
-        })
-        .unwrap();
-    wait_for_submission_accepted(second_steering).await;
+    // Not awaited: the reply settles after the Materializing state may already have passed.
+    let _sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "add @context.txt".into(),
+    });
     let materializing = wait_for_snapshot(500, |session| {
         session
             .turns()
@@ -565,13 +538,10 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     );
     let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let session_id = session.id();
-    let submission_id = Uuid::new_v4();
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id,
-            text: "read @context.txt".into(),
-        })
-        .unwrap();
+    let sent = cmd_tx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "read @context.txt".into(),
+    });
     cmd_tx.send_command(Command::Shutdown).unwrap();
     run_agent_loop(workspace_config(
         cmd_rx,
@@ -582,13 +552,7 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     ))
     .await
     .unwrap();
-    let published = last_published();
-    let outcome = published
-        .live()
-        .submission()
-        .expect("the submission was answered");
-    assert_eq!(outcome.id, submission_id);
-    assert!(outcome.result.is_ok(), "{:?}", outcome.result);
+    wait_for_submission_accepted(sent).await;
     flush_store(&store).await;
     let stored = store.read(session_id).unwrap().session;
     assert_eq!(

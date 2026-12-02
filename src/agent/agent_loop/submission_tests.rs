@@ -1,34 +1,16 @@
 //! Raw Composer submissions resolved by the loop in each phase.
 use super::harness::{ChannelProvider, LoopHarness, RootCommands, root_channel};
+use super::provider_switch_tests::{answer, submit};
 use super::*;
-use crate::agent::protocol::AcceptedSubmission;
+use crate::agent::protocol::Outcome;
 use crate::agent::types::Turn;
+use crate::agent::types::event::Rejection;
 use crate::provider::types::ProviderEvent;
 use std::pin::Pin;
 
 fn inert_provider() -> ChannelProvider {
     let (tx, _rx) = mpsc::unbounded_channel();
     ChannelProvider(tx)
-}
-
-fn submit(harness: &LoopHarness, text: &str) -> SubmissionId {
-    let submission_id = uuid::Uuid::new_v4();
-    harness.send(Action::SubmitComposer {
-        submission_id,
-        text: text.into(),
-    });
-    submission_id
-}
-
-/// The Agent's answer for `id`, read from the published Session.
-async fn answer(
-    harness: &mut LoopHarness,
-    id: SubmissionId,
-) -> Result<AcceptedSubmission, AgentError> {
-    let session = harness
-        .session_until(|session| session.live().submission().is_some_and(|o| o.id == id))
-        .await;
-    session.live().submission().unwrap().result.clone()
 }
 
 fn user_texts(session: &Session) -> Vec<String> {
@@ -65,12 +47,9 @@ fn skills_with(names: &[(&str, &str)]) -> (tempfile::TempDir, Arc<crate::skills:
 
 #[tokio::test]
 async fn idle_submission_is_accepted_as_a_user_turn_with_raw_content() {
-    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
     let id = submit(&harness, "hello");
-    assert_eq!(
-        answer(&mut harness, id).await,
-        Ok(AcceptedSubmission::UserTurn)
-    );
+    assert_eq!(answer(id).await, Ok(Outcome::UserTurn));
     assert_eq!(user_texts(&harness.record(harness.id).await), ["hello"]);
 }
 
@@ -83,7 +62,7 @@ async fn streaming_submission_steers_in_submission_order() {
         Vec::new(),
     );
     let first = submit(&harness, "first");
-    assert!(answer(&mut harness, first).await.is_ok());
+    assert!(answer(first).await.is_ok());
     let stream = streams.recv().await.unwrap();
     stream
         .send(ProviderEvent::TextDelta("partial".into()))
@@ -91,10 +70,7 @@ async fn streaming_submission_steers_in_submission_order() {
     harness.session_until(|s| s.turns().len() == 2).await;
 
     let second = submit(&harness, "second");
-    assert_eq!(
-        answer(&mut harness, second).await,
-        Ok(AcceptedSubmission::UserTurn)
-    );
+    assert_eq!(answer(second).await, Ok(Outcome::UserTurn));
     let texts = user_texts(&harness.record(harness.id).await);
     assert_eq!(texts.concat().matches("first").count(), 1);
     assert!(texts.join("\n").contains("second"), "{texts:?}");
@@ -103,7 +79,7 @@ async fn streaming_submission_steers_in_submission_order() {
 #[tokio::test]
 async fn startup_gap_submission_is_accepted() {
     let (streams_tx, mut streams) = mpsc::unbounded_channel();
-    let mut harness = LoopHarness::root(
+    let harness = LoopHarness::root(
         ChannelProvider(streams_tx),
         Arc::new(inert_provider()),
         Vec::new(),
@@ -112,10 +88,7 @@ async fn startup_gap_submission_is_accepted() {
     // The provider call has been requested but its stream has not started yet. The second
     // outcome replaces the first in the Session, so only the second is awaited.
     let second = submit(&harness, "second");
-    assert_eq!(
-        answer(&mut harness, second).await,
-        Ok(AcceptedSubmission::UserTurn)
-    );
+    assert_eq!(answer(second).await, Ok(Outcome::UserTurn));
     drop(streams.recv().await);
     let texts = user_texts(&harness.record(harness.id).await).join("\n");
     assert!(
@@ -135,10 +108,7 @@ async fn skill_submission_persists_the_request_and_loads_the_skill() {
     let mut harness =
         LoopHarness::root_with_skills(inert_provider(), Arc::new(inert_provider()), tools, skills);
     let id = submit(&harness, "/review plain arguments");
-    assert_eq!(
-        answer(&mut harness, id).await,
-        Ok(AcceptedSubmission::UserTurn)
-    );
+    assert_eq!(answer(id).await, Ok(Outcome::UserTurn));
     let ready = harness.session_until(|s| s.has_ready_user_turn()).await;
     let session = ready;
     let Turn::User(user) = &*session.turns()[0] else {
@@ -158,7 +128,7 @@ async fn unusable_skill_fails_without_mutation_and_the_loop_continues() {
         ("hidden", "user-invocable: false\n"),
         ("broken", "name: mismatch\n"),
     ]);
-    let mut harness = LoopHarness::root_with_skills(
+    let harness = LoopHarness::root_with_skills(
         inert_provider(),
         Arc::new(inert_provider()),
         Vec::new(),
@@ -166,22 +136,19 @@ async fn unusable_skill_fails_without_mutation_and_the_loop_continues() {
     );
     for text in ["/hidden", "/broken"] {
         let id = submit(&harness, text);
-        assert!(answer(&mut harness, id).await.is_err());
+        assert!(answer(id).await.is_err());
         harness.flush().await;
         assert!(harness.store.read(harness.id).is_err(), "{text} wrote");
     }
     let id = submit(&harness, "still alive");
-    assert!(answer(&mut harness, id).await.is_ok());
+    assert!(answer(id).await.is_ok());
 }
 
 #[tokio::test]
 async fn unknown_slash_text_is_an_ordinary_user_turn() {
-    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
     let id = submit(&harness, "/unknown x");
-    assert_eq!(
-        answer(&mut harness, id).await,
-        Ok(AcceptedSubmission::UserTurn)
-    );
+    assert_eq!(answer(id).await, Ok(Outcome::UserTurn));
     assert_eq!(
         user_texts(&harness.record(harness.id).await),
         ["/unknown x"]
@@ -190,27 +157,24 @@ async fn unknown_slash_text_is_an_ordinary_user_turn() {
 
 #[tokio::test]
 async fn oversized_submission_fails_without_mutation() {
-    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
     let id = submit(
         &harness,
         &"é".repeat(crate::input_limits::MAX_USER_INPUT_CHARS + 1),
     );
-    let Err(error) = answer(&mut harness, id).await else {
-        panic!("oversized input must fail")
-    };
-    assert_eq!(error.to_string(), crate::input_limits::INPUT_LIMIT_ERROR);
+    assert_eq!(answer(id).await, Err(Rejection::TooLarge));
     harness.flush().await;
     assert!(harness.store.read(harness.id).is_err());
 }
 
 // ---- Built-ins executed by the Agent -------------------------------------
 
-use crate::agent::protocol::{Builtin, UiPicker};
+use crate::agent::protocol::UiPicker;
 use crate::provider::types::StopReason;
 
 #[tokio::test]
 async fn picker_builtins_open_pickers_without_turns_or_store_writes() {
-    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
     for (text, picker) in [
         ("/", UiPicker::Commands),
         ("/help", UiPicker::Help),
@@ -219,11 +183,7 @@ async fn picker_builtins_open_pickers_without_turns_or_store_writes() {
         ("/mode", UiPicker::Modes),
     ] {
         let id = submit(&harness, text);
-        assert_eq!(
-            answer(&mut harness, id).await,
-            Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(picker))),
-            "{text}"
-        );
+        assert_eq!(answer(id).await, Ok(Outcome::Picker(picker)), "{text}");
         harness.flush().await;
         assert!(harness.store.read(harness.id).is_err(), "{text} wrote");
     }
@@ -231,18 +191,14 @@ async fn picker_builtins_open_pickers_without_turns_or_store_writes() {
 
 #[tokio::test]
 async fn panel_builtins_open_without_turns_or_store_writes() {
-    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
     for (text, expected) in [
-        ("/config", Builtin::OpenConfig(Vec::new())),
-        ("/permissions", Builtin::OpenPermissions),
-        ("/agents", Builtin::OpenPicker(UiPicker::Agents)),
+        ("/config", Outcome::Config(Vec::new())),
+        ("/permissions", Outcome::Permissions),
+        ("/agents", Outcome::Picker(UiPicker::Agents)),
     ] {
         let id = submit(&harness, text);
-        assert_eq!(
-            answer(&mut harness, id).await,
-            Ok(AcceptedSubmission::Builtin(expected)),
-            "{text}"
-        );
+        assert_eq!(answer(id).await, Ok(expected), "{text}");
         harness.flush().await;
         assert!(harness.store.read(harness.id).is_err(), "{text} wrote");
     }
@@ -262,12 +218,7 @@ async fn picker_builtin_while_streaming_does_not_interrupt_the_stream() {
     harness.session_until(|s| s.turns().len() == 2).await;
 
     let id = submit(&harness, "/help");
-    assert_eq!(
-        answer(&mut harness, id).await,
-        Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(
-            UiPicker::Help
-        )))
-    );
+    assert_eq!(answer(id).await, Ok(Outcome::Picker(UiPicker::Help)));
 
     stream
         .send(ProviderEvent::TextDelta(" two".into()))
@@ -333,32 +284,26 @@ impl Forwarded {
     }
 }
 
-/// `/clear` must report success only after the new Session's snapshot, and the
-/// acceptance must be owned by the new root so the UI does not drop it.
+/// `/clear` is answered `NewSession`, and the new Session replaces the root.
 async fn assert_clear_acknowledged_under_new_root(forwarded: &mut Forwarded, old: uuid::Uuid) {
-    let id = uuid::Uuid::new_v4();
+    let (reply, sent) = crate::agent::protocol::ReplySender::channel();
     forwarded
         .commands
-        .send(Action::SubmitComposer {
-            submission_id: id,
-            text: "/clear".into(),
+        .send_command(Command::Request {
+            request_id: uuid::Uuid::new_v4(),
+            session_id: old,
+            reply,
+            action: Action::SubmitComposer {
+                submission_id: uuid::Uuid::new_v4(),
+                text: "/clear".into(),
+            },
         })
         .unwrap();
-    assert!(
-        forwarded
-            .view
-            .wait_for(|s| s.live().submission().is_some_and(|o| o.id == id))
-            .await
-    );
+    assert_eq!(answer(sent).await, Ok(Outcome::NewSession));
+    assert!(forwarded.view.wait_for(|s| s.id() != old).await);
     let fresh = forwarded.view.observe();
     assert_ne!(fresh.id(), old);
     assert!(fresh.turns().is_empty());
-    // The acceptance is written to the new Session, after the switch.
-    let outcome = fresh.live().submission().unwrap();
-    assert_eq!(
-        outcome.result,
-        Ok(AcceptedSubmission::Builtin(Builtin::NewSession))
-    );
 }
 
 #[tokio::test]
@@ -463,10 +408,7 @@ async fn quit_during_the_startup_gap_persists_the_recovered_user_turn_as_ready()
     );
     submit(&harness, "hello");
     let id = submit(&harness, "/quit");
-    assert_eq!(
-        answer(&mut harness, id).await,
-        Ok(AcceptedSubmission::Builtin(Builtin::Exit))
-    );
+    assert_eq!(answer(id).await, Ok(Outcome::Exit));
     harness.send_command(Command::Shutdown);
     harness.run_ended().await.expect("loop exits cleanly");
     let session = harness.record(harness.id).await;
@@ -488,11 +430,7 @@ async fn quit_and_exit_are_acknowledged_and_the_parent_shuts_the_loop_down() {
         let mut harness =
             LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
         let id = submit(&harness, text);
-        assert_eq!(
-            answer(&mut harness, id).await,
-            Ok(AcceptedSubmission::Builtin(Builtin::Exit)),
-            "{text}"
-        );
+        assert_eq!(answer(id).await, Ok(Outcome::Exit), "{text}");
         harness.send_command(Command::Shutdown);
         harness.run_ended().await.expect("loop exits cleanly");
     }
@@ -514,10 +452,7 @@ async fn quit_while_streaming_interrupts_persists_and_ends_the_loop() {
     harness.session_until(|s| s.turns().len() == 2).await;
 
     let id = submit(&harness, "/quit");
-    assert_eq!(
-        answer(&mut harness, id).await,
-        Ok(AcceptedSubmission::Builtin(Builtin::Exit))
-    );
+    assert_eq!(answer(id).await, Ok(Outcome::Exit));
     harness.send_command(Command::Shutdown);
     harness.run_ended().await.expect("loop exits cleanly");
     assert!(matches!(
@@ -561,15 +496,15 @@ fn provider_harness<P: Provider + Send + Sync + 'static>(
 /// `/provider` is refused with the exact message and no picker.
 async fn assert_provider_refused(harness: &mut LoopHarness) {
     let id = submit(harness, "/provider");
-    let result = answer(harness, id).await;
+    let result = answer(id).await;
     assert_eq!(result.unwrap_err().to_string(), FINISH_FIRST);
 }
 
 #[tokio::test]
 async fn idle_provider_command_lists_providers_with_hints_and_the_current_one() {
-    let mut harness = provider_harness(inert_provider(), Vec::new());
+    let harness = provider_harness(inert_provider(), Vec::new());
     let id = submit(&harness, "/provider");
-    let result = answer(&mut harness, id).await;
+    let result = answer(id).await;
     let entries = vec![
         ProviderEntry {
             provider: ProviderKind::OpenAi,
@@ -584,21 +519,16 @@ async fn idle_provider_command_lists_providers_with_hints_and_the_current_one() 
             current: false,
         },
     ];
-    assert_eq!(
-        result,
-        Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(
-            UiPicker::Providers(entries)
-        )))
-    );
+    assert_eq!(result, Ok(Outcome::Providers(entries)));
     harness.flush().await;
     assert!(harness.store.read(harness.id).is_err(), "/provider wrote");
 }
 
 #[tokio::test]
 async fn provider_command_without_a_provider_switch_is_unavailable() {
-    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
     let id = submit(&harness, "/provider");
-    let result = answer(&mut harness, id).await;
+    let result = answer(id).await;
     assert_eq!(
         result.unwrap_err().to_string(),
         "provider switching is unavailable"
@@ -780,14 +710,6 @@ async fn provider_command_is_accepted_while_only_background_children_run() {
         })
         .await;
     let id = submit(&harness, "/provider");
-    let result = answer(&mut harness, id).await;
-    assert!(
-        matches!(
-            result,
-            Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(
-                UiPicker::Providers(_)
-            )))
-        ),
-        "{result:?}"
-    );
+    let result = answer(id).await;
+    assert!(matches!(result, Ok(Outcome::Providers(_))), "{result:?}");
 }
