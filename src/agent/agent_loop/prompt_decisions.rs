@@ -3,7 +3,6 @@
 //! waiting. Each entry point commits one prepared draft (nothing is published on refusal,
 //! ADR-0012) and returns what the loop must still hand the scheduler.
 
-use super::provider_call::ProviderCall;
 use super::send_error;
 use super::work::Work;
 use crate::agent::auto_approval::DENIED_BY_USER;
@@ -28,11 +27,11 @@ pub(super) struct Applied {
 impl Applied {
     /// Releases each decided call to the scheduler (an approved call starts at once, a denied
     /// one never runs), then reopens the loop: a deferred interrupt runs or the turn continues.
-    pub(super) fn settle(self, live: &mut LiveSession, work: &mut Work, call: &mut ProviderCall) {
+    pub(super) fn settle(self, live: &mut LiveSession, work: &mut Work) {
         for tool_item_id in self.released {
             work.release_approval(tool_item_id, self.approved);
         }
-        work.after_decision(live, call);
+        work.after_decision(live);
     }
 }
 
