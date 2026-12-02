@@ -135,6 +135,9 @@ pub(super) struct Work {
     // review-decision: a preparation failure is tagged with the latest accepted submission's id, not a fresh id per batch — design.md's LiveChange contract tags a batch by its submission, which a Client can use to find its own failures. Reconsider if P3 routes failures to their submitter another way, or design.md drops that tag.
     submission: Option<SubmissionId>,
     start_latch: bool,
+    /// The turn is interrupted once its admitted tools settle: a response that overflowed its
+    /// limits ended with calls still open.
+    deferred_interrupt: bool,
     registry: Arc<ToolRegistry>,
     limits: ToolLimits,
     catalog: Option<Arc<AgentCatalog>>,
@@ -158,6 +161,7 @@ impl Work {
             materialization: None,
             submission: None,
             start_latch: session.has_user_turn_start(),
+            deferred_interrupt: false,
         }
     }
 
@@ -242,6 +246,7 @@ impl Work {
         for invocation in outcome.admit {
             self.admit(invocation);
         }
+        self.deferred_interrupt |= outcome.defer_interrupt;
         match outcome.after {
             AfterEvent::Unchanged => {}
             AfterEvent::Close => self.close(),
@@ -268,24 +273,20 @@ impl Work {
     /// A scheduler result settled calls the Session may still hold open (a call awaiting a tool
     /// response), so the scheduler going idle is what runs the interrupt a response that
     /// overflowed its limits deferred until its admitted calls had results.
-    pub(super) fn after_scheduler_event(
-        &mut self,
-        live: &mut LiveSession,
-        call: &mut ProviderCall,
-    ) {
-        if self.is_idle() && call.take_interrupt() {
+    pub(super) fn after_scheduler_event(&mut self, live: &mut LiveSession) {
+        if self.is_idle() && std::mem::take(&mut self.deferred_interrupt) {
             live.change(|draft| self.interrupt(draft));
         }
     }
 
     /// A decision or an answer settled a call: the response is settled once no tool item is
     /// open, so run the deferred interrupt, or else continue the turn (see `settle_turn`).
-    pub(super) fn after_decision(&mut self, live: &mut LiveSession, call: &mut ProviderCall) {
+    pub(super) fn after_decision(&mut self, live: &mut LiveSession) {
         live.change(|draft| {
             if draft.session().has_open_tool_item() {
                 return;
             }
-            if call.take_interrupt() {
+            if std::mem::take(&mut self.deferred_interrupt) {
                 self.interrupt(draft);
             } else {
                 self.open_if(draft.settle_turn().opens_latch());
@@ -295,10 +296,15 @@ impl Work {
 
     /// A command arrived while idle with no work in flight: nothing is left for a deferred
     /// interrupt to wait on, so it is dropped.
-    pub(super) fn after_idle_command(&mut self, call: &mut ProviderCall) {
+    pub(super) fn after_idle_command(&mut self) {
         if self.is_idle() {
-            call.take_interrupt();
+            self.deferred_interrupt = false;
         }
+    }
+
+    /// A provider call started: the interrupt a previous response deferred is moot.
+    pub(super) fn call_started(&mut self) {
+        self.deferred_interrupt = false;
     }
 
     fn interrupt(&mut self, draft: &mut SessionDraft) {

@@ -445,7 +445,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 // Approvals cannot be decided while the response streams, so a rule added meanwhile
                 // has not reached these calls yet. Apply the current rules as the calls first appear.
                 if let Some(applied) = recheck(live, env.rules) {
-                    applied.settle(live, &mut state.work, &mut state.call);
+                    applied.settle(live, &mut state.work);
                 }
             }
             had_awaiting = awaiting;
@@ -485,13 +485,14 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             cmd = command_rx.recv() => {
                 let next = dispatch_command(role, env, live, cmd, state, stage, command_rx).await?;
                 if stage == CallStage::Idle {
-                    state.work.after_idle_command(&mut state.call);
+                    state.work.after_idle_command();
                 }
                 next
             }
             event = state.call.next() => {
                 match event {
                     CallEvent::Started { continuation_start } => {
+                        state.work.call_started();
                         if continuation_start {
                             let _ = live.change(assistant_turns::resume);
                         }
@@ -518,13 +519,13 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 if rules_changed
                     && let Some(applied) = recheck(live, env.rules)
                 {
-                    applied.settle(live, &mut state.work, &mut state.call);
+                    applied.settle(live, &mut state.work);
                 }
                 Next::Continue
             }
             scheduler_event = state.work.next_event(), if !state.work.is_idle() => {
                 state.work.reduce(live, scheduler_event)?;
-                state.work.after_scheduler_event(live, &mut state.call);
+                state.work.after_scheduler_event(live);
                 Next::Continue
             }
             saved = state.saves.next(), if state.saves.listening() => {
@@ -778,7 +779,7 @@ async fn dispatch_command<P>(
         } => acknowledge_restorations(live, session_id, &turn_ids).await,
         Action::QuestionResponse(response) => {
             if let Some(applied) = answer(live, response) {
-                applied.settle(live, work, call);
+                applied.settle(live, work);
             }
         }
         Action::SubmitComposer {
@@ -818,7 +819,7 @@ async fn dispatch_command<P>(
             decision,
         } => {
             if let Some(applied) = decide(live, &[tool_item_id], decision, env.rules) {
-                applied.settle(live, work, call);
+                applied.settle(live, work);
             }
         }
         Action::Cancel { .. } => {
