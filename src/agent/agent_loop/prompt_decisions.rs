@@ -10,9 +10,7 @@ use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Decision, DecisionRejection, QuestionResponse};
 use crate::agent::shell_permissions::{LoopRules, Verdict};
 use crate::agent::types::event::Rejection;
-use crate::agent::types::{
-    ApprovalNote, Approver, ItemId, PromptFailure, PromptKey, SessionKind, ToolItemStatus,
-};
+use crate::agent::types::{ApprovalNote, Approver, ItemId, SessionKind, ToolItemStatus};
 
 /// A decision or an answer that was committed to the Session. The loop settles it into the
 /// scheduler and the turn with `settle`.
@@ -66,39 +64,15 @@ impl From<Decision> for Ruling {
     }
 }
 
-/// Tells the UI that its decision for `tool_item_id` was not applied, in the live state of the
-/// Session that owns the call (a child's reaches the UI nested in the root's).
-fn reject_decision(live: &mut LiveSession, tool_item_id: ItemId, reason: DecisionRejection) {
-    let key = PromptKey {
-        session_id: live.session().id(),
-        tool_item_id,
-    };
-    live.change(|draft| {
-        draft
-            .live_mut()
-            .fail_prompt(key, PromptFailure::Decision(reason));
-    });
+/// Answers the decision request: it was not applied, so the UI offers the call again.
+fn reject_decision(live: &mut LiveSession, reason: DecisionRejection) {
     live.record_rejection(reason);
 }
 
-/// Tells the UI that its reply to question `id` was not applied, in the Session's live state.
-fn send_question_failed(
-    live: &mut LiveSession,
-    id: crate::agent::protocol::QuestionId,
-    message: impl Into<String>,
-) {
-    let message = message.into();
-    let error = AgentError::Other(message.clone());
-    let key = PromptKey {
-        session_id: id.session_id,
-        tool_item_id: id.tool_item_id,
-    };
-    live.change(|draft| {
-        draft
-            .live_mut()
-            .fail_prompt(key, PromptFailure::Question(error));
-    });
-    live.record_rejection(Rejection::QuestionFailed(message));
+/// Answers the question reply request: it was not applied, so the UI offers the question again
+/// with `message`.
+fn send_question_failed(live: &mut LiveSession, message: impl Into<String>) {
+    live.record_rejection(Rejection::QuestionFailed(message.into()));
 }
 
 /// Refuses a reply that cannot be applied now, in the form its sender expects so a decision or
@@ -112,10 +86,10 @@ pub(super) fn refuse_reply(
     other: Rejection,
 ) {
     match command {
-        Action::ToolApproval { tool_item_id, .. } => {
-            reject_decision(live, tool_item_id, DecisionRejection::NotWaiting);
+        Action::ToolApproval { .. } => {
+            reject_decision(live, DecisionRejection::NotWaiting);
         }
-        Action::QuestionResponse(response) => send_question_failed(live, response.id, reason),
+        Action::QuestionResponse(_) => send_question_failed(live, reason),
         _ => {
             send_error(live, AgentError::Other(reason.to_string()));
             live.record_rejection(other);
@@ -162,7 +136,7 @@ pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Appli
 }
 
 /// Approves or denies waiting tool calls in one prepared draft and commits it. A manual
-/// decision for a call that is not waiting is recorded as a prompt failure and leaves the
+/// decision for a call that is not waiting is rejected on its request and leaves the
 /// Session untouched and nothing released; a permission rule's decision is silently skipped.
 fn decide_with(
     live: &mut LiveSession,
@@ -175,8 +149,8 @@ fn decide_with(
         match live.session().tool_item_status(id) {
             Some(ToolItemStatus::AwaitingApproval) => waiting.push(id),
             _ if !ruling.is_manual() => {}
-            None => reject_decision(live, id, DecisionRejection::NotWaiting),
-            Some(_) => reject_decision(live, id, DecisionRejection::AlreadyDecided),
+            None => reject_decision(live, DecisionRejection::NotWaiting),
+            Some(_) => reject_decision(live, DecisionRejection::AlreadyDecided),
         }
     }
     if waiting.is_empty() {
@@ -219,7 +193,7 @@ fn decide_with(
                     rules.remember_sink().is_some()
                 };
                 if offer.is_empty() || !stored {
-                    reject_decision(live, tool_item_id, DecisionRejection::RulesRefused);
+                    reject_decision(live, DecisionRejection::RulesRefused);
                     return None;
                 }
                 remembered.extend(offer);
@@ -230,19 +204,12 @@ fn decide_with(
         };
         if let Err(err) = result {
             if ruling.is_manual() {
-                reject_decision(live, tool_item_id, DecisionRejection::NotWaiting);
+                reject_decision(live, DecisionRejection::NotWaiting);
             } else {
                 send_error(live, AgentError::from(err));
             }
             return None;
         }
-    }
-    let owner = live.session().id();
-    for &tool_item_id in &waiting {
-        draft.live_mut().prune_prompt_failure(PromptKey {
-            session_id: owner,
-            tool_item_id,
-        });
     }
     live.commit_or_report(draft);
     if matches!(ruling, Ruling::Remember(_))
@@ -263,8 +230,8 @@ fn decide_with(
 }
 
 /// Settles the waiting question from the user's reply: validate, commit. A reply for a
-/// question that is not waiting, or one that fails validation, is recorded as a prompt failure
-/// and leaves the question waiting.
+/// question that is not waiting, or one that fails validation, is rejected on its request and
+/// leaves the question waiting.
 #[must_use]
 pub(super) fn answer(live: &mut LiveSession, response: QuestionResponse) -> Option<Applied> {
     let QuestionResponse { id, reply } = response;
@@ -272,13 +239,13 @@ pub(super) fn answer(live: &mut LiveSession, response: QuestionResponse) -> Opti
         .then(|| live.session().asked_questions())
         .and_then(|asked| asked.into_iter().find(|(item, _)| *item == id.tool_item_id));
     let Some((_, request)) = waiting else {
-        send_question_failed(live, id, "that question is not waiting");
+        send_question_failed(live, "that question is not waiting");
         return None;
     };
     let result = match request.normalize(reply) {
         Ok(result) => result,
         Err(error) => {
-            send_question_failed(live, id, error.to_string());
+            send_question_failed(live, error.to_string());
             return None;
         }
     };
@@ -287,13 +254,9 @@ pub(super) fn answer(live: &mut LiveSession, response: QuestionResponse) -> Opti
         .apply_decider(|s| s.settle_provider_tool(id.tool_item_id, result.into_tool_result()))
         .is_err()
     {
-        send_question_failed(live, id, "that question is not waiting");
+        send_question_failed(live, "that question is not waiting");
         return None;
     }
-    draft.live_mut().prune_prompt_failure(PromptKey {
-        session_id: id.session_id,
-        tool_item_id: id.tool_item_id,
-    });
     live.commit_or_report(draft);
     Some(Applied {
         released: Vec::new(),

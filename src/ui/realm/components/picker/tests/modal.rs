@@ -2,7 +2,7 @@
 //! the Screen, hide the Composer, and act on the stores themselves.
 
 use super::*;
-use crate::agent::protocol::ProviderEntry;
+use crate::agent::protocol::ProviderStatus;
 use crate::auth::CredentialStatus;
 use crate::config::ProviderKind;
 use crate::ui::realm::slash::ModeCatalogEntry;
@@ -30,7 +30,7 @@ impl Fixture {
     }
 
     /// The Agent asks for the Providers picker over `entries`.
-    fn asks_for_providers(&mut self, entries: Vec<ProviderEntry>) {
+    fn asks_for_providers(&mut self, entries: Vec<ProviderStatus>) {
         self.ui
             .borrow_mut()
             .dispatch(UiAction::OpenPicker(PickerRequest::Providers(Arc::new(
@@ -76,15 +76,15 @@ impl Fixture {
     }
 }
 
-fn providers(openrouter: CredentialStatus) -> Vec<ProviderEntry> {
+fn providers(openrouter: CredentialStatus) -> Vec<ProviderStatus> {
     vec![
-        ProviderEntry {
-            provider: ProviderKind::OpenAi,
+        ProviderStatus {
+            kind: ProviderKind::OpenAi,
             status: CredentialStatus::Available,
             current: true,
         },
-        ProviderEntry {
-            provider: ProviderKind::OpenRouter,
+        ProviderStatus {
+            kind: ProviderKind::OpenRouter,
             status: openrouter,
             current: false,
         },
@@ -301,6 +301,7 @@ fn a_modal_does_not_open_while_a_submission_awaits() {
         &fixture.agent,
         &fixture.ui,
         &Shared::default(),
+        &Shared::new(ComposerStore::new(Arc::default())),
         "hello".to_string(),
         SubmissionSource::Picker,
     );
@@ -319,6 +320,7 @@ fn enter_in_a_modal_waits_for_the_answer_to_a_submission() {
         &fixture.agent,
         &fixture.ui,
         &Shared::default(),
+        &Shared::new(ComposerStore::new(Arc::default())),
         "hello".to_string(),
         SubmissionSource::Picker,
     );

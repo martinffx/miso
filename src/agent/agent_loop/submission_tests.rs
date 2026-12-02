@@ -156,6 +156,26 @@ async fn unknown_slash_text_is_an_ordinary_user_turn() {
 }
 
 #[tokio::test]
+async fn the_next_submission_clears_the_last_preparation_failure_and_error() {
+    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let first = submit(&harness, "see @missing.txt");
+    assert!(answer(first).await.is_ok());
+    let failed = harness
+        .session_until(|s| s.live().preparation_submission().is_some())
+        .await;
+    assert_eq!(failed.live().preparation_failures().len(), 1);
+
+    let second = submit(&harness, "/model");
+    assert!(accepted_without_outcome(second).await);
+    let cleared = harness
+        .session_until(|s| s.live().preparation_submission().is_none())
+        .await;
+
+    assert!(cleared.live().error().is_none());
+    assert!(cleared.live().preparation_failures().is_empty());
+}
+
+#[tokio::test]
 async fn oversized_submission_fails_without_mutation() {
     let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
     let id = submit(
@@ -169,43 +189,48 @@ async fn oversized_submission_fails_without_mutation() {
 
 // ---- Built-ins executed by the Agent -------------------------------------
 
-use crate::agent::protocol::UiPicker;
+use crate::agent::protocol::Reply;
 use crate::provider::types::StopReason;
 
+/// The reply to a submission the Agent accepts without an outcome.
+async fn accepted_without_outcome(sent: tokio::sync::oneshot::Receiver<Reply>) -> bool {
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(3), sent)
+        .await
+        .expect("a reply arrives")
+        .expect("the reply is sent");
+    matches!(reply, Reply::Accepted { outcome: None, .. })
+}
+
 #[tokio::test]
-async fn picker_builtins_open_pickers_without_turns_or_store_writes() {
+async fn client_only_builtins_change_nothing_when_they_reach_the_agent() {
     let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
-    for (text, picker) in [
-        ("/", UiPicker::Commands),
-        ("/help", UiPicker::Help),
-        ("/model", UiPicker::Models),
-        ("/theme", UiPicker::Themes),
-        ("/mode", UiPicker::Modes),
+    for text in [
+        "/",
+        "/help",
+        "/model",
+        "/theme",
+        "/mode",
+        "/agents",
+        "/permissions",
     ] {
         let id = submit(&harness, text);
-        assert_eq!(answer(id).await, Ok(Outcome::Picker(picker)), "{text}");
+        assert!(accepted_without_outcome(id).await, "{text}");
         harness.flush().await;
         assert!(harness.store.read(harness.id).is_err(), "{text} wrote");
     }
 }
 
 #[tokio::test]
-async fn panel_builtins_open_without_turns_or_store_writes() {
+async fn config_opens_without_turns_or_store_writes() {
     let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
-    for (text, expected) in [
-        ("/config", Outcome::Config(Vec::new())),
-        ("/permissions", Outcome::Permissions),
-        ("/agents", Outcome::Picker(UiPicker::Agents)),
-    ] {
-        let id = submit(&harness, text);
-        assert_eq!(answer(id).await, Ok(expected), "{text}");
-        harness.flush().await;
-        assert!(harness.store.read(harness.id).is_err(), "{text} wrote");
-    }
+    let id = submit(&harness, "/config");
+    assert_eq!(answer(id).await, Ok(Outcome::Config(Vec::new())));
+    harness.flush().await;
+    assert!(harness.store.read(harness.id).is_err(), "/config wrote");
 }
 
 #[tokio::test]
-async fn picker_builtin_while_streaming_does_not_interrupt_the_stream() {
+async fn client_only_builtin_while_streaming_does_not_interrupt_the_stream() {
     let (streams_tx, mut streams) = mpsc::unbounded_channel();
     let mut harness = LoopHarness::root(
         ChannelProvider(streams_tx),
@@ -218,7 +243,7 @@ async fn picker_builtin_while_streaming_does_not_interrupt_the_stream() {
     harness.session_until(|s| s.turns().len() == 2).await;
 
     let id = submit(&harness, "/help");
-    assert_eq!(answer(id).await, Ok(Outcome::Picker(UiPicker::Help)));
+    assert!(accepted_without_outcome(id).await);
 
     stream
         .send(ProviderEvent::TextDelta(" two".into()))
@@ -463,7 +488,7 @@ async fn quit_while_streaming_interrupts_persists_and_ends_the_loop() {
 
 // ---- /provider -----------------------------------------------------------
 
-use crate::agent::protocol::ProviderEntry;
+use crate::agent::protocol::ProviderStatus;
 use crate::auth::CredentialStatus;
 use crate::config::ProviderKind;
 
@@ -506,13 +531,13 @@ async fn idle_provider_command_lists_providers_with_hints_and_the_current_one() 
     let id = submit(&harness, "/provider");
     let result = answer(id).await;
     let entries = vec![
-        ProviderEntry {
-            provider: ProviderKind::OpenAi,
+        ProviderStatus {
+            kind: ProviderKind::OpenAi,
             status: CredentialStatus::Available,
             current: true,
         },
-        ProviderEntry {
-            provider: ProviderKind::OpenRouter,
+        ProviderStatus {
+            kind: ProviderKind::OpenRouter,
             status: CredentialStatus::Missing {
                 hint: "set OPENROUTER_API_KEY".into(),
             },

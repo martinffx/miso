@@ -185,6 +185,34 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
     agent.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_rejected_preparation_is_tagged_with_its_submission_and_a_repeat_gets_a_new_tag() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let agent = ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
+
+    let mut tags = Vec::new();
+    for _ in 0..2 {
+        let submission_id = Uuid::new_v4();
+        let sent = agent.commands.request(Action::SubmitComposer {
+            submission_id,
+            text: "see @missing.txt".into(),
+        });
+        wait_for_submission_accepted(sent).await;
+        let restored = wait_for_published(2000, |session| {
+            session.live().preparation_submission() == Some(submission_id)
+        })
+        .await;
+        assert_eq!(restored.live().preparation_failures().len(), 1);
+        tags.push(submission_id);
+        acknowledge_restorations_and_assert_no_empty_root(&agent.commands, &restored, &store).await;
+    }
+
+    assert_ne!(tags[0], tags[1]);
+    agent.shutdown().await;
+}
+
 fn write_review_skill(workspace: &Path, flags: &str, body: &str) -> PathBuf {
     let package = workspace.join(".agents/skills/review");
     fs::create_dir_all(&package).unwrap();

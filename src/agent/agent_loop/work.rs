@@ -15,9 +15,9 @@ use super::{
 };
 use crate::agent::live_session::LiveSession;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
-use crate::agent::protocol::AgentError;
+use crate::agent::protocol::{AgentError, SubmissionId};
 use crate::agent::types::event::{LiveDelta, SessionDraft};
-use crate::agent::types::{ItemId, Session, ToolItemStatus, TurnId, UserTurnStatus};
+use crate::agent::types::{ItemId, LiveChange, Session, ToolItemStatus, TurnId, UserTurnStatus};
 use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation};
 
 /// Where a loop stops its work, and so which recovery follows the drain.
@@ -70,6 +70,7 @@ fn recover_or_interrupt(live: &mut LiveSession) -> Result<bool, AgentError> {
 fn apply_materialization_outcome(
     draft: &mut SessionDraft,
     materialization: &mut Option<MaterializationCoordinator>,
+    submission: &mut Option<SubmissionId>,
     turn_id: TurnId,
     outcome: MaterializationOutcome,
 ) -> Result<(), AgentError> {
@@ -83,7 +84,12 @@ fn apply_materialization_outcome(
         MaterializationOutcome::Rejected(failures) => {
             draft.apply_decider(|s| s.reject_user_turn(turn_id))?;
             *materialization = None;
-            draft.live_mut().set_preparation_failures(failures);
+            // A turn without a Composer submission (a restored one) is still a batch of its own.
+            let submission_id = submission.take().unwrap_or_else(SubmissionId::new_v4);
+            draft.emit(LiveChange::PreparationFailed {
+                submission_id,
+                failures,
+            });
             Ok(())
         }
         MaterializationOutcome::Cancelled => Ok(()),
@@ -116,6 +122,8 @@ fn restore_cancelled_materialization(
 pub(super) struct Work {
     scheduler: Scheduler,
     materialization: Option<MaterializationCoordinator>,
+    /// The latest accepted Composer submission, which a preparation failure is reported against.
+    submission: Option<SubmissionId>,
     start_latch: bool,
 }
 
@@ -126,6 +134,7 @@ impl Work {
         Self {
             scheduler,
             materialization: None,
+            submission: None,
             start_latch: has_user_turn_provider_start(session),
         }
     }
@@ -155,6 +164,11 @@ impl Work {
     /// Opened by a settled call; never closed by one.
     fn open_if(&mut self, allow: bool) {
         self.start_latch |= allow;
+    }
+
+    /// Records the Composer submission whose User Turn is being accepted.
+    pub(super) fn note_submission(&mut self, submission_id: SubmissionId) {
+        self.submission = Some(submission_id);
     }
 
     // --- reading ---
@@ -304,6 +318,7 @@ impl Work {
                         apply_materialization_outcome(
                             draft,
                             &mut self.materialization,
+                            &mut self.submission,
                             turn_id,
                             outcome,
                         )
@@ -469,6 +484,7 @@ impl Work {
                     apply_materialization_outcome(
                         draft,
                         &mut self.materialization,
+                        &mut self.submission,
                         turn_id,
                         MaterializationOutcome::Ready(snapshots),
                     )
@@ -484,6 +500,7 @@ impl Work {
                     apply_materialization_outcome(
                         draft,
                         &mut self.materialization,
+                        &mut self.submission,
                         turn_id,
                         MaterializationOutcome::Rejected(failures),
                     )

@@ -166,12 +166,8 @@ async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
             },
         },
     ] {
-        let id = response.id;
-        agent
-            .commands
-            .send(Action::QuestionResponse(response))
-            .unwrap();
-        assert_eq!(next_question_failure().await, id);
+        let reply = agent.commands.request(Action::QuestionResponse(response));
+        wait_for_question_failure(reply).await;
     }
 
     // Declining the first settles only it; the second is offered next.
@@ -181,16 +177,6 @@ async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
     assert_eq!(
         after_first.tool_item_status(first.tool_item_id),
         Some(ToolItemStatus::Completed)
-    );
-    // The failure recorded for `first` goes when the question settles.
-    assert!(
-        !after_first
-            .live()
-            .prompt_failures()
-            .contains_key(&miso::agent::types::PromptKey {
-                session_id: first.session_id,
-                tool_item_id: first.tool_item_id,
-            })
     );
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
     flush_store(&store).await;
@@ -268,8 +254,7 @@ async fn a_reply_while_the_response_is_still_streaming_is_refused() {
         session_id: session.id(),
         tool_item_id: provider_tool_items(&session.turns()[1])[0].id(),
     };
-    agent.commands.send(decline(id)).unwrap();
-    assert_eq!(next_question_failure().await, id);
+    wait_for_question_failure(agent.commands.request(decline(id))).await;
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
     agent.shutdown().await;
 }
@@ -299,8 +284,7 @@ async fn interrupting_withdraws_a_waiting_question_without_declining_it() {
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
 
     // A late reply cannot revive it.
-    agent.commands.send(decline(id)).unwrap();
-    assert_eq!(next_question_failure().await, id);
+    wait_for_question_failure(agent.commands.request(decline(id))).await;
     agent.shutdown().await;
 }
 
@@ -350,8 +334,8 @@ async fn a_new_session_withdraws_the_question_and_rejects_late_replies() {
     let (id, _) = wait_for_question().await;
     submit(&agent, "/clear");
     let fresh = wait_for_snapshot(5000, |s| s.id() != id.session_id).await;
-    agent.commands.send_to(fresh.id(), decline(id)).unwrap();
-    assert_eq!(next_question_failure().await, id);
+    let late = agent.commands.request_to(fresh.id(), decline(id));
+    wait_for_question_failure(late).await;
     assert_eq!(saved_status(&store, id).await, ToolItemStatus::Interrupted);
     flush_store(&store).await;
     assert_eq!(store.read(replacement.id()).unwrap().session, replacement);
@@ -912,14 +896,11 @@ async fn a_question_is_answerable_while_an_approval_still_waits() {
     let session_id = snapshot.id();
 
     // A call that is not a question cannot be answered.
-    agent
-        .commands
-        .send(decline(QuestionId {
-            session_id,
-            tool_item_id: shell_id,
-        }))
-        .unwrap();
-    assert_eq!(next_question_failure().await.tool_item_id, shell_id);
+    let reply = agent.commands.request(decline(QuestionId {
+        session_id,
+        tool_item_id: shell_id,
+    }));
+    wait_for_question_failure(reply).await;
 
     // The question settles although the shell call still waits, and the turn does not continue.
     agent

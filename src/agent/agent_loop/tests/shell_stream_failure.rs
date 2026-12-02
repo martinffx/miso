@@ -127,6 +127,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
         &choice,
         &mut runtime,
         &mut work,
+        uuid::Uuid::new_v4(),
         "read @context.txt",
         TurnActivity::Idle,
     )

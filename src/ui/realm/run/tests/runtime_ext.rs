@@ -120,6 +120,7 @@ impl<T: MisoTerminal> Runtime<T> {
             &self.agent,
             &self.ui,
             &self.session_turn,
+            &self.composer_store,
             text,
             source,
         );

@@ -2,7 +2,7 @@ use crate::agent::protocol::AgentError;
 use crate::agent::types::event::{
     ApplyError, DraftDelta, LiveDelta, SessionDraft, SessionEvent, SessionField,
 };
-use crate::agent::types::{CallSettings, RunOutcome, Session, SessionKind, TurnId};
+use crate::agent::types::{CallSettings, LiveChange, RunOutcome, Session, SessionKind, TurnId};
 use crate::config::{Config, ModelId};
 use crate::identity::Same;
 use crate::project::SessionOrigin;
@@ -373,10 +373,10 @@ impl LiveSession {
         if !std::mem::replace(&mut self.write_failure_reported, true) {
             // No events, so this commit writes nothing and cannot fail again.
             let mut draft = self.draft();
-            draft.live_mut().set_error(AgentError::Other(
+            draft.emit(LiveChange::Error(Some(AgentError::Other(
                 "The session log could not be written; this Session is no longer being saved."
                     .into(),
-            ));
+            ))));
             let _ = self.commit(draft);
         }
     }

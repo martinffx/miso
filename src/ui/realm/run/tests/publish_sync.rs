@@ -1,4 +1,15 @@
 use super::*;
+use crate::agent::types::LiveChange;
+
+/// What the Agent publishes on an accepted submission: no error, no preparation failures.
+fn clear_submit_outcome(session: &Session) -> Session {
+    session
+        .apply_live(&LiveChange::Error(None))
+        .apply_live(&LiveChange::PreparationFailed {
+            submission_id: uuid::Uuid::new_v4(),
+            failures: Vec::new(),
+        })
+}
 
 #[test]
 fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer() {
@@ -187,7 +198,11 @@ fn an_identical_failure_after_a_resubmit_is_shown_again_even_if_a_version_was_sk
     let mut model =
         Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
-    model.update_published(|session| session.live_mut().set_preparation_failures(failure()));
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), failure())
+    });
     assert_eq!(
         model.turn_summary(),
         TurnSummary::Error("@missing: file not found".into())
@@ -198,8 +213,10 @@ fn an_identical_failure_after_a_resubmit_is_shown_again_even_if_a_version_was_sk
     // The Agent clears the failures on submit and reports the same ones again; the UI only
     // ever sees the final version.
     model.update_published(|session| {
-        session.live_mut().clear_submit_outcome();
-        session.live_mut().set_preparation_failures(failure());
+        *session = clear_submit_outcome(session);
+        session
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), failure());
     });
     assert_eq!(
         model.turn_summary(),
@@ -215,15 +232,15 @@ fn republish_unrelated(model: &mut Runtime<FakeTerminal>, times: usize) {
 }
 
 #[test]
-fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
-    use crate::agent::protocol::{Outcome, UiPicker};
+fn builtin_providers_config_exit_and_clear_act_exactly_once() {
+    use crate::agent::protocol::Outcome;
 
-    // A picker opens once; after it is closed, later frames do not reopen it.
+    // The providers picker opens once; after it is closed, later frames do not reopen it.
     let (mut model, mut rx) = sink_model();
     model.publish(Session::default());
-    let id = submit_pasted(&mut model, &mut rx, "/help");
+    let id = submit_pasted(&mut model, &mut rx, "/provider");
     let closed = rendered_picker(&mut model);
-    accept(&mut model, &rx, id, Outcome::Picker(UiPicker::Help));
+    accept(&mut model, &rx, id, Outcome::Providers(Vec::new()));
     assert_ne!(rendered_picker(&mut model), closed);
     send_key(&mut model, tuirealm::event::Key::Esc);
     let after_close = rendered_picker(&mut model);
@@ -232,8 +249,9 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
 
     // The permissions panel opens once.
     let (mut model, mut rx) = sink_model();
-    let id = submit_pasted(&mut model, &mut rx, "/permissions");
-    model.accept_published(&rx, id, Outcome::Permissions);
+    paste_text(&mut model, "/permissions");
+    send_key(&mut model, tuirealm::event::Key::Enter);
+    assert!(rx.try_recv().is_err());
     assert!(model.permissions_open());
     model.ui.borrow_mut().dispatch(UiAction::ClosePermissions);
     republish_unrelated(&mut model, 3);

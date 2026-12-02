@@ -61,17 +61,11 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     harness
         .model
         .submit("/agents".into(), SubmissionSource::Picker);
-    let Action::SubmitComposer {
-        submission_id: id, ..
-    } = harness.commands_rx.try_recv().unwrap()
-    else {
-        panic!("expected SubmitComposer")
-    };
-    harness.model.accept_published(
-        &harness.commands_rx,
-        id,
-        crate::agent::protocol::Outcome::Picker(crate::agent::protocol::UiPicker::Agents),
+    assert!(
+        harness.commands_rx.try_recv().is_err(),
+        "the Agents picker opens in the Client without a request"
     );
+    super::tick_picker(&mut harness.model);
     assert_eq!(harness.model.composer_text(), "draft stays");
 
     // Down moves the picker selection off its initial ("Completed child")

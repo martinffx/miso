@@ -113,7 +113,7 @@ The interactive area where the user writes the next instruction.
 _Avoid_: Prompt box, editor.
 
 **Composer History**:
-The accepted Composer submissions of the current Miso run, oldest to newest, which Up and Down recall into the Composer. It survives `/clear` and is lost on exit. It is UI input, not a Session Turn or Session Log content, and it holds only text the Agent accepted: not failed submissions or built-ins run from the Command Picker. Recalling replaces the draft; the draft is kept aside only while browsing and is dropped once the recalled entry is edited.
+The accepted Composer submissions of the current Miso run, oldest to newest, which Up and Down recall into the Composer. It survives `/clear` and is lost on exit. It is UI input, not a Session Turn or Session Log content, and it holds the text the Agent accepted and the pure-UI built-ins typed into the Composer, which the Client resolves itself: not failed submissions or built-ins run from the Command Picker. Recalling replaces the draft; the draft is kept aside only while browsing and is dropped once the recalled entry is edited.
 _Avoid_: Session history, transcript, command log.
 
 **Waiting Session**:
@@ -193,11 +193,11 @@ The UI projection-only content block rendered inside an ItemCard or AnswerBlock,
 _Avoid_: Agent Content Block when the UI-derived form matters.
 
 **Slash Command**:
-Composer text with a leading `/` that the Agent resolves when it is submitted: a built-in (`/help`, `/clear`, ...) or a Skill. A built-in creates no User Turn.
+Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, a bare `/`) itself and submits only text the Agent acts on (`/provider`, `/clear`, `/config`, `/quit`, a Skill). A built-in creates no User Turn.
 _Avoid_: UI control, session history, prompt text.
 
 **Command Registry**:
-The shared catalog of slash-command names, aliases, and descriptions (`src/command/`, neutral to both layers). The Agent resolves submissions against it and the Command Picker builds its rows from it, so neither keeps its own list.
+The shared catalog of slash-command names, aliases, and descriptions (`src/command/`, neutral to both layers). The Client and the Agent resolve slash commands against it and the Command Picker builds its rows from it, so neither keeps its own list.
 _Avoid_: Divergent command picker and dispatcher definitions.
 
 **Picker**:
@@ -213,7 +213,7 @@ A transient surface, hosted by the Picker, that takes the Composer's place and o
 _Avoid_: Overlay.
 
 **Command Picker**:
-The Composer Picker that lists available Slash Commands. Enter on a built-in submits it at once and leaves the draft alone; Enter on a Skill inserts `/name ` for arguments; an unmatched query is inserted as editable text. Backspace on an empty query dismisses it and restores the draft.
+The Composer Picker that lists available Slash Commands. Enter on a built-in runs it at once and leaves the draft alone, in the Client for a pure-UI built-in and by submitting it otherwise; Enter on a Skill inserts `/name ` for arguments; an unmatched query is inserted as editable text. Backspace on an empty query dismisses it and restores the draft.
 _Avoid_: Persistent menu, transcript view.
 
 **Help Menu**:

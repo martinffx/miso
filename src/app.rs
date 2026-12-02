@@ -9,7 +9,7 @@ use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::{LiveSession, LiveSessionError, SessionView};
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
-use crate::agent::types::CallSettings;
+use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{Config, ConfigState, ToolLimits};
 use crate::project::ProjectContext;
@@ -220,7 +220,7 @@ impl MisoAgent {
         // `Created`) and the loaded config, committed once before any view is read.
         let mut initial = live_session.draft();
         initial.replace_settings(initial_settings.clone());
-        initial.live_mut().set_config(Arc::new(config_state));
+        initial.emit(LiveChange::Config(Arc::new(config_state)));
         live_session
             .commit(initial)
             .map_err(|error| map_live_session_error(error.into()))?;

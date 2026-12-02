@@ -4,11 +4,11 @@
 //!
 //! History-dependent state lives in [`TurnState`], a reducer slice of the UI Store: the override,
 //! the failure notice, the hold ordinal and the cursors the steps keep (`handled_error`,
-//! `last_shown`, `shown_prompt` and the reported `preparation` epochs).
+//! `last_shown`, `shown_prompt` and the reported `preparation` submissions).
 
-use crate::agent::protocol::AgentError;
-use crate::agent::types::{PromptFailure, PromptKey, Session, Turn, TurnStatus, UserTurnStatus};
-use crate::identity::{Same, same_map, same_vec_by};
+use crate::agent::protocol::{AgentError, SubmissionId};
+use crate::agent::types::{Session, Turn, TurnStatus, UserTurnStatus};
+use crate::identity::{Same, same_vec_by};
 use crate::ui::store::agent::{WaitingKind, replies_settled};
 use crate::ui::store::ui::UiAction;
 use crate::ui::store::{AgentStore, Shared, UiStore};
@@ -72,8 +72,7 @@ pub(crate) struct TurnInputs {
     id: uuid::Uuid,
     turns: imbl::Vector<Arc<Turn>>,
     error: Option<Arc<AgentError>>,
-    prompt_failures: imbl::HashMap<PromptKey, Arc<PromptFailure>>,
-    preparation_epoch: u64,
+    preparation: Option<SubmissionId>,
     /// How many outcome-bearing replies had settled in the Agent Store.
     replies_settled: u64,
 }
@@ -85,8 +84,7 @@ impl TurnInputs {
             id: session.id(),
             turns: session.turns().clone(),
             error: live.error().cloned(),
-            prompt_failures: live.prompt_failures().clone(),
-            preparation_epoch: live.preparation_epoch(),
+            preparation: live.preparation_submission(),
             replies_settled,
         }
     }
@@ -97,8 +95,7 @@ impl TurnInputs {
         self.id == session.id()
             && same_vec_by(&self.turns, session.turns(), Arc::ptr_eq)
             && self.error.same(&live.error().cloned())
-            && same_map(&self.prompt_failures, live.prompt_failures())
-            && self.preparation_epoch == live.preparation_epoch()
+            && self.preparation == live.preparation_submission()
             && self.replies_settled == replies_settled
     }
 }
@@ -156,9 +153,10 @@ pub(crate) struct TurnState {
     pub last_own: TurnSummary,
     /// The approval or question the shown-prompt step last acted on.
     pub shown_prompt: Option<WaitingKind>,
-    /// The last preparation epoch reported, by owning Session. Each batch has its own epoch, so
-    /// an identical batch after a resubmit is reported again and a skipped version loses nothing.
-    pub preparation: HashMap<Uuid, u64>,
+    /// The submission whose preparation failures were last reported, by owning Session. A batch
+    /// is tagged by its submission, so an identical batch for a new submission is reported again
+    /// and a skipped version loses nothing.
+    pub preparation: HashMap<Uuid, SubmissionId>,
 }
 
 #[derive(Debug, Clone)]
@@ -178,8 +176,11 @@ pub(crate) enum TurnAction {
     },
     /// The shown-prompt step acted on this approval or question, or on none.
     PromptShown(Option<WaitingKind>),
-    /// The preparation failures of `owner` were reported at this epoch.
-    PreparationReported { owner: Uuid, epoch: u64 },
+    /// The preparation failures of `owner` were reported for this submission.
+    PreparationReported {
+        owner: Uuid,
+        submission_id: SubmissionId,
+    },
 }
 
 impl TurnState {
@@ -230,8 +231,11 @@ impl TurnState {
                 self.last_own = own;
             }
             TurnAction::PromptShown(kind) => self.shown_prompt = kind,
-            TurnAction::PreparationReported { owner, epoch } => {
-                self.preparation.insert(owner, epoch);
+            TurnAction::PreparationReported {
+                owner,
+                submission_id,
+            } => {
+                self.preparation.insert(owner, submission_id);
             }
         }
         self
@@ -478,7 +482,7 @@ mod tests {
         agent.publish(|s| s.live_mut().set_error(AgentError::Other("boom".into())));
         assert_eq!(agent.shown(&state), TurnSummary::Error("boom".into()));
 
-        agent.publish(|s| s.live_mut().clear_error());
+        agent.publish(|s| *s = s.apply_live(&crate::agent::types::LiveChange::Error(None)));
 
         assert_eq!(agent.shown(&state), TurnSummary::Idle);
     }
@@ -548,7 +552,7 @@ mod tests {
     #[test]
     fn each_turn_input_slice_lapses_an_override_and_nothing_else_does() {
         use crate::agent::protocol::PreparationFailure;
-        use crate::agent::types::{PromptFailure, PromptKey, UserMessage};
+        use crate::agent::types::UserMessage;
         let base = Session::default();
         let inputs = TurnInputs::of(&base, 0);
         assert!(inputs.holds_for(&base.clone(), 0));
@@ -569,26 +573,15 @@ mod tests {
                 }),
             ),
             (
-                "prompt failures",
+                "preparation submission",
                 moved(&base, |s| {
-                    let session_id = s.id();
-                    s.live_mut().fail_prompt(
-                        PromptKey {
-                            session_id,
-                            tool_item_id: uuid::Uuid::new_v4(),
-                        },
-                        PromptFailure::Question(AgentError::Other("no".into())),
-                    )
-                }),
-            ),
-            (
-                "preparation epoch",
-                moved(&base, |s| {
-                    s.live_mut()
-                        .set_preparation_failures(vec![PreparationFailure {
+                    s.live_mut().set_preparation_failures(
+                        Uuid::new_v4(),
+                        vec![PreparationFailure {
                             token: "@x".into(),
                             reason: crate::agent::protocol::PreparationFailureReason::MissingFile,
-                        }])
+                        }],
+                    )
                 }),
             ),
         ];
@@ -598,6 +591,12 @@ mod tests {
                 "{slice} should lapse the override"
             );
         }
+
+        // A settled outcome-bearing reply (a rejected decision or answer among them) lapses it.
+        assert!(
+            !inputs.holds_for(&base, 1),
+            "a settled reply should lapse the override"
+        );
 
         let unrelated = moved(&base, |s| apply_model(s, "openai/other".parse().unwrap()));
         assert!(inputs.holds_for(&unrelated, 0));

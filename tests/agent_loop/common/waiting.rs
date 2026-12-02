@@ -62,56 +62,29 @@ pub(crate) async fn wait_for_error(timeout_ms: u64, predicate: impl Fn(&str) -> 
     .await;
 }
 
-thread_local! {
-    /// The prompt failures already handed out on this thread, kept alive so their pointers stay
-    /// unique. The UI acts on a failure when its pointer changes; the helpers below do the same.
-    static SEEN_FAILURES: std::cell::RefCell<Vec<Arc<PromptFailure>>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+/// Waits for the reply to a request and returns why it was rejected. A plain error does not stand
+/// in for it: a refused decision or answer must be a `Rejected` reply.
+pub(crate) async fn wait_for_rejection(
+    reply: tokio::sync::oneshot::Receiver<miso::agent::protocol::Reply>,
+) -> miso::agent::protocol::Rejection {
+    let reply = tokio::time::timeout(tokio::time::Duration::from_secs(5), reply)
+        .await
+        .expect("timed out waiting for the reply")
+        .expect("the Live Session ended before the request was answered");
+    match reply {
+        miso::agent::protocol::Reply::Rejected { reason } => reason,
+        other => panic!("the request was not rejected: {other:?}"),
+    }
 }
 
-/// Waits for a published prompt failure no earlier call has returned and `pick` accepts.
-async fn next_prompt_failure<T>(pick: impl Fn(&PromptKey, &PromptFailure) -> Option<T>) -> T {
-    let mut found = None;
-    wait_for_published(5_000, |session| {
-        SEEN_FAILURES.with(|seen| {
-            let mut seen = seen.borrow_mut();
-            for (key, failure) in session.live().prompt_failures() {
-                if seen.iter().any(|old| Arc::ptr_eq(old, failure)) {
-                    continue;
-                }
-                if let Some(value) = pick(key, failure) {
-                    seen.push(failure.clone());
-                    found = Some(value);
-                    return true;
-                }
-            }
-            false
-        })
-    })
-    .await;
-    found.expect("a prompt failure matched")
-}
-
-/// The next rejected decision, read from the published Session. A plain error does not stand in
-/// for it: a refused decision must never end in one.
-pub(crate) async fn wait_for_rejection() -> (Uuid, DecisionRejection) {
-    next_prompt_failure(|key, failure| match failure {
-        PromptFailure::Decision(reason) => Some((key.tool_item_id, *reason)),
-        PromptFailure::Question(_) => None,
-    })
-    .await
-}
-
-/// The next question reply the Agent could not apply, read from the published Session.
-pub(crate) async fn next_question_failure() -> miso::agent::protocol::QuestionId {
-    next_prompt_failure(|key, failure| match failure {
-        PromptFailure::Question(_) => Some(miso::agent::protocol::QuestionId {
-            session_id: key.session_id,
-            tool_item_id: key.tool_item_id,
-        }),
-        PromptFailure::Decision(_) => None,
-    })
-    .await
+/// Waits for the reply to an answer the Agent could not apply and returns its text.
+pub(crate) async fn wait_for_question_failure(
+    reply: tokio::sync::oneshot::Receiver<miso::agent::protocol::Reply>,
+) -> String {
+    match wait_for_rejection(reply).await {
+        miso::agent::protocol::Rejection::QuestionFailed(message) => message,
+        other => panic!("refused as {other:?}, not as a failed question"),
+    }
 }
 
 /// The next mode the Agent publishes, which differs from the mode published when this is called.

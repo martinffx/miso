@@ -3,7 +3,7 @@
 //! the Activity Row and the Runtime act on (the frame's phase, the Git Snapshot, the Exit
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
-use crate::agent::protocol::ProviderEntry;
+use crate::agent::protocol::ProviderStatus;
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::StreamSection;
@@ -97,7 +97,7 @@ pub(crate) struct UiState {
     /// last applied.
     pub checklist_scroll: ChecklistScroll,
     /// The Config Prompt is open and lists these providers.
-    pub config: Option<Vec<ProviderEntry>>,
+    pub config: Option<Vec<ProviderStatus>>,
     /// How many times the Config Prompt was opened from closed: the prompt resets its drafts
     /// when this moves.
     pub config_opens: u64,
@@ -164,7 +164,7 @@ pub(crate) enum UiAction {
     /// PgUp or PgDn: the Checklist moves a page. Ignored unless it is expanded.
     PageChecklist { down: bool },
     /// `/config`: the Config Prompt opens listing these providers, or refreshes them if open.
-    OpenConfig(Vec<ProviderEntry>),
+    OpenConfig(Vec<ProviderStatus>),
     /// The Config Prompt closed.
     CloseConfig,
     /// `/permissions`: the panel opens.
@@ -348,7 +348,7 @@ pub(crate) fn checklist_scroll(state: &UiState) -> ChecklistScroll {
 }
 
 /// Selector: how many times the Config Prompt was opened, and the providers it lists while open.
-pub(crate) fn config_opening(state: &UiState) -> (u64, Option<Vec<ProviderEntry>>) {
+pub(crate) fn config_opening(state: &UiState) -> (u64, Option<Vec<ProviderStatus>>) {
     (state.config_opens, state.config.clone())
 }
 

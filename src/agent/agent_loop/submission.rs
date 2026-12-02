@@ -8,13 +8,13 @@ use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{AgentError, Builtin, Outcome};
+use crate::agent::protocol::{AgentError, Builtin, Outcome, SubmissionId};
 use crate::agent::types::event::{Rejection, SessionDraft};
-use crate::agent::types::{SessionKind, TurnId, UserItem, UserMessage, UserTurnStatus};
+use crate::agent::types::{LiveChange, SessionKind, TurnId, UserItem, UserMessage, UserTurnStatus};
 
 /// What the calling phase does after one raw submission was handled.
 pub(super) enum SubmissionStep {
-    /// Accepted or rejected, including relayed pickers and `/quit`; the phase carries on.
+    /// Accepted or rejected, including `/quit`; the phase carries on.
     Handled,
     /// `/clear`: the phase replaces the Session, then records the outcome.
     NewSession,
@@ -22,36 +22,41 @@ pub(super) enum SubmissionStep {
 
 /// Resolves one raw Composer submission exactly once. Failures never mutate the
 /// Session; ordinary input and Skill requests are accepted as a Pending User Turn.
-/// Pickers and `/quit` are acknowledged here: the UI exits on the `/quit`
+/// `/quit` is acknowledged here: the UI exits on the `/quit`
 /// acknowledgement and the parent then sends `Command::Shutdown`.
 pub(super) async fn handle_submission<P>(
     env: LoopEnv<'_>,
     choice: &ActiveChoice<P>,
     live: &mut LiveSession,
     work: &mut Work,
+    submission_id: SubmissionId,
     text: &str,
     activity: TurnActivity,
 ) -> Result<SubmissionStep, AgentError> {
     let previous = live.session().live();
-    if previous.error().is_some()
-        || !previous.preparation_failures().is_empty()
-        || !previous.prompt_failures().is_empty()
-    {
-        live.change(|draft| draft.live_mut().clear_submit_outcome());
+    if previous.error().is_some() || !previous.preparation_failures().is_empty() {
+        live.change(|draft| {
+            draft.emit(LiveChange::Error(None));
+            draft.emit(LiveChange::PreparationFailed {
+                submission_id,
+                failures: Vec::new(),
+            });
+        });
     }
     match resolve_submission(text, env.skills) {
         Err(error) => {
             live.record_rejection(error);
         }
         Ok(ResolvedSubmission::UserInput(message)) => {
+            work.note_submission(submission_id);
             accept_user_message(env, live, work, message).await?;
         }
         Ok(ResolvedSubmission::Builtin(Builtin::NewSession)) => {
             return Ok(SubmissionStep::NewSession);
         }
-        Ok(ResolvedSubmission::Builtin(Builtin::OpenConfig(_))) => {
+        Ok(ResolvedSubmission::Builtin(Builtin::OpenConfig)) => {
             let current = live.session().settings().model.provider();
-            let entries = choice.provider_entries(current).unwrap_or_default();
+            let entries = choice.provider_statuses(current).unwrap_or_default();
             live.record_outcome(Outcome::Config(entries));
         }
         Ok(ResolvedSubmission::Builtin(Builtin::ChooseProvider)) => {
@@ -61,12 +66,8 @@ pub(super) async fn handle_submission<P>(
                 Err(rejection) => live.record_rejection(rejection),
             }
         }
-        Ok(ResolvedSubmission::Builtin(Builtin::OpenPicker(picker))) => {
-            live.record_outcome(Outcome::Picker(picker));
-        }
-        Ok(ResolvedSubmission::Builtin(Builtin::OpenPermissions)) => {
-            live.record_outcome(Outcome::Permissions);
-        }
+        // The Client opens these itself; a submission that reaches the Agent changes nothing.
+        Ok(ResolvedSubmission::Builtin(Builtin::ClientOnly)) => {}
         Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => live.record_outcome(Outcome::Exit),
     }
     Ok(SubmissionStep::Handled)

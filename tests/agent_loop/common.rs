@@ -5,12 +5,11 @@ use futures::stream;
 pub(crate) use miso::agent::agent_loop::{LoopConfig, run_agent_loop};
 use miso::agent::live_session::{FlushHandle, LiveSession, SessionView, StartupSessionMode};
 use miso::agent::projection::{PromptProjection, PromptTurn};
-use miso::agent::protocol::{Action, AgentError, Command, DecisionRejection};
+use miso::agent::protocol::{Action, AgentError, Command};
 use miso::agent::shell::ShellOutputChunk;
 use miso::agent::tools::workspace_tools;
 use miso::agent::types::{
-    CallSettings, ItemId, PromptFailure, PromptKey, Session, ToolItemStatus, Turn, TurnStatus,
-    UserMessage, UserTurnStatus,
+    CallSettings, ItemId, Session, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
 };
 use miso::config::ToolLimits;
 use miso::identity::Same;
@@ -64,10 +63,19 @@ impl RootCommands {
         &self,
         action: Action,
     ) -> tokio::sync::oneshot::Receiver<miso::agent::protocol::Reply> {
+        self.request_to(self.root, action)
+    }
+
+    /// Like `request`, addressed to Session `session_id`.
+    pub(crate) fn request_to(
+        &self,
+        session_id: Uuid,
+        action: Action,
+    ) -> tokio::sync::oneshot::Receiver<miso::agent::protocol::Reply> {
         let (reply, receiver) = miso::agent::protocol::ReplySender::channel();
         self.send_command(Command::Request {
             request_id: Uuid::new_v4(),
-            session_id: self.root,
+            session_id,
             reply,
             action,
         })

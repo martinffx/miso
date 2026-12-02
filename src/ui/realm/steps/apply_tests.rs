@@ -2,19 +2,19 @@
 //! stores and the Commands it sends. Asserted through selectors, never private fields.
 
 use super::*;
-use crate::agent::protocol::DecisionRejection;
-use crate::agent::protocol::{Action, AgentError, Outcome, Reply, UiPicker};
+use crate::agent::protocol::{
+    Action, AgentError, Decision, Outcome, QuestionId, QuestionResponse, Reply,
+};
+use crate::agent::question::QuestionReply;
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus, UserMessage};
-use crate::agent::types::{PromptFailure, PromptKey};
 use crate::agent::types::{apply_decider, apply_model};
+use crate::ui::realm::submit::send_submission;
 use crate::ui::store::agent::SubmissionSource;
-use crate::ui::store::agent::{awaiting, is_awaiting, pending_model};
+use crate::ui::store::agent::{ReplyOutcome, awaiting, is_awaiting, pending_model};
 use crate::ui::store::test_support::{LiveFixture, accepted};
 use crate::ui::store::turn::{TurnAction, TurnSummary};
-use crate::ui::store::ui::{
-    PickerRequest, UiAction, config_open, permissions_open, picker_open, quit,
-};
+use crate::ui::store::ui::{PickerRequest, UiAction, config_open, picker_open, quit};
 
 pub(super) struct Rig {
     fixture: LiveFixture,
@@ -237,17 +237,14 @@ fn a_failed_reply_for_a_submission_no_longer_awaited_leaves_the_wait_alone() {
 }
 
 #[test]
-fn a_builtin_outcome_opens_a_picker_config_the_permissions_panel_or_quits() {
+fn a_builtin_outcome_opens_the_providers_picker_config_or_quits() {
     for (outcome, check) in [
         (
-            Outcome::Picker(UiPicker::Themes),
+            Outcome::Providers(vec![]),
             (|rig: &Rig| rig.ui.borrow().select(picker_open).is_some()) as fn(&Rig) -> bool,
         ),
         (Outcome::Config(vec![]), |rig| {
             rig.ui.borrow().select(config_open)
-        }),
-        (Outcome::Permissions, |rig| {
-            rig.ui.borrow().select(permissions_open)
         }),
         (Outcome::Exit, |rig| rig.ui.borrow().select(quit)),
     ] {
@@ -281,10 +278,10 @@ fn accepting_clear_clears_the_draft_and_sends_no_command() {
 fn a_builtin_does_not_open_over_a_prompt_that_arrived_meanwhile() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    rig.submit("/theme");
+    rig.submit("/provider");
 
     rig.publish(asking);
-    rig.accept(Outcome::Picker(UiPicker::Themes));
+    rig.accept(Outcome::Providers(vec![]));
 
     assert_eq!(rig.ui.borrow().select(picker_open), None);
 }
@@ -368,15 +365,68 @@ fn a_preparation_failure_is_shown_once_per_batch() {
         }]
     };
 
-    rig.publish(|session| session.live_mut().set_preparation_failures(failures()));
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), failures())
+    });
     assert_eq!(rig.notice().as_deref(), Some("@missing: file not found"));
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
     rig.publish(|session| apply_model(session, "openai/other".parse().unwrap()));
     assert_eq!(rig.notice(), None, "the same batch is not reported again");
 
-    rig.publish(|session| session.live_mut().set_preparation_failures(failures()));
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), failures())
+    });
     assert_eq!(rig.notice().as_deref(), Some("@missing: file not found"));
+}
+
+#[test]
+fn an_identical_batch_for_a_new_submission_is_reported_again() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let first = uuid::Uuid::new_v4();
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(first, batch("@same"))
+    });
+    assert_eq!(rig.notice().as_deref(), Some("@same: file not found"));
+    rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
+
+    let second = uuid::Uuid::new_v4();
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(second, batch("@same"))
+    });
+    assert_eq!(rig.notice().as_deref(), Some("@same: file not found"));
+}
+
+#[test]
+fn a_batch_is_reported_once_per_submission() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let submission = uuid::Uuid::new_v4();
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(submission, batch("@same"))
+    });
+    assert_eq!(rig.notice().as_deref(), Some("@same: file not found"));
+    rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
+
+    // The same submission's batch arriving again (a re-sent version) is not a new report.
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(submission, batch("@same"))
+    });
+    rig.publish(|session| apply_model(session, "openai/other".parse().unwrap()));
+    assert_eq!(rig.notice(), None);
 }
 
 #[test]
@@ -402,6 +452,28 @@ fn an_agent_error_drops_the_pending_model_once_and_a_later_pick_survives_it() {
         pending_model(rig.agent.borrow().state()).is_some(),
         "the handled error does not clear a newer pick"
     );
+}
+
+#[test]
+fn a_repeated_identical_agent_error_drops_the_pending_model_again() {
+    use crate::agent::types::LiveChange;
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let other: crate::config::ModelId = "openai/other".parse().unwrap();
+    let startup = Some(other.provider());
+    let refuse = |session: &mut Session| {
+        *session = session.apply_live(&LiveChange::Error(Some(AgentError::Other(
+            "finish the turn first".into(),
+        ))));
+    };
+
+    for _ in 0..2 {
+        rig.agent.borrow_mut().set_model(other.clone(), startup);
+        rig.sent();
+        assert!(pending_model(rig.agent.borrow().state()).is_some());
+        rig.publish(refuse);
+        assert!(pending_model(rig.agent.borrow().state()).is_none());
+    }
 }
 
 #[test]
@@ -580,13 +652,19 @@ fn the_root_and_each_child_report_their_own_preparation_batch_once() {
     rig.publish(|_| {});
     assert_eq!(rig.notice(), None, "an empty batch reports nothing");
 
-    rig.publish(|session| session.live_mut().set_preparation_failures(batch("@root")));
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), batch("@root"))
+    });
     assert_eq!(rig.notice().as_deref(), Some("@root: file not found"));
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
     rig.publish(|session| {
         let mut child = Session::default();
-        child.live_mut().set_preparation_failures(batch("@child"));
+        child
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), batch("@child"));
         session.live_mut().put_child(child);
     });
     // Only the child's batch is new: the root's is not shown over it again.
@@ -601,11 +679,15 @@ fn the_root_and_each_child_report_their_own_preparation_batch_once() {
 fn a_child_publish_with_no_failures_does_not_report_the_root_batch_again() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    rig.publish(|session| session.live_mut().set_preparation_failures(batch("@root")));
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), batch("@root"))
+    });
     assert_eq!(rig.notice().as_deref(), Some("@root: file not found"));
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
-    // The children moved, so the preparation step runs; the root's epoch is already reported.
+    // The children moved, so the preparation step runs; the root's batch is already reported.
     rig.publish(|session| session.live_mut().put_child(Session::default()));
 
     assert_eq!(rig.notice(), None);
@@ -628,13 +710,24 @@ fn a_rejected_submission_is_not_recorded_in_history() {
 }
 
 #[test]
-fn an_accepted_built_in_typed_in_the_composer_is_recorded_like_any_turn() {
+fn a_pure_ui_built_in_typed_in_the_composer_opens_locally_and_is_recorded_like_any_turn() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    rig.submit("/help");
+    rig.composer.borrow_mut().edit("/help", 5);
 
-    rig.accept(Outcome::Picker(UiPicker::Help));
+    assert!(send_submission(
+        &rig.agent,
+        &rig.ui,
+        &Shared::default(),
+        &rig.composer,
+        "/help".into(),
+        SubmissionSource::Composer {
+            draft: "/help".into()
+        },
+    ));
 
+    assert_eq!(rig.sent(), vec![], "a pure-UI built-in sends nothing");
+    assert!(rig.ui.borrow().select(picker_open).is_some());
     assert_eq!(rig.draft(), "");
     assert!(rig.composer.borrow_mut().older());
     assert_eq!(rig.draft(), "/help");
@@ -645,15 +738,17 @@ fn a_built_in_run_from_the_picker_leaves_the_draft_and_the_history_alone() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
     rig.composer.borrow_mut().edit("fix the parser", 14);
-    rig.agent
-        .borrow_mut()
-        .submit("/help".into(), SubmissionSource::Picker)
-        .unwrap();
-    rig.sent.try_recv().unwrap();
 
-    let refocus = rig.accept(Outcome::Picker(UiPicker::Help));
+    assert!(send_submission(
+        &rig.agent,
+        &rig.ui,
+        &Shared::default(),
+        &rig.composer,
+        "/help".into(),
+        SubmissionSource::Picker,
+    ));
 
-    assert!(!refocus, "nothing of the draft settled");
+    assert_eq!(rig.sent(), vec![], "a pure-UI built-in sends nothing");
     assert_eq!(rig.draft(), "fix the parser");
     assert!(rig.ui.borrow().select(picker_open).is_some());
     assert!(
@@ -765,34 +860,45 @@ pub(super) fn batch(token: &str) -> Vec<crate::agent::protocol::PreparationFailu
 #[test]
 fn a_decision_the_agent_did_not_apply_tells_the_user_why_once() {
     let mut rig = Rig::new();
-    rig.publish(|_| {});
+    let mut item = None;
+    rig.publish(|session| {
+        let (mut waiting, ids) = crate::ui::store::test_support::approving(1);
+        waiting.set_id_for_test(session.id());
+        *session = waiting;
+        item = Some(ids[0]);
+    });
+    let (item, root) = (item.unwrap(), rig.fixture.live.session().id());
     for (reason, wording) in [
         (
-            DecisionRejection::AlreadyDecided,
+            Rejection::AlreadyDecided,
             "that call was already decided and can no longer be changed",
         ),
         (
-            DecisionRejection::NotWaiting,
+            Rejection::NotWaiting,
             "that call is no longer waiting for a decision",
         ),
         (
-            DecisionRejection::RulesRefused,
+            Rejection::RulesRefused,
             "the rules for this call could not be added: the decision was not applied",
         ),
     ] {
-        rig.publish(|session| {
-            let session_id = session.id();
-            session.live_mut().fail_prompt(
-                PromptKey {
-                    session_id,
-                    tool_item_id: uuid::Uuid::new_v4(),
-                },
-                PromptFailure::Decision(reason),
-            )
-        });
+        assert!(
+            rig.agent
+                .borrow_mut()
+                .decide(item, Decision::Approve { note: None })
+        );
+        rig.sent.try_recv().unwrap();
+        rig.sent.reply_to_prompt(
+            root,
+            item,
+            Reply::Rejected {
+                reason: reason.clone(),
+            },
+        );
+        rig.observe();
         assert_eq!(rig.notice().as_deref(), Some(wording));
 
-        // The same failure is still published on the next frames: it is not told again.
+        // The reply settled once: the next frames do not tell it again.
         rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
         rig.observe();
         assert_eq!(rig.notice(), None, "{reason:?}");
@@ -800,7 +906,7 @@ fn a_decision_the_agent_did_not_apply_tells_the_user_why_once() {
 }
 
 #[test]
-fn a_question_reply_the_agent_did_not_apply_is_told_unless_that_question_is_the_one_shown() {
+fn a_question_reply_the_agent_did_not_apply_is_told_when_that_question_is_not_the_one_shown() {
     let mut rig = Rig::new();
     let mut ids = Vec::new();
     rig.publish(|session| {
@@ -809,25 +915,27 @@ fn a_question_reply_the_agent_did_not_apply_is_told_unless_that_question_is_the_
         *session = asked;
         ids = asked_ids;
     });
-    let fail = |rig: &mut Rig, id| {
-        rig.publish(|session| {
-            let session_id = session.id();
-            session.live_mut().fail_prompt(
-                PromptKey {
-                    session_id,
-                    tool_item_id: id,
-                },
-                PromptFailure::Question(AgentError::Other("disk full".into())),
-            )
-        })
-    };
+    let root = rig.fixture.live.session().id();
+    let answered = rig.agent.borrow_mut().reply(QuestionResponse {
+        id: QuestionId {
+            session_id: root,
+            tool_item_id: ids[0],
+        },
+        reply: QuestionReply::Declined {},
+    });
+    assert_eq!(answered, ReplyOutcome::Sent);
+    rig.sent.try_recv().unwrap();
 
-    // The first question is on screen: its prompt shows the failure itself.
-    fail(&mut rig, ids[0]);
-    assert_eq!(rig.notice(), None);
+    // The second question is on screen now, so the first one coming back is told.
+    rig.sent.reply_to_prompt(
+        root,
+        ids[0],
+        Reply::Rejected {
+            reason: Rejection::QuestionFailed("disk full".into()),
+        },
+    );
+    rig.observe();
 
-    // The second is not: the user is told why it came back.
-    fail(&mut rig, ids[1]);
     assert_eq!(
         rig.notice().as_deref(),
         Some("the answer was not applied: disk full")

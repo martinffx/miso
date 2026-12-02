@@ -1,0 +1,27 @@
+# Unattended Decisions
+
+Decisions the spec-loop run adopted in the human's place. Review each; revert or amend as needed.
+
+## T11: design names the applier `Session::live(&LiveChange)`, but `Session::live(&self) -> &LiveState` already exists
+
+- **Answer:** The applier is `Session::apply_live(&LiveChange) -> Session`; the existing `live()` accessor keeps its name. Later tasks and the protocol refer to `apply_live`.
+- **Why:** Rust has no overloading; renaming the accessor would touch every reader for no gain. Stale symbol in design.md, behaviour unchanged.
+- **Source:** Loop batch 1
+
+## T12/T13 `agent_loop/submission.rs` `clear_submit_outcome`: a direct `live_mut()` write remains, and no Live Change clears preparation failures
+
+- **Answer:** On every submission that reaches the Agent (as before), emit `LiveChange::Error(None)` and `LiveChange::PreparationFailed{submission_id, failures: []}` (an empty batch clears the last one); delete `LiveState::clear_submit_outcome`.
+- **Why:** design Architecture §1 turns every live write into an emitted Live Change; the applier already maps an empty batch to `None`, so the state matches today's. A dedicated "clear" variant would change the agreed `LiveChange` contract.
+- **Source:** Loop batch 1
+
+## T10 `root_subagents.rs` / `ui/store/agent/replies.rs`: a root-answered refusal of a child's decision no longer moves the root's `TurnInputs`
+
+- **Answer:** Accepted as is; child-addressed replies still move no root counter. Pinned with a run test showing the failure text and the interrupt hold releasing as before.
+- **Why:** `release_hold` reads only turns, so the hold releases on the same events as today; the failure always writes a fresh override. Moving the counter would reopen T2's decision that a child-addressed reply does not lapse the root's overrides.
+- **Source:** Loop batch 1
+
+## T12 `root_subagents.rs` `fail_child` still uses `set_error` on the root's copy of a child
+
+- **Answer:** Left as an in-process write to the children copy. T12's listing of `root_subagents.rs` is covered by `cancel_children → send_error`, which now emits `LiveChange::Error`. T17's `ChildEnded{outcome}` must carry the failure from `:427` (a child loop ending with `Err`).
+- **Why:** design Data Model keeps the root's children copies for the in-process build only until qk46.8; `LiveChange` has no child-error variant, and adding one would change the contract.
+- **Source:** Loop batch 1

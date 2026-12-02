@@ -366,7 +366,7 @@ async fn the_first_failed_write_is_published_once_and_the_change_is_kept() {
         "{error}"
     );
 
-    live.change(|draft| draft.live_mut().clear_error());
+    live.change(|draft| draft.emit(crate::agent::types::LiveChange::Error(None)));
     live.change(|draft| add_finished_user_turn(draft, "four"));
     assert_eq!(view.observe().turns().len(), 4);
     assert!(

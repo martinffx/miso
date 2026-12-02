@@ -7,9 +7,9 @@ use super::root_subagents::{RootSubagents, Routed, route_command};
 use super::{TurnActivity, refuse_switch, send_error};
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{Action, AgentError, Builtin, Command, Outcome, ProviderEntry};
-use crate::agent::types::CallSettings;
+use crate::agent::protocol::{Action, AgentError, Builtin, Command, Outcome, ProviderStatus};
 use crate::agent::types::event::Rejection;
+use crate::agent::types::{CallSettings, LiveChange};
 use crate::auth::{CredentialStatus, credential_status};
 use crate::config::{ModelId, ProviderKind, Setting};
 use crate::prompt::{PromptMode, PromptModeRegistry};
@@ -155,13 +155,13 @@ impl<P> ActiveChoice<P> {
 
     /// The providers with their credential status, `current` marked; `None` when provider
     /// switching is unavailable.
-    pub(super) fn provider_entries(&self, current: ProviderKind) -> Option<Vec<ProviderEntry>> {
+    pub(super) fn provider_statuses(&self, current: ProviderKind) -> Option<Vec<ProviderStatus>> {
         let switch = self.switch.as_ref()?;
         Some(
             (switch.statuses)()
                 .into_iter()
-                .map(|(kind, status)| ProviderEntry {
-                    provider: kind,
+                .map(|(kind, status)| ProviderStatus {
+                    kind,
                     status,
                     current: kind == current,
                 })
@@ -174,8 +174,8 @@ impl<P> ActiveChoice<P> {
         &self,
         current: ProviderKind,
         activity: TurnActivity,
-    ) -> Result<Vec<ProviderEntry>, Rejection> {
-        match (self.provider_entries(current), activity) {
+    ) -> Result<Vec<ProviderStatus>, Rejection> {
+        match (self.provider_statuses(current), activity) {
             (None, _) => Err(Rejection::ProviderUnavailable),
             (Some(_), TurnActivity::Running) => Err(Rejection::NotIdle),
             (Some(entries), TurnActivity::Idle) => Ok(entries),
@@ -194,7 +194,7 @@ impl<P> ActiveChoice<P> {
             return Change::Unchanged;
         };
         self.mode = mode.clone();
-        live.change(|draft| draft.live_mut().set_mode(mode_id));
+        live.change(|draft| draft.emit(LiveChange::Mode(mode_id.to_string())));
         Change::Applied
     }
 

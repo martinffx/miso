@@ -9,7 +9,6 @@ use crate::agent::subagents::{
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{CallSettings, ItemId, Session, SessionKind, TurnId};
-use crate::agent::types::{PromptFailure, PromptKey};
 use crate::config::ModelId;
 use crate::prompt::PromptMode;
 use std::collections::HashMap;
@@ -319,10 +318,7 @@ pub(super) async fn route_command(
         }
         return None;
     }
-    let tool_item_id = match &action {
-        Action::ToolApproval { tool_item_id, .. } => Some(*tool_item_id),
-        _ => None,
-    };
+    let is_decision = matches!(action, Action::ToolApproval { .. });
     let delivery = match subagents.as_deref() {
         Some(children) => {
             children
@@ -343,34 +339,21 @@ pub(super) async fn route_command(
     if !live.begin_request(request_id, reply) {
         return None;
     }
-    match tool_item_id {
-        // A refused decision is published against its call, under the child's session id, so
-        // the UI can offer it again.
-        Some(tool_item_id) => {
-            live.change(|draft| {
-                draft.live_mut().fail_prompt(
-                    PromptKey {
-                        session_id,
-                        tool_item_id,
-                    },
-                    PromptFailure::Decision(DecisionRejection::NotWaiting),
-                );
-            });
-            live.record_rejection(if unknown {
-                Rejection::UnknownSession
-            } else {
-                Rejection::from(DecisionRejection::NotWaiting)
-            });
-        }
-        None => {
-            let error = error.unwrap_or_else(|| AgentError::Other("child is not waiting".into()));
-            live.change(|draft| draft.live_mut().fail_child(session_id, error));
-            live.record_rejection(if unknown {
-                Rejection::UnknownSession
-            } else {
-                Rejection::ChildNotWaiting
-            });
-        }
+    if is_decision {
+        // A refused decision's reply makes the UI offer its call again.
+        live.record_rejection(if unknown {
+            Rejection::UnknownSession
+        } else {
+            Rejection::from(DecisionRejection::NotWaiting)
+        });
+    } else {
+        let error = error.unwrap_or_else(|| AgentError::Other("child is not waiting".into()));
+        live.change(|draft| draft.live_mut().fail_child(session_id, error));
+        live.record_rejection(if unknown {
+            Rejection::UnknownSession
+        } else {
+            Rejection::ChildNotWaiting
+        });
     }
     None
 }

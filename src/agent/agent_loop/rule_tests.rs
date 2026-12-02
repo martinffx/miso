@@ -5,7 +5,6 @@ use super::root_subagent_tests::{ChildProvider, RootProvider};
 use super::tests::rejection_of;
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
-use crate::agent::protocol::DecisionRejection;
 use crate::agent::shell_permissions::Verdict;
 use crate::agent::shell_permissions::{
     LoopRules, MAX_SESSION_PERMISSION_RULES, PermissionRule, ShellPermissions, ShellRules,
@@ -51,20 +50,6 @@ fn offered(event: &Session) -> Option<Vec<Offered>> {
         })
         .collect();
     (!calls.is_empty()).then_some(calls)
-}
-
-/// The decision rejection a child published for one of its own prompts, as the root lists it.
-fn child_rejection_of(
-    session: &Session,
-    child: uuid::Uuid,
-    tool_item_id: ItemId,
-) -> Option<DecisionRejection> {
-    session
-        .live()
-        .children()
-        .iter()
-        .find(|(id, _)| *id == child)
-        .and_then(|(_, child_session)| rejection_of(child_session, child, tool_item_id))
 }
 
 /// Whether the root lists `child` with `item` settled past approval.

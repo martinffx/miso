@@ -1,8 +1,8 @@
 use super::*;
 use crate::agent::protocol::Decision;
-use crate::agent::protocol::DecisionRejection;
 use crate::agent::types::ApprovalNote;
 use crate::agent::types::ItemId;
+use crate::agent::types::event::Rejection;
 use crate::provider::types::ProviderEvent;
 
 // --- Decision::Remember on the root session -------------------------------------------------
@@ -65,7 +65,7 @@ async fn remember_approves_manually_with_the_note_stores_the_rules_and_covers_th
         root_with_two_waiting_calls(&["cargo publish *"]).await;
     let note = ApprovalNote::parse("fine").unwrap();
 
-    harness.send(Action::ToolApproval {
+    let reply = harness.request(Action::ToolApproval {
         tool_item_id: ids[0],
         decision: Decision::Remember {
             note: Some(note.clone()),
@@ -73,11 +73,6 @@ async fn remember_approves_manually_with_the_note_stores_the_rules_and_covers_th
     });
     let event = harness
         .session_until(|event| {
-            assert!(
-                event.live().prompt_failures().is_empty(),
-                "{:?}",
-                event.live().prompt_failures()
-            );
             decisions(event).is_some_and(|calls| {
                 calls
                     .iter()
@@ -88,7 +83,7 @@ async fn remember_approves_manually_with_the_note_stores_the_rules_and_covers_th
     let session = event;
 
     // A rule's approval is not a user's decision, so nothing was rejected.
-    assert!(harness.view().observe().live().prompt_failures().is_empty());
+    assert_eq!(rejection_of(reply).await, None);
 
     // The user's own call is Manual with the note; the covered call was cleared by the rule.
     assert!(!cleared_by_rule(&session, ids[0]));
@@ -134,20 +129,15 @@ async fn remember_approves_manually_with_the_note_stores_the_rules_and_covers_th
 async fn remember_on_a_call_that_offers_no_rules_is_rejected_and_the_call_keeps_waiting() {
     let (mut harness, ids, _ran, permissions) = root_with_two_waiting_calls(&[]).await;
 
-    harness.send(Action::ToolApproval {
+    let reply = harness.request(Action::ToolApproval {
         tool_item_id: ids[0],
         decision: Decision::Remember { note: None },
     });
-    let root = harness.id;
-    harness
-        .session_until(|session| {
-            rejection_of(session, root, ids[0]) == Some(DecisionRejection::RulesRefused)
-        })
-        .await;
+    assert_eq!(rejection_of(reply).await, Some(Rejection::RulesRefused));
     assert!(!permits(&permissions, &["cargo", "publish", "a"]));
 
     // Still waiting: a plain approval is accepted afterwards.
-    harness.send(Action::ToolApproval {
+    let reply = harness.request(Action::ToolApproval {
         tool_item_id: ids[0],
         decision: Decision::Approve { note: None },
     });
@@ -156,11 +146,7 @@ async fn remember_on_a_call_that_offers_no_rules_is_rejected_and_the_call_keeps_
             decisions(event).is_some_and(|calls| calls[0].1 == ApprovalDecision::Approved)
         })
         .await;
-    // The entry goes when the call stops waiting.
-    let root = harness.id;
-    harness
-        .session_until(|session| rejection_of(session, root, ids[0]).is_none())
-        .await;
+    assert_eq!(rejection_of(reply).await, None);
     harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();
 }
@@ -177,16 +163,11 @@ async fn remember_past_the_rule_limit_is_rejected_and_the_call_keeps_waiting() {
         .session_until(snapshot_with_rules(MAX_SESSION_PERMISSION_RULES))
         .await;
 
-    harness.send(Action::ToolApproval {
+    let reply = harness.request(Action::ToolApproval {
         tool_item_id: ids[0],
         decision: Decision::Remember { note: None },
     });
-    let root = harness.id;
-    harness
-        .session_until(|session| {
-            rejection_of(session, root, ids[0]) == Some(DecisionRejection::RulesRefused)
-        })
-        .await;
+    assert_eq!(rejection_of(reply).await, Some(Rejection::RulesRefused));
     assert_eq!(
         harness
             .record(harness.id)
@@ -274,7 +255,7 @@ async fn child_remember_approves_manually_and_the_root_stores_the_rules() {
     let (mut harness, child, item) = root_with_child_awaiting_approval().await;
     let note = ApprovalNote::parse("fine").unwrap();
 
-    harness.send_to(
+    let reply = harness.request_to(
         child,
         Action::ToolApproval {
             tool_item_id: item,
@@ -302,11 +283,9 @@ async fn child_remember_approves_manually_and_the_root_stores_the_rules() {
         record.contains("Manual") && record.contains(note.as_str()),
         "{record}"
     );
-    assert!(child_session.live().prompt_failures().is_empty());
-    // Neither an error nor a refusal of the child's decision reached the root's live state.
-    let published = harness.view().observe();
-    assert!(published.live().error().is_none());
-    assert!(published.live().prompt_failures().is_empty());
+    // Neither an error nor a refusal of the child's decision reached the root.
+    assert_eq!(rejection_of(reply).await, None);
+    assert!(harness.view().observe().live().error().is_none());
 
     assert_eq!(
         harness
