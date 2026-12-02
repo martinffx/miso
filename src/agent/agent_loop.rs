@@ -56,8 +56,8 @@ pub(crate) use root_close::RootClose;
 #[cfg(test)]
 use root_subagents::forward_child_event;
 use root_subagents::{
-    ChildSignal, RootSubagents, Routed, answer_drained, cancels_stream, drain_children,
-    forward_and_wake, route_command,
+    ChildSignal, RootSubagents, Routed, answer_drained, drain_children, forward_and_wake,
+    route_command,
 };
 use rule_changes::{SessionRuleChange, activate_session_rules, apply_session_rule_change};
 use rule_watch::RuleWatch;
@@ -459,7 +459,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     // Every exit (command channel closed, Shutdown, a root closing, an error) returns here. The
     // provider is told the Session ended only once nothing of its calls is left: a stream, a
     // startup, reviews.
-    state.call.abandon();
+    state.call.stop();
     state.reviews.stop().await;
     state.choice.end_session(live.session().id());
     // Settle the request the loop was serving when it stopped, so its id is answered rather than
@@ -627,11 +627,6 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                     reload::apply(role, live, state, *root_reload, stage, command_rx).await?
                 }
                 other => {
-                    if stage == CallStage::Streaming
-                        && other.as_ref().is_some_and(|cmd| cancels_stream(cmd, live))
-                    {
-                        state.call.cancel();
-                    }
                     let next = dispatch_command(role, &env, live, other, state, stage, command_rx).await?;
                     if stage == CallStage::Idle {
                         state.work.after_idle_command(&mut state.call);
@@ -722,14 +717,8 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         };
         match next {
             Next::Continue => {}
-            Next::Abandon => {
-                // A startup was already dropped by the command that ended it.
-                if stage == CallStage::Streaming {
-                    state.call.abandon();
-                }
-            }
             Next::Shutdown => {
-                state.call.drop_startup();
+                state.call.stop();
                 state.work.stop(live, StopPoint::Shutdown).await?;
                 break;
             }
@@ -811,9 +800,6 @@ fn record_restored(live: &mut LiveSession, before: usize) {
 /// What the loop does after a command.
 enum Next {
     Continue,
-    /// A provider stream was cancelled or replaced, so the caller abandons it. A startup is
-    /// already dropped by the command (`drop_startup`).
-    Abandon,
     Shutdown,
 }
 

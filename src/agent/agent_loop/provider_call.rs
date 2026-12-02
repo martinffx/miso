@@ -72,28 +72,10 @@ enum CallPhase {
     },
 }
 
-/// The phase a startup replaced: only a call that is not streaming can start another.
+/// The phase a startup replaced: only a call that is not streaming can start another. Its tools stay reachable while the startup is pending.
 enum Prior {
     Idle,
-    DrainingTools {
-        tools: Box<ToolCallAssembly>,
-        interrupt_after_tools_settle: bool,
-    },
-}
-
-impl Prior {
-    fn restore(self) -> CallPhase {
-        match self {
-            Prior::Idle => CallPhase::Idle,
-            Prior::DrainingTools {
-                tools,
-                interrupt_after_tools_settle,
-            } => CallPhase::DrainingTools {
-                tools: *tools,
-                interrupt_after_tools_settle,
-            },
-        }
-    }
+    DrainingTools { tools: Box<ToolCallAssembly> },
 }
 
 impl CallPhase {
@@ -189,12 +171,8 @@ impl ProviderCall {
         continuation_start: bool,
     ) {
         let prior = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
-            CallPhase::DrainingTools {
-                tools,
-                interrupt_after_tools_settle,
-            } => Prior::DrainingTools {
+            CallPhase::DrainingTools { tools, .. } => Prior::DrainingTools {
                 tools: Box::new(tools),
-                interrupt_after_tools_settle,
             },
             other => {
                 debug_assert!(
@@ -273,14 +251,6 @@ impl ProviderCall {
         }
     }
 
-    /// Drop a pending startup, restoring the phase it replaced. Does nothing otherwise.
-    pub(super) fn drop_startup(&mut self) {
-        self.phase = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
-            CallPhase::Starting { prior, .. } => prior.restore(),
-            other => other,
-        };
-    }
-
     /// Session item per provider call id of the assembled tool calls.
     pub(super) fn tool_call_ids(&self) -> HashMap<ItemId, String> {
         self.tools()
@@ -317,12 +287,6 @@ impl ProviderCall {
         Ok(outcome)
     }
 
-    /// The stream was cancelled: it is dropped but its assembly stays for
-    /// whatever tools are still open.
-    pub(super) fn cancel(&mut self) {
-        self.stop_stream(false);
-    }
-
     fn stop_stream(&mut self, interrupt_after_tools_settle: bool) {
         self.phase = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
             CallPhase::Streaming { tools, .. } => CallPhase::DrainingTools {
@@ -333,8 +297,9 @@ impl ProviderCall {
         };
     }
 
-    /// Drop the stream, the assembly and any deferred interrupt.
-    pub(super) fn abandon(&mut self) {
+    /// Stop the call from any phase: drops a startup, the stream, the assembly and any deferred
+    /// interrupt.
+    pub(super) fn stop(&mut self) {
         self.phase = CallPhase::Idle;
     }
 
