@@ -3,7 +3,7 @@ use super::{LoopEnv, SessionRuleChange, apply_session_rule_change, send_error};
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Command, DecisionRejection};
 use crate::agent::shell_permissions::LoopRules;
-use crate::agent::subagents::{ChildEvent, LaunchContext, SubagentCoordinator};
+use crate::agent::subagents::{ChildCommand, ChildEvent, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{CallSettings, ItemId, Session};
@@ -246,86 +246,100 @@ pub(super) enum Routed {
 }
 
 /// Opens the request scope, then hands the root's own action to the loop. An action addressed to
-/// a child goes to that child and is answered here; a retried request is answered from the index.
+/// a child goes to that child's loop with its request id and reply, so the child answers on its
+/// effect; a retried request is answered from the index of whichever Session owns it.
 pub(super) async fn route_command(
     subagents: Option<&mut RootSubagents>,
     root: uuid::Uuid,
     command: Command,
     live: &mut LiveSession,
 ) -> Option<Routed> {
-    let (session_id, action) = match command {
+    let (request_id, session_id, reply, action) = match command {
         Command::Request {
             request_id,
             session_id,
             reply,
             action,
-        } => {
-            if !live.begin_request(request_id, reply) {
-                return None;
-            }
-            (session_id, action)
-        }
+        } => (request_id, session_id, reply, action),
         Command::Shutdown => {
             cancel_children(subagents, live);
             return Some(Routed::Shutdown);
         }
     };
     if session_id == root {
+        if !live.begin_request(request_id, reply) {
+            return None;
+        }
         if matches!(action, Action::Cancel) {
             cancel_children(subagents, live);
         }
         return Some(Routed::Action(action));
     }
-    let rejected = match &action {
+    if matches!(action, Action::Cancel) {
+        if !live.begin_request(request_id, reply) {
+            return None;
+        }
+        let stopped = match subagents.as_deref() {
+            Some(children) => children.owner.handle().stop(session_id).await.map(|_| ()),
+            None => Err(AgentError::Other("unknown child Session".into())),
+        };
+        if let Err(error) = stopped {
+            live.change(|draft| draft.live_mut().fail_child(session_id, error));
+            live.record_rejection(Rejection::UnknownSession);
+        }
+        return None;
+    }
+    let tool_item_id = match &action {
         Action::ToolApproval { tool_item_id, .. } => Some(*tool_item_id),
         _ => None,
     };
-    let result = if let Some(children) = subagents.as_deref() {
-        let owner = &children.owner;
-        if matches!(action, Action::Cancel) {
-            owner.handle().stop(session_id).await.map(|_| ())
-        } else {
-            owner.command(session_id, action).await
+    let delivery = match subagents.as_deref() {
+        Some(children) => {
+            children
+                .owner
+                .command(session_id, request_id, reply.clone(), action)
+                .await
         }
-    } else {
-        Err(AgentError::Other("unknown child Session".into()))
+        None => Ok(ChildCommand::Unknown),
     };
-    if let Err(error) = result {
-        let owned = live
-            .session()
-            .live()
-            .children()
-            .iter()
-            .any(|(id, _)| *id == session_id);
-        // A refused decision is published against its call, under the child's session
-        // id, so the UI can offer it again.
-        match rejected {
-            Some(tool_item_id) => {
-                live.change(|draft| {
-                    draft.live_mut().fail_prompt(
-                        PromptKey {
-                            session_id,
-                            tool_item_id,
-                        },
-                        PromptFailure::Decision(DecisionRejection::NotWaiting),
-                    );
-                });
-                live.record_rejection(if owned {
-                    Rejection::from(DecisionRejection::NotWaiting)
-                } else {
-                    Rejection::UnknownSession
-                });
-            }
-            None => {
-                live.change(|draft| {
-                    draft.live_mut().fail_child(session_id, error);
-                });
-                live.record_rejection(if owned {
-                    Rejection::ChildNotWaiting
-                } else {
-                    Rejection::UnknownSession
-                });
-            }
+    let (unknown, error) = match delivery {
+        // The child's loop owns the request now and answers it.
+        Ok(ChildCommand::Delivered) => return None,
+        Ok(ChildCommand::Unknown) => (true, None),
+        Ok(ChildCommand::NotWaiting) => (false, None),
+        Err(error) => (false, Some(error)),
+    };
+    // The child cannot answer, so the root does, and indexes the reply for a retry.
+    if !live.begin_request(request_id, reply) {
+        return None;
+    }
+    match tool_item_id {
+        // A refused decision is published against its call, under the child's session id, so
+        // the UI can offer it again.
+        Some(tool_item_id) => {
+            live.change(|draft| {
+                draft.live_mut().fail_prompt(
+                    PromptKey {
+                        session_id,
+                        tool_item_id,
+                    },
+                    PromptFailure::Decision(DecisionRejection::NotWaiting),
+                );
+            });
+            live.record_rejection(if unknown {
+                Rejection::UnknownSession
+            } else {
+                Rejection::from(DecisionRejection::NotWaiting)
+            });
+        }
+        None => {
+            let error = error.unwrap_or_else(|| AgentError::Other("child is not waiting".into()));
+            live.change(|draft| draft.live_mut().fail_child(session_id, error));
+            live.record_rejection(if unknown {
+                Rejection::UnknownSession
+            } else {
+                Rejection::ChildNotWaiting
+            });
         }
     }
     None

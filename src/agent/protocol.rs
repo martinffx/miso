@@ -61,8 +61,8 @@ pub type RequestId = Uuid;
 
 /// The Agent's answer to one request. A retry with the same `RequestId` gets this reply again.
 ///
-/// A request addressed to a child Session is answered `Accepted` once it is delivered to the
-/// child, not once it took effect there; tracked for spec 3.
+/// A request addressed to a child Session is answered by that child's loop on its effect, or by
+/// the root when the child is not running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
     /// The request took effect. `seqs` are the log lines the request committed, excluding the
