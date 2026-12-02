@@ -538,9 +538,8 @@ impl Work {
     /// Stops the work at `at`. Every stop reverts delivered child results first, then restores a
     /// cancelled materialization (the cancels, not `Shutdown` or `NewSession`, which keep the
     /// durable text), drains the scheduler, and recovers or interrupts the turn. The caller
-    /// has already dropped a pending startup. Only `Cancel` also drops the provider stream first;
-    /// `Shutdown` and `NewSession` may run with a stream still open, which the caller then
-    /// abandons. Child loops stop before a `NewSession`.
+    /// stops its `ProviderCall` (`ProviderCall::stop`) before calling this, so no startup or
+    /// stream outlives the stop. Child loops stop before a `NewSession`.
     pub(super) async fn stop(
         &mut self,
         live: &mut LiveSession,

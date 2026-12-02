@@ -42,8 +42,8 @@ pub(crate) use root_close::RootClose;
 #[cfg(test)]
 use root_subagents::forward_child_event;
 use root_subagents::{
-    ChildSignal, RootSubagents, Routed, answer_drained, cancel_children, cancels_stream,
-    drain_children, forward_and_wake, route_command,
+    ChildSignal, RootSubagents, Routed, answer_drained, cancel_children, drain_children,
+    forward_and_wake, route_command,
 };
 use rule_watch::RuleWatch;
 use std::path::PathBuf;
@@ -483,11 +483,6 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 Next::Continue
             }
             cmd = command_rx.recv() => {
-                if stage == CallStage::Streaming
-                    && cmd.as_ref().is_some_and(|cmd| cancels_stream(cmd, live))
-                {
-                    state.call.cancel();
-                }
                 let next = dispatch_command(role, env, live, cmd, state, stage, command_rx).await?;
                 if stage == CallStage::Idle {
                     state.work.after_idle_command(&mut state.call);
@@ -542,14 +537,8 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         };
         match next {
             Next::Continue => {}
-            Next::Abandon => {
-                // A startup was already dropped by the command that ended it.
-                if stage == CallStage::Streaming {
-                    state.call.abandon();
-                }
-            }
             Next::Shutdown => {
-                state.call.drop_startup();
+                state.call.stop();
                 state.work.stop(live, StopPoint::Shutdown).await?;
                 break;
             }
@@ -708,9 +697,6 @@ fn record_restored(live: &mut LiveSession, before: usize) {
 /// What the loop does after a command.
 enum Next {
     Continue,
-    /// A provider stream was cancelled or replaced, so the caller abandons it. A startup is
-    /// already dropped by the command (`drop_startup`).
-    Abandon,
     Shutdown,
 }
 
@@ -808,12 +794,9 @@ async fn dispatch_command<P>(
             {
                 SubmissionStep::Handled => {}
                 SubmissionStep::NewSession => {
-                    call.drop_startup();
+                    call.stop();
                     begin_fresh_session(role, live, work, choice.settings(), env.rules, stage)
                         .await?;
-                    if !idle {
-                        return Ok(Next::Abandon);
-                    }
                 }
             }
         }
@@ -840,13 +823,10 @@ async fn dispatch_command<P>(
         }
         Action::Cancel { .. } => {
             let point = StopPoint::Cancel(stage);
-            call.drop_startup();
+            call.stop();
             let before = live.session().pending_restorations().len();
             work.stop(live, point).await?;
             record_restored(live, before);
-            if !idle {
-                return Ok(Next::Abandon);
-            }
         }
         Action::AddSessionShellRules(added) => {
             apply_session_rule_change(env.rules, live, SessionRuleChange::Add(added));
