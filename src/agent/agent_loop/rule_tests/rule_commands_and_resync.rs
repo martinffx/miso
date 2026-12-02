@@ -4,29 +4,44 @@ use super::*;
 
 #[tokio::test]
 async fn session_rule_commands_for_the_root_are_routed_to_the_root() {
-    let state = tempfile::tempdir().unwrap();
-    let store = crate::session_store::SessionStore::for_test(
-        state.path().to_path_buf(),
-        crate::project::Project::from_cwd(state.path()).unwrap(),
-    );
-    let (mut live, view) =
-        LiveSession::start_mode(store, crate::agent::live_session::StartupSessionMode::New)
-            .unwrap();
-    let root = view.observe().id();
-    for action in [
-        Action::AddSessionShellRules(vec![rule("make *")]),
-        Action::RemoveSessionShellRule(rule("make *")),
-    ] {
-        let routed = route_command(
-            None,
-            root,
-            Command::request(root, action.clone()),
-            &mut live,
-        )
-        .await;
+    let (mut harness, permissions) = root_with_rules(ShellRules::default(), ShellRules::default());
 
-        assert!(matches!(routed, Some(Routed::Action(routed)) if routed == action));
-    }
+    let (reply, added) = crate::agent::protocol::ReplySender::channel();
+    harness.send_command(Command::Request {
+        request_id: uuid::Uuid::new_v4(),
+        session_id: harness.id,
+        reply,
+        action: Action::AddSessionShellRules(vec![rule("make *")]),
+    });
+    let added = tokio::time::timeout(std::time::Duration::from_secs(3), added)
+        .await
+        .expect("the add is answered")
+        .expect("the reply is sent");
+    assert!(
+        matches!(added, crate::agent::protocol::Reply::Accepted { .. }),
+        "{added:?}"
+    );
+    let session = harness.session_until(snapshot_with_rules(1)).await;
+    assert_eq!(session.shell_rules().iter().count(), 1);
+    assert!(permits(&permissions, &["make", "all"]));
+
+    let (reply, removed) = crate::agent::protocol::ReplySender::channel();
+    harness.send_command(Command::Request {
+        request_id: uuid::Uuid::new_v4(),
+        session_id: harness.id,
+        reply,
+        action: Action::RemoveSessionShellRule(rule("make *")),
+    });
+    let removed = tokio::time::timeout(std::time::Duration::from_secs(3), removed)
+        .await
+        .expect("the remove is answered")
+        .expect("the reply is sent");
+    assert!(
+        matches!(removed, crate::agent::protocol::Reply::Accepted { .. }),
+        "{removed:?}"
+    );
+    harness.session_until(snapshot_with_rules(0)).await;
+    assert!(!permits(&permissions, &["make", "all"]));
 }
 
 #[tokio::test]

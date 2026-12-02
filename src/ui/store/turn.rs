@@ -341,6 +341,7 @@ mod tests {
     use super::*;
     use crate::agent::types::apply_decider;
     use crate::agent::types::apply_model;
+    use crate::agent::types::apply_start_assistant_turn;
 
     #[test]
     fn only_streaming_and_awaiting_are_active() {
@@ -375,12 +376,6 @@ mod tests {
     }
     use crate::agent::protocol::AgentError;
 
-    fn with_error(session: &Session, text: &str) -> Session {
-        let mut next = session.clone();
-        next.live_mut().set_error(AgentError::Other(text.into()));
-        next
-    }
-
     fn written(summary: TurnSummary, over: &Session) -> TurnState {
         TurnState::default().reduce(TurnAction::Override(TurnOverride {
             summary,
@@ -388,25 +383,58 @@ mod tests {
         }))
     }
 
+    /// An Agent Store over a live root Session, read through the `shown_turn` selector.
+    struct Rooted {
+        fixture: crate::ui::store::test_support::LiveFixture,
+        store: AgentStore,
+        memo: SessionTurnMemo,
+        _rx: crate::ui::store::test_support::ActionReceiver,
+    }
+
+    impl Rooted {
+        fn new() -> Self {
+            let fixture = crate::ui::store::test_support::LiveFixture::new();
+            let (tx, rx) = crate::ui::store::test_support::command_channel();
+            let mut store = AgentStore::new(fixture.view.clone(), tx);
+            store.pin_root();
+            Self {
+                fixture,
+                store,
+                memo: SessionTurnMemo::default(),
+                _rx: rx,
+            }
+        }
+
+        /// The Agent publishes the root after `change`.
+        fn publish(&mut self, change: impl FnOnce(&mut Session)) -> Session {
+            self.fixture.live.edit_for_test(change);
+            self.store.pin_root();
+            self.store.root().unwrap().clone()
+        }
+
+        fn shown(&mut self, state: &TurnState) -> TurnSummary {
+            shown_turn(&self.store, state, &mut self.memo).summary
+        }
+    }
+
     #[test]
     fn an_override_wins_over_a_live_error_while_the_inputs_are_unchanged() {
-        let session = with_error(&Session::default(), "boom");
+        let mut agent = Rooted::new();
+        let session = agent.publish(|s| s.live_mut().set_error(AgentError::Other("boom".into())));
         let state = written(TurnSummary::Interrupted, &session);
 
-        let shown = shown_summary(&state, Some(&session), 0, TurnSummary::Idle);
-
-        assert_eq!(shown, TurnSummary::Interrupted);
+        assert_eq!(agent.shown(&state), TurnSummary::Interrupted);
     }
 
     #[test]
     fn an_override_lapses_when_a_turn_input_changes() {
-        let session = with_error(&Session::default(), "boom");
+        let mut agent = Rooted::new();
+        let session = agent.publish(|s| s.live_mut().set_error(AgentError::Other("boom".into())));
         let state = written(TurnSummary::Interrupted, &session);
-        let next = with_error(&session, "again");
 
-        let shown = shown_summary(&state, Some(&next), 0, TurnSummary::Idle);
+        agent.publish(|s| s.live_mut().set_error(AgentError::Other("again".into())));
 
-        assert_eq!(shown, TurnSummary::Error("again".into()));
+        assert_eq!(agent.shown(&state), TurnSummary::Error("again".into()));
     }
 
     #[test]
@@ -415,42 +443,32 @@ mod tests {
             summary: TurnSummary::Interrupted,
             inputs: None,
         }));
+        let mut memo = SessionTurnMemo::default();
 
         assert_eq!(
-            shown_summary(&state, None, 0, TurnSummary::Idle),
+            shown_turn(&AgentStore::detached(), &state, &mut memo).summary,
             TurnSummary::Interrupted
         );
-        assert_eq!(
-            shown_summary(&state, Some(&Session::default()), 0, TurnSummary::Idle),
-            TurnSummary::Idle
-        );
+        assert_eq!(Rooted::new().shown(&state), TurnSummary::Idle);
     }
 
     #[test]
     fn an_error_beats_the_notice_which_beats_the_hold_which_beats_the_session() {
-        let session = Session::default();
+        let mut agent = Rooted::new();
+        agent.publish(|s| apply_start_assistant_turn(s).unwrap());
         let state = TurnState::default()
             .reduce(TurnAction::Hold(Some(0)))
             .reduce(TurnAction::Notice(Some("notice".into())));
 
-        assert_eq!(
-            shown_summary(&state, Some(&session), 0, TurnSummary::Streaming),
-            TurnSummary::Error("notice".into())
-        );
-        let errored = with_error(&session, "boom");
-        assert_eq!(
-            shown_summary(&state, Some(&errored), 0, TurnSummary::Streaming),
-            TurnSummary::Error("boom".into())
-        );
+        assert_eq!(agent.shown(&state), TurnSummary::Error("notice".into()));
+        agent.publish(|s| s.live_mut().set_error(AgentError::Other("boom".into())));
+        assert_eq!(agent.shown(&state), TurnSummary::Error("boom".into()));
+
         let held = TurnState::default().reduce(TurnAction::Hold(Some(0)));
-        assert_eq!(
-            shown_summary(&held, Some(&session), 0, TurnSummary::Streaming),
-            TurnSummary::Interrupted
-        );
-        assert_eq!(
-            shown_summary(&held, Some(&session), 0, TurnSummary::Idle),
-            TurnSummary::Idle
-        );
+        let mut streaming = Rooted::new();
+        streaming.publish(|s| apply_start_assistant_turn(s).unwrap());
+        assert_eq!(streaming.shown(&held), TurnSummary::Interrupted);
+        assert_eq!(Rooted::new().shown(&held), TurnSummary::Idle);
     }
 
     #[test]

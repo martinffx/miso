@@ -34,6 +34,20 @@ fn sending_composer() -> (Composer, crate::ui::store::test_support::ActionReceiv
     (composer, rx)
 }
 
+/// A `sending_composer` over a live root Session, so Commands go to a real root id.
+fn rooted_sending_composer() -> (
+    Composer,
+    crate::ui::store::test_support::ActionReceiver,
+    crate::ui::store::test_support::LiveFixture,
+) {
+    let fixture = crate::ui::store::test_support::LiveFixture::new();
+    let (tx, rx) = crate::ui::store::test_support::command_channel();
+    let mut store = AgentStore::new(fixture.view.clone(), tx);
+    store.pin_root();
+    let composer = Composer::over(store, ComposerStore::new(Arc::default()));
+    (composer, rx, fixture)
+}
+
 /// A Composer whose Skills are `review`, with the hint `<path>`, and `focus`, whose hint carries
 /// a terminal escape and a line break.
 fn skill_composer() -> Composer {

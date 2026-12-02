@@ -595,7 +595,7 @@ mod tests {
         publish(&mut fixture, &mut store, &root, &[]);
         drop(rx);
         // The first send finds the Agent gone.
-        store.dispatch(Action::Cancel);
+        store.cancel(None);
         assert!(agent_gone(store.state()));
 
         let outcome = store.reply(answer(&root, ids[0], QuestionReply::Declined {}));
@@ -620,7 +620,7 @@ mod tests {
         let (child, _) = approving(1);
         publish(&mut fixture, &mut store, &root, &[&child]);
         drop(rx);
-        store.dispatch(Action::Cancel);
+        store.cancel(None);
 
         let outcome = store.reply(answer(&root, ids[0], QuestionReply::Declined {}));
 

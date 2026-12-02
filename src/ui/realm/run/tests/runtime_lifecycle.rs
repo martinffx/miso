@@ -171,10 +171,12 @@ fn activity_text_spins_while_streaming() {
 #[test]
 fn model_dispatches_existing_agent_command_protocol() {
     let (tx, mut rx) = crate::ui::store::test_support::command_channel();
-    let model = Runtime::<RealmTerminal>::new_test(
+    let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
     .unwrap();
+    model.publish(Session::default());
+    let root = model.agent.borrow().root().unwrap().id();
 
     let id = model
         .agent
@@ -184,13 +186,16 @@ fn model_dispatches_existing_agent_command_protocol() {
     model.agent.borrow_mut().cancel(None);
 
     assert_eq!(
-        rx.try_recv().unwrap(),
-        Action::SubmitComposer {
-            submission_id: id,
-            text: "hello".into(),
-        }
+        rx.try_recv_to().unwrap(),
+        (
+            root,
+            Action::SubmitComposer {
+                submission_id: id,
+                text: "hello".into(),
+            }
+        )
     );
-    assert_eq!(rx.try_recv().unwrap(), Action::Cancel);
+    assert_eq!(rx.try_recv_to().unwrap(), (root, Action::Cancel));
 }
 
 #[test]

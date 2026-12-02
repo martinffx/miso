@@ -119,7 +119,10 @@ fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
     assert_eq!(activity_text(&model), "Reading files...");
     assert!(model.activity_row_props().visible());
     ctrl_c(&mut model);
-    assert_eq!(rx.try_recv().unwrap(), Action::Cancel);
+    assert_eq!(
+        rx.try_recv_to().unwrap(),
+        (model.agent.borrow().root().unwrap().id(), Action::Cancel)
+    );
     assert_eq!(model.composer_text(), "newer");
 }
 
@@ -254,11 +257,15 @@ fn interrupt_sends_cancel_when_work_is_active() {
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
     .unwrap();
+    model.publish(Session::default());
     model.write_turn(TurnSummary::Streaming);
 
     ctrl_c(&mut model);
 
-    assert_eq!(rx.try_recv().unwrap(), Action::Cancel);
+    assert_eq!(
+        rx.try_recv_to().unwrap(),
+        (model.agent.borrow().root().unwrap().id(), Action::Cancel)
+    );
     assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
 }
 
@@ -269,11 +276,15 @@ fn interrupt_sends_cancel_when_waiting_for_tool_response() {
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
     .unwrap();
+    model.publish(Session::default());
     model.write_turn(TurnSummary::AwaitingToolResponse);
 
     ctrl_c(&mut model);
 
-    assert_eq!(rx.try_recv().unwrap(), Action::Cancel);
+    assert_eq!(
+        rx.try_recv_to().unwrap(),
+        (model.agent.borrow().root().unwrap().id(), Action::Cancel)
+    );
     assert_eq!(model.turn_summary(), TurnSummary::Interrupted);
 }
 

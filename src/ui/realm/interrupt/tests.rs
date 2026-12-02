@@ -9,7 +9,7 @@ use crate::ui::realm::types::SubmissionSource;
 use crate::ui::store::Shared;
 use crate::ui::store::agent::prompt_head;
 use crate::ui::store::test_support::LiveFixture;
-use crate::ui::store::turn::{TurnAction, TurnInputs, TurnOverride, TurnSummary};
+use crate::ui::store::turn::{TurnSummary, write_turn};
 use crate::ui::store::ui::{UiAction, exit_armed, quit};
 use std::sync::Arc;
 use std::time::Duration;
@@ -166,10 +166,6 @@ impl Scene {
         self.agent.borrow().root().unwrap().id()
     }
 
-    fn sent(&mut self) -> Vec<Action> {
-        std::iter::from_fn(|| self.commands.try_recv().ok()).collect()
-    }
-
     fn requests(&mut self) -> Vec<(uuid::Uuid, Action)> {
         std::iter::from_fn(|| self.commands.try_recv_to().ok()).collect()
     }
@@ -309,15 +305,7 @@ fn the_interrupt_order_is_prompt_then_work_then_draft_then_exit() {
 
 /// Writes the UI's own summary over the current turn inputs, as an interruption does.
 fn hold(scene: &Scene, summary: TurnSummary) {
-    let settled = crate::ui::store::agent::replies_settled(scene.agent.borrow().state());
-    let inputs = scene.agent.borrow().select(|s| TurnInputs::of(s, settled));
-    scene
-        .ui
-        .borrow_mut()
-        .dispatch(UiAction::Turn(TurnAction::Override(TurnOverride {
-            summary,
-            inputs,
-        })));
+    write_turn(&scene.agent, &scene.ui, summary);
 }
 
 #[test]
@@ -357,7 +345,7 @@ fn carrying_out_a_cancel_sends_it_holds_the_interruption_and_disarms_the_exit() 
 
     scene.interrupter().press(CtrlC, false);
 
-    assert_eq!(scene.sent(), vec![Action::Cancel]);
+    assert_eq!(scene.requests(), vec![(scene.root_id(), Action::Cancel)]);
     assert_eq!(
         crate::ui::store::turn::shown_turn(
             &scene.agent.borrow(),

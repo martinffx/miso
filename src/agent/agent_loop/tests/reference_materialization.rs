@@ -5,6 +5,7 @@ use crate::agent::types::Turn;
 use crate::agent::types::UserMessage;
 use crate::agent::types::UserTurnStatus;
 use crate::agent::types::apply_decider;
+use crate::session_store::SessionStoreError;
 
 /// A store+session pre-persisted at `workspace` (so files placed there before
 /// the loop starts are visible to it once resumed), ready for
@@ -24,48 +25,6 @@ fn seeded_root(workspace: &std::path::Path) -> (tempfile::TempDir, SessionStore,
     let id = session.id();
     seed(&store, &session);
     (state, store, id)
-}
-
-#[tokio::test]
-async fn a_request_for_the_root_is_routed_to_the_root_and_replies_once() {
-    let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(
-        state.path().to_path_buf(),
-        Project::from_cwd(state.path()).unwrap(),
-    );
-    let (mut live, view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    let root = view.observe().id();
-    for action in [
-        Action::Cancel,
-        Action::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "/clear".into(),
-        },
-    ] {
-        let (reply, replies) = crate::agent::protocol::ReplySender::channel();
-        let request_id = uuid::Uuid::new_v4();
-        let request = Command::Request {
-            request_id,
-            session_id: root,
-            reply,
-            action: action.clone(),
-        };
-
-        let routed = route_command(None, root, request.clone(), &mut live).await;
-
-        assert!(matches!(routed, Some(Routed::Action(routed)) if routed == action));
-        live.finish_request();
-        tokio::time::timeout(std::time::Duration::from_secs(3), replies)
-            .await
-            .expect("the request is answered")
-            .expect("the reply is sent");
-        // A retry is answered from the index and acts on nothing.
-        assert!(
-            route_command(None, root, request, &mut live)
-                .await
-                .is_none()
-        );
-    }
 }
 
 #[test]
@@ -340,7 +299,10 @@ async fn rejected_text_is_kept_as_a_restoration_in_the_published_session() {
     );
     harness.flush().await;
 
-    assert!(harness.store.read(harness.id).is_err());
+    assert!(matches!(
+        harness.store.read(harness.id),
+        Err(SessionStoreError::NotFound { .. })
+    ));
 }
 
 #[tokio::test]
