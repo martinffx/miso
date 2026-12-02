@@ -3,8 +3,8 @@ use crate::agent::types::apply_model;
 
 #[test]
 fn builtin_submissions_open_pickers_only_after_the_agent_accepts() {
-    use crate::agent::protocol::AcceptedSubmission;
-    use crate::agent::protocol::{Builtin, UiPicker};
+    use crate::agent::protocol::Outcome;
+    use crate::agent::protocol::UiPicker;
     for (text, picker, marker) in [
         ("/help", UiPicker::Help, "? for help menu"),
         ("/model", UiPicker::Models, "openai/gpt-5.5"),
@@ -29,11 +29,7 @@ fn builtin_submissions_open_pickers_only_after_the_agent_accepts() {
             "{text}: draft stays until accepted"
         );
 
-        accept(
-            &mut model,
-            id,
-            AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)),
-        );
+        accept(&mut model, &rx, id, Outcome::Picker(picker));
 
         assert!(frame_text(&mut model).contains(marker), "{text}");
         assert_ne!(

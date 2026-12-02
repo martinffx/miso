@@ -3,15 +3,18 @@
 
 use super::*;
 use crate::agent::protocol::DecisionRejection;
-use crate::agent::protocol::{AcceptedSubmission, Action, AgentError, Builtin, UiPicker};
+use crate::agent::protocol::{Action, AgentError, Outcome, Reply, UiPicker};
+use crate::agent::types::event::Rejection;
 use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus, UserMessage};
 use crate::agent::types::{PromptFailure, PromptKey};
 use crate::agent::types::{apply_decider, apply_model};
 use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::{awaiting, is_awaiting, pending_model};
-use crate::ui::store::test_support::LiveFixture;
+use crate::ui::store::test_support::{LiveFixture, accepted};
 use crate::ui::store::turn::{TurnAction, TurnSummary};
-use crate::ui::store::ui::{PickerRequest, UiAction, permissions_open, picker_open, quit};
+use crate::ui::store::ui::{
+    PickerRequest, UiAction, config_open, permissions_open, picker_open, quit,
+};
 
 pub(super) struct Rig {
     fixture: LiveFixture,
@@ -88,12 +91,19 @@ impl Rig {
         assert!(send(&mut self.agent.borrow_mut()));
         self.sent.try_recv().unwrap();
         let id = self.sent.last_request_id().unwrap();
-        self.sent.reply_to(
-            id,
-            crate::agent::protocol::Reply::Rejected {
-                reason: crate::agent::types::event::Rejection::Blank,
-            },
-        );
+        self.sent.reply_to(id, accepted_without_outcome());
+    }
+
+    /// The Agent answers the request sent last with `reply`.
+    fn answer(&mut self, reply: Reply) {
+        let id = self.sent.last_request_id().unwrap();
+        self.sent.reply_to(id, reply);
+    }
+
+    /// The Agent answers the submission sent last with `outcome`, and a frame follows.
+    fn accept(&mut self, outcome: Outcome) -> bool {
+        self.answer(accepted(outcome));
+        self.observe()
     }
 
     fn hold(&self) -> Option<usize> {
@@ -102,6 +112,13 @@ impl Rig {
 
     fn sent(&mut self) -> Vec<Action> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
+    }
+}
+
+fn accepted_without_outcome() -> Reply {
+    Reply::Accepted {
+        seqs: std::ops::RangeInclusive::new(1, 0),
+        outcome: None,
     }
 }
 
@@ -157,13 +174,9 @@ fn a_new_session_forgets_what_the_last_one_showed_and_asks_for_the_keyboard() {
 fn an_accepted_turn_clears_the_unchanged_draft_once_and_records_history() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    let id = rig.submit("hello");
+    rig.submit("hello");
 
-    let refocus = rig.publish(|session| {
-        session
-            .live_mut()
-            .set_submission(id, Ok(AcceptedSubmission::UserTurn))
-    });
+    let refocus = rig.accept(Outcome::UserTurn);
 
     assert!(refocus);
     assert_eq!(rig.draft(), "");
@@ -175,14 +188,10 @@ fn an_accepted_turn_clears_the_unchanged_draft_once_and_records_history() {
 fn an_edited_draft_survives_the_acceptance_of_what_was_sent() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    let id = rig.submit("hello");
+    rig.submit("hello");
     rig.composer.borrow_mut().edit("hello again", 11);
 
-    rig.publish(|session| {
-        session
-            .live_mut()
-            .set_submission(id, Ok(AcceptedSubmission::UserTurn))
-    });
+    rig.accept(Outcome::UserTurn);
 
     assert_eq!(rig.draft(), "hello again");
 }
@@ -191,16 +200,15 @@ fn an_edited_draft_survives_the_acceptance_of_what_was_sent() {
 fn a_rejected_submission_shows_the_failure_and_keeps_the_draft() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    let id = rig.submit("hello");
-
-    rig.publish(|session| {
-        session
-            .live_mut()
-            .set_submission(id, Err(AgentError::Other("no".into())))
+    rig.submit("hello");
+    rig.answer(Reply::Rejected {
+        reason: Rejection::Blank,
     });
 
+    rig.observe();
+
     assert_eq!(rig.draft(), "hello");
-    assert!(rig.notice().unwrap().contains("no"));
+    assert!(rig.notice().unwrap().contains("Message is empty"));
     assert!(
         awaiting(rig.agent.borrow().state()).is_none(),
         "a failed outcome ends the wait"
@@ -208,44 +216,47 @@ fn a_rejected_submission_shows_the_failure_and_keeps_the_draft() {
 }
 
 #[test]
-fn a_failed_outcome_for_another_submission_leaves_the_wait_alone() {
+fn a_failed_reply_for_a_submission_no_longer_awaited_leaves_the_wait_alone() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    let id = rig.submit("hello");
+    rig.submit("hello");
+    let earlier = rig.sent.last_request_id().unwrap();
+    let id = rig.submit("again");
+    rig.sent.reply_to(
+        earlier,
+        Reply::Failed {
+            message: "other".into(),
+        },
+    );
 
-    rig.publish(|session| {
-        session
-            .live_mut()
-            .set_submission(uuid::Uuid::new_v4(), Err(AgentError::Other("other".into())))
-    });
+    rig.observe();
 
     assert!(is_awaiting(rig.agent.borrow().state(), id));
-    assert_eq!(rig.draft(), "hello");
+    assert_eq!(rig.draft(), "again");
     assert_eq!(rig.notice(), None);
 }
 
 #[test]
-fn a_builtin_outcome_opens_a_picker_the_permissions_panel_or_quits() {
-    for (builtin, check) in [
+fn a_builtin_outcome_opens_a_picker_config_the_permissions_panel_or_quits() {
+    for (outcome, check) in [
         (
-            Builtin::OpenPicker(UiPicker::Themes),
+            Outcome::Picker(UiPicker::Themes),
             (|rig: &Rig| rig.ui.borrow().select(picker_open).is_some()) as fn(&Rig) -> bool,
         ),
-        (Builtin::OpenPermissions, |rig| {
+        (Outcome::Config(vec![]), |rig| {
+            rig.ui.borrow().select(config_open)
+        }),
+        (Outcome::Permissions, |rig| {
             rig.ui.borrow().select(permissions_open)
         }),
-        (Builtin::Exit, |rig| rig.ui.borrow().select(quit)),
+        (Outcome::Exit, |rig| rig.ui.borrow().select(quit)),
     ] {
         let mut rig = Rig::new();
         rig.publish(|_| {});
-        let id = rig.submit("/builtin");
-        let refocus = rig.publish(|session| {
-            session
-                .live_mut()
-                .set_submission(id, Ok(AcceptedSubmission::Builtin(builtin.clone())))
-        });
-        assert!(check(&rig), "{builtin:?}");
-        assert!(refocus, "{builtin:?}");
+        rig.submit("/builtin");
+        let refocus = rig.accept(outcome.clone());
+        assert!(check(&rig), "{outcome:?}");
+        assert!(refocus, "{outcome:?}");
     }
 }
 
@@ -253,13 +264,9 @@ fn a_builtin_outcome_opens_a_picker_the_permissions_panel_or_quits() {
 fn accepting_clear_clears_the_draft_and_sends_no_command() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    let id = rig.submit("/clear");
+    rig.submit("/clear");
 
-    rig.publish(|session| {
-        session
-            .live_mut()
-            .set_submission(id, Ok(AcceptedSubmission::Builtin(Builtin::NewSession)))
-    });
+    rig.accept(Outcome::NewSession);
 
     assert_eq!(rig.draft(), "");
     let turn = Shared::default();
@@ -274,17 +281,10 @@ fn accepting_clear_clears_the_draft_and_sends_no_command() {
 fn a_builtin_does_not_open_over_a_prompt_that_arrived_meanwhile() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    let id = rig.submit("/theme");
+    rig.submit("/theme");
 
-    rig.publish(|session| {
-        asking(session);
-        session.live_mut().set_submission(
-            id,
-            Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(
-                UiPicker::Themes,
-            ))),
-        )
-    });
+    rig.publish(asking);
+    rig.accept(Outcome::Picker(UiPicker::Themes));
 
     assert_eq!(rig.ui.borrow().select(picker_open), None);
 }
@@ -313,14 +313,12 @@ fn restored_turns_land_ahead_of_the_draft_and_are_acknowledged_once() {
 fn a_settling_publish_clears_the_draft_before_its_restorations_land() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    let id = rig.submit("hello");
+    rig.submit("hello");
 
-    rig.publish(|session| {
-        rejected_turn(session, "old");
-        session
-            .live_mut()
-            .set_submission(id, Ok(AcceptedSubmission::UserTurn));
-    });
+    rig.fixture
+        .live
+        .edit_for_test(|session| rejected_turn(session, "old"));
+    rig.accept(Outcome::UserTurn);
 
     assert_eq!(rig.draft(), "old", "settle first, then restore");
     let acks = rig
@@ -335,15 +333,11 @@ fn a_settling_publish_clears_the_draft_before_its_restorations_land() {
 fn restorations_wait_while_a_submission_awaits_and_land_after_it_settles() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    let id = rig.submit("hello");
+    rig.submit("hello");
 
     rig.publish(|session| rejected_turn(session, "old"));
     assert_eq!(rig.draft(), "hello", "held while awaiting");
-    rig.publish(|session| {
-        session
-            .live_mut()
-            .set_submission(id, Ok(AcceptedSubmission::UserTurn))
-    });
+    rig.accept(Outcome::UserTurn);
 
     assert_eq!(rig.draft(), "old");
 }
@@ -463,6 +457,26 @@ fn a_reply_settling_with_the_session_unchanged_keeps_the_hold_over_an_open_turn(
 }
 
 #[test]
+fn a_refused_cancel_releases_the_hold_over_a_turn_that_keeps_running() {
+    let mut rig = Rig::new();
+    rig.publish(|session| {
+        session
+            .turns_mut_for_test()
+            .push(turn_of(TurnStatus::Streaming))
+    });
+    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
+    assert!(rig.agent.borrow_mut().cancel(None));
+    rig.sent.try_recv().unwrap();
+    rig.answer(Reply::Rejected {
+        reason: Rejection::TurnMoved,
+    });
+
+    rig.observe();
+
+    assert_eq!(rig.hold(), None);
+}
+
+#[test]
 fn a_reply_settling_with_the_session_unchanged_releases_a_hold_over_a_finalized_turn() {
     let mut rig = Rig::new();
     rig.publish(|session| {
@@ -525,7 +539,7 @@ fn a_reply_that_arrives_after_the_link_closed_does_not_lapse_the_closed_link_err
     agent_closed(&rig.agent, &rig.ui, &rig.composer, &Shared::default());
     rig.sent.reply_to(
         held,
-        crate::agent::protocol::Reply::Failed {
+        Reply::Failed {
             message: "late".into(),
         },
     );
@@ -601,13 +615,12 @@ fn a_child_publish_with_no_failures_does_not_report_the_root_batch_again() {
 fn a_rejected_submission_is_not_recorded_in_history() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    let id = rig.submit("rejected");
-
-    rig.publish(|session| {
-        session
-            .live_mut()
-            .set_submission(id, Err(AgentError::Other("no".into())))
+    rig.submit("rejected");
+    rig.answer(Reply::Failed {
+        message: "no".into(),
     });
+
+    rig.observe();
 
     assert_eq!(rig.draft(), "rejected");
     rig.composer.borrow_mut().edit("", 0);
@@ -618,16 +631,9 @@ fn a_rejected_submission_is_not_recorded_in_history() {
 fn an_accepted_built_in_typed_in_the_composer_is_recorded_like_any_turn() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    let id = rig.submit("/help");
+    rig.submit("/help");
 
-    rig.publish(|session| {
-        session.live_mut().set_submission(
-            id,
-            Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(
-                UiPicker::Help,
-            ))),
-        )
-    });
+    rig.accept(Outcome::Picker(UiPicker::Help));
 
     assert_eq!(rig.draft(), "");
     assert!(rig.composer.borrow_mut().older());
@@ -639,21 +645,13 @@ fn a_built_in_run_from_the_picker_leaves_the_draft_and_the_history_alone() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
     rig.composer.borrow_mut().edit("fix the parser", 14);
-    let id = rig
-        .agent
+    rig.agent
         .borrow_mut()
         .submit("/help".into(), SubmissionSource::Picker)
         .unwrap();
-    rig.sent();
+    rig.sent.try_recv().unwrap();
 
-    let refocus = rig.publish(|session| {
-        session.live_mut().set_submission(
-            id,
-            Ok(AcceptedSubmission::Builtin(Builtin::OpenPicker(
-                UiPicker::Help,
-            ))),
-        )
-    });
+    let refocus = rig.accept(Outcome::Picker(UiPicker::Help));
 
     assert!(!refocus, "nothing of the draft settled");
     assert_eq!(rig.draft(), "fix the parser");
@@ -668,15 +666,14 @@ fn a_built_in_run_from_the_picker_leaves_the_draft_and_the_history_alone() {
 fn a_restoration_held_while_a_submission_awaits_lands_ahead_of_the_draft_when_it_fails() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    let id = rig.submit("new draft");
+    rig.submit("new draft");
     rig.publish(|session| rejected_turn(session, "old"));
     assert_eq!(rig.draft(), "new draft", "held while awaiting");
 
-    rig.publish(|session| {
-        session
-            .live_mut()
-            .set_submission(id, Err(AgentError::Other("disk full".into())))
+    rig.answer(Reply::Failed {
+        message: "disk full".into(),
     });
+    rig.observe();
 
     assert_eq!(rig.draft(), "old\n\nnew draft");
 }
@@ -717,12 +714,11 @@ fn the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_shows_the_error_on
 fn the_agent_going_away_keeps_an_error_already_shown() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    let id = rig.submit("keep me");
-    rig.publish(|session| {
-        session
-            .live_mut()
-            .set_submission(id, Err(AgentError::Other("disk full".into())))
+    rig.submit("keep me");
+    rig.answer(Reply::Failed {
+        message: "disk full".into(),
     });
+    rig.observe();
     let turn = Shared::default();
     let before = selected_turn(&rig.agent, &rig.ui, &turn).summary;
     assert!(matches!(&before, TurnSummary::Error(text) if text.contains("disk full")));

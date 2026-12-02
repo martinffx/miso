@@ -848,7 +848,10 @@ fn request_replies(lines: &[LogLine]) -> HashMap<RequestId, Reply> {
         .map(|(id, seqs)| {
             let reply = match rejected.remove(&id) {
                 Some(reason) => Reply::Rejected { reason },
-                None => Reply::Accepted { seqs },
+                None => Reply::Accepted {
+                    seqs,
+                    outcome: None,
+                },
             };
             (id, reply)
         })

@@ -68,10 +68,9 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
         panic!("expected SubmitComposer")
     };
     harness.model.accept_published(
+        &harness.commands_rx,
         id,
-        crate::agent::protocol::AcceptedSubmission::Builtin(
-            crate::agent::protocol::Builtin::OpenPicker(crate::agent::protocol::UiPicker::Agents),
-        ),
+        crate::agent::protocol::Outcome::Picker(crate::agent::protocol::UiPicker::Agents),
     );
     assert_eq!(harness.model.composer_text(), "draft stays");
 

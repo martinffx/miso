@@ -2,18 +2,17 @@ use super::*;
 
 #[test]
 fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer() {
-    use crate::agent::protocol::{AcceptedSubmission, Builtin};
+    use crate::agent::protocol::Outcome;
     let (mut model, mut rx) = drained_model();
     model.publish(Session::default());
     let id = submit_pasted(&mut model, &mut rx, "/clear");
 
     let fresh = Session::default();
     model.publish_unsynced(fresh.clone());
-    model.update_published_unsynced(|session| {
-        session
-            .live_mut()
-            .set_submission(id, Ok(AcceptedSubmission::Builtin(Builtin::NewSession)))
-    });
+    rx.reply_to_submission(
+        id,
+        crate::ui::store::test_support::accepted(Outcome::NewSession),
+    );
     model.observe_session();
 
     assert_eq!(model.composer_text(), "");
@@ -217,16 +216,14 @@ fn republish_unrelated(model: &mut Runtime<FakeTerminal>, times: usize) {
 
 #[test]
 fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
-    use crate::agent::protocol::{AcceptedSubmission, Builtin, UiPicker};
+    use crate::agent::protocol::{Outcome, UiPicker};
 
     // A picker opens once; after it is closed, later frames do not reopen it.
     let (mut model, mut rx) = sink_model();
+    model.publish(Session::default());
     let id = submit_pasted(&mut model, &mut rx, "/help");
     let closed = rendered_picker(&mut model);
-    model.accept_published(
-        id,
-        AcceptedSubmission::Builtin(Builtin::OpenPicker(UiPicker::Help)),
-    );
+    accept(&mut model, &rx, id, Outcome::Picker(UiPicker::Help));
     assert_ne!(rendered_picker(&mut model), closed);
     send_key(&mut model, tuirealm::event::Key::Esc);
     let after_close = rendered_picker(&mut model);
@@ -236,7 +233,7 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
     // The permissions panel opens once.
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/permissions");
-    model.accept_published(id, AcceptedSubmission::Builtin(Builtin::OpenPermissions));
+    model.accept_published(&rx, id, Outcome::Permissions);
     assert!(model.permissions_open());
     model.ui.borrow_mut().dispatch(UiAction::ClosePermissions);
     republish_unrelated(&mut model, 3);
@@ -245,7 +242,7 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
     // /exit quits once.
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/exit");
-    model.accept_published(id, AcceptedSubmission::Builtin(Builtin::Exit));
+    model.accept_published(&rx, id, Outcome::Exit);
     assert!(model.quit());
     model.ui.borrow_mut().dispatch(UiAction::Quit(false));
     republish_unrelated(&mut model, 3);
@@ -254,7 +251,7 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
     // /clear clears the draft once; what the user types afterwards stays.
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/clear");
-    model.accept_published(id, AcceptedSubmission::Builtin(Builtin::NewSession));
+    model.accept_published(&rx, id, Outcome::NewSession);
     assert_eq!(model.composer_text(), "");
     type_text(&mut model, "fresh");
     republish_unrelated(&mut model, 3);

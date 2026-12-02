@@ -249,10 +249,9 @@ impl UiHarness {
         assert_eq!(text, "/permissions");
         let submission_id = *submission_id;
         self.model.accept_published(
+            &self.commands_rx,
             submission_id,
-            crate::agent::protocol::AcceptedSubmission::Builtin(
-                crate::agent::protocol::Builtin::OpenPermissions,
-            ),
+            crate::agent::protocol::Outcome::Permissions,
         );
     }
 
@@ -273,16 +272,13 @@ impl UiHarness {
         assert_eq!(text, "/config");
         let submission_id = *submission_id;
         self.model.accept_published(
+            &self.commands_rx,
             submission_id,
-            crate::agent::protocol::AcceptedSubmission::Builtin(
-                crate::agent::protocol::Builtin::OpenConfig(vec![
-                    crate::agent::protocol::ProviderEntry {
-                        provider: crate::config::ProviderKind::OpenAi,
-                        status: CredentialStatus::Available,
-                        current: true,
-                    },
-                ]),
-            ),
+            crate::agent::protocol::Outcome::Config(vec![crate::agent::protocol::ProviderEntry {
+                provider: crate::config::ProviderKind::OpenAi,
+                status: CredentialStatus::Available,
+                current: true,
+            }]),
         );
     }
 

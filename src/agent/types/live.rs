@@ -1,8 +1,6 @@
 //! State that exists only while a Session is live. Never written to a Session Log.
 
-use crate::agent::protocol::{
-    AcceptedSubmission, AgentError, DecisionRejection, PreparationFailure, SubmissionId,
-};
+use crate::agent::protocol::{AgentError, DecisionRejection, PreparationFailure};
 use crate::agent::types::{ItemId, Session};
 use crate::config::ConfigState;
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
@@ -26,20 +24,11 @@ pub enum PromptFailure {
     Question(AgentError),
 }
 
-/// How the Agent answered one submission. The UI acts on it once, when `id` is the one it awaits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubmissionOutcome {
-    pub id: SubmissionId,
-    pub result: Result<AcceptedSubmission, AgentError>,
-}
-
 /// Live-only state carried by a Session in a `#[serde(skip)]` field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveState {
     /// A copy of the loop's active mode id, set by the loop. Empty until the loop first publishes.
     mode: Arc<str>,
-    /// The Agent's answer to the latest submission, replaced whole.
-    submission: Option<Arc<SubmissionOutcome>>,
     /// The last error, replaced whole and cleared on the next submit.
     error: Option<Arc<AgentError>>,
     /// Why the last user turn's context could not be prepared; goes with `pending_restorations`.
@@ -65,7 +54,6 @@ impl Same for LiveState {
     fn same(&self, other: &Self) -> bool {
         let LiveState {
             mode,
-            submission,
             error,
             preparation_failures,
             preparation_epoch,
@@ -76,7 +64,6 @@ impl Same for LiveState {
         } = self;
         let LiveState {
             mode: other_mode,
-            submission: other_submission,
             error: other_error,
             preparation_failures: other_preparation_failures,
             preparation_epoch: other_preparation_epoch,
@@ -87,7 +74,6 @@ impl Same for LiveState {
         } = other;
         preparation_epoch == other_preparation_epoch
             && mode.same(other_mode)
-            && submission.same(other_submission)
             && error.same(other_error)
             && same_vec(preparation_failures, other_preparation_failures)
             && same_map(tool_progress, other_tool_progress)
@@ -102,10 +88,6 @@ impl Same for LiveState {
 impl LiveState {
     pub fn mode(&self) -> &str {
         &self.mode
-    }
-
-    pub fn submission(&self) -> Option<&Arc<SubmissionOutcome>> {
-        self.submission.as_ref()
     }
 
     pub fn error(&self) -> Option<&Arc<AgentError>> {
@@ -222,14 +204,6 @@ impl LiveState {
         };
         let child = &mut self.children[index].1;
         child.live_mut().set_error(error);
-    }
-
-    pub(crate) fn set_submission(
-        &mut self,
-        id: SubmissionId,
-        result: Result<AcceptedSubmission, AgentError>,
-    ) {
-        self.submission = Some(Arc::new(SubmissionOutcome { id, result }));
     }
 
     pub(crate) fn set_error(&mut self, error: AgentError) {

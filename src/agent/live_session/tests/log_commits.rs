@@ -472,7 +472,8 @@ async fn a_request_holds_its_commits_and_writes_them_as_one_batch_with_its_id() 
     assert_eq!(
         reply,
         crate::agent::protocol::Reply::Accepted {
-            seqs: own[1].seq..=own.last().unwrap().seq
+            seqs: own[1].seq..=own.last().unwrap().seq,
+            outcome: None,
         }
     );
 }
@@ -515,7 +516,7 @@ async fn a_request_that_starts_a_new_session_is_answered_accepted_before_its_log
 
     let answered = receiver.await.unwrap();
     assert!(
-        matches!(answered, crate::agent::protocol::Reply::Accepted { ref seqs } if !seqs.is_empty()),
+        matches!(answered, crate::agent::protocol::Reply::Accepted { ref seqs, .. } if !seqs.is_empty()),
         "{answered:?}"
     );
     assert_eq!(live.reply_for(request_id), Some(answered));

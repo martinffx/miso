@@ -59,6 +59,22 @@ impl RootCommands {
         self.send_command(Command::request(self.root, action))
     }
 
+    /// Like `send`, returning the receiver of the request's reply.
+    pub(crate) fn request(
+        &self,
+        action: Action,
+    ) -> tokio::sync::oneshot::Receiver<miso::agent::protocol::Reply> {
+        let (reply, receiver) = miso::agent::protocol::ReplySender::channel();
+        self.send_command(Command::Request {
+            request_id: Uuid::new_v4(),
+            session_id: self.root,
+            reply,
+            action,
+        })
+        .unwrap();
+        receiver
+    }
+
     /// Sends `action` to Session `session_id`, such as the Session `/clear` replaced the root with.
     pub(crate) fn send_to(&self, session_id: Uuid, action: Action) -> Result<(), String> {
         self.send_command(Command::request(session_id, action))

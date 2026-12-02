@@ -1,9 +1,7 @@
 //! `Same` for a Session: a clone is the same, and a change to any one field is not.
 
 use super::*;
-use crate::agent::protocol::{
-    AcceptedSubmission, AgentError, PreparationFailure, PreparationFailureReason,
-};
+use crate::agent::protocol::{AgentError, PreparationFailure, PreparationFailureReason};
 use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::agent::types::{apply_certain_decider, apply_decider};
 use crate::agent::types::{apply_model, apply_reasoning_effort, apply_settings};
@@ -154,13 +152,6 @@ fn changing_any_single_field_makes_the_pair_not_same() {
         (
             "live.config",
             Box::new(|s| s.live_mut().set_config(live::test_config_state())),
-        ),
-        (
-            "live.submission",
-            Box::new(|s| {
-                s.live_mut()
-                    .set_submission(Uuid::new_v4(), Ok(AcceptedSubmission::UserTurn))
-            }),
         ),
         (
             "live.error",

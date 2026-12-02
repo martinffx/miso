@@ -1,8 +1,6 @@
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::projection::prompt_projection_with_limits;
-use crate::agent::protocol::{
-    AcceptedSubmission, Action, AgentError, Builtin, Command, SubmissionId,
-};
+use crate::agent::protocol::{Action, AgentError, Command, Outcome};
 mod active_choice;
 mod assistant_turns;
 mod child_run;
@@ -608,7 +606,6 @@ async fn begin_fresh_session(
     work: &mut Work,
     settings: &CallSettings,
     rules: &LoopRules,
-    requester: SubmissionId,
     stage: CallStage,
 ) -> Result<(), AgentError> {
     // The /clear request is put aside so the Interrupted turn and the children's writes reach
@@ -618,13 +615,10 @@ async fn begin_fresh_session(
     work.stop(live, StopPoint::NewSession(stage)).await?;
     drain_children(role.root_subagents_mut(), live, rules).await?;
     live.resume_request(suspended);
+    // Beginning the new Session settles the request, so its outcome is recorded first.
+    live.record_outcome(Outcome::NewSession);
     live.begin_new_session(settings.clone()).await;
     activate_session_rules(rules, live.session());
-    record_submission(
-        live,
-        requester,
-        Ok(AcceptedSubmission::Builtin(Builtin::NewSession)),
-    );
     Ok(())
 }
 
@@ -717,30 +711,18 @@ async fn dispatch_command<P>(
                 applied.settle(live, work, call);
             }
         }
-        Action::SubmitComposer {
-            submission_id,
-            text,
-        } => {
+        Action::SubmitComposer { text, .. } => {
             let activity = if idle {
                 TurnActivity::of(live.session(), work, call)
             } else {
                 TurnActivity::Running
             };
-            match handle_submission(env, choice, live, work, submission_id, &text, activity).await?
-            {
+            match handle_submission(env, choice, live, work, &text, activity).await? {
                 SubmissionStep::Handled => {}
                 SubmissionStep::NewSession => {
                     call.drop_startup();
-                    begin_fresh_session(
-                        role,
-                        live,
-                        work,
-                        choice.settings(),
-                        env.rules,
-                        submission_id,
-                        stage,
-                    )
-                    .await?;
+                    begin_fresh_session(role, live, work, choice.settings(), env.rules, stage)
+                        .await?;
                     if !idle {
                         return Ok(Next::Abandon);
                     }
@@ -844,15 +826,6 @@ impl TurnActivity {
             Self::Running
         }
     }
-}
-
-/// Records the answer to a submission where the UI reads it.
-fn record_submission(
-    live: &mut LiveSession,
-    submission_id: SubmissionId,
-    result: Result<AcceptedSubmission, AgentError>,
-) {
-    live.change(|draft| draft.live_mut().set_submission(submission_id, result));
 }
 
 /// What the loop does once the calls of a response have all settled.
