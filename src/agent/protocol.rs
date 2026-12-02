@@ -263,7 +263,7 @@ pub enum SubmissionError {
     BuiltinTakesNoArguments(String),
 }
 
-/// What an accepted submission became.
+/// What an accepted submission became, or what a Cancel restored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// Ordinary input or a Skill request, enqueued as a User Turn.
@@ -281,6 +281,8 @@ pub enum Outcome {
     Picker(UiPicker),
     /// Open the Permissions panel.
     Permissions,
+    /// A Cancel restored these User Turns' input: only the Client that cancelled inserts them.
+    Restored { turn_ids: Vec<TurnId> },
 }
 
 /// Errors that can occur in the agent loop.
