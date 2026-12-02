@@ -25,7 +25,7 @@ pub(crate) use prompt_queue::{
 pub(crate) use prompts::{
     ReplyOutcome, prompt_head, question_failure, sessions_waiting, waiting_kind,
 };
-pub(crate) use replies::{Settled, replies_settled};
+pub(crate) use replies::{PromptFailure, Settled, replies_settled};
 pub(crate) use submission::{AwaitingSubmission, SubmissionSource};
 pub(crate) use submission::{awaiting, is_awaiting, pending_model};
 

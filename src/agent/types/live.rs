@@ -1,6 +1,6 @@
 //! State that exists only while a Session is live. Never written to a Session Log.
 
-use crate::agent::protocol::{AgentError, DecisionRejection, PreparationFailure};
+use crate::agent::protocol::{AgentError, PreparationFailure, SubmissionId};
 use crate::agent::types::{ItemId, Session};
 use crate::config::ConfigState;
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
@@ -8,20 +8,37 @@ use crate::tool::context::ToolProgress;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Names the prompt a failure belongs to: one tool item in one Session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PromptKey {
-    pub session_id: Uuid,
-    pub tool_item_id: ItemId,
+/// A change to a Session's live state: emitted on a draft, applied by `Session::apply_live`,
+/// never logged. Children join as their writer converts.
+#[derive(Debug, Clone)]
+pub(crate) enum LiveChange {
+    /// The loop's active mode id.
+    Mode(String),
+    /// The saved config and its overrides.
+    Config(Arc<ConfigState>),
+    /// The last error; `None` clears it.
+    Error(Option<AgentError>),
+    /// Why a submission's context could not be prepared. Tagged by the submission, so a repeated
+    /// identical batch for a new submission is still a new one to the UI. An empty batch clears
+    /// the last one.
+    PreparationFailed {
+        submission_id: SubmissionId,
+        failures: Vec<PreparationFailure>,
+    },
 }
 
-/// Why the Agent did not apply what the user answered on a prompt. The prompt keeps waiting.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PromptFailure {
-    /// A manual decision on a call was not applied.
-    Decision(DecisionRejection),
-    /// A reply to a question was not applied.
-    Question(AgentError),
+impl LiveState {
+    pub(crate) fn apply(&mut self, change: &LiveChange) {
+        match change {
+            LiveChange::Mode(mode) => self.set_mode(mode),
+            LiveChange::Config(config) => self.set_config(config.clone()),
+            LiveChange::Error(error) => self.apply_error(error.as_ref()),
+            LiveChange::PreparationFailed {
+                submission_id,
+                failures,
+            } => self.set_preparation_failures(*submission_id, failures.clone()),
+        }
+    }
 }
 
 /// Live-only state carried by a Session in a `#[serde(skip)]` field.
@@ -31,16 +48,11 @@ pub struct LiveState {
     mode: Arc<str>,
     /// The last error, replaced whole and cleared on the next submit.
     error: Option<Arc<AgentError>>,
-    /// Why the last user turn's context could not be prepared; goes with `pending_restorations`.
-    preparation_failures: imbl::Vector<PreparationFailure>,
-    /// Counts the batches of preparation failures published, so a repeated identical batch is
-    /// still a new one to the UI.
-    preparation_epoch: u64,
+    /// Why the last user turn's context could not be prepared, and the submission it was for;
+    /// goes with `pending_restorations`.
+    preparation: Option<(SubmissionId, imbl::Vector<PreparationFailure>)>,
     /// The latest progress of each running tool, pruned when the tool settles.
     tool_progress: imbl::HashMap<ItemId, Arc<ToolProgress>>,
-    /// Decisions and question replies the Agent did not apply, replaced whole per prompt. The UI
-    /// acts when an entry's pointer changes; the Agent prunes it when the item stops waiting.
-    prompt_failures: imbl::HashMap<PromptKey, Arc<PromptFailure>>,
     /// The saved config and its overrides, root only; the loop sets it and a new Session keeps it.
     config: Option<Arc<ConfigState>>,
     /// The latest Session of each child, root only, in launch order (a map keyed by the random
@@ -55,29 +67,29 @@ impl Same for LiveState {
         let LiveState {
             mode,
             error,
-            preparation_failures,
-            preparation_epoch,
+            preparation,
             tool_progress,
-            prompt_failures,
             config,
             children,
         } = self;
         let LiveState {
             mode: other_mode,
             error: other_error,
-            preparation_failures: other_preparation_failures,
-            preparation_epoch: other_preparation_epoch,
+            preparation: other_preparation,
             tool_progress: other_tool_progress,
-            prompt_failures: other_prompt_failures,
             config: other_config,
             children: other_children,
         } = other;
-        preparation_epoch == other_preparation_epoch
-            && mode.same(other_mode)
+        mode.same(other_mode)
             && error.same(other_error)
-            && same_vec(preparation_failures, other_preparation_failures)
+            && match (preparation, other_preparation) {
+                (None, None) => true,
+                (Some((id, failures)), Some((other_id, other_failures))) => {
+                    id == other_id && same_vec(failures, other_failures)
+                }
+                _ => false,
+            }
             && same_map(tool_progress, other_tool_progress)
-            && same_map(prompt_failures, other_prompt_failures)
             && config.same(other_config)
             && same_vec_by(children, other_children, |(id, a), (other_id, b)| {
                 id == other_id && a.same(b)
@@ -94,20 +106,21 @@ impl LiveState {
         self.error.as_ref()
     }
 
-    pub fn preparation_failures(&self) -> &imbl::Vector<PreparationFailure> {
-        &self.preparation_failures
+    /// The failures of the last batch, empty when none.
+    pub fn preparation_failures(&self) -> imbl::Vector<PreparationFailure> {
+        self.preparation
+            .as_ref()
+            .map(|(_, failures)| failures.clone())
+            .unwrap_or_default()
     }
 
-    pub fn preparation_epoch(&self) -> u64 {
-        self.preparation_epoch
+    /// The submission the last batch of preparation failures was for.
+    pub fn preparation_submission(&self) -> Option<SubmissionId> {
+        self.preparation.as_ref().map(|(id, _)| *id)
     }
 
     pub fn tool_progress(&self) -> &imbl::HashMap<ItemId, Arc<ToolProgress>> {
         &self.tool_progress
-    }
-
-    pub fn prompt_failures(&self) -> &imbl::HashMap<PromptKey, Arc<PromptFailure>> {
-        &self.prompt_failures
     }
 
     pub fn config(&self) -> Option<&Arc<ConfigState>> {
@@ -150,20 +163,9 @@ impl LiveState {
         }
     }
 
-    pub(crate) fn fail_prompt(&mut self, key: PromptKey, failure: PromptFailure) {
-        self.prompt_failures.insert(key, Arc::new(failure));
-    }
-
-    pub(crate) fn prune_prompt_failure(&mut self, key: PromptKey) {
-        if self.prompt_failures.contains_key(&key) {
-            self.prompt_failures.remove(&key);
-        }
-    }
-
     /// Records the latest Session of a child: appended on first sight, so the order is the launch
     /// order, and replaced after that. A settled child never goes back to running, so a late
-    /// version of one that has settled is dropped. A refusal of one of the child's approvals is
-    /// pruned once the child no longer lists the call as waiting.
+    /// version of one that has settled is dropped.
     pub(crate) fn put_child(&mut self, child: Session) {
         let id = child.id();
         let settled = |session: &Session| session.delegation().is_some_and(|d| d.is_settled());
@@ -171,22 +173,6 @@ impl LiveState {
             Some(index) => {
                 if settled(&self.children[index].1) && !settled(&child) {
                     return;
-                }
-                let stale = |key: &PromptKey, failure: &Arc<PromptFailure>| {
-                    key.session_id == id
-                        && matches!(**failure, PromptFailure::Decision(_))
-                        && !child
-                            .awaiting_approvals()
-                            .iter()
-                            .any(|tool| tool.id() == key.tool_item_id)
-                };
-                if self
-                    .prompt_failures
-                    .iter()
-                    .any(|(key, failure)| stale(key, failure))
-                {
-                    self.prompt_failures
-                        .retain(|key, failure| !stale(key, failure));
                 }
                 // A child that is the same as the stored one keeps the stored pointer.
                 if !self.children[index].1.same(&child) {
@@ -206,33 +192,27 @@ impl LiveState {
         child.live_mut().set_error(error);
     }
 
+    /// Installs a fresh error pointer every time, because the UI detects a new error by pointer
+    /// and a repeated identical one is still new; clearing no error is a no-op.
+    fn apply_error(&mut self, error: Option<&AgentError>) {
+        match error {
+            Some(error) => self.error = Some(Arc::new(error.clone())),
+            None if self.error.is_some() => self.error = None,
+            None => {}
+        }
+    }
+
     pub(crate) fn set_error(&mut self, error: AgentError) {
         self.error = Some(Arc::new(error));
     }
 
-    pub(crate) fn set_preparation_failures(&mut self, failures: Vec<PreparationFailure>) {
-        if !failures.is_empty() {
-            self.preparation_epoch += 1;
-        }
-        self.preparation_failures = failures.into_iter().collect();
-    }
-
-    /// Drops the last error. A child never submits, so its next provider call clears it instead.
-    pub(crate) fn clear_error(&mut self) {
-        self.error = None;
-    }
-
-    /// Clears what belongs to the previous submit: the error, the preparation failures and the
-    /// prompt failures. A refusal for a call that never waited (or that the root cannot see)
-    /// has no settling to prune it, so the next submit does.
-    pub(crate) fn clear_submit_outcome(&mut self) {
-        self.error = None;
-        if !self.preparation_failures.is_empty() {
-            self.preparation_failures.clear();
-        }
-        if !self.prompt_failures.is_empty() {
-            self.prompt_failures.clear();
-        }
+    pub(crate) fn set_preparation_failures(
+        &mut self,
+        submission_id: SubmissionId,
+        failures: Vec<PreparationFailure>,
+    ) {
+        self.preparation =
+            (!failures.is_empty()).then(|| (submission_id, failures.into_iter().collect()));
     }
 
     /// A fresh Session keeps the mode and the config; everything else starts empty.
@@ -288,15 +268,101 @@ mod tests {
     }
 
     #[test]
+    fn a_live_change_sets_the_mode_and_the_config() {
+        let state = test_config_state();
+        let session = Session::default()
+            .apply_live(&LiveChange::Mode("plan".into()))
+            .apply_live(&LiveChange::Config(state.clone()));
+
+        assert_eq!(session.live().mode(), "plan");
+        assert!(Arc::ptr_eq(session.live().config().unwrap(), &state));
+    }
+
+    #[test]
+    fn a_live_change_the_session_already_holds_leaves_it_the_same() {
+        let state = test_config_state();
+        let session = Session::default()
+            .apply_live(&LiveChange::Mode("plan".into()))
+            .apply_live(&LiveChange::Config(state.clone()));
+
+        assert!(
+            session
+                .apply_live(&LiveChange::Mode("plan".into()))
+                .same(&session)
+        );
+        assert!(
+            session
+                .apply_live(&LiveChange::Config(state))
+                .same(&session)
+        );
+        assert!(
+            !session
+                .apply_live(&LiveChange::Mode("build".into()))
+                .same(&session)
+        );
+    }
+
+    #[test]
+    fn an_error_live_change_sets_and_clears_the_error_and_a_repeat_is_a_new_error() {
+        let boom = || LiveChange::Error(Some(AgentError::Other("boom".into())));
+        let session = Session::default().apply_live(&boom());
+
+        assert_eq!(session.live().error().unwrap().to_string(), "boom");
+        assert!(!session.apply_live(&boom()).same(&session));
+        let other = LiveChange::Error(Some(AgentError::Other("other".into())));
+        assert!(!session.apply_live(&other).same(&session));
+        let cleared = session.apply_live(&LiveChange::Error(None));
+        assert!(cleared.live().error().is_none());
+        let empty = Session::default();
+        assert!(empty.apply_live(&LiveChange::Error(None)).same(&empty));
+    }
+
+    #[test]
+    fn a_preparation_failed_live_change_tags_the_batch_and_an_empty_batch_clears_it() {
+        use crate::agent::protocol::PreparationFailureReason;
+        let id = SubmissionId::new_v4();
+        let failed = |submission_id, failures| LiveChange::PreparationFailed {
+            submission_id,
+            failures,
+        };
+        let failure = || PreparationFailure {
+            token: "@missing".into(),
+            reason: PreparationFailureReason::UnknownSkill,
+        };
+        let session = Session::default().apply_live(&failed(id, vec![failure()]));
+
+        assert_eq!(session.live().preparation_submission(), Some(id));
+        assert_eq!(session.live().preparation_failures().len(), 1);
+        let next = session.apply_live(&failed(SubmissionId::new_v4(), vec![failure()]));
+        assert_ne!(next.live().preparation_submission(), Some(id));
+        let cleared = session.apply_live(&failed(id, Vec::new()));
+        assert_eq!(cleared.live().preparation_submission(), None);
+        assert!(cleared.live().preparation_failures().is_empty());
+    }
+
+    #[test]
+    fn an_emitted_live_change_reaches_the_draft_session_and_logs_nothing() {
+        let mut draft = crate::agent::types::event::SessionDraft::new(Session::default());
+
+        draft.emit(LiveChange::Mode("plan".into()));
+
+        assert_eq!(draft.session().live().mode(), "plan");
+        assert!(draft.events().is_empty());
+    }
+
+    #[test]
     fn serializing_a_session_never_writes_live_state() {
         let mut session = Session::default();
         let live = session.live_mut();
         live.set_mode("plan-mode-marker");
         live.set_error(AgentError::Other("error-marker".into()));
-        live.set_preparation_failures(vec![PreparationFailure {
-            token: "token-marker".into(),
-            reason: crate::agent::protocol::PreparationFailureReason::MissingFile,
-        }]);
+        live.set_preparation_failures(
+            Uuid::new_v4(),
+            vec![PreparationFailure {
+                token: "token-marker".into(),
+                reason: crate::agent::protocol::PreparationFailureReason::MissingFile,
+            }],
+        );
 
         let json = serde_json::to_string(&session).unwrap();
 
@@ -324,22 +390,6 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_failure_is_replaced_whole_per_prompt_and_pruned() {
-        let mut live = LiveState::default();
-        let key = PromptKey {
-            session_id: Uuid::new_v4(),
-            tool_item_id: ItemId::new_v4(),
-        };
-        live.fail_prompt(key, PromptFailure::Decision(DecisionRejection::NotWaiting));
-        let first = live.prompt_failures()[&key].clone();
-        live.fail_prompt(key, PromptFailure::Decision(DecisionRejection::NotWaiting));
-
-        assert!(!Arc::ptr_eq(&first, &live.prompt_failures()[&key]));
-        live.prune_prompt_failure(key);
-        assert!(live.prompt_failures().is_empty());
-    }
-
-    #[test]
     fn a_new_session_keeps_the_mode_and_drops_the_rest() {
         let mut live = LiveState::default();
         live.set_mode("plan");
@@ -349,50 +399,6 @@ mod tests {
 
         assert_eq!(live.mode(), "plan");
         assert!(live.error().is_none());
-    }
-
-    #[test]
-    fn the_next_submit_clears_prompt_failures() {
-        let mut live = LiveState::default();
-        live.fail_prompt(
-            PromptKey {
-                session_id: Uuid::new_v4(),
-                tool_item_id: ItemId::new_v4(),
-            },
-            PromptFailure::Decision(DecisionRejection::NotWaiting),
-        );
-        live.clear_submit_outcome();
-        assert!(live.prompt_failures().is_empty());
-    }
-
-    #[test]
-    fn clearing_the_error_keeps_the_other_outcomes() {
-        let mut live = LiveState::default();
-        live.set_error(AgentError::Other("boom".into()));
-        live.fail_prompt(
-            PromptKey {
-                session_id: Uuid::new_v4(),
-                tool_item_id: ItemId::new_v4(),
-            },
-            PromptFailure::Decision(DecisionRejection::NotWaiting),
-        );
-        live.clear_error();
-        assert!(live.error().is_none());
-        assert_eq!(live.prompt_failures().len(), 1);
-    }
-
-    #[test]
-    fn a_new_session_drops_prompt_failures() {
-        let mut live = LiveState::default();
-        live.fail_prompt(
-            PromptKey {
-                session_id: Uuid::new_v4(),
-                tool_item_id: ItemId::new_v4(),
-            },
-            PromptFailure::Question(AgentError::Other("x".into())),
-        );
-        live.reset_for_new_session();
-        assert!(live.prompt_failures().is_empty());
     }
 
     #[test]
@@ -473,24 +479,5 @@ mod tests {
         let (_, listed) = &live.children()[0];
         assert_eq!(listed.live().error().unwrap().to_string(), "boom");
         assert!(!listed.same(&child));
-    }
-
-    #[test]
-    fn a_refusal_of_a_childs_approval_is_pruned_when_the_child_stops_waiting() {
-        let parent = Session::default();
-        let child = child_session(&parent);
-        let item = ItemId::new_v4();
-        let key = PromptKey {
-            session_id: child.id(),
-            tool_item_id: item,
-        };
-        let mut live = LiveState::default();
-        live.put_child(child.clone());
-        live.fail_prompt(key, PromptFailure::Decision(DecisionRejection::NotWaiting));
-
-        // The child does not list the call as waiting, so the refusal has nothing to refer to.
-        live.put_child(child);
-
-        assert!(live.prompt_failures().is_empty());
     }
 }

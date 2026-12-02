@@ -174,7 +174,7 @@ fn a_published_error_or_failure_notice_survives_a_publish_that_appends_a_turn() 
     rig.publish(|session| {
         session
             .live_mut()
-            .set_preparation_failures(batch("@missing"))
+            .set_preparation_failures(uuid::Uuid::new_v4(), batch("@missing"))
     });
     let notice = TurnSummary::Error("@missing: file not found".into());
     assert_eq!(rig.shown(), notice);
@@ -193,7 +193,7 @@ fn a_live_error_wins_over_a_preparation_failure_from_the_same_publish_or_from_a_
             .set_error(AgentError::Other("boom".into()));
         session
             .live_mut()
-            .set_preparation_failures(batch("@missing"));
+            .set_preparation_failures(uuid::Uuid::new_v4(), batch("@missing"));
     });
     assert_eq!(rig.shown(), boom);
     rig.publish(|session| {
@@ -211,7 +211,9 @@ fn a_live_error_wins_over_a_preparation_failure_from_the_same_publish_or_from_a_
     });
     rig.publish(|session| {
         let mut child = Session::default();
-        child.live_mut().set_preparation_failures(batch("@child"));
+        child
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), batch("@child"));
         session.live_mut().put_child(child);
     });
     assert_eq!(rig.shown(), boom);

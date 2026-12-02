@@ -2,7 +2,6 @@ use super::harness::{ChannelProvider, HoldTool, LoopHarness, seed};
 use super::tool_call_assembly::ToolCallAssembly;
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
-use crate::agent::protocol::DecisionRejection;
 use crate::agent::types::ItemId;
 use crate::agent::types::ToolItemStatus;
 use crate::agent::types::Turn;
@@ -67,23 +66,16 @@ impl Provider for HoldToolCallProvider {
     }
 }
 
-/// The decision rejection the Agent published for one prompt, if any.
-pub(super) fn rejection_of(
-    session: &crate::agent::types::Session,
-    owner: uuid::Uuid,
-    tool_item_id: ItemId,
-) -> Option<DecisionRejection> {
-    use crate::agent::types::{PromptFailure, PromptKey};
-    match session
-        .live()
-        .prompt_failures()
-        .get(&PromptKey {
-            session_id: owner,
-            tool_item_id,
-        })
-        .map(|failure| &**failure)
-    {
-        Some(PromptFailure::Decision(reason)) => Some(*reason),
+/// Waits for the reply to a request and returns why it was rejected, if it was.
+pub(super) async fn rejection_of(
+    receiver: tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply>,
+) -> Option<crate::agent::types::event::Rejection> {
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(3), receiver)
+        .await
+        .expect("a reply arrives")
+        .expect("the reply is sent");
+    match reply {
+        crate::agent::protocol::Reply::Rejected { reason } => Some(reason),
         _ => None,
     }
 }

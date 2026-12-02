@@ -2,7 +2,7 @@
 //! and the selectors over them.
 
 use super::UiState;
-use crate::agent::protocol::{ProviderEntry, UiPicker};
+use crate::agent::protocol::ProviderStatus;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +45,7 @@ pub(crate) enum PickerRequest {
     Models,
     Modes,
     Themes,
-    Providers(Arc<Vec<ProviderEntry>>),
+    Providers(Arc<Vec<ProviderStatus>>),
 }
 
 impl PickerRequest {
@@ -59,20 +59,6 @@ impl PickerRequest {
             Self::Modes => PickerKind::Modes,
             Self::Themes => PickerKind::Themes,
             Self::Providers(_) => PickerKind::Providers,
-        }
-    }
-}
-
-impl From<UiPicker> for PickerRequest {
-    fn from(picker: UiPicker) -> Self {
-        match picker {
-            UiPicker::Commands => Self::Commands,
-            UiPicker::Help => Self::Help,
-            UiPicker::Models => Self::Models,
-            UiPicker::Providers(entries) => Self::Providers(Arc::new(entries)),
-            UiPicker::Themes => Self::Themes,
-            UiPicker::Modes => Self::Modes,
-            UiPicker::Agents => Self::Agents,
         }
     }
 }
@@ -134,7 +120,7 @@ pub(crate) fn picker_keys(state: &UiState) -> Vec<PickerKey> {
 }
 
 /// Selector: the providers the Providers picker lists.
-pub(crate) fn picker_providers(state: &UiState) -> Option<Arc<Vec<ProviderEntry>>> {
+pub(crate) fn picker_providers(state: &UiState) -> Option<Arc<Vec<ProviderStatus>>> {
     match &state.picker.open {
         Some(PickerRequest::Providers(entries)) => Some(entries.clone()),
         _ => None,

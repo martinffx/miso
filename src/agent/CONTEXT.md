@@ -201,6 +201,10 @@ _Avoid_: Event (a live runtime signal), Live Delta, domain event.
 A streaming change to a Live Session (an Assistant Turn started, response or reasoning text appended, tool progress) that is published but never logged.
 _Avoid_: Session Event, Event.
 
+**Live Change**:
+A change to a Session's live state (mode, config, error, preparation failures, started children), emitted and applied like a Live Delta and never logged.
+_Avoid_: Session Event, Live Delta.
+
 **Decider**:
 A side-effect-free function (no IO, no mutation) that checks a change against the Session's invariants and returns the Session Events for it, or a rejection. It may mint ids and timestamps, which travel in the events, so replay stays deterministic.
 _Avoid_: Mutator, handler, reducer.
@@ -218,7 +222,7 @@ A Client-generated id on every request, kept with its effect in the Session Log,
 _Avoid_: Idempotency key, command id.
 
 **Composer Submission**:
-One exact raw Composer text value with a correlation ID. The Agent resolves it once into ordinary user input, an explicit Skill request, or a built-in (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/config`, `/permissions`, `/clear`, `/quit`). Only the first two create a User Turn.
+One exact raw Composer text value with a correlation ID. The Agent resolves it once into ordinary user input, an explicit Skill request, or a built-in it acts on (`/provider`, `/config`, `/clear`, `/quit`). Only the first two create a User Turn. The pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, a bare `/`) resolve in the Client and are not submitted.
 _Avoid_: Enqueue, prepared message, UI-parsed command.
 
 ## Operational Rules

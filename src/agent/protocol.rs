@@ -1,4 +1,4 @@
-use crate::agent::types::event::Rejection;
+pub use crate::agent::types::event::Rejection;
 use crate::agent::types::{
     ApprovalNote, AssistantTurnUpdateError, ItemId, ToolItemUpdateError, TurnId, UserMessage,
     UserTurnUpdateError,
@@ -210,42 +210,28 @@ pub enum DecisionRejection {
     RulesRefused,
 }
 
-/// The UI picker a built-in asks for.
-// review-decision: UiPicker (including the UI-only Themes) lives in the Agent protocol — the Agent resolves all slash text, so the shared Agent/UI contract names the pickers it relays. Reconsider if a non-TUI client consumes the protocol.
+/// One provider with its credential status: plain data the Client lists in its Providers picker
+/// and Config Panel; the UI never sees `crate::provider`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UiPicker {
-    Commands,
-    Help,
-    Models,
-    Providers(Vec<ProviderEntry>),
-    Themes,
-    Modes,
-    Agents,
-}
-
-/// One provider as the Provider Picker lists it; the UI never sees `crate::provider`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderEntry {
-    pub provider: crate::config::ProviderKind,
+pub struct ProviderStatus {
+    pub kind: crate::config::ProviderKind,
     pub status: crate::auth::CredentialStatus,
     /// The provider the active Model ID names.
     pub current: bool,
 }
 
-/// A built-in the Agent executes or relays instead of creating a User Turn.
+/// A built-in the Agent executes instead of creating a User Turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Builtin {
-    OpenPicker(UiPicker),
-    /// `/provider`: the Agent answers with the Providers picker, or refuses mid-turn.
-    /// Never acknowledged as itself.
+    /// `/provider`: the Agent answers with the provider list, or refuses mid-turn.
     ChooseProvider,
-    /// `/config`: open the Config Panel. Carries the Provider list the panel shows, as the
-    /// Providers picker does. Not a picker: it is a mounted panel with its own keys.
-    OpenConfig(Vec<ProviderEntry>),
-    /// Open the Permissions panel. Not a picker: it is a mounted panel with its own keys.
-    OpenPermissions,
+    /// `/config`: the Agent answers with the provider list the Config Panel shows.
+    OpenConfig,
     NewSession,
     Exit,
+    /// A built-in that only opens Client UI (`/help`, `/model`, `/theme`, `/mode`, `/agents`,
+    /// `/permissions`, a bare `/`). A Client resolves it itself; one sent here changes nothing.
+    ClientOnly,
 }
 
 /// Why a Composer submission could not be resolved into input the Agent acts on.
@@ -272,15 +258,10 @@ pub enum Outcome {
     NewSession,
     /// `/quit`: the UI exits.
     Exit,
-    /// `/provider`: open the Providers picker.
-    Providers(Vec<ProviderEntry>),
-    /// `/config`: open the Config Panel with the Provider list it shows.
-    Config(Vec<ProviderEntry>),
-    // T9 resolves these two in the Client and deletes them.
-    /// A built-in picker other than Providers.
-    Picker(UiPicker),
-    /// Open the Permissions panel.
-    Permissions,
+    /// `/provider`: the providers the Client lists in its Providers picker.
+    Providers(Vec<ProviderStatus>),
+    /// `/config`: the providers the Client's Config Panel shows.
+    Config(Vec<ProviderStatus>),
     /// A Cancel restored these User Turns' input: only the Client that cancelled inserts them.
     Restored { turn_ids: Vec<TurnId> },
 }

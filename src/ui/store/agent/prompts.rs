@@ -2,17 +2,16 @@
 //! first waited, and what the Session does not state: the decisions and replies already sent, the
 //! questions declined with nobody to hear it, and the failure text of a question the Agent did
 //! not apply (including one the UI makes when the Agent is gone). Gated steps update it when the
-//! prompts or the prompt failures moved; the new-Session step clears it.
+//! prompts moved or a refused decision or answer settled; the new-Session step clears it.
 
 use super::prompt_queue::{
     ItemState, Owner, PromptHead, PromptQueue, WaitingKind, waiting_sessions,
 };
-use super::{AgentState, AgentStore, agent_gone};
+use super::{AgentState, AgentStore, PromptFailure, agent_gone};
 use crate::agent::protocol::{Action, Decision, QuestionId, QuestionResponse};
 use crate::agent::question::QuestionReply;
-use crate::agent::types::{ItemId, PromptFailure, PromptKey};
+use crate::agent::types::ItemId;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 /// What the Agent Store knows of the prompts.
 #[derive(Debug, Clone, Default)]
@@ -23,9 +22,6 @@ pub(super) struct Prompts {
     silenced: bool,
     /// The failure text of each question the Agent did not apply, until it is sent again.
     failures: HashMap<ItemId, String>,
-    /// The prompt failures already offered, by prompt. Not reset by a new Session: an entry the
-    /// new root does not list is dropped on the next offer.
-    reported: HashMap<PromptKey, Arc<PromptFailure>>,
 }
 
 impl Prompts {
@@ -99,51 +95,22 @@ impl AgentStore {
 
     /// Forgets every waiting prompt, sent mark, dismissal and failure, as a new Session starts.
     pub(crate) fn clear_prompts(&mut self) {
-        let reported = std::mem::take(&mut self.state.prompts.reported);
-        self.state.prompts = Prompts {
-            reported,
-            ..Prompts::default()
-        };
+        self.state.prompts = Prompts::default();
     }
 
-    /// The prompt failures of the pinned root and its children not offered before, each applied:
-    /// a rejected decision or a failed reply is no longer sent, and a failed reply keeps its
-    /// text. The root's refusal of a child's approval and the child's own rejection can name the
-    /// same prompt; the root's entry wins. An entry is offered once, when its pointer differs
-    /// from the one handled, so frames that see it again or skip versions neither repeat nor lose
-    /// it.
-    pub(crate) fn take_prompt_failures(&mut self) -> Vec<(PromptKey, Arc<PromptFailure>)> {
-        let AgentState { root, prompts, .. } = &mut self.state;
-        let Some(root) = root.as_ref() else {
-            return Vec::new();
-        };
-        let live = root.live();
-        let mut offered = HashMap::new();
-        for (key, failure) in live.prompt_failures().iter().chain(
-            live.children()
-                .iter()
-                .flat_map(|(_, child)| child.live().prompt_failures().iter()),
-        ) {
-            offered.entry(*key).or_insert(failure);
-        }
-        prompts.reported.retain(|key, _| offered.contains_key(key));
-        let mut fresh = Vec::new();
-        for (key, failure) in offered {
-            if prompts
-                .reported
-                .get(&key)
-                .is_some_and(|handled| Arc::ptr_eq(handled, failure))
-            {
-                continue;
+    /// Offers again each prompt a `Rejected` reply names: a refused decision or answer is no
+    /// longer sent, and a refused answer keeps the reason as its failure text.
+    pub(crate) fn reopen_prompts(&mut self, failures: &[PromptFailure]) {
+        let prompts = &mut self.state.prompts;
+        for failure in failures {
+            match failure {
+                PromptFailure::Decision { tool_item_id, .. } => prompts.queue.reject(*tool_item_id),
+                PromptFailure::Answer { id, reason } => {
+                    prompts.queue.reject(id.tool_item_id);
+                    prompts.failures.insert(id.tool_item_id, reason.to_string());
+                }
             }
-            prompts.reported.insert(key, Arc::clone(failure));
-            prompts.queue.reject(key.tool_item_id);
-            if let PromptFailure::Question(error) = &**failure {
-                prompts.failures.insert(key.tool_item_id, error.to_string());
-            }
-            fresh.push((key, Arc::clone(failure)));
         }
-        fresh
     }
 
     /// Sends the user's `decision` for call `id`, scoped to the session that owns the head, and

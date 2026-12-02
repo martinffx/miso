@@ -12,21 +12,21 @@
 //! and calls it. The predicates and the moves they return are private to it.
 
 use crate::agent::protocol::{
-    DecisionRejection, Outcome, PreparationFailure, PreparationFailureReason, ProviderEntry,
-    QuestionId, Reply, UiPicker,
+    Outcome, PreparationFailure, PreparationFailureReason, ProviderStatus, QuestionId, Reply,
 };
-use crate::agent::types::{PromptFailure, Session};
-use crate::identity::{Same, same_map, same_vec, same_vec_by};
+use crate::agent::types::Session;
+use crate::agent::types::event::Rejection;
+use crate::identity::{Same, same_vec, same_vec_by};
 use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::{
-    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, Settled, WaitingKind, is_awaiting, prompt_head,
-    waiting_kind,
+    AGENT_COMMAND_CHANNEL_CLOSED_ERROR, PromptFailure, Settled, WaitingKind, is_awaiting,
+    prompt_head, waiting_kind,
 };
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, TurnAction, TurnInputs, TurnState, TurnSummary, selected_turn,
     write_turn,
 };
-use crate::ui::store::ui::{UiAction, config_open, permissions_open};
+use crate::ui::store::ui::{PickerRequest, UiAction, config_open};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -132,21 +132,6 @@ fn restore(previous: Option<&Session>, now: &Session, settled: bool) -> bool {
     settled || restorations(previous, now)
 }
 
-/// Prompt failures step: the root's prompt failures or the children moved.
-fn prompt_failures(previous: Option<&Session>, now: &Session) -> bool {
-    moved(
-        previous,
-        now,
-        |s| s.live().prompt_failures().clone(),
-        same_map,
-    ) || moved(
-        previous,
-        now,
-        |s| s.live().children().clone(),
-        children_same,
-    )
-}
-
 /// Error step, first half: the preparation batch (the root's epoch and failures, or a child)
 /// moved.
 fn preparation(previous: Option<&Session>, now: &Session) -> bool {
@@ -155,12 +140,9 @@ fn preparation(previous: Option<&Session>, now: &Session) -> bool {
         now,
         |s| {
             let live = s.live();
-            (
-                live.preparation_epoch(),
-                live.preparation_failures().clone(),
-            )
+            (live.preparation_submission(), live.preparation_failures())
         },
-        |(epoch, failures), (other, others)| epoch == other && same_vec(failures, others),
+        |(id, failures), (other, others)| id == other && same_vec(failures, others),
     ) || moved(
         previous,
         now,
@@ -198,9 +180,11 @@ pub(super) fn observe(
     let Some(session) = agent.borrow().select(Session::clone) else {
         let mut refocus = false;
         settle_submission(settled.submission, agent, ui, composer, &mut refocus);
+        apply_prompt_failures(&settled.prompt_failures, agent, ui);
         return refocus;
     };
     if observed.as_ref().is_some_and(|seen| seen.same(&session)) {
+        apply_prompt_failures(&settled.prompt_failures, agent, ui);
         release_hold(settled.moved, &session, ui);
         let mut refocus = false;
         if settle_submission(settled.submission, agent, ui, composer, &mut refocus) {
@@ -214,7 +198,7 @@ pub(super) fn observe(
 
 /// Applies a published root that is not the one last applied, running each named step whose slice
 /// moved, in order: new-Session reset, Checklist, agents, prompt queue, settle, restorations,
-/// prompt failures, error and pending model, hold release. Returns whether the keyboard is to be
+/// refused prompts, error and pending model, hold release. Returns whether the keyboard is to be
 /// given again to whoever has it (a new Session, a settled draft, a panel opened).
 fn apply(
     previous: Option<&Session>,
@@ -247,9 +231,7 @@ fn apply(
     if restore(previous, session, submission_settled) {
         restore_step(session, agent, composer);
     }
-    if prompt_failures(previous, session) {
-        apply_prompt_failures(agent, ui);
-    }
+    apply_prompt_failures(&settled.prompt_failures, agent, ui);
     let inputs_moved = turn_inputs(previous, session);
     apply_error(previous, session, inputs_moved, agent, ui);
     release_hold(reply_settled || inputs_moved, session, ui);
@@ -434,15 +416,10 @@ fn finish_accepted(
         None | Some(Outcome::UserTurn | Outcome::NewSession | Outcome::Restored { .. }) => {}
         Some(Outcome::Providers(entries)) => {
             if !prompt_active {
-                let picker = UiPicker::Providers(entries);
                 ui.borrow_mut()
-                    .dispatch(UiAction::OpenPicker(picker.into()));
-            }
-        }
-        Some(Outcome::Picker(picker)) => {
-            if !prompt_active {
-                ui.borrow_mut()
-                    .dispatch(UiAction::OpenPicker(picker.into()));
+                    .dispatch(UiAction::OpenPicker(PickerRequest::Providers(Arc::new(
+                        entries,
+                    ))));
             }
         }
         Some(Outcome::Config(providers)) => {
@@ -450,27 +427,13 @@ fn finish_accepted(
                 open_config(ui, providers, refocus);
             }
         }
-        Some(Outcome::Permissions) => {
-            if !prompt_active {
-                open_permissions(ui, refocus);
-            }
-        }
         Some(Outcome::Exit) => ui.borrow_mut().dispatch(UiAction::Quit(true)),
     }
     true
 }
 
-fn open_permissions(ui: &Shared<UiStore>, refocus: &mut bool) {
-    if ui.borrow().select(permissions_open) {
-        return;
-    }
-    close_picker(ui);
-    ui.borrow_mut().dispatch(UiAction::OpenPermissions);
-    *refocus = true;
-}
-
 /// Opens the Config Prompt in the prompt band, or hands an open one the fresh providers.
-fn open_config(ui: &Shared<UiStore>, providers: Vec<ProviderEntry>, refocus: &mut bool) {
+fn open_config(ui: &Shared<UiStore>, providers: Vec<ProviderStatus>, refocus: &mut bool) {
     let was_open = ui.borrow().select(config_open);
     if !was_open {
         close_picker(ui);
@@ -479,24 +442,29 @@ fn open_config(ui: &Shared<UiStore>, providers: Vec<ProviderEntry>, refocus: &mu
     *refocus |= !was_open;
 }
 
-/// Offers a prompt again for each decision or reply the Agent did not apply. The handled failure
-/// pointers are the cursor.
-fn apply_prompt_failures(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
+/// Offers a prompt again for each decision or answer the Agent refused in a `Rejected` reply, and
+/// tells the user why.
+fn apply_prompt_failures(
+    failures: &[PromptFailure],
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+) {
+    if failures.is_empty() {
+        return;
+    }
     // Which question the user saw before the failures reopened any of them.
     let shown = shown_question_id(agent);
-    let fresh = agent.borrow_mut().take_prompt_failures();
-    for (key, failure) in fresh {
-        match &*failure {
-            PromptFailure::Decision(reason) => show_failure(agent, ui, rejection_wording(*reason)),
-            PromptFailure::Question(error) => {
+    agent.borrow_mut().reopen_prompts(failures);
+    for failure in failures {
+        match failure {
+            PromptFailure::Decision { reason, .. } => {
+                show_failure(agent, ui, rejection_wording(reason));
+            }
+            PromptFailure::Answer { id, reason } => {
                 // Tells the user why a question was not answered when it was not the one shown
                 // before its failure was applied; the Agent Store already offers it again.
-                let id = QuestionId {
-                    session_id: key.session_id,
-                    tool_item_id: key.tool_item_id,
-                };
-                if shown != Some(id) {
-                    let message = format!("the answer was not applied: {error}");
+                if shown != Some(*id) {
+                    let message = format!("the answer was not applied: {reason}");
                     show_failure(agent, ui, message);
                 }
             }
@@ -505,15 +473,13 @@ fn apply_prompt_failures(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
 }
 
 /// A decision the Agent did not apply leaves its call as it was; the user is told why.
-fn rejection_wording(reason: DecisionRejection) -> String {
+fn rejection_wording(reason: &Rejection) -> String {
     match reason {
-        DecisionRejection::AlreadyDecided => {
-            "that call was already decided and can no longer be changed"
-        }
-        DecisionRejection::NotWaiting => "that call is no longer waiting for a decision",
-        DecisionRejection::RulesRefused => {
+        Rejection::AlreadyDecided => "that call was already decided and can no longer be changed",
+        Rejection::RulesRefused => {
             "the rules for this call could not be added: the decision was not applied"
         }
+        _ => "that call is no longer waiting for a decision",
     }
     .to_owned()
 }
@@ -563,18 +529,20 @@ fn report_preparation_failures(
     let mut reported = false;
     for owner in std::iter::once(session).chain(session.live().children().iter().map(|(_, c)| c)) {
         let live = owner.live();
-        let epoch = live.preparation_epoch();
-        let reported_epoch = ui
+        let Some(submission_id) = live.preparation_submission() else {
+            continue;
+        };
+        let known = ui
             .borrow()
             .select(|state| state.turn.preparation.get(&owner.id()).copied());
-        if live.preparation_failures().is_empty() || reported_epoch == Some(epoch) {
+        if live.preparation_failures().is_empty() || known == Some(submission_id) {
             continue;
         }
         dispatch_turn(
             ui,
             TurnAction::PreparationReported {
                 owner: owner.id(),
-                epoch,
+                submission_id,
             },
         );
         let failures: Vec<_> = live.preparation_failures().iter().cloned().collect();

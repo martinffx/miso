@@ -239,6 +239,7 @@ fn enter_while_a_submission_awaits_leaves_the_picker_open() {
         &fixture.agent,
         &fixture.ui,
         &Shared::default(),
+        &fixture.composer,
         "hello".to_string(),
         SubmissionSource::Picker,
     );

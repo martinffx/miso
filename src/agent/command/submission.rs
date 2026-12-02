@@ -3,7 +3,7 @@
 //! Text is parsed once here; callers receive a typed outcome and never
 //! re-inspect the string or command names.
 
-use crate::agent::protocol::{Builtin, SubmissionError, UiPicker};
+use crate::agent::protocol::{Builtin, SubmissionError};
 use crate::agent::types::{SkillRequest, UserMessage};
 use crate::skills::SkillCatalog;
 
@@ -30,9 +30,7 @@ pub fn resolve_submission(
         return Err(SubmissionError::Blank);
     }
     match recognize(text) {
-        RecognizedSlash::Empty => Ok(ResolvedSubmission::Builtin(Builtin::OpenPicker(
-            UiPicker::Commands,
-        ))),
+        RecognizedSlash::Empty => Ok(ResolvedSubmission::Builtin(Builtin::ClientOnly)),
         RecognizedSlash::Command(resolved) if !resolved.args.trim().is_empty() => Err(
             SubmissionError::BuiltinTakesNoArguments(resolved.command.name.into()),
         ),
@@ -63,14 +61,14 @@ pub fn resolve_submission(
 
 fn builtin_for(id: SlashCommandId) -> Builtin {
     match id {
-        SlashCommandId::Help => Builtin::OpenPicker(UiPicker::Help),
-        SlashCommandId::Model => Builtin::OpenPicker(UiPicker::Models),
+        SlashCommandId::Help
+        | SlashCommandId::Model
+        | SlashCommandId::Theme
+        | SlashCommandId::Mode
+        | SlashCommandId::Agents
+        | SlashCommandId::Permissions => Builtin::ClientOnly,
         SlashCommandId::Provider => Builtin::ChooseProvider,
-        SlashCommandId::Theme => Builtin::OpenPicker(UiPicker::Themes),
-        SlashCommandId::Mode => Builtin::OpenPicker(UiPicker::Modes),
-        SlashCommandId::Agents => Builtin::OpenPicker(UiPicker::Agents),
-        SlashCommandId::Permissions => Builtin::OpenPermissions,
-        SlashCommandId::Config => Builtin::OpenConfig(Vec::new()),
+        SlashCommandId::Config => Builtin::OpenConfig,
         SlashCommandId::Clear => Builtin::NewSession,
         SlashCommandId::Quit => Builtin::Exit,
     }
@@ -123,16 +121,15 @@ mod tests {
     #[test]
     fn every_builtin_and_alias_maps_to_its_command() {
         use Builtin::*;
-        use UiPicker::*;
         for (text, expected) in [
-            ("/help", OpenPicker(Help)),
-            ("/model", OpenPicker(Models)),
+            ("/help", ClientOnly),
+            ("/model", ClientOnly),
             ("/provider", ChooseProvider),
-            ("/theme", OpenPicker(Themes)),
-            ("/mode", OpenPicker(Modes)),
-            ("/agents", OpenPicker(Agents)),
-            ("/permissions", OpenPermissions),
-            ("/config", OpenConfig(Vec::new())),
+            ("/theme", ClientOnly),
+            ("/mode", ClientOnly),
+            ("/agents", ClientOnly),
+            ("/permissions", ClientOnly),
+            ("/config", OpenConfig),
             ("/clear", NewSession),
             ("/quit", Exit),
             ("/exit", Exit),
@@ -161,13 +158,13 @@ mod tests {
     }
 
     #[test]
-    fn bare_slash_opens_the_command_picker() {
-        assert_eq!(builtin("/"), Builtin::OpenPicker(UiPicker::Commands));
+    fn bare_slash_is_a_client_only_built_in() {
+        assert_eq!(builtin("/"), Builtin::ClientOnly);
     }
 
     #[test]
     fn builtin_wins_over_same_name_skill_and_skill_prefix_selects_the_skill() {
-        assert_eq!(builtin("/help"), Builtin::OpenPicker(UiPicker::Help));
+        assert_eq!(builtin("/help"), Builtin::ClientOnly);
         let Ok(ResolvedSubmission::UserInput(message)) = resolve("/skill:help") else {
             panic!("/skill:help should resolve to the skill");
         };

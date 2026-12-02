@@ -112,7 +112,7 @@ async fn a_batch_that_fails_to_serialise_is_final_for_the_log() {
         error.to_string().contains("no longer being saved"),
         "{error}"
     );
-    live.change(|draft| draft.live_mut().clear_error());
+    live.change(|draft| draft.emit(crate::agent::types::LiveChange::Error(None)));
     let mut draft = live.draft();
     add_finished_user_turn(&mut draft, "three");
     assert!(matches!(live.commit(draft), Err(LogError::Poisoned)));

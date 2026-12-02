@@ -28,15 +28,15 @@ fn saved(state: &mut ConfigState, mutate: impl FnOnce(&mut crate::config::SavedD
     state.saved = Arc::new(saved);
 }
 
-fn providers() -> Vec<ProviderEntry> {
+fn providers() -> Vec<ProviderStatus> {
     vec![
-        ProviderEntry {
-            provider: ProviderKind::OpenAi,
+        ProviderStatus {
+            kind: ProviderKind::OpenAi,
             status: CredentialStatus::Available,
             current: true,
         },
-        ProviderEntry {
-            provider: ProviderKind::OpenRouter,
+        ProviderStatus {
+            kind: ProviderKind::OpenRouter,
             status: CredentialStatus::Missing {
                 hint: "set OPENROUTER_API_KEY".into(),
             },

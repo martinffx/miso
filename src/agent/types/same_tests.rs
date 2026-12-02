@@ -53,13 +53,6 @@ fn with_live_entries() -> Session {
             data: None,
         },
     );
-    busy.live_mut().fail_prompt(
-        PromptKey {
-            session_id: Uuid::new_v4(),
-            tool_item_id: ItemId::new_v4(),
-        },
-        PromptFailure::Question(AgentError::Config("x".into())),
-    );
     busy
 }
 
@@ -160,11 +153,13 @@ fn changing_any_single_field_makes_the_pair_not_same() {
         (
             "live.preparation_failures",
             Box::new(|s| {
-                s.live_mut()
-                    .set_preparation_failures(vec![PreparationFailure {
+                s.live_mut().set_preparation_failures(
+                    Uuid::nil(),
+                    vec![PreparationFailure {
                         token: "t".into(),
                         reason: PreparationFailureReason::MissingFile,
-                    }])
+                    }],
+                )
             }),
         ),
         (
@@ -176,18 +171,6 @@ fn changing_any_single_field_makes_the_pair_not_same() {
                         text: "p".into(),
                         data: None,
                     },
-                )
-            }),
-        ),
-        (
-            "live.prompt_failures",
-            Box::new(|s| {
-                s.live_mut().fail_prompt(
-                    PromptKey {
-                        session_id: Uuid::new_v4(),
-                        tool_item_id: ItemId::new_v4(),
-                    },
-                    PromptFailure::Question(AgentError::Config("x".into())),
                 )
             }),
         ),
@@ -677,16 +660,6 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
             Box::new(|s| s.live_mut().prune_tool_progress(ItemId::new_v4())),
         ),
         (
-            "prune an absent prompt failure",
-            with_live_entries(),
-            Box::new(|s| {
-                s.live_mut().prune_prompt_failure(PromptKey {
-                    session_id: Uuid::new_v4(),
-                    tool_item_id: ItemId::new_v4(),
-                })
-            }),
-        ),
-        (
             "clear empty tool progress",
             root(),
             Box::new(|s| s.live_mut().clear_tool_progress()),
@@ -694,7 +667,14 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
         (
             "clear the submit outcome when there is none",
             root(),
-            Box::new(|s| s.live_mut().clear_submit_outcome()),
+            Box::new(|s| {
+                *s = s.apply_live(&LiveChange::Error(None)).apply_live(
+                    &LiveChange::PreparationFailed {
+                        submission_id: Uuid::new_v4(),
+                        failures: Vec::new(),
+                    },
+                )
+            }),
         ),
         (
             "fail an unknown child",
