@@ -2,9 +2,11 @@
 use super::harness::{HoldTool, LoopHarness};
 use super::root_subagent_tests::ChildProvider;
 use super::submission_tests::{finished_call, pending_approval};
+use super::tests::rejection_of;
 use super::*;
 use crate::agent::protocol::Decision;
-use crate::agent::types::{PromptFailure, Turn, TurnStatus};
+use crate::agent::types::event::Rejection;
+use crate::agent::types::{Turn, TurnStatus};
 use crate::auth::CredentialStatus;
 use crate::config::ModelId;
 use crate::config::ProviderKind;
@@ -258,22 +260,6 @@ pub(super) fn calls(log: &CallLog) -> Vec<(&'static str, ModelId)> {
     log.lock().unwrap().clone()
 }
 
-/// Waits until the Agent rejects the decision for `tool_item_id`, whichever Session owns it.
-async fn decision_rejected(harness: &mut LoopHarness, tool_item_id: uuid::Uuid) {
-    harness
-        .session_until(|session| {
-            session
-                .live()
-                .prompt_failures()
-                .iter()
-                .any(|(key, failure)| {
-                    key.tool_item_id == tool_item_id
-                        && matches!(&**failure, PromptFailure::Decision(_))
-                })
-        })
-        .await;
-}
-
 #[tokio::test]
 async fn the_next_stream_after_a_switch_uses_the_new_provider_and_model() {
     let picked = model("openrouter/moonshotai/kimi-k3");
@@ -426,39 +412,39 @@ async fn cancel_abandons_a_stalled_resolution_and_other_commands_are_refused_mea
 
 #[tokio::test]
 async fn a_child_decision_sent_during_a_stalled_resolution_is_answered_not_dropped() {
-    let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    let s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     s.harness
         .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
     let tool_item_id = uuid::Uuid::new_v4();
-    s.harness.send_to(
+    let reply = s.harness.request_to(
         uuid::Uuid::new_v4(),
         Action::ToolApproval {
             tool_item_id,
             decision: Decision::Approve { note: None },
         },
     );
-    decision_rejected(&mut s.harness, tool_item_id).await;
+    assert!(rejection_of(reply).await.is_some());
 }
 
 #[tokio::test]
 async fn a_root_decision_sent_during_a_stalled_resolution_is_rejected_so_it_can_be_offered_again() {
-    let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    let s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     s.harness
         .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
     let tool_item_id = uuid::Uuid::new_v4();
-    s.harness.send(Action::ToolApproval {
+    let reply = s.harness.request(Action::ToolApproval {
         tool_item_id,
         decision: Decision::Approve { note: None },
     });
-    decision_rejected(&mut s.harness, tool_item_id).await;
+    assert_eq!(rejection_of(reply).await, Some(Rejection::NotWaiting));
 }
 
 #[tokio::test]
 async fn a_question_response_sent_during_a_stalled_resolution_is_refused_so_it_can_be_offered_again()
  {
-    let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    let s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     s.harness
         .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
     resolution_started(&s).await;
@@ -466,29 +452,19 @@ async fn a_question_response_sent_during_a_stalled_resolution_is_refused_so_it_c
         session_id: s.harness.id,
         tool_item_id: uuid::Uuid::new_v4(),
     };
-    s.harness.send(Action::QuestionResponse(
+    let reply = s.harness.request(Action::QuestionResponse(
         crate::agent::protocol::QuestionResponse {
             id,
             reply: crate::agent::question::QuestionReply::Declined {},
         },
     ));
-    let session = s
-        .harness
-        .session_until(|session| {
-            session
-                .live()
-                .prompt_failures()
-                .iter()
-                .any(|(key, failure)| {
-                    key.tool_item_id == id.tool_item_id
-                        && matches!(&**failure, PromptFailure::Question(_))
-                })
-        })
-        .await;
-    assert!(session.live().prompt_failures().iter().any(|(_, failure)| matches!(
-        &**failure,
-        PromptFailure::Question(error) if error.to_string().contains("a provider switch is in progress")
-    )));
+    let Some(Rejection::QuestionFailed(message)) = rejection_of(reply).await else {
+        panic!("the answer was not refused as a failed question");
+    };
+    assert!(
+        message.contains("a provider switch is in progress"),
+        "{message}"
+    );
 }
 
 #[tokio::test]

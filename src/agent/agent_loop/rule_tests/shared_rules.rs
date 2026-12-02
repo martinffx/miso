@@ -164,12 +164,6 @@ async fn rule_change_auto_approves_across_sessions() {
     for harness in [&mut root, &mut child] {
         harness
             .session_until(|event| {
-                // A rule's approval is not a user's decision, so nothing is ever rejected.
-                assert!(
-                    event.live().prompt_failures().is_empty(),
-                    "{:?}",
-                    event.live().prompt_failures()
-                );
                 // The approved call may already have run and moved the turn on by the time the
                 // view is read, so look for the call anywhere in the Session.
                 call_was_approved(event, "cargo test")

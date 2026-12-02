@@ -228,7 +228,7 @@ fn a_preparation_failure_notice_survives_a_turn_append() {
     model.update_published(|session| {
         session
             .live_mut()
-            .set_preparation_failures(preparation_failure())
+            .set_preparation_failures(uuid::Uuid::new_v4(), preparation_failure())
     });
     let shown = activity_text(&model);
     assert!(shown.starts_with("error: @missing"), "{shown}");
@@ -247,7 +247,7 @@ fn live_error_wins_over_a_preparation_failure_arriving_in_the_same_publish() {
             .set_error(crate::agent::protocol::AgentError::Other("boom".into()));
         session
             .live_mut()
-            .set_preparation_failures(preparation_failure());
+            .set_preparation_failures(uuid::Uuid::new_v4(), preparation_failure());
     });
     assert_eq!(activity_text(&model), "error: boom");
 
@@ -269,7 +269,7 @@ fn live_error_still_shows_when_a_child_publishes_a_preparation_failure() {
     let mut child = Session::default();
     child
         .live_mut()
-        .set_preparation_failures(preparation_failure());
+        .set_preparation_failures(uuid::Uuid::new_v4(), preparation_failure());
     model.publish_child(child);
 
     assert_eq!(activity_text(&model), "error: boom");
@@ -330,4 +330,45 @@ fn a_steering_reply_ending_after_the_hold_releases_probes_git_again() {
     std::thread::sleep(Duration::from_millis(100));
 
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_refused_child_decision_shows_its_failure_and_does_not_hold_a_later_turn_interrupted() {
+    let mut harness = UiHarness::new();
+    harness.root(streaming_root());
+    let item = uuid::Uuid::new_v4();
+    let child = harness.waiting_child(vec![simple_call(item, "child call")]);
+    harness.ctrl_c();
+    assert_eq!(activity_text(&harness.model), "interrupted");
+
+    harness.decide(Decision::Approve { note: None });
+    harness.commands();
+    harness.fail_prompt(
+        child,
+        item,
+        crate::agent::types::event::Rejection::UnknownSession,
+    );
+    let frame = harness.frame();
+    assert!(
+        frame.contains("that call is no longer waiting for a decision"),
+        "{frame}"
+    );
+
+    // The child's call settles and the cancelled turn settles; the user submits again and a new
+    // turn streams.
+    harness.clear_waiting(child);
+    replace_turns(
+        &mut harness.model,
+        vec![assistant_turn("par", TurnStatus::Interrupted)],
+    );
+    harness.model.submit_composer("again".into());
+    replace_turns(
+        &mut harness.model,
+        vec![
+            assistant_turn("par", TurnStatus::Interrupted),
+            assistant_turn("fresh", TurnStatus::Streaming),
+        ],
+    );
+
+    assert_eq!(activity_text(&harness.model), "⠋ working...");
 }

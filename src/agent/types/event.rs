@@ -14,9 +14,9 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
-    Accumulation, AssistantTurn, CallSettings, Item, ItemId, LiveState, RawSession, ReasoningItem,
-    ReasoningItemStatus, ResponseItem, RestoredUserTurn, RunOutcome, Session, SessionKind,
-    SettleError, Text, Turn, TurnHeader, TurnId,
+    Accumulation, AssistantTurn, CallSettings, Item, ItemId, LiveChange, LiveState, RawSession,
+    ReasoningItem, ReasoningItemStatus, ResponseItem, RestoredUserTurn, RunOutcome, Session,
+    SessionKind, SettleError, Text, Turn, TurnHeader, TurnId,
 };
 use crate::agent::shell_permissions::ShellRules;
 use crate::agent::todo::TodoItem;
@@ -514,6 +514,14 @@ impl Session {
         Ok(next)
     }
 
+    /// Applies one live change to a copy of this Session. Nothing here is logged; a value the
+    /// Session already holds keeps its pointer.
+    pub(crate) fn apply_live(&self, change: &LiveChange) -> Session {
+        let mut next = self.clone();
+        next.live.apply(change);
+        next
+    }
+
     /// The Session's durable fields as a JSON value, for comparing Sessions by value (a replayed
     /// Session shares no pointers with the live one).
     #[cfg(any(debug_assertions, test))]
@@ -730,6 +738,11 @@ impl SessionDraft {
             delta: delta.clone(),
         });
         Ok(())
+    }
+
+    /// Applies a live change in memory: published with the commit, never logged.
+    pub(crate) fn emit(&mut self, change: LiveChange) {
+        self.session = self.session.apply_live(&change);
     }
 
     pub(crate) fn live_mut(&mut self) -> &mut LiveState {

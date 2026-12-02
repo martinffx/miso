@@ -80,9 +80,7 @@ fn a_refused_reply_reopens_the_question_and_shows_the_error() {
     harness.fail_prompt(
         root,
         tool_item_id,
-        PromptFailure::Question(crate::agent::protocol::AgentError::Other(
-            "could not save".into(),
-        )),
+        crate::agent::types::event::Rejection::QuestionFailed("could not save".into()),
     );
 
     let frame = harness.frame();
@@ -105,9 +103,7 @@ fn a_failed_question_reply_is_shown_once_across_many_frames_and_resubmitting_add
     harness.fail_prompt(
         root,
         tool_item_id,
-        PromptFailure::Question(crate::agent::protocol::AgentError::Other(
-            "could not save".into(),
-        )),
+        crate::agent::types::event::Rejection::QuestionFailed("could not save".into()),
     );
     assert!(harness.frame().contains("could not save"));
 
@@ -283,9 +279,7 @@ fn a_refused_reply_for_a_question_no_longer_shown_tells_the_user_and_keeps_its_a
     harness.fail_prompt(
         root,
         first,
-        PromptFailure::Question(crate::agent::protocol::AgentError::Other(
-            "disk full".into(),
-        )),
+        crate::agent::types::event::Rejection::QuestionFailed("disk full".into()),
     );
 
     let frame = harness.frame();

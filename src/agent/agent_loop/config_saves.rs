@@ -8,6 +8,7 @@
 use super::send_error;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::AgentError;
+use crate::agent::types::LiveChange;
 use crate::agent::types::event::Rejection;
 use crate::config::{self, SavedDefaults, Setting, SettingKey};
 use std::collections::VecDeque;
@@ -116,5 +117,5 @@ pub(super) fn publish(live: &mut LiveSession, joined: Result<SaveOutcome, JoinEr
         }
         Err(message) => next.save_error = Some(Arc::new((key, message))),
     }
-    live.change(|draft| draft.live_mut().set_config(Arc::new(next)));
+    live.change(|draft| draft.emit(LiveChange::Config(Arc::new(next))));
 }

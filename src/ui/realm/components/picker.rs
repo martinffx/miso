@@ -646,6 +646,7 @@ impl Picker {
                     &self.agent,
                     &self.ui,
                     &self.turn,
+                    &self.composer,
                     text,
                     SubmissionSource::Picker,
                 );

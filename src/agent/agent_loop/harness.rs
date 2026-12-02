@@ -569,6 +569,15 @@ impl LoopHarness {
             .view
             .as_ref()
             .map_or(self.id, |view| view.observe().id());
+        self.request_to(session_id, action)
+    }
+
+    /// Like `request`, addressed to Session `session_id`, a child or one the loop does not know.
+    pub(super) fn request_to(
+        &self,
+        session_id: uuid::Uuid,
+        action: Action,
+    ) -> tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply> {
         let (reply, receiver) = crate::agent::protocol::ReplySender::channel();
         self.send_command(Command::Request {
             request_id: uuid::Uuid::new_v4(),

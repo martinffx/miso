@@ -1,6 +1,17 @@
 use super::*;
+use crate::agent::types::LiveChange;
 use crate::agent::types::apply_decider;
 use crate::agent::types::apply_model;
+
+/// What the Agent publishes on an accepted submission: no error, no preparation failures.
+fn clear_submit_outcome(session: &Session) -> Session {
+    session
+        .apply_live(&LiveChange::Error(None))
+        .apply_live(&LiveChange::PreparationFailed {
+            submission_id: uuid::Uuid::new_v4(),
+            failures: Vec::new(),
+        })
+}
 
 #[test]
 fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer() {
@@ -292,7 +303,7 @@ fn published_error_shows_until_it_is_cleared_by_the_next_submit() {
     model.update_published(|session| apply_model(session, "openai/other".parse().unwrap()));
     assert_eq!(model.turn_summary(), TurnSummary::Error("boom".into()));
 
-    model.update_published(|session| session.live_mut().clear_submit_outcome());
+    model.update_published(|session| *session = clear_submit_outcome(session));
     assert!(!matches!(model.turn_summary(), TurnSummary::Error(_)));
 }
 
@@ -302,12 +313,13 @@ fn published_preparation_failures_are_shown_once() {
         Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
     model.update_published(|session| {
-        session.live_mut().set_preparation_failures(vec![
-            crate::agent::protocol::PreparationFailure {
+        session.live_mut().set_preparation_failures(
+            uuid::Uuid::new_v4(),
+            vec![crate::agent::protocol::PreparationFailure {
                 token: "@missing".into(),
                 reason: crate::agent::protocol::PreparationFailureReason::MissingFile,
-            },
-        ])
+            }],
+        )
     });
     assert_eq!(
         model.turn_summary(),
@@ -327,12 +339,13 @@ fn a_published_failure_stays_shown_when_the_session_changes() {
         Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
     model.update_published(|session| {
-        session.live_mut().set_preparation_failures(vec![
-            crate::agent::protocol::PreparationFailure {
+        session.live_mut().set_preparation_failures(
+            uuid::Uuid::new_v4(),
+            vec![crate::agent::protocol::PreparationFailure {
                 token: "@missing".into(),
                 reason: crate::agent::protocol::PreparationFailureReason::MissingFile,
-            },
-        ])
+            }],
+        )
     });
     let shown = TurnSummary::Error("@missing: file not found".into());
     assert_eq!(model.turn_summary(), shown);
@@ -354,7 +367,11 @@ fn an_identical_failure_after_a_resubmit_is_shown_again_even_if_a_version_was_sk
     let mut model =
         Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
-    model.update_published(|session| session.live_mut().set_preparation_failures(failure()));
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), failure())
+    });
     assert_eq!(
         model.turn_summary(),
         TurnSummary::Error("@missing: file not found".into())
@@ -365,8 +382,10 @@ fn an_identical_failure_after_a_resubmit_is_shown_again_even_if_a_version_was_sk
     // The Agent clears the failures on submit and reports the same ones again; the UI only
     // ever sees the final version.
     model.update_published(|session| {
-        session.live_mut().clear_submit_outcome();
-        session.live_mut().set_preparation_failures(failure());
+        *session = clear_submit_outcome(session);
+        session
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), failure());
     });
     assert_eq!(
         model.turn_summary(),
@@ -431,15 +450,15 @@ fn failed_submission_unlocks_the_composer_and_shows_the_error_once() {
 }
 
 #[test]
-fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
-    use crate::agent::protocol::{Outcome, UiPicker};
+fn builtin_providers_config_exit_and_clear_act_exactly_once() {
+    use crate::agent::protocol::Outcome;
 
-    // A picker opens once; after it is closed, later frames do not reopen it.
+    // The providers picker opens once; after it is closed, later frames do not reopen it.
     let (mut model, mut rx) = sink_model();
     model.publish(Session::default());
-    let id = submit_pasted(&mut model, &mut rx, "/help");
+    let id = submit_pasted(&mut model, &mut rx, "/provider");
     let closed = rendered_picker(&mut model);
-    accept(&mut model, &rx, id, Outcome::Picker(UiPicker::Help));
+    accept(&mut model, &rx, id, Outcome::Providers(Vec::new()));
     assert_ne!(rendered_picker(&mut model), closed);
     send_key(&mut model, tuirealm::event::Key::Esc);
     let after_close = rendered_picker(&mut model);
@@ -448,8 +467,9 @@ fn builtin_picker_permissions_exit_and_clear_act_exactly_once() {
 
     // The permissions panel opens once.
     let (mut model, mut rx) = sink_model();
-    let id = submit_pasted(&mut model, &mut rx, "/permissions");
-    model.accept_published(&rx, id, Outcome::Permissions);
+    paste_text(&mut model, "/permissions");
+    send_key(&mut model, tuirealm::event::Key::Enter);
+    assert!(rx.try_recv().is_err());
     assert!(model.permissions_open());
     model.ui.borrow_mut().dispatch(UiAction::ClosePermissions);
     republish_unrelated(&mut model, 3);

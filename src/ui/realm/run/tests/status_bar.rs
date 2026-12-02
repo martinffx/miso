@@ -310,11 +310,11 @@ fn an_outcome_published_just_before_the_agent_closes_still_settles_the_submissio
     use crate::agent::protocol::Outcome;
     let (mut model, mut rx) = sink_model();
     model.publish(Session::default());
-    let id = submit_pasted(&mut model, &mut rx, "/permissions");
+    let id = submit_pasted(&mut model, &mut rx, "/config");
     // The Agent publishes the outcome and drops its end within one frame.
     rx.reply_to_submission(
         id,
-        crate::ui::store::test_support::accepted(Outcome::Permissions),
+        crate::ui::store::test_support::accepted(Outcome::Config(Vec::new())),
     );
     let publisher = model.publisher.take().unwrap();
     drop(publisher.live);
@@ -322,7 +322,7 @@ fn an_outcome_published_just_before_the_agent_closes_still_settles_the_submissio
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
     assert!(
-        model.permissions_open(),
+        model.ui.borrow().select(crate::ui::store::ui::config_open),
         "the accepted built-in took effect"
     );
     assert_eq!(model.composer_text(), "");

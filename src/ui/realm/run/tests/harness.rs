@@ -227,22 +227,22 @@ impl UiHarness {
         }
     }
 
-    /// The Agent publishes that it did not apply the decision or reply on `owner`'s `item`.
+    /// The Agent refuses the decision or reply the UI sent for `owner`'s `item`: answers that
+    /// request `Rejected` with `reason`, then runs a frame.
     pub(super) fn fail_prompt(
         &mut self,
         owner: uuid::Uuid,
         item: uuid::Uuid,
-        failure: PromptFailure,
+        reason: crate::agent::types::event::Rejection,
     ) {
-        self.model.update_published(|session| {
-            session.live_mut().fail_prompt(
-                crate::agent::types::PromptKey {
-                    session_id: owner,
-                    tool_item_id: item,
-                },
-                failure,
-            );
-        });
+        self.commands_rx.reply_to_prompt(
+            owner,
+            item,
+            crate::agent::protocol::Reply::Rejected { reason },
+        );
+        self.model.read_terminal_size();
+        self.model.observe_agent();
+        self.model.prepare_frame();
     }
 
     pub(super) fn reject(
@@ -251,7 +251,7 @@ impl UiHarness {
         item: uuid::Uuid,
         reason: DecisionRejection,
     ) {
-        self.fail_prompt(owner, item, PromptFailure::Decision(reason));
+        self.fail_prompt(owner, item, reason.into());
     }
 
     /// Actions sent to the agent loop since the last call, in order.
@@ -264,27 +264,11 @@ impl UiHarness {
         std::iter::from_fn(|| self.commands_rx.try_recv_to().ok()).collect()
     }
 
-    /// Types `/permissions` and delivers the Agent's acceptance, the round trip that opens the
-    /// panel. The submission itself is the only command sent.
+    /// Types `/permissions`: the panel opens in the Client, and nothing is sent.
     pub(super) fn open_permissions(&mut self) {
         self.model.submit_composer("/permissions".into());
         let sent = self.commands();
-        let [
-            Action::SubmitComposer {
-                submission_id,
-                text,
-            },
-        ] = sent.as_slice()
-        else {
-            panic!("expected one SubmitComposer, got {sent:?}");
-        };
-        assert_eq!(text, "/permissions");
-        let submission_id = *submission_id;
-        self.model.accept_published(
-            &self.commands_rx,
-            submission_id,
-            crate::agent::protocol::Outcome::Permissions,
-        );
+        assert!(sent.is_empty(), "expected no command, got {sent:?}");
     }
 
     /// Types `/config` and delivers the Agent's acceptance with two providers, the round trip
@@ -306,8 +290,8 @@ impl UiHarness {
         self.model.accept_published(
             &self.commands_rx,
             submission_id,
-            crate::agent::protocol::Outcome::Config(vec![crate::agent::protocol::ProviderEntry {
-                provider: crate::config::ProviderKind::OpenAi,
+            crate::agent::protocol::Outcome::Config(vec![crate::agent::protocol::ProviderStatus {
+                kind: crate::config::ProviderKind::OpenAi,
                 status: CredentialStatus::Available,
                 current: true,
             }]),
@@ -482,6 +466,7 @@ impl<T: MisoTerminal> Runtime<T> {
             &self.agent,
             &self.ui,
             &self.session_turn,
+            &self.composer_store,
             text,
             source,
         );

@@ -645,15 +645,15 @@ pub(super) fn publish_unrelated_change<T: MisoTerminal>(model: &mut Runtime<T>) 
     });
 }
 
-pub(super) fn provider_entries(openrouter: CredentialStatus) -> Vec<ProviderEntry> {
+pub(super) fn provider_entries(openrouter: CredentialStatus) -> Vec<ProviderStatus> {
     vec![
-        ProviderEntry {
-            provider: crate::config::ProviderKind::OpenAi,
+        ProviderStatus {
+            kind: crate::config::ProviderKind::OpenAi,
             status: CredentialStatus::Available,
             current: true,
         },
-        ProviderEntry {
-            provider: crate::config::ProviderKind::OpenRouter,
+        ProviderStatus {
+            kind: crate::config::ProviderKind::OpenRouter,
             status: openrouter,
             current: false,
         },
@@ -662,7 +662,7 @@ pub(super) fn provider_entries(openrouter: CredentialStatus) -> Vec<ProviderEntr
 
 /// A model whose Agent answered `/provider` with `entries`; the Provider Picker is open.
 pub(super) fn provider_picker_model(
-    entries: Vec<ProviderEntry>,
+    entries: Vec<ProviderStatus>,
 ) -> (
     Runtime<FakeTerminal>,
     crate::ui::store::test_support::ActionReceiver,

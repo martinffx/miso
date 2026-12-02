@@ -2,17 +2,10 @@ use super::*;
 use crate::agent::types::apply_model;
 
 #[test]
-fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
-    use crate::agent::protocol::Outcome;
-    use crate::agent::protocol::UiPicker;
-    for (query, text, picker, marker) in [
-        ("mod", "/model", UiPicker::Models, "openai/gpt-5.5"),
-        (
-            "theme",
-            "/theme",
-            UiPicker::Themes,
-            "Catppuccin Mocha theme",
-        ),
+fn command_picker_runs_a_pure_ui_builtin_at_once_and_opens_its_modal() {
+    for (query, marker) in [
+        ("mod", "openai/gpt-5.5"),
+        ("theme", "Catppuccin Mocha theme"),
     ] {
         let (mut model, mut rx) = sink_model();
         model.update_published(|session| apply_model(session, "openai/gpt-5.5".parse().unwrap()));
@@ -20,54 +13,24 @@ fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
         type_text(&mut model, "/");
         type_text(&mut model, query);
         send_key(&mut model, tuirealm::event::Key::Enter);
+        tick_picker(&mut model);
 
-        let Action::SubmitComposer {
-            submission_id,
-            text: sent,
-        } = rx
-            .try_recv()
-            .expect("a built-in is submitted by the picker")
-        else {
-            panic!("submission")
-        };
-        assert_eq!(sent, text);
-        assert!(rx.try_recv().is_err(), "exactly one command");
-        assert_eq!(model.composer_text(), "", "{text}: no draft was typed");
-        assert_eq!(
-            rendered_picker(&mut model),
-            closed,
-            "{text}: nothing opened yet"
-        );
-
-        accept(&mut model, &rx, submission_id, Outcome::Picker(picker));
+        assert!(rx.try_recv().is_err(), "{query}: no request is sent");
+        assert_eq!(model.composer_text(), "", "{query}: no draft was typed");
         let rows = rendered_picker(&mut model);
-        assert_ne!(rows, closed, "{text}: a picker opened");
+        assert_ne!(rows, closed, "{query}: a picker opened");
         assert!(rows.join("\n").contains(marker), "{rows:?}");
     }
 }
 
 #[test]
 fn command_picker_help_opens_a_read_only_modal_that_hides_the_composer() {
-    use crate::agent::protocol::Outcome;
-    use crate::agent::protocol::UiPicker;
     let (mut model, mut rx) = sink_model();
 
     type_text(&mut model, "/");
     send_key(&mut model, tuirealm::event::Key::Enter);
-    let Action::SubmitComposer {
-        submission_id,
-        text,
-    } = rx.try_recv().unwrap()
-    else {
-        panic!("submission")
-    };
-    assert_eq!(text, "/help");
-    accept(
-        &mut model,
-        &rx,
-        submission_id,
-        Outcome::Picker(UiPicker::Help),
-    );
+    tick_picker(&mut model);
+    assert!(rx.try_recv().is_err(), "no request is sent");
 
     let help = rendered_picker(&mut model);
     assert!(
@@ -263,8 +226,6 @@ fn slash_picker_previews_the_highlighted_row_and_escape_restores_the_draft() {
 
 #[test]
 fn picker_builtin_runs_without_the_draft_and_the_draft_survives() {
-    use crate::agent::protocol::Outcome;
-    use crate::agent::protocol::UiPicker;
     let (mut model, mut rx) = sink_model();
     paste_text(&mut model, "fix the parser");
     send_key(&mut model, tuirealm::event::Key::Home);
@@ -272,28 +233,13 @@ fn picker_builtin_runs_without_the_draft_and_the_draft_survives() {
     type_text(&mut model, "/he");
     assert_eq!(model.composer_text(), "/he fix the parser");
     send_key(&mut model, tuirealm::event::Key::Enter);
+    tick_picker(&mut model);
 
-    let Action::SubmitComposer {
-        submission_id,
-        text,
-    } = rx.try_recv().unwrap()
-    else {
-        panic!("submission")
-    };
-    assert_eq!(text, "/help", "only the built-in is sent");
-    assert!(rx.try_recv().is_err());
-    assert_eq!(model.composer_text(), "fix the parser");
-
-    accept(
-        &mut model,
-        &rx,
-        submission_id,
-        Outcome::Picker(UiPicker::Help),
-    );
+    assert!(rx.try_recv().is_err(), "a pure-UI built-in sends nothing");
     assert_eq!(
         model.composer_text(),
         "fix the parser",
-        "acceptance must not clear a draft the picker never sent"
+        "opening the built-in must not clear a draft the picker never sent"
     );
     send_key(&mut model, tuirealm::event::Key::Char('q'));
     assert_eq!(model.composer_text(), "fix the parser");
@@ -305,7 +251,7 @@ fn a_failed_picker_builtin_keeps_the_draft_and_unlocks_the_composer() {
     let (mut model, mut rx) = sink_model();
     paste_text(&mut model, "keep me");
     send_key(&mut model, tuirealm::event::Key::Home);
-    type_text(&mut model, "/he");
+    type_text(&mut model, "/prov");
     send_key(&mut model, tuirealm::event::Key::Enter);
     let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("submission")

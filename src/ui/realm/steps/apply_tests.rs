@@ -2,7 +2,7 @@
 //! stores and the Commands it sends. Asserted through selectors, never private fields.
 
 use super::*;
-use crate::agent::protocol::{Action, AgentError, Outcome, Reply, UiPicker};
+use crate::agent::protocol::{Action, AgentError, Outcome, Reply};
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus, UserMessage};
 use crate::agent::types::{apply_decider, apply_model};
@@ -10,9 +10,7 @@ use crate::ui::realm::types::SubmissionSource;
 use crate::ui::store::agent::{awaiting, pending_model};
 use crate::ui::store::test_support::{LiveFixture, accepted};
 use crate::ui::store::turn::TurnAction;
-use crate::ui::store::ui::{
-    PickerRequest, UiAction, config_open, permissions_open, picker_open, quit,
-};
+use crate::ui::store::ui::{PickerRequest, UiAction, config_open, picker_open, quit};
 
 struct Rig {
     fixture: LiveFixture,
@@ -211,17 +209,14 @@ fn a_rejected_submission_shows_the_failure_and_keeps_the_draft() {
 }
 
 #[test]
-fn a_builtin_outcome_opens_a_picker_config_the_permissions_panel_or_quits() {
+fn a_builtin_outcome_opens_the_providers_picker_config_or_quits() {
     for (outcome, check) in [
         (
-            Outcome::Picker(UiPicker::Themes),
+            Outcome::Providers(vec![]),
             (|rig: &Rig| rig.ui.borrow().select(picker_open).is_some()) as fn(&Rig) -> bool,
         ),
         (Outcome::Config(vec![]), |rig| {
             rig.ui.borrow().select(config_open)
-        }),
-        (Outcome::Permissions, |rig| {
-            rig.ui.borrow().select(permissions_open)
         }),
         (Outcome::Exit, |rig| rig.ui.borrow().select(quit)),
     ] {
@@ -238,10 +233,10 @@ fn a_builtin_outcome_opens_a_picker_config_the_permissions_panel_or_quits() {
 fn a_builtin_does_not_open_over_a_prompt_that_arrived_meanwhile() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    rig.submit("/theme");
+    rig.submit("/provider");
 
     rig.publish(asking);
-    rig.accept(Outcome::Picker(UiPicker::Themes));
+    rig.accept(Outcome::Providers(vec![]));
 
     assert_eq!(rig.ui.borrow().select(picker_open), None);
 }
@@ -318,15 +313,68 @@ fn a_preparation_failure_is_shown_once_per_batch() {
         }]
     };
 
-    rig.publish(|session| session.live_mut().set_preparation_failures(failures()));
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), failures())
+    });
     assert_eq!(rig.notice().as_deref(), Some("@missing: file not found"));
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
     rig.publish(|session| apply_model(session, "openai/other".parse().unwrap()));
     assert_eq!(rig.notice(), None, "the same batch is not reported again");
 
-    rig.publish(|session| session.live_mut().set_preparation_failures(failures()));
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), failures())
+    });
     assert_eq!(rig.notice().as_deref(), Some("@missing: file not found"));
+}
+
+#[test]
+fn an_identical_batch_for_a_new_submission_is_reported_again() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let first = uuid::Uuid::new_v4();
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(first, batch("@same"))
+    });
+    assert_eq!(rig.notice().as_deref(), Some("@same: file not found"));
+    rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
+
+    let second = uuid::Uuid::new_v4();
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(second, batch("@same"))
+    });
+    assert_eq!(rig.notice().as_deref(), Some("@same: file not found"));
+}
+
+#[test]
+fn a_batch_is_reported_once_per_submission() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let submission = uuid::Uuid::new_v4();
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(submission, batch("@same"))
+    });
+    assert_eq!(rig.notice().as_deref(), Some("@same: file not found"));
+    rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
+
+    // The same submission's batch arriving again (a re-sent version) is not a new report.
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(submission, batch("@same"))
+    });
+    rig.publish(|session| apply_model(session, "openai/other".parse().unwrap()));
+    assert_eq!(rig.notice(), None);
 }
 
 #[test]
@@ -352,6 +400,28 @@ fn an_agent_error_drops_the_pending_model_once_and_a_later_pick_survives_it() {
         pending_model(rig.agent.borrow().state()).is_some(),
         "the handled error does not clear a newer pick"
     );
+}
+
+#[test]
+fn a_repeated_identical_agent_error_drops_the_pending_model_again() {
+    use crate::agent::types::LiveChange;
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    let other: crate::config::ModelId = "openai/other".parse().unwrap();
+    let startup = Some(other.provider());
+    let refuse = |session: &mut Session| {
+        *session = session.apply_live(&LiveChange::Error(Some(AgentError::Other(
+            "finish the turn first".into(),
+        ))));
+    };
+
+    for _ in 0..2 {
+        rig.agent.borrow_mut().set_model(other.clone(), startup);
+        rig.sent();
+        assert!(pending_model(rig.agent.borrow().state()).is_some());
+        rig.publish(refuse);
+        assert!(pending_model(rig.agent.borrow().state()).is_none());
+    }
 }
 
 #[test]
@@ -530,13 +600,19 @@ fn the_root_and_each_child_report_their_own_preparation_batch_once() {
     rig.publish(|_| {});
     assert_eq!(rig.notice(), None, "an empty batch reports nothing");
 
-    rig.publish(|session| session.live_mut().set_preparation_failures(batch("@root")));
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), batch("@root"))
+    });
     assert_eq!(rig.notice().as_deref(), Some("@root: file not found"));
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
     rig.publish(|session| {
         let mut child = Session::default();
-        child.live_mut().set_preparation_failures(batch("@child"));
+        child
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), batch("@child"));
         session.live_mut().put_child(child);
     });
     // Only the child's batch is new: the root's is not shown over it again.
@@ -551,11 +627,15 @@ fn the_root_and_each_child_report_their_own_preparation_batch_once() {
 fn a_child_publish_with_no_failures_does_not_report_the_root_batch_again() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    rig.publish(|session| session.live_mut().set_preparation_failures(batch("@root")));
+    rig.publish(|session| {
+        session
+            .live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), batch("@root"))
+    });
     assert_eq!(rig.notice().as_deref(), Some("@root: file not found"));
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
-    // The children moved, so the preparation step runs; the root's epoch is already reported.
+    // The children moved, so the preparation step runs; the root's batch is already reported.
     rig.publish(|session| session.live_mut().put_child(Session::default()));
 
     assert_eq!(rig.notice(), None);

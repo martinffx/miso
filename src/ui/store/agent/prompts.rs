@@ -2,15 +2,14 @@
 //! first waited, and what the Session does not state: the decisions and replies already sent, the
 //! questions declined with nobody to hear it, and the failure text of a question the Agent did
 //! not apply (including one the UI makes when the Agent is gone). Gated steps update it when the
-//! prompts or the prompt failures moved; the new-Session step clears it.
+//! prompts moved or a refused decision or answer settled; the new-Session step clears it.
 
-use super::{AgentState, AgentStore, agent_gone};
+use super::{AgentState, AgentStore, PromptFailure, agent_gone};
 use crate::agent::protocol::{Action, Decision, QuestionId, QuestionResponse};
 use crate::agent::question::QuestionReply;
-use crate::agent::types::{ItemId, PromptFailure, PromptKey};
+use crate::agent::types::ItemId;
 use crate::ui::realm::prompts::{ItemState, Owner, PromptHead, PromptQueue, waiting_sessions};
 use std::collections::HashMap;
-use std::sync::Arc;
 
 /// What the Agent Store knows of the prompts.
 #[derive(Debug, Clone, Default)]
@@ -21,9 +20,6 @@ pub(super) struct Prompts {
     silenced: bool,
     /// The failure text of each question the Agent did not apply, until it is sent again.
     failures: HashMap<ItemId, String>,
-    /// The prompt failures already offered, by prompt. Not reset by a new Session: an entry the
-    /// new root does not list is dropped on the next offer.
-    reported: HashMap<PromptKey, Arc<PromptFailure>>,
 }
 
 impl Prompts {
@@ -86,51 +82,22 @@ impl AgentStore {
 
     /// Forgets every waiting prompt, sent mark, dismissal and failure, as a new Session starts.
     pub(crate) fn clear_prompts(&mut self) {
-        let reported = std::mem::take(&mut self.state.prompts.reported);
-        self.state.prompts = Prompts {
-            reported,
-            ..Prompts::default()
-        };
+        self.state.prompts = Prompts::default();
     }
 
-    /// The prompt failures of the pinned root and its children not offered before, each applied:
-    /// a rejected decision or a failed reply is no longer sent, and a failed reply keeps its
-    /// text. The root's refusal of a child's approval and the child's own rejection can name the
-    /// same prompt; the root's entry wins. An entry is offered once, when its pointer differs
-    /// from the one handled, so frames that see it again or skip versions neither repeat nor lose
-    /// it.
-    pub(crate) fn take_prompt_failures(&mut self) -> Vec<(PromptKey, Arc<PromptFailure>)> {
-        let AgentState { root, prompts, .. } = &mut self.state;
-        let Some(root) = root.as_ref() else {
-            return Vec::new();
-        };
-        let live = root.live();
-        let mut offered = HashMap::new();
-        for (key, failure) in live.prompt_failures().iter().chain(
-            live.children()
-                .iter()
-                .flat_map(|(_, child)| child.live().prompt_failures().iter()),
-        ) {
-            offered.entry(*key).or_insert(failure);
-        }
-        prompts.reported.retain(|key, _| offered.contains_key(key));
-        let mut fresh = Vec::new();
-        for (key, failure) in offered {
-            if prompts
-                .reported
-                .get(&key)
-                .is_some_and(|handled| Arc::ptr_eq(handled, failure))
-            {
-                continue;
+    /// Offers again each prompt a `Rejected` reply names: a refused decision or answer is no
+    /// longer sent, and a refused answer keeps the reason as its failure text.
+    pub(crate) fn reopen_prompts(&mut self, failures: &[PromptFailure]) {
+        let prompts = &mut self.state.prompts;
+        for failure in failures {
+            match failure {
+                PromptFailure::Decision { tool_item_id, .. } => prompts.queue.reject(*tool_item_id),
+                PromptFailure::Answer { id, reason } => {
+                    prompts.queue.reject(id.tool_item_id);
+                    prompts.failures.insert(id.tool_item_id, reason.to_string());
+                }
             }
-            prompts.reported.insert(key, Arc::clone(failure));
-            prompts.queue.reject(key.tool_item_id);
-            if let PromptFailure::Question(error) = &**failure {
-                prompts.failures.insert(key.tool_item_id, error.to_string());
-            }
-            fresh.push((key, Arc::clone(failure)));
         }
-        fresh
     }
 
     /// Sends the user's `decision` for call `id`, scoped to the session that owns the head, and
@@ -201,15 +168,30 @@ impl AgentStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::protocol::AgentError;
-    use crate::agent::protocol::DecisionRejection;
+    use crate::agent::protocol::Reply;
     use crate::agent::types::Session;
+    use crate::agent::types::event::Rejection;
     use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
     use crate::ui::store::test_support::LiveFixture;
     use uuid::Uuid;
 
     const QUESTION_INPUT: &str =
         r#"{"questions":[{"id":"q","question":"Choose?","options":[{"label":"Yes"}]}]}"#;
+
+    /// The Agent answers the decision or reply sent for `tool_item_id` of `session_id` with
+    /// `reason`, and the store's drain reopens what it names. Returns how many it reopened.
+    fn reject_reply(
+        store: &mut AgentStore,
+        rx: &crate::ui::store::test_support::ActionReceiver,
+        session_id: Uuid,
+        tool_item_id: ItemId,
+        reason: Rejection,
+    ) -> usize {
+        rx.reply_to_prompt(session_id, tool_item_id, Reply::Rejected { reason });
+        let failures = store.drain_replies().prompt_failures;
+        store.reopen_prompts(&failures);
+        failures.len()
+    }
 
     fn store() -> (
         AgentStore,
@@ -401,18 +383,11 @@ mod tests {
         );
 
         // The Agent refuses the decision: only that call is open again, and it is reported once.
-        fixture.live.edit_for_test(|live| {
-            live.live_mut().fail_prompt(
-                PromptKey {
-                    session_id: root.id(),
-                    tool_item_id: ids[0],
-                },
-                PromptFailure::Decision(DecisionRejection::NotWaiting),
-            )
-        });
-        store.pin_root();
-        assert_eq!(store.take_prompt_failures().len(), 1);
-        assert!(store.take_prompt_failures().is_empty());
+        assert_eq!(
+            reject_reply(&mut store, &rx, root.id(), ids[0], Rejection::NotWaiting),
+            1
+        );
+        assert_eq!(store.drain_replies().prompt_failures, vec![]);
         assert_eq!(
             head_items(&store).unwrap().1,
             vec![(ids[0], ItemState::Open), (ids[1], ItemState::Open)]
@@ -556,31 +531,23 @@ mod tests {
     }
 
     #[test]
-    fn a_question_failure_in_the_session_clears_the_sent_mark_and_keeps_its_text() {
-        let (mut store, _rx, mut fixture) = store();
+    fn a_rejected_answer_clears_the_sent_mark_and_keeps_its_text() {
+        let (mut store, mut rx, mut fixture) = store();
         let (mut root, ids) = asking(1);
         root.set_id_for_test(fixture.live.session().id());
         publish(&mut fixture, &mut store, &root, &[]);
         let sent = store.reply(answer(&root, ids[0], QuestionReply::Declined {}));
         assert_eq!(sent, ReplyOutcome::Sent);
+        rx.try_recv().unwrap();
 
-        fixture.live.edit_for_test(|live| {
-            live.live_mut().fail_prompt(
-                PromptKey {
-                    session_id: root.id(),
-                    tool_item_id: ids[0],
-                },
-                PromptFailure::Question(AgentError::Other("save failed".into())),
-            )
-        });
-        store.pin_root();
-        assert_eq!(store.take_prompt_failures().len(), 1);
+        let refused = Rejection::QuestionFailed("save failed".into());
+        assert_eq!(reject_reply(&mut store, &rx, root.id(), ids[0], refused), 1);
 
         assert_eq!(
             head_items(&store).unwrap().1,
             vec![(ids[0], ItemState::Open)]
         );
-        assert!(question_failure(store.state(), ids[0]).is_some());
+        assert_eq!(question_failure(store.state(), ids[0]), Some("save failed"));
 
         // Sending the answer again drops the text.
         store.reply(answer(&root, ids[0], QuestionReply::Declined {}));
@@ -671,87 +638,64 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_failure_is_offered_once_by_pointer_and_again_when_it_is_replaced() {
-        let (mut store, _rx, mut fixture) = store();
-        let key = PromptKey {
-            session_id: fixture.live.session().id(),
-            tool_item_id: Uuid::new_v4(),
-        };
-        let fail = |fixture: &mut LiveFixture, reason| {
-            fixture.live.edit_for_test(|live| {
-                live.live_mut()
-                    .fail_prompt(key, PromptFailure::Decision(reason))
-            })
-        };
-        fail(&mut fixture, DecisionRejection::NotWaiting);
-        store.pin_root();
-        assert_eq!(store.take_prompt_failures().len(), 1);
-        assert!(store.take_prompt_failures().is_empty());
+    fn a_rejected_child_decision_reopens_the_childs_call() {
+        let (mut store, mut rx, mut fixture) = store();
+        let mut root = Session::default();
+        root.set_id_for_test(fixture.live.session().id());
+        let (child, child_ids) = approving(1);
+        publish(&mut fixture, &mut store, &root, &[&child]);
+        assert!(store.decide(child_ids[0], approve()));
+        rx.try_recv().unwrap();
 
-        fail(&mut fixture, DecisionRejection::NotWaiting);
-        store.pin_root();
-        assert_eq!(store.take_prompt_failures().len(), 1);
-    }
+        let reopened = reject_reply(
+            &mut store,
+            &rx,
+            child.id(),
+            child_ids[0],
+            Rejection::UnknownSession,
+        );
 
-    #[test]
-    fn a_child_failure_is_offered_and_the_roots_entry_wins_for_the_same_prompt() {
-        let (mut store, _rx, mut fixture) = store();
-        let mut child = Session::default();
-        let key = PromptKey {
-            session_id: child.id(),
-            tool_item_id: Uuid::new_v4(),
-        };
-        child
-            .live_mut()
-            .fail_prompt(key, PromptFailure::Decision(DecisionRejection::NotWaiting));
-        fixture.live.edit_for_test(|live| {
-            live.live_mut().put_child(child.clone());
-        });
-        store.pin_root();
-        let fresh = store.take_prompt_failures();
-        assert_eq!(fresh.len(), 1);
-        assert_eq!(fresh[0].0, key);
-
-        fixture.live.edit_for_test(|live| {
-            live.live_mut().fail_prompt(
-                key,
-                PromptFailure::Decision(DecisionRejection::AlreadyDecided),
-            )
-        });
-        store.pin_root();
-        let fresh = store.take_prompt_failures();
-        assert_eq!(fresh.len(), 1);
+        assert_eq!(reopened, 1);
         assert_eq!(
-            *fresh[0].1,
-            PromptFailure::Decision(DecisionRejection::AlreadyDecided)
+            head_items(&store),
+            Some((
+                Owner::Child(child.id()),
+                vec![(child_ids[0], ItemState::Open)]
+            ))
         );
     }
 
     #[test]
-    fn a_prompt_failure_that_leaves_and_returns_is_offered_again() {
-        let (mut store, _rx, mut fixture) = store();
-        let key = PromptKey {
-            session_id: fixture.live.session().id(),
-            tool_item_id: Uuid::new_v4(),
-        };
-        let with_failure = fixture.live.session().clone();
-        fixture.live.edit_for_test(|live| {
-            live.live_mut().fail_prompt(
-                key,
-                PromptFailure::Decision(DecisionRejection::RulesRefused),
-            )
-        });
-        store.pin_root();
-        let failing = fixture.live.session().clone();
-        assert_eq!(store.take_prompt_failures().len(), 1);
+    fn an_accepted_or_failed_reply_reopens_nothing() {
+        let (mut store, mut rx, mut fixture) = store();
+        let (mut root, ids) = approving(2);
+        root.set_id_for_test(fixture.live.session().id());
+        publish(&mut fixture, &mut store, &root, &[]);
+        assert!(store.decide(ids[0], approve()));
+        assert!(store.decide(ids[1], deny()));
+        rx.try_recv().unwrap();
+        rx.try_recv().unwrap();
 
-        fixture
-            .live
-            .edit_for_test(|live| *live = with_failure.clone());
-        store.pin_root();
-        assert!(store.take_prompt_failures().is_empty());
-        fixture.live.edit_for_test(|live| *live = failing.clone());
-        store.pin_root();
-        assert_eq!(store.take_prompt_failures().len(), 1);
+        rx.reply_to_prompt(
+            root.id(),
+            ids[0],
+            Reply::Accepted {
+                seqs: std::ops::RangeInclusive::new(1, 0),
+                outcome: None,
+            },
+        );
+        rx.reply_to_prompt(
+            root.id(),
+            ids[1],
+            Reply::Failed {
+                message: "disk full".into(),
+            },
+        );
+
+        assert_eq!(store.drain_replies().prompt_failures, vec![]);
+        assert!(
+            head_items(&store)
+                .is_none_or(|(_, items)| items.iter().all(|(_, state)| *state == ItemState::Sent))
+        );
     }
 }

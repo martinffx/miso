@@ -1,12 +1,14 @@
 //! The Agent Store's pending replies: each Session-changing request keeps the receiver of its
 //! reply. A per-frame drain settles the replies that arrived and hands the steps what they act on
-//! (the submission's reply, a refused Cancel); a settled reply keeps nothing. Every settled reply
-//! to an outcome-bearing request (submit, decision, answer, cancel) addressed to the root Session
-//! also moves a counter, so what reads the counter (the turn inputs) notices an outcome landed.
+//! (the submission's reply, a refused Cancel, a refused decision or answer); a settled reply keeps
+//! nothing. Every settled reply to an outcome-bearing request (submit, decision, answer, cancel)
+//! addressed to the root Session also moves a counter, so what reads the counter (the turn
+//! inputs) notices an outcome landed.
 
 use super::{AgentState, AgentStore};
-use crate::agent::protocol::{Action, Command, Reply, ReplySender, RequestId};
-use crate::agent::types::Session;
+use crate::agent::protocol::{Action, Command, QuestionId, Reply, ReplySender, RequestId};
+use crate::agent::types::event::Rejection;
+use crate::agent::types::{ItemId, Session};
 use std::collections::HashMap;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use uuid::Uuid;
@@ -30,7 +32,23 @@ enum Watched {
     Submission(Uuid),
     /// The reply to a Cancel to the root.
     Cancel,
+    /// The reply to the decision on call `tool_item_id`.
+    Decision(ItemId),
+    /// The reply to the answer to a question.
+    Answer(QuestionId),
     Nothing,
+}
+
+/// A decision or an answer the Agent refused: its prompt is offered again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PromptFailure {
+    /// The decision on call `tool_item_id` was not applied.
+    Decision {
+        tool_item_id: ItemId,
+        reason: Rejection,
+    },
+    /// The answer to question `id` was not applied.
+    Answer { id: QuestionId, reason: Rejection },
 }
 
 /// What settled in one drain.
@@ -42,6 +60,8 @@ pub(crate) struct Settled {
     pub submission: Option<(Uuid, Reply)>,
     /// A Cancel to the root was refused, so the turn it named keeps running.
     pub cancel_refused: bool,
+    /// The decisions and answers the Agent refused, in the order their replies settled.
+    pub prompt_failures: Vec<PromptFailure>,
 }
 
 /// Whether the reply to `action` can change what the turn shows: it settles a submission, a
@@ -65,7 +85,7 @@ fn outcome_bearing(action: &Action) -> bool {
 
 /// The receivers of the requests the UI sent and have no reply yet, by Request Id, and how many
 /// outcome-bearing replies to the root have settled. A settled request keeps nothing: the drain
-/// hands the steps what they read in the frame it settles (T8 and T10 read more of it).
+/// hands the steps what they read in the frame it settles.
 #[derive(Debug, Default)]
 pub(super) struct PendingReplies {
     pending: HashMap<RequestId, Pending>,
@@ -86,6 +106,21 @@ impl PendingReplies {
                         Watched::Submission(id) => settled.submission = Some((id, reply)),
                         Watched::Cancel => {
                             settled.cancel_refused |= matches!(reply, Reply::Rejected { .. });
+                        }
+                        Watched::Decision(tool_item_id) => {
+                            if let Reply::Rejected { reason } = reply {
+                                settled.prompt_failures.push(PromptFailure::Decision {
+                                    tool_item_id,
+                                    reason,
+                                });
+                            }
+                        }
+                        Watched::Answer(id) => {
+                            if let Reply::Rejected { reason } = reply {
+                                settled
+                                    .prompt_failures
+                                    .push(PromptFailure::Answer { id, reason });
+                            }
                         }
                         Watched::Nothing => {}
                     }
@@ -126,6 +161,8 @@ impl AgentStore {
         let watched = match &action {
             Action::SubmitComposer { submission_id, .. } => Watched::Submission(*submission_id),
             Action::Cancel { .. } if to_root => Watched::Cancel,
+            Action::ToolApproval { tool_item_id, .. } => Watched::Decision(*tool_item_id),
+            Action::QuestionResponse(response) => Watched::Answer(response.id),
             _ => Watched::Nothing,
         };
         let request_id = Uuid::new_v4();

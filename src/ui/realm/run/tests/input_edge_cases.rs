@@ -19,16 +19,22 @@ fn ctrl_c_under_an_approval_overlay_neither_arms_nor_quits() {
 }
 
 #[test]
-fn an_accepted_picker_builtin_does_not_open_over_a_question_that_arrived_meanwhile() {
-    use crate::agent::protocol::{Outcome, UiPicker};
+fn an_accepted_providers_outcome_does_not_open_over_a_question_that_arrived_meanwhile() {
+    use crate::agent::protocol::Outcome;
     let (mut model, mut rx) = sink_model();
-    let id = submit_pasted(&mut model, &mut rx, "/help");
+    let id = submit_pasted(&mut model, &mut rx, "/provider");
     present_question(&mut model);
 
-    accept(&mut model, &rx, id, Outcome::Picker(UiPicker::Help));
+    accept(
+        &mut model,
+        &rx,
+        id,
+        Outcome::Providers(provider_entries(CredentialStatus::Available)),
+    );
 
     let frame = frame_text(&mut model);
-    assert!(!frame.contains("Help"), "{frame}");
+    assert!(!frame.contains("openrouter"), "{frame}");
+    assert!(!frame.contains("Providers"), "{frame}");
     assert!(frame.contains("Choose language"), "{frame}");
 }
 

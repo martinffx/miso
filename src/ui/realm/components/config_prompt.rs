@@ -15,7 +15,7 @@ use std::sync::Arc;
 use super::prompt::{
     BodyLine, Clock, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState,
 };
-use crate::agent::protocol::ProviderEntry;
+use crate::agent::protocol::ProviderStatus;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Effort;
 use crate::auth::CredentialStatus;
@@ -169,7 +169,7 @@ pub(crate) struct ConfigPrompt {
     clock: Clock,
     /// How many openings from closed it has started afresh for.
     opens_seen: u64,
-    providers: Vec<ProviderEntry>,
+    providers: Vec<ProviderStatus>,
     modes: Vec<ModeCatalogEntry>,
     config: Option<Arc<ConfigState>>,
     views: HashMap<TabKey, View>,
@@ -517,14 +517,14 @@ impl ConfigPrompt {
     }
 
     fn provider_description(&self, kind: ProviderKind, current: ProviderKind) -> Option<String> {
-        let status = self
-            .providers
-            .iter()
-            .find(|entry| entry.provider == kind)
-            .map(|entry| match &entry.status {
-                CredentialStatus::Available => "signed in".to_owned(),
-                CredentialStatus::Missing { hint } => format!("Missing: {hint}"),
-            });
+        let status =
+            self.providers
+                .iter()
+                .find(|entry| entry.kind == kind)
+                .map(|entry| match &entry.status {
+                    CredentialStatus::Available => "signed in".to_owned(),
+                    CredentialStatus::Missing { hint } => format!("Missing: {hint}"),
+                });
         match (kind == current, status) {
             (true, Some(status)) => Some(format!("Current · {status}")),
             (true, None) => Some("Current".to_owned()),

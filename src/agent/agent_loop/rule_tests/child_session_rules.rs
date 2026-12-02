@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::protocol::Decision;
-use crate::agent::protocol::DecisionRejection;
+use crate::agent::types::event::Rejection;
 
 // --- T16: "don't ask again" from a child's approval ---------------------------------------------
 
@@ -40,42 +40,32 @@ async fn child_approval_still_routes_after_rules_added() {
     // The ordinary owner-scoped approval still reaches the child. This child has no paused
     // call, so it answers with its own error, which proves the command was delivered to it.
     let call = uuid::Uuid::new_v4();
-    harness.send_to(
+    let reply = harness.request_to(
         child,
         Action::ToolApproval {
             tool_item_id: call,
             decision: Decision::Approve { note: None },
         },
     );
-    harness
-        .session_until(|session| {
-            child_rejection_of(session, child, call) == Some(DecisionRejection::NotWaiting)
-        })
-        .await;
+    assert_eq!(rejection_of(reply).await, Some(Rejection::NotWaiting));
 
     harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();
 }
 
 #[tokio::test]
-async fn a_decision_for_an_unknown_child_is_rejected_under_the_childs_session_id() {
+async fn a_decision_for_an_unknown_child_is_rejected_as_an_unknown_session() {
     let (mut harness, _permissions, _child) = root_with_running_child().await;
     let unknown_child = uuid::Uuid::new_v4();
     let call = uuid::Uuid::new_v4();
-    harness.send_to(
+    let reply = harness.request_to(
         unknown_child,
         Action::ToolApproval {
             tool_item_id: call,
             decision: Decision::Deny { note: None },
         },
     );
-    let session = harness
-        .session_until(|session| rejection_of(session, unknown_child, call).is_some())
-        .await;
-    assert_eq!(
-        rejection_of(&session, unknown_child, call),
-        Some(DecisionRejection::NotWaiting)
-    );
+    assert_eq!(rejection_of(reply).await, Some(Rejection::UnknownSession));
 
     harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();

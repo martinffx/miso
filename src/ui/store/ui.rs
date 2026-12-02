@@ -3,7 +3,7 @@
 //! the Activity Row and the Runtime act on (the frame's phase, the Git Snapshot, the Exit
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
-use crate::agent::protocol::{ProviderEntry, UiPicker};
+use crate::agent::protocol::ProviderStatus;
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
@@ -82,7 +82,7 @@ pub(crate) enum PickerRequest {
     Models,
     Modes,
     Themes,
-    Providers(Arc<Vec<ProviderEntry>>),
+    Providers(Arc<Vec<ProviderStatus>>),
 }
 
 impl PickerRequest {
@@ -96,20 +96,6 @@ impl PickerRequest {
             Self::Modes => PickerKind::Modes,
             Self::Themes => PickerKind::Themes,
             Self::Providers(_) => PickerKind::Providers,
-        }
-    }
-}
-
-impl From<UiPicker> for PickerRequest {
-    fn from(picker: UiPicker) -> Self {
-        match picker {
-            UiPicker::Commands => Self::Commands,
-            UiPicker::Help => Self::Help,
-            UiPicker::Models => Self::Models,
-            UiPicker::Providers(entries) => Self::Providers(Arc::new(entries)),
-            UiPicker::Themes => Self::Themes,
-            UiPicker::Modes => Self::Modes,
-            UiPicker::Agents => Self::Agents,
         }
     }
 }
@@ -174,7 +160,7 @@ pub(crate) struct UiState {
     /// last applied.
     pub checklist_scroll: ChecklistScroll,
     /// The Config Prompt is open and lists these providers.
-    pub config: Option<Vec<ProviderEntry>>,
+    pub config: Option<Vec<ProviderStatus>>,
     /// How many times the Config Prompt was opened from closed: the prompt resets its drafts
     /// when this moves.
     pub config_opens: u64,
@@ -241,7 +227,7 @@ pub(crate) enum UiAction {
     /// PgUp or PgDn: the Checklist moves a page. Ignored unless it is expanded.
     PageChecklist { down: bool },
     /// `/config`: the Config Prompt opens listing these providers, or refreshes them if open.
-    OpenConfig(Vec<ProviderEntry>),
+    OpenConfig(Vec<ProviderStatus>),
     /// The Config Prompt closed.
     CloseConfig,
     /// `/permissions`: the panel opens.
@@ -420,7 +406,7 @@ pub(crate) fn checklist_scroll(state: &UiState) -> ChecklistScroll {
 }
 
 /// Selector: how many times the Config Prompt was opened, and the providers it lists while open.
-pub(crate) fn config_opening(state: &UiState) -> (u64, Option<Vec<ProviderEntry>>) {
+pub(crate) fn config_opening(state: &UiState) -> (u64, Option<Vec<ProviderStatus>>) {
     (state.config_opens, state.config.clone())
 }
 
@@ -465,7 +451,7 @@ pub(crate) fn picker_keys(state: &UiState) -> Vec<PickerKey> {
 }
 
 /// Selector: the providers the Providers picker lists.
-pub(crate) fn picker_providers(state: &UiState) -> Option<Arc<Vec<ProviderEntry>>> {
+pub(crate) fn picker_providers(state: &UiState) -> Option<Arc<Vec<ProviderStatus>>> {
     match &state.picker.open {
         Some(PickerRequest::Providers(entries)) => Some(entries.clone()),
         _ => None,

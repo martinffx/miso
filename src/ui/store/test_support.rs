@@ -118,6 +118,9 @@ pub(crate) fn accepted(outcome: crate::agent::protocol::Outcome) -> crate::agent
     }
 }
 
+/// The prompt a received request answers: the Session that owns it and the tool item.
+type PromptTarget = Option<(uuid::Uuid, uuid::Uuid)>;
+
 /// What the Agent receives from a test UI: each request's Action, with the Session it names.
 /// The receiver keeps each request's reply sender, so a request stays pending until the test
 /// answers it with `reply_to` (a dropped sender would settle it as failed).
@@ -127,6 +130,7 @@ pub(crate) struct ActionReceiver {
         crate::agent::protocol::RequestId,
         Option<uuid::Uuid>,
         crate::agent::protocol::ReplySender,
+        PromptTarget,
     )>,
 }
 
@@ -149,7 +153,16 @@ impl ActionReceiver {
                     }
                     _ => None,
                 };
-                self.held.push((request_id, submission_id, reply));
+                let prompt = match &action {
+                    crate::agent::protocol::Action::ToolApproval { tool_item_id, .. } => {
+                        Some((session_id, *tool_item_id))
+                    }
+                    crate::agent::protocol::Action::QuestionResponse(response) => {
+                        Some((response.id.session_id, response.id.tool_item_id))
+                    }
+                    _ => None,
+                };
+                self.held.push((request_id, submission_id, reply, prompt));
                 Ok((session_id, action))
             }
             other => panic!("the UI sent {other:?}, not a request"),
@@ -165,7 +178,7 @@ impl ActionReceiver {
 
     /// The Request Id of the request received last.
     pub(crate) fn last_request_id(&self) -> Option<crate::agent::protocol::RequestId> {
-        self.held.last().map(|(id, _, _)| *id)
+        self.held.last().map(|(id, ..)| *id)
     }
 
     /// Answers the received request `id` with `reply`.
@@ -174,19 +187,36 @@ impl ActionReceiver {
         id: crate::agent::protocol::RequestId,
         reply: crate::agent::protocol::Reply,
     ) {
-        for (held, _, sender) in &self.held {
+        for (held, _, sender, _) in &self.held {
             if *held == id {
                 sender.send(reply.clone());
             }
         }
     }
 
-    /// Answers the received request that carried submission `id`; panics if none did.
-    pub(crate) fn reply_to_submission(&self, id: uuid::Uuid, reply: crate::agent::protocol::Reply) {
-        let (_, _, sender) = self
+    /// Answers the latest received decision or answer for tool item `tool_item_id` of Session
+    /// `session_id`; panics if none was received.
+    pub(crate) fn reply_to_prompt(
+        &self,
+        session_id: uuid::Uuid,
+        tool_item_id: uuid::Uuid,
+        reply: crate::agent::protocol::Reply,
+    ) {
+        let (_, _, sender, _) = self
             .held
             .iter()
-            .find(|(_, held, _)| *held == Some(id))
+            .rev()
+            .find(|(_, _, _, prompt)| *prompt == Some((session_id, tool_item_id)))
+            .unwrap_or_else(|| panic!("no received request answered prompt {tool_item_id}"));
+        sender.send(reply);
+    }
+
+    /// Answers the received request that carried submission `id`; panics if none did.
+    pub(crate) fn reply_to_submission(&self, id: uuid::Uuid, reply: crate::agent::protocol::Reply) {
+        let (_, _, sender, _) = self
+            .held
+            .iter()
+            .find(|(_, held, ..)| *held == Some(id))
             .unwrap_or_else(|| panic!("no received request carried submission {id}"));
         sender.send(reply);
     }

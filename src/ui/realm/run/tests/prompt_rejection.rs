@@ -29,22 +29,16 @@ fn a_second_esc_on_a_child_prompt_sends_no_command_and_does_not_cancel_the_root_
 }
 
 #[test]
-fn a_rejection_reopens_only_its_own_session_and_call() {
+fn a_rejection_reopens_its_own_call_and_not_another_sessions() {
     let mut harness = UiHarness::new();
     harness.root(Session::default());
     let (first_item, second_item) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     let first = harness.waiting_child(vec![simple_call(first_item, "first child call")]);
-    let second = harness.waiting_child(vec![simple_call(second_item, "second child call")]);
+    harness.waiting_child(vec![simple_call(second_item, "second child call")]);
 
     harness.decide(Decision::Approve { note: None });
     harness.commands();
     assert!(harness.frame().contains("Sent; waiting"));
-
-    // A rejection for the other session's call changes nothing for the first.
-    harness.reject(second, second_item, DecisionRejection::NotWaiting);
-    let frame = harness.frame();
-    assert!(frame.contains("Sent; waiting"), "{frame}");
-    assert!(!frame.contains("second child call"), "{frame}");
 
     // Its own rejection brings back the first call, and only that one.
     harness.reject(first, first_item, DecisionRejection::NotWaiting);
@@ -108,6 +102,8 @@ fn a_rejected_decision_on_a_decided_call_tells_the_user() {
     let root = harness.root(Session::default());
     let item = uuid::Uuid::new_v4();
     harness.waiting(root, vec![simple_call(item, "root call")]);
+    harness.decide(Decision::Approve { note: None });
+    harness.commands();
 
     harness.reject(root, item, DecisionRejection::AlreadyDecided);
 

@@ -1,7 +1,7 @@
 use crate::common::*;
 use miso::agent::live_session::StartupSessionMode;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{Action, Command, Decision, DecisionRejection};
+use miso::agent::protocol::{Action, Command, Decision, Rejection};
 use miso::agent::types::{ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
 use miso::provider::types::{ProviderEvent, StopReason};
@@ -630,36 +630,25 @@ async fn a_refused_decision_is_correlated_to_its_call_not_reported_as_a_plain_er
 
     // A call nobody asked about is not waiting.
     let unknown = Uuid::new_v4();
-    agent
-        .commands
-        .send(Action::ToolApproval {
-            tool_item_id: unknown,
-            decision: Decision::Deny { note: None },
-        })
-        .unwrap();
-    assert_eq!(
-        wait_for_rejection().await,
-        (unknown, DecisionRejection::NotWaiting)
-    );
+    let reply = agent.commands.request(Action::ToolApproval {
+        tool_item_id: unknown,
+        decision: Decision::Deny { note: None },
+    });
+    assert_eq!(wait_for_rejection(reply).await, Rejection::NotWaiting);
 
-    // Approve it, then try to deny it after it started: the denial is refused.
-    agent
-        .commands
-        .send(Action::ToolApproval {
-            tool_item_id: call,
-            decision: Decision::Approve { note: None },
-        })
-        .unwrap();
-    agent
-        .commands
-        .send(Action::ToolApproval {
-            tool_item_id: call,
-            decision: Decision::Deny { note: None },
-        })
-        .unwrap();
-    assert_eq!(
-        wait_for_rejection().await,
-        (call, DecisionRejection::AlreadyDecided)
-    );
+    // Two senders decide the same call: the first decision wins, the second is refused.
+    let first = agent.commands.request(Action::ToolApproval {
+        tool_item_id: call,
+        decision: Decision::Approve { note: None },
+    });
+    let second = agent.commands.request(Action::ToolApproval {
+        tool_item_id: call,
+        decision: Decision::Deny { note: None },
+    });
+    assert_eq!(wait_for_rejection(second).await, Rejection::AlreadyDecided);
+    assert!(matches!(
+        first.await.unwrap(),
+        miso::agent::protocol::Reply::Accepted { .. }
+    ));
     agent.shutdown().await;
 }

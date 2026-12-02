@@ -19,7 +19,7 @@ use crate::agent::shell_permissions::{
 use crate::agent::subagents::{ChildEvent, CoordinatorConfig, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::event::{Rejection, SessionDraft};
-use crate::agent::types::{CallSettings, Session, SessionKind};
+use crate::agent::types::{CallSettings, LiveChange, Session, SessionKind};
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
@@ -301,7 +301,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     );
     live.change(|draft| {
         draft.replace_settings(choice.settings().clone());
-        draft.live_mut().set_mode(choice.mode().id());
+        draft.emit(LiveChange::Mode(choice.mode().id().to_string()));
     });
     activate_session_rules(&rules, live.session());
     let mut state = LoopState {
@@ -425,7 +425,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                             let _ = live.change(assistant_turns::resume);
                         }
                         if matches!(role, LoopRole::Child(_)) {
-                            live.change(|draft| draft.live_mut().clear_error());
+                            live.change(|draft| draft.emit(LiveChange::Error(None)));
                         }
                     }
                     CallEvent::Event(maybe_event) => {
@@ -725,13 +725,17 @@ async fn dispatch_command<P>(
                 applied.settle(live, work, call);
             }
         }
-        Action::SubmitComposer { text, .. } => {
+        Action::SubmitComposer {
+            submission_id,
+            text,
+        } => {
             let activity = if idle {
                 TurnActivity::of(live.session(), work, call)
             } else {
                 TurnActivity::Running
             };
-            match handle_submission(env, choice, live, work, &text, activity).await? {
+            match handle_submission(env, choice, live, work, submission_id, &text, activity).await?
+            {
                 SubmissionStep::Handled => {}
                 SubmissionStep::NewSession => {
                     call.drop_startup();
@@ -904,7 +908,7 @@ fn refuse_switch(live: &mut LiveSession, rejection: Rejection) {
 
 /// Records an error in the Session's live state, where the UI (root) or the root (child) reads it.
 fn send_error(live: &mut LiveSession, err: AgentError) {
-    live.change(|draft| draft.live_mut().set_error(err));
+    live.change(|draft| draft.emit(LiveChange::Error(Some(err))));
 }
 
 #[cfg(test)]

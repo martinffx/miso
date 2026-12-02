@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::protocol::{AgentError, PreparationFailure, PreparationFailureReason};
 use crate::agent::todo::TodoItem;
 use crate::agent::todo::TodoStatus;
-use crate::agent::types::{PromptFailure, PromptKey, UserMessage};
+use crate::agent::types::UserMessage;
 use crate::agent::types::{apply_decider, apply_model};
 
 fn failure() -> Vec<PreparationFailure> {
@@ -74,7 +74,6 @@ fn between(previous: Option<&Session>, now: &Session) -> Moved {
         agents: agents(previous, now),
         prompts: agents(previous, now).delivery,
         restorations: restorations(previous, now),
-        prompt_failures: prompt_failures(previous, now),
         preparation: preparation(previous, now),
         error_inputs: turn_inputs(previous, now),
         hold_inputs: turn_inputs(previous, now),
@@ -88,7 +87,6 @@ struct Moved {
     agents: AgentsMoved,
     prompts: bool,
     restorations: bool,
-    prompt_failures: bool,
     preparation: bool,
     error_inputs: bool,
     hold_inputs: bool,
@@ -102,7 +100,6 @@ impl Moved {
             && !self.agents.delivery
             && !self.prompts
             && !self.restorations
-            && !self.prompt_failures
             && !self.preparation
             && !self.error_inputs
             && !self.hold_inputs
@@ -126,7 +123,6 @@ fn a_new_session_id_and_a_first_session_move_every_cursor() {
             && moved.agents.delivery
             && moved.prompts
             && moved.restorations
-            && moved.prompt_failures
             && moved.preparation
             && moved.error_inputs
             && moved.hold_inputs
@@ -165,7 +161,10 @@ fn an_error_moves_the_turn_inputs_only() {
 #[test]
 fn a_preparation_batch_moves_the_preparation_and_the_turn_inputs() {
     let old = Session::default();
-    let new = moved(&old, |s| s.live_mut().set_preparation_failures(failure()));
+    let new = moved(&old, |s| {
+        s.live_mut()
+            .set_preparation_failures(uuid::Uuid::new_v4(), failure())
+    });
     let moved = between(Some(&old), &new);
     assert!(moved.preparation);
     assert!(moved.error_inputs);
@@ -180,7 +179,6 @@ fn a_child_publish_moves_the_children_but_not_the_turn_inputs() {
     assert!(moved.agents.delivery);
     assert!(moved.prompts);
     assert!(moved.preparation);
-    assert!(moved.prompt_failures);
     // Child progress must not release a held interruption.
     assert!(!moved.hold_inputs);
     assert!(!moved.error_inputs);
@@ -223,26 +221,6 @@ fn the_restore_step_runs_when_restorations_moved_or_a_submission_settled() {
     assert!(restore(Some(&old), &new, false));
     assert!(restore(Some(&old), &old, true));
     assert!(!restore(Some(&old), &old, false));
-}
-
-#[test]
-fn a_root_prompt_failure_moves_the_prompt_failures_and_the_turn_inputs() {
-    let old = Session::default();
-    let new = moved(&old, |s| {
-        let session_id = s.id();
-        s.live_mut().fail_prompt(
-            PromptKey {
-                session_id,
-                tool_item_id: Uuid::new_v4(),
-            },
-            PromptFailure::Question(AgentError::Other("no".into())),
-        )
-    });
-    let moved = between(Some(&old), &new);
-    assert!(moved.prompt_failures);
-    assert!(moved.error_inputs);
-    assert!(!moved.agents.children);
-    assert!(!moved.preparation);
 }
 
 #[test]

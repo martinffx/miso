@@ -1,10 +1,10 @@
 use super::build::{RuntimeOpts, RuntimeParts};
 use super::*;
-use crate::agent::protocol::{Action, Decision, DecisionRejection, ProviderEntry};
+use crate::agent::protocol::{Action, Decision, DecisionRejection, ProviderStatus};
 use crate::agent::types::{
-    AssistantTurn, AssistantTurnStatus, CallSettings, Item, PromptFailure, ReasoningItem,
-    ReasoningItemStatus, ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
-    UserMessage, UserTurn, UserTurnStatus,
+    AssistantTurn, AssistantTurnStatus, CallSettings, Item, ReasoningItem, ReasoningItemStatus,
+    ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
+    UserTurnStatus,
 };
 use crate::auth::CredentialStatus;
 use crate::ui::realm::components::Composer;

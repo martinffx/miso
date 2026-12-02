@@ -20,7 +20,7 @@ pub(crate) use children::{
     session_label,
 };
 pub(crate) use prompts::{ReplyOutcome, prompt_head, question_failure, sessions_waiting};
-pub(crate) use replies::{Settled, replies_settled};
+pub(crate) use replies::{PromptFailure, Settled, replies_settled};
 pub(crate) use submission::{awaiting, is_awaiting, pending_model};
 
 /// The Agent's command channel, as the UI holds it.

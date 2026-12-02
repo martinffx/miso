@@ -150,26 +150,26 @@ fn question_focus_survives_delayed_composer_acknowledgment() {
     assert_eq!(model.app.focus(), Some(&Id::Question));
 }
 
-/// The Agent publishes that its reply to question `id` was not applied.
+/// The Agent refuses its reply to question `id`: answers the request `Rejected`.
 fn fail_question_published(
     model: &mut Runtime<FakeTerminal>,
+    rx: &crate::ui::store::test_support::ActionReceiver,
     id: crate::agent::protocol::QuestionId,
-    error: crate::agent::protocol::AgentError,
+    message: &str,
 ) {
-    model.update_published(|session| {
-        session.live_mut().fail_prompt(
-            crate::agent::types::PromptKey {
-                session_id: id.session_id,
-                tool_item_id: id.tool_item_id,
-            },
-            PromptFailure::Question(error),
-        );
-    });
+    rx.reply_to_prompt(
+        id.session_id,
+        id.tool_item_id,
+        crate::agent::protocol::Reply::Rejected {
+            reason: crate::agent::types::event::Rejection::QuestionFailed(message.into()),
+        },
+    );
+    model.observe_agent();
 }
 
 #[test]
 fn question_submission_is_correlated_locked_and_retained_on_failure() {
-    use crate::agent::protocol::{AgentError, QuestionResponse};
+    use crate::agent::protocol::QuestionResponse;
     let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<FakeTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme())
@@ -204,7 +204,7 @@ fn question_submission_is_correlated_locked_and_retained_on_failure() {
     model.publish(current);
     assert_eq!(model.app.focus(), Some(&Id::Question));
     // A reply the agent refused offers the question again with the same answers.
-    fail_question_published(&mut model, id, AgentError::Other("save failed".into()));
+    fail_question_published(&mut model, &rx, id, "save failed");
     model.draw();
     question_key(&mut model, tuirealm::event::Key::Enter);
     assert_eq!(
@@ -408,16 +408,14 @@ fn question_replacement_session_rejects_obsolete_events() {
     let (mut model, mut rx) = sink_model();
     model.publish(Session::default());
     let old_id = present_question(&mut model);
+    question_key(&mut model, tuirealm::event::Key::Enter);
+    assert!(matches!(rx.try_recv(), Ok(Action::QuestionResponse(r)) if r.id == old_id));
     model.publish(Session::default());
     assert!(!frame_text(&mut model).contains("── Question "));
     let new_id = present_question(&mut model);
     let current = model.agent.borrow().select(Session::clone).unwrap();
     model.publish(current);
-    fail_question_published(
-        &mut model,
-        old_id,
-        crate::agent::protocol::AgentError::Other("stale".into()),
-    );
+    fail_question_published(&mut model, &rx, old_id, "stale");
     assert!(frame_text(&mut model).contains("── Question "));
     assert_eq!(model.app.focus(), Some(&Id::Question));
     question_key(&mut model, tuirealm::event::Key::Enter);

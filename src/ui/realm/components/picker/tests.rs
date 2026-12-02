@@ -242,7 +242,7 @@ fn escape_gives_back_a_leading_space_the_draft_had() {
 }
 
 #[test]
-fn enter_on_a_built_in_submits_it_alone_and_leaves_the_users_draft() {
+fn enter_on_a_pure_ui_built_in_opens_it_alone_and_leaves_the_users_draft() {
     let mut fixture = fixture();
     fixture.opens_after("/abc");
     assert_eq!(
@@ -255,18 +255,18 @@ fn enter_on_a_built_in_submits_it_alone_and_leaves_the_users_draft() {
 
     fixture.forwards(PickerKey::Select);
 
-    let Ok(Action::SubmitComposer { text, .. }) = fixture.sent.try_recv() else {
-        panic!("the built-in is submitted")
-    };
-    assert_eq!(text, "/help");
     assert!(
         fixture.sent.try_recv().is_err(),
-        "only the built-in is sent"
+        "a pure-UI built-in sends nothing"
     );
     assert_eq!(fixture.draft(), "abc");
     assert_eq!(fixture.cursor(), 0);
-    assert!(!fixture.is_open());
-    assert!(awaiting(fixture.agent.borrow().state()).is_some());
+    assert!(awaiting(fixture.agent.borrow().state()).is_none());
+    assert_eq!(
+        fixture.ui.borrow().select(picker_open),
+        Some(PickerKind::Help),
+        "the Help picker was asked for"
+    );
 }
 
 #[test]
@@ -695,6 +695,7 @@ fn enter_while_a_submission_awaits_leaves_the_picker_open() {
         &fixture.agent,
         &fixture.ui,
         &Shared::default(),
+        &Shared::new(ComposerStore::new(Arc::default())),
         "hello".to_string(),
         SubmissionSource::Picker,
     );

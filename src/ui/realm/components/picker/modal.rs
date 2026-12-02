@@ -8,7 +8,7 @@
 //! chain.
 
 use super::{Open, Picker, picker_key};
-use crate::agent::protocol::ProviderEntry;
+use crate::agent::protocol::ProviderStatus;
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
 use crate::ui::realm::agents::{picker_items, toggle_hidden};
@@ -50,7 +50,7 @@ pub(super) enum Modal {
     /// The first step of `/provider`: the providers to choose from.
     Providers {
         state: PickerState,
-        entries: Arc<Vec<ProviderEntry>>,
+        entries: Arc<Vec<ProviderStatus>>,
     },
     /// The second step of `/provider`: the models of the provider chosen. The UI Store's request
     /// stays Providers.
@@ -249,13 +249,10 @@ impl Picker {
         let Some(Open::Modal(Modal::Providers { entries, .. })) = &self.open else {
             return;
         };
-        let Some(entry) = entries
-            .iter()
-            .find(|entry| entry.provider.as_str() == value)
-        else {
+        let Some(entry) = entries.iter().find(|entry| entry.kind.as_str() == value) else {
             return;
         };
-        let provider = entry.provider;
+        let provider = entry.kind;
         match &entry.status {
             CredentialStatus::Missing { hint } => {
                 let message = format!("{provider} has no credential: {hint}");
@@ -336,7 +333,7 @@ impl Picker {
     }
 }
 
-fn provider_rows(entries: &[ProviderEntry]) -> Vec<PickerItem> {
+fn provider_rows(entries: &[ProviderStatus]) -> Vec<PickerItem> {
     entries
         .iter()
         .map(|entry| {
@@ -344,12 +341,8 @@ fn provider_rows(entries: &[ProviderEntry]) -> Vec<PickerItem> {
                 CredentialStatus::Available => "Credential available".to_string(),
                 CredentialStatus::Missing { hint } => format!("No credential: {hint}"),
             };
-            PickerItem::new(
-                entry.provider.as_str(),
-                entry.provider.as_str(),
-                description,
-            )
-            .current(entry.current)
+            PickerItem::new(entry.kind.as_str(), entry.kind.as_str(), description)
+                .current(entry.current)
         })
         .collect()
 }

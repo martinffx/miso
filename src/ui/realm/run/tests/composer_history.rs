@@ -59,25 +59,10 @@ fn a_failed_submission_is_not_recorded() {
 
 #[test]
 fn a_built_in_run_from_the_command_picker_is_not_recorded() {
-    use crate::agent::protocol::Outcome;
-    use crate::agent::protocol::UiPicker;
     let (mut model, mut rx) = sink_model();
     type_text(&mut model, "/");
     send_key(&mut model, tuirealm::event::Key::Enter);
-    let Action::SubmitComposer {
-        submission_id,
-        text,
-    } = rx.try_recv().unwrap()
-    else {
-        panic!("submission")
-    };
-    assert_eq!(text, "/help");
-    accept(
-        &mut model,
-        &rx,
-        submission_id,
-        Outcome::Picker(UiPicker::Help),
-    );
+    assert!(rx.try_recv().is_err(), "a pure-UI built-in sends nothing");
     send_key(&mut model, tuirealm::event::Key::Esc);
 
     send_key(&mut model, tuirealm::event::Key::Up);
@@ -86,12 +71,11 @@ fn a_built_in_run_from_the_command_picker_is_not_recorded() {
 }
 
 #[test]
-fn a_typed_built_in_that_the_agent_accepts_is_recorded() {
-    use crate::agent::protocol::Outcome;
-    use crate::agent::protocol::UiPicker;
+fn a_typed_pure_ui_built_in_is_recorded() {
     let (mut model, mut rx) = sink_model();
-    let id = submit_pasted(&mut model, &mut rx, "/help");
-    accept(&mut model, &rx, id, Outcome::Picker(UiPicker::Help));
+    paste_text(&mut model, "/help");
+    send_key(&mut model, tuirealm::event::Key::Enter);
+    assert!(rx.try_recv().is_err(), "a pure-UI built-in sends nothing");
     send_key(&mut model, tuirealm::event::Key::Char('q'));
 
     send_key(&mut model, tuirealm::event::Key::Up);

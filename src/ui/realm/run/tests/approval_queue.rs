@@ -117,16 +117,11 @@ fn a_child_error_offers_the_rejected_decision_again() {
     assert!(harness.frame().contains("Sent; waiting for the agent"));
 
     // The child rejects it (for example it could not save): the call still waits, so it returns.
-    harness.update_child(child, |session| {
-        let session_id = session.id();
-        session.live_mut().fail_prompt(
-            crate::agent::types::PromptKey {
-                session_id,
-                tool_item_id: item,
-            },
-            PromptFailure::Decision(crate::agent::protocol::DecisionRejection::NotWaiting),
-        );
-    });
+    harness.reject(
+        child,
+        item,
+        crate::agent::protocol::DecisionRejection::NotWaiting,
+    );
     let offered_again = harness.frame();
     assert!(offered_again.contains("Approve"), "{offered_again}");
     assert!(offered_again.contains("child call"), "{offered_again}");
