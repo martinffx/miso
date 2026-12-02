@@ -413,7 +413,7 @@ async fn cancel_abandons_a_stalled_resolution_and_other_commands_are_refused_mea
     resolution_started(&s).await;
     let refused = submit(&s.harness, "hello");
     assert!(outcome_of(&mut s.harness, refused).await.is_err());
-    s.harness.send(Action::Cancel);
+    s.harness.send(s.harness.cancel_action());
     run_turn(&mut s.harness, "hello").await;
     assert_eq!(calls(&s.log).len(), 1);
     assert_eq!(calls(&s.log)[0].0, "initial");
@@ -582,7 +582,7 @@ async fn a_cancelled_switch_request_is_rejected() {
     let s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     let receiver = request_switch(&s.harness, model("openrouter/moonshotai/kimi-k3"));
     resolution_started(&s).await;
-    s.harness.send(Action::Cancel);
+    s.harness.send(s.harness.cancel_action());
 
     assert_eq!(
         reply_of(receiver).await,

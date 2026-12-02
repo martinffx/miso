@@ -82,7 +82,7 @@ async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promo
         .unwrap();
     let _ = wait_for_snapshot(500, |session| session.has_ready_user_turn()).await;
 
-    cmd_tx.send(Action::Cancel).unwrap();
+    cmd_tx.send(cancel_current()).unwrap();
 
     let session = wait_for_snapshot(500, |session| {
         session
@@ -129,7 +129,7 @@ async fn cancel_during_pending_tool_marks_the_tool_item_cancelled() {
 
     let _ = next_snapshot().await;
 
-    cmd_tx.send(Action::Cancel).unwrap();
+    cmd_tx.send(cancel_current()).unwrap();
 
     let session = wait_for_snapshot(500, |session| {
         session
@@ -210,7 +210,7 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
         })
     })
     .await;
-    cmd_tx.send(Action::Cancel).unwrap();
+    cmd_tx.send(cancel_current()).unwrap();
     let cancelled = wait_for_snapshot(500, |session| {
         session
             .turns()
@@ -272,7 +272,7 @@ async fn cancel_when_idle_is_no_op() {
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
-    cmd_tx.send(Action::Cancel).unwrap();
+    cmd_tx.send(cancel_current()).unwrap();
     cmd_tx
         .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),

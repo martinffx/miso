@@ -23,6 +23,13 @@ use tokio::task::JoinHandle;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
+/// A Cancel naming the latest turn of `session`.
+pub(super) fn cancel_latest(session: &Session) -> Action {
+    Action::Cancel {
+        turn_id: session.current_turn_id(),
+    }
+}
+
 /// Seeds a Session Log through the store, as a previous run would have left it. It writes a root
 /// with no turns too, so such a root can still be resumed.
 pub(super) fn seed(store: &SessionStore, session: &Session) {
@@ -555,6 +562,16 @@ impl LoopHarness {
             .as_ref()
             .map_or(self.id, |view| view.observe().id());
         self.send_command(Command::request(id, action));
+    }
+
+    /// A Cancel naming the latest turn of the Session the loop publishes now.
+    pub(super) fn cancel_action(&self) -> Action {
+        self.view.as_ref().map_or(
+            Action::Cancel {
+                turn_id: uuid::Uuid::nil(),
+            },
+            |v| cancel_latest(&v.observe()),
+        )
     }
 
     /// Sends `action` to Session `session_id`, a child or one the loop does not know.

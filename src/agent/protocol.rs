@@ -159,8 +159,11 @@ pub enum Action {
         tool_item_id: ItemId,
         decision: Decision,
     },
-    /// Abort the in-flight model call.
-    Cancel,
+    /// Stop the turn `turn_id`. The Session's latest turn is the only one that can be stopped; a
+    /// Cancel naming an earlier one is `Rejected{TurnMoved}` and changes nothing.
+    Cancel {
+        turn_id: TurnId,
+    },
     /// Update the active session model for future provider calls. Another provider is switched
     /// to only while the Agent is idle, and the switch can fail.
     SetModel(ModelId),
@@ -337,7 +340,9 @@ mod tests {
             tool_item_id: Uuid::nil(),
             decision: Decision::Approve { note: None },
         };
-        let _ = Action::Cancel;
+        let _ = Action::Cancel {
+            turn_id: Uuid::nil(),
+        };
         let _ = Action::SetModel(ModelId::from_legacy(
             crate::config::ProviderKind::OpenAi,
             "gpt-test",
@@ -353,7 +358,9 @@ mod tests {
             request_id: Uuid::nil(),
             session_id: Uuid::nil(),
             reply,
-            action: Action::Cancel,
+            action: Action::Cancel {
+                turn_id: Uuid::nil(),
+            },
         };
         let _ = Command::Shutdown;
     }

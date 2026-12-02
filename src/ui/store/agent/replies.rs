@@ -29,7 +29,7 @@ fn outcome_bearing(action: &Action) -> bool {
         | Action::ToolApproval { .. }
         | Action::ToolResponse { .. }
         | Action::QuestionResponse(_)
-        | Action::Cancel => true,
+        | Action::Cancel { .. } => true,
         Action::SetMode(_)
         | Action::SetModel(_)
         | Action::SetSetting(_)

@@ -221,3 +221,77 @@ async fn a_non_approval_action_to_a_child_that_is_not_waiting_is_rejected_as_chi
     harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();
 }
+
+/// A Cancel naming the latest turn of `child`, as the root's Session shows it.
+fn cancel_of_child(harness: &LoopHarness, child: uuid::Uuid) -> Action {
+    let session = harness.view().observe();
+    let (_, child) = session
+        .live()
+        .children()
+        .iter()
+        .find(|(id, _)| *id == child)
+        .expect("the root lists the child");
+    super::super::harness::cancel_latest(child)
+}
+
+#[tokio::test]
+async fn a_cancel_to_a_child_naming_another_turn_is_rejected_as_moved() {
+    let (mut harness, child) = root_with_streaming_child().await;
+    harness
+        .session_until(|s| {
+            s.live()
+                .children()
+                .iter()
+                .any(|(id, c)| *id == child && !c.turns().is_empty())
+        })
+        .await;
+
+    let reply = reply_of(request_to(
+        &harness,
+        child,
+        uuid::Uuid::new_v4(),
+        Action::Cancel {
+            turn_id: uuid::Uuid::new_v4(),
+        },
+    ))
+    .await;
+
+    assert_eq!(reply, rejected(Rejection::TurnMoved));
+    harness.send_command(Command::Shutdown);
+    harness.run_ended().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_cancel_to_a_child_that_already_finished_is_rejected_as_moved() {
+    let (mut harness, child) = root_with_streaming_child().await;
+    harness
+        .session_until(|s| {
+            s.live()
+                .children()
+                .iter()
+                .any(|(id, c)| *id == child && !c.turns().is_empty())
+        })
+        .await;
+    let current = cancel_of_child(&harness, child);
+
+    let first = reply_of(request_to(
+        &harness,
+        child,
+        uuid::Uuid::new_v4(),
+        current.clone(),
+    ))
+    .await;
+    assert!(matches!(first, Reply::Accepted { .. }), "{first:?}");
+    harness
+        .session_until(|s| {
+            s.live().children().iter().any(|(id, c)| {
+                *id == child && c.delegation().is_some_and(|d| d.outcome().is_some())
+            })
+        })
+        .await;
+    let again = reply_of(request_to(&harness, child, uuid::Uuid::new_v4(), current)).await;
+
+    assert_eq!(again, rejected(Rejection::TurnMoved));
+    harness.send_command(Command::Shutdown);
+    harness.run_ended().await.unwrap();
+}

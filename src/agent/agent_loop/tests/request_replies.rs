@@ -312,7 +312,7 @@ async fn a_cancel_retried_after_a_new_turn_started_leaves_that_turn_streaming() 
         .session_until(|s| last_assistant_status(s) == Some(TurnStatus::Streaming))
         .await;
     let id = uuid::Uuid::new_v4();
-    let original = reply_of(send_request(&harness, id, Action::Cancel)).await;
+    let original = reply_of(send_request(&harness, id, harness.cancel_action())).await;
 
     harness.send(submit("second"));
     let second = next_stream(&mut calls).await;
@@ -322,7 +322,7 @@ async fn a_cancel_retried_after_a_new_turn_started_leaves_that_turn_streaming() 
             user_turns(s) == 2 && last_assistant_status(s) == Some(TurnStatus::Streaming)
         })
         .await;
-    let retried = reply_of(send_request(&harness, id, Action::Cancel)).await;
+    let retried = reply_of(send_request(&harness, id, harness.cancel_action())).await;
 
     assert_eq!(retried, original);
     second
@@ -350,13 +350,62 @@ async fn a_cancel_request_addressed_to_the_root_interrupts_its_own_turn() {
         .session_until(|s| last_assistant_status(s) == Some(TurnStatus::Streaming))
         .await;
 
-    let answered = reply_of(send_request(&harness, uuid::Uuid::new_v4(), Action::Cancel)).await;
+    let answered = reply_of(send_request(
+        &harness,
+        uuid::Uuid::new_v4(),
+        harness.cancel_action(),
+    ))
+    .await;
 
     assert!(matches!(answered, Reply::Accepted { .. }), "{answered:?}");
     let session = harness
         .session_until(|s| last_assistant_status(s) == Some(TurnStatus::Interrupted))
         .await;
     assert!(session.live().error().is_none());
+}
+
+#[tokio::test]
+async fn a_cancel_naming_an_earlier_turn_is_rejected_as_moved_and_changes_nothing() {
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(calls_tx),
+        Arc::new(inert_provider()),
+        Vec::new(),
+    );
+    harness.send(submit("first"));
+    let first = next_stream(&mut calls).await;
+    first.send(ProviderEvent::TextDelta("one".into())).unwrap();
+    harness
+        .session_until(|s| last_assistant_status(s) == Some(TurnStatus::Streaming))
+        .await;
+    let stale = harness.cancel_action();
+    first
+        .send(ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        })
+        .unwrap();
+    harness.send(submit("second"));
+    let second = next_stream(&mut calls).await;
+    second.send(ProviderEvent::TextDelta("two".into())).unwrap();
+    let before = harness
+        .session_until(|s| {
+            user_turns(s) == 2 && last_assistant_status(s) == Some(TurnStatus::Streaming)
+        })
+        .await;
+
+    let answered = reply_of(send_request(&harness, uuid::Uuid::new_v4(), stale)).await;
+
+    assert_eq!(
+        answered,
+        Reply::Rejected {
+            reason: Rejection::TurnMoved
+        }
+    );
+    second.send(ProviderEvent::TextDelta("!".into())).unwrap();
+    let after = harness
+        .session_until(|s| s.turns().len() == before.turns().len() && s != &before)
+        .await;
+    assert_eq!(last_assistant_status(&after), Some(TurnStatus::Streaming));
 }
 
 mod provider_switch {
@@ -497,7 +546,7 @@ mod provider_switch {
         resolution_started(&s).await;
 
         let retry = send_request(&s.harness, id, Action::SetModel(picked));
-        let cancel = send_request(&s.harness, uuid::Uuid::new_v4(), Action::Cancel);
+        let cancel = send_request(&s.harness, uuid::Uuid::new_v4(), s.harness.cancel_action());
         reply_of(cancel).await;
 
         let first = reply_of(original).await;

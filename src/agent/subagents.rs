@@ -51,6 +51,18 @@ pub(crate) enum StopStatus {
     Terminal(RunOutcome),
 }
 
+/// A Cancel the coordinator sends to a child's loop. It names no turn: whoever asked (the root
+/// loop's check, a drain, a model's stop) already decided to stop the child, and a child loop
+/// does not compare turns.
+fn cancel_child(id: Uuid) -> Command {
+    Command::request(
+        id,
+        Action::Cancel {
+            turn_id: Uuid::nil(),
+        },
+    )
+}
+
 /// What became of a command addressed to a child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChildCommand {
@@ -425,7 +437,7 @@ async fn coordinate<P, F, Fut>(
                 }
                 Some(Request::Stop(id, reply)) => {
                     if let Some(commands) = active.get(&id) {
-                        let _ = commands.send(Command::request(id, Action::Cancel));
+                        let _ = commands.send(cancel_child(id));
                         let _ = reply.send(Ok(StopStatus::Cancelling));
                     } else if let Some(outcome) = terminal.get(&id) {
                         let _ = reply.send(Ok(StopStatus::Terminal(outcome.clone())));
@@ -464,9 +476,9 @@ async fn coordinate<P, F, Fut>(
                 Some(Request::Drain { close, reply }) => {
                     lifecycle.request_drain(close);
                     if let Some(reply) = reply { waiters.push(reply); }
-                    for (id, commands) in &active { let _ = commands.send(Command::request(*id, Action::Cancel)); }
+                    for (id, commands) in &active { let _ = commands.send(cancel_child(*id)); }
                 }
-                None => { lifecycle.request_drain(true); for (id, commands) in &active { let _ = commands.send(Command::request(*id, Action::Cancel)); } }
+                None => { lifecycle.request_drain(true); for (id, commands) in &active { let _ = commands.send(cancel_child(*id)); } }
             }
         }
     }

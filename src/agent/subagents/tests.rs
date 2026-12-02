@@ -470,7 +470,9 @@ async fn model_execution_observes_durable_startup_and_completion_releases_capaci
                 first.child_session_id,
                 Uuid::new_v4(),
                 reply,
-                Action::Cancel
+                Action::Cancel {
+                    turn_id: Uuid::nil()
+                }
             )
             .await
             .unwrap(),

@@ -138,7 +138,12 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         );
         // Foreign cancellation must not cancel a running owned child.
         commands
-            .send_to(uuid::Uuid::new_v4(), Action::Cancel)
+            .send_to(
+                uuid::Uuid::new_v4(),
+                Action::Cancel {
+                    turn_id: uuid::Uuid::nil(),
+                },
+            )
             .unwrap();
         child_listed(&mut session_view, child).await;
         assert!(
@@ -153,13 +158,22 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 .is_none()
         );
         match action {
-            "cancel" => commands.send(Action::Cancel),
+            "cancel" => commands.send(cancel_latest(&session_view.observe())),
             "new" => commands.send(Action::SubmitComposer {
                 submission_id: uuid::Uuid::new_v4(),
                 text: "/clear".into(),
             }),
             "shutdown" => commands.send_command(Command::Shutdown),
-            _ => commands.send_to(child, Action::Cancel),
+            _ => {
+                let snapshot = session_view.observe();
+                let (_, child_session) = snapshot
+                    .live()
+                    .children()
+                    .iter()
+                    .find(|(id, _)| *id == child)
+                    .unwrap();
+                commands.send_to(child, cancel_latest(child_session))
+            }
         }
         .unwrap();
         if action != "shutdown" {

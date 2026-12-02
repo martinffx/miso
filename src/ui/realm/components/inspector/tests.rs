@@ -169,7 +169,7 @@ fn ctrl_c_stops_the_viewed_child_without_closing() {
     assert_eq!(viewed(&ui), Some(first));
     let (session_id, action) = rx.try_recv_to().unwrap();
     assert_eq!(session_id, first);
-    assert!(matches!(action, Action::Cancel));
+    assert!(matches!(action, Action::Cancel { .. }));
 }
 
 #[test]

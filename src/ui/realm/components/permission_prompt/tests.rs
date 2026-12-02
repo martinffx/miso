@@ -503,7 +503,10 @@ fn escape_and_ctrl_c_cancel_the_root_turn_of_a_drawn_approval() {
         modifiers: KeyModifiers::CONTROL,
     });
 
-    let cancel = (root, Action::Cancel);
+    let cancel = (
+        root,
+        crate::ui::store::test_support::cancel_of(waiting.agent.borrow().root().unwrap()),
+    );
     let sent: Vec<_> = std::iter::from_fn(|| waiting.commands.try_recv_to().ok()).collect();
     assert_eq!(sent, vec![cancel.clone(), cancel]);
 }
@@ -516,7 +519,13 @@ fn an_interrupt_before_the_approval_was_drawn_is_the_composers_cancel_of_the_wor
 
     let root = waiting.agent.borrow().root().unwrap().id();
     let sent: Vec<_> = std::iter::from_fn(|| waiting.commands.try_recv_to().ok()).collect();
-    assert_eq!(sent, vec![(root, Action::Cancel)]);
+    assert_eq!(
+        sent,
+        vec![(
+            root,
+            crate::ui::store::test_support::cancel_of(waiting.agent.borrow().root().unwrap())
+        )]
+    );
 }
 
 #[test]
