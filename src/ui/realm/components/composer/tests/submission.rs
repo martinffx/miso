@@ -145,7 +145,7 @@ fn plain_enter_ignores_empty_text() {
 
 #[test]
 fn escape_cancels_active_work() {
-    let (mut composer, mut rx) = sending_composer();
+    let (mut composer, mut rx, fixture) = rooted_sending_composer();
     composer
         .agent
         .borrow_mut()
@@ -155,7 +155,10 @@ fn escape_cancels_active_work() {
 
     assert_eq!(composer.on(&key(Key::Esc)), None);
 
-    assert_eq!(rx.try_recv().unwrap(), Action::Cancel);
+    assert_eq!(
+        rx.try_recv_to().unwrap(),
+        (fixture.live.session().id(), Action::Cancel)
+    );
 }
 
 #[test]

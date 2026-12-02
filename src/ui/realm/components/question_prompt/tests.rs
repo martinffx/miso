@@ -370,8 +370,9 @@ fn escape_before_the_question_was_drawn_is_the_composers_interrupt() {
     tap(&mut asking.prompt, Key::Esc);
 
     // The question is not declined: the work waiting on it is cancelled, as the Composer would.
-    let sent: Vec<Action> = std::iter::from_fn(|| asking.commands.try_recv().ok()).collect();
-    assert_eq!(sent, vec![Action::Cancel]);
+    let root = asking.agent.borrow().root().unwrap().id();
+    let sent: Vec<_> = std::iter::from_fn(|| asking.commands.try_recv_to().ok()).collect();
+    assert_eq!(sent, vec![(root, Action::Cancel)]);
 }
 
 #[test]
