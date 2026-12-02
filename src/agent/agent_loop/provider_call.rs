@@ -48,8 +48,6 @@ enum CallPhase {
     Starting {
         startup: Startup,
         tool_names: Vec<String>,
-        registry: Arc<ToolRegistry>,
-        limits: ToolLimits,
         continuation_start: bool,
         prior: Prior,
     },
@@ -146,11 +144,15 @@ pub(super) struct ProviderCall {
     /// Tool calls seen so far in the current turn, carried across the
     /// continuation streams of a turn to enforce the per-turn call limit.
     calls_this_turn: usize,
+    registry: Arc<ToolRegistry>,
+    limits: ToolLimits,
 }
 
 impl ProviderCall {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(registry: Arc<ToolRegistry>, limits: ToolLimits) -> Self {
         Self {
+            registry,
+            limits,
             phase: CallPhase::Idle,
             calls_this_turn: 0,
         }
@@ -172,9 +174,7 @@ impl ProviderCall {
     pub(super) fn start(
         &mut self,
         startup: Startup,
-        registry: Arc<ToolRegistry>,
         tool_names: Vec<String>,
-        limits: ToolLimits,
         continuation_start: bool,
     ) {
         let prior = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
@@ -196,8 +196,6 @@ impl ProviderCall {
         self.phase = CallPhase::Starting {
             startup,
             tool_names,
-            registry,
-            limits,
             continuation_start,
             prior,
         };
@@ -205,18 +203,16 @@ impl ProviderCall {
 
     /// Begin consuming `stream`. A call that is not a continuation of the turn's previous
     /// stream starts the turn's call count afresh.
-    fn open(
-        &mut self,
-        stream: EventStream,
-        registry: Arc<ToolRegistry>,
-        tool_names: Vec<String>,
-        limits: ToolLimits,
-        continuation: bool,
-    ) {
+    fn open(&mut self, stream: EventStream, tool_names: Vec<String>, continuation: bool) {
         if !continuation {
             self.calls_this_turn = 0;
         }
-        let tools = ToolCallAssembly::new(registry, tool_names, limits, self.calls_this_turn);
+        let tools = ToolCallAssembly::new(
+            self.registry.clone(),
+            tool_names,
+            self.limits.clone(),
+            self.calls_this_turn,
+        );
         self.phase = CallPhase::Streaming { stream, tools };
     }
 
@@ -232,15 +228,13 @@ impl ProviderCall {
                 let stream = startup.await;
                 let CallPhase::Starting {
                     tool_names,
-                    registry,
-                    limits,
                     continuation_start,
                     ..
                 } = std::mem::replace(&mut self.phase, CallPhase::Idle)
                 else {
                     unreachable!("the phase was Starting while its startup was polled");
                 };
-                self.open(stream, registry, tool_names, limits, continuation_start);
+                self.open(stream, tool_names, continuation_start);
                 CallEvent::Started { continuation_start }
             }
             CallPhase::Streaming { stream, .. } => CallEvent::Event(stream.next().await),

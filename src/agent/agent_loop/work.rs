@@ -10,13 +10,16 @@
 
 use super::assistant_turns;
 use super::provider_call::{AfterEvent, CallOutcome, CallStage, ProviderCall};
-use super::{LoopEnv, send_error};
+use super::send_error;
+use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::LiveSession;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::protocol::{AgentError, SubmissionId};
 use crate::agent::types::event::{LiveDelta, SessionDraft};
 use crate::agent::types::{ItemId, LiveChange, Session, ToolItemStatus, TurnId, UserTurnStatus};
-use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation};
+use crate::config::ToolLimits;
+use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
+use std::sync::Arc;
 
 /// Whether a turn is in progress, as the calling stage knows it. Background
 /// children do not count: they never hold the loop's provider.
@@ -132,13 +135,25 @@ pub(super) struct Work {
     // review-decision: a preparation failure is tagged with the latest accepted submission's id, not a fresh id per batch — design.md's LiveChange contract tags a batch by its submission, which a Client can use to find its own failures. Reconsider if P3 routes failures to their submitter another way, or design.md drops that tag.
     submission: Option<SubmissionId>,
     start_latch: bool,
+    registry: Arc<ToolRegistry>,
+    limits: ToolLimits,
+    catalog: Option<Arc<AgentCatalog>>,
 }
 
 impl Work {
     /// Work with nothing in flight; the start latch is open when `session` already has a User Turn (or
     /// a fresh assignment) to start.
-    pub(super) fn new(scheduler: Scheduler, session: &Session) -> Self {
+    pub(super) fn new(
+        scheduler: Scheduler,
+        session: &Session,
+        registry: Arc<ToolRegistry>,
+        limits: ToolLimits,
+        catalog: Option<Arc<AgentCatalog>>,
+    ) -> Self {
         Self {
+            registry,
+            limits,
+            catalog,
             scheduler,
             materialization: None,
             submission: None,
@@ -430,17 +445,10 @@ impl Work {
     /// re-reads the latch.
     pub(super) fn prepare_user_turn(
         &mut self,
-        env: LoopEnv<'_>,
         live: &mut LiveSession,
         turn_id: TurnId,
         needs_preparation: bool,
     ) -> Result<(), AgentError> {
-        let LoopEnv {
-            catalog,
-            registry,
-            tool_limits,
-            ..
-        } = env;
         let status = live
             .session()
             .user_turn(turn_id)
@@ -468,7 +476,7 @@ impl Work {
             .materialization
             .as_mut()
             .expect("materialization coordinator was initialized")
-            .prepare_with_catalog(turn, registry, tool_limits, catalog);
+            .prepare_with_catalog(turn, &self.registry, &self.limits, self.catalog.as_deref());
         for invocation in update.invocations {
             self.scheduler.admit_user_materialization(invocation);
         }

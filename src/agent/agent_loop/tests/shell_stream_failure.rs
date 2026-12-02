@@ -100,9 +100,15 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let (mut runtime, session_view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
-    let mut work = Work::new(Scheduler::new(), &session);
     let registry = Arc::new(crate::agent::projection::test_registry_at(workspace.path()));
     let tool_limits = ToolLimits::default();
+    let mut work = Work::new(
+        Scheduler::new(),
+        &session,
+        registry.clone(),
+        tool_limits.clone(),
+        None,
+    );
     let instruction_set = InstructionSet::default();
     let skills = crate::skills::SkillCatalog::default();
     let rules = crate::agent::shell_permissions::LoopRules::None;

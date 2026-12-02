@@ -96,7 +96,13 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
     let mut session = session_view.observe();
     let id = running_todo(&mut session, "first");
     let expected = todo_snapshot("Keep the complete text", "in_progress");
-    let mut work = Work::new(Scheduler::new(), runtime.session());
+    let mut work = Work::new(
+        Scheduler::new(),
+        runtime.session(),
+        Arc::new(crate::agent::projection::test_registry()),
+        ToolLimits::default(),
+        None,
+    );
     finish_todo(
         &mut session,
         &mut runtime,
@@ -147,7 +153,13 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
     })
     .unwrap();
     let before = session.todos().clone();
-    let mut work = Work::new(Scheduler::new(), runtime.session());
+    let mut work = Work::new(
+        Scheduler::new(),
+        runtime.session(),
+        Arc::new(crate::agent::projection::test_registry()),
+        ToolLimits::default(),
+        None,
+    );
     let cases = [
         todo_success(serde_json::json!({"todos": [{"content": " ", "status": "todo"}]})),
         todo_success(serde_json::json!({"todos": [], "extra": true})),
@@ -197,7 +209,13 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
     let (mut runtime, session_view) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = session_view.observe();
-    let mut work = Work::new(Scheduler::new(), runtime.session());
+    let mut work = Work::new(
+        Scheduler::new(),
+        runtime.session(),
+        Arc::new(crate::agent::projection::test_registry()),
+        ToolLimits::default(),
+        None,
+    );
     let first = running_todo(&mut session, "first");
     let second = running_todo(&mut session, "second");
     let newer_call = todo_snapshot("second call settled first", "done");
@@ -289,7 +307,13 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
         let id = pending_todo(&mut session, "drained");
         let (completed_tx, completed_rx) = tokio::sync::oneshot::channel();
         let expected = todo_snapshot("completed before interruption", "done");
-        let mut work = Work::new(Scheduler::new(), &session);
+        let mut work = Work::new(
+            Scheduler::new(),
+            &session,
+            Arc::new(crate::agent::projection::test_registry()),
+            ToolLimits::default(),
+            None,
+        );
         work.admit(ToolInvocation::registered(
             0,
             id,

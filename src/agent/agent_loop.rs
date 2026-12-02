@@ -324,9 +324,15 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     });
     activate_session_rules(&rules, live.session());
     let mut state = LoopState {
-        work: Work::new(scheduler, live.session()),
+        work: Work::new(
+            scheduler,
+            live.session(),
+            registry.clone(),
+            tool_limits.clone(),
+            agent_catalog.clone(),
+        ),
         saves: SaveQueue::new(config_follow),
-        call: ProviderCall::new(),
+        call: ProviderCall::new(registry.clone(), tool_limits.clone()),
         choice,
         #[cfg(feature = "daemon")]
         close,
@@ -657,13 +663,7 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
             .stream(session_id, &startup_prompt, &settings)
             .await
     });
-    state.call.start(
-        startup,
-        registry.clone(),
-        tool_names,
-        tool_limits.clone(),
-        continuation_start,
-    );
+    state.call.start(startup, tool_names, continuation_start);
 }
 
 /// Replaces the Session for `/clear` arriving in `stage`: cancels and drains work, recovers the
