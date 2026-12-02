@@ -239,23 +239,6 @@ async fn an_enveloped_command_commits_one_batch_carrying_its_request_id() {
     assert_eq!(reply, Reply::Accepted { seqs: first..=last });
 }
 
-#[tokio::test]
-async fn only_the_requests_own_lines_carry_its_id() {
-    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
-    harness.send(submit("hello"));
-    harness.session_until(|s| user_turns(s) == 1).await;
-
-    let lines = log_of(&harness).await;
-
-    // What the loop then writes on its own is outside any request.
-    let own = lines
-        .iter()
-        .take_while(|line| line.request_id.is_some())
-        .count();
-    assert!(own > 0);
-    assert!(lines[own..].iter().all(|line| line.request_id.is_none()));
-}
-
 /// The event channel of the provider call the loop makes next.
 async fn next_stream(
     calls: &mut mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>,
@@ -271,6 +254,47 @@ fn last_assistant_status(session: &Session) -> Option<TurnStatus> {
         Turn::Assistant(assistant) => Some(assistant.status()),
         _ => None,
     })
+}
+
+#[tokio::test]
+async fn only_the_requests_own_lines_carry_its_id() {
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(calls_tx),
+        Arc::new(inert_provider()),
+        Vec::new(),
+    );
+    let id = uuid::Uuid::new_v4();
+    let reply = reply_of(send_request(&harness, id, submit("hello"))).await;
+    // The loop's own work: the assistant turn that answers the submission.
+    let stream = next_stream(&mut calls).await;
+    stream.send(ProviderEvent::TextDelta("hi".into())).unwrap();
+    stream
+        .send(ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        })
+        .unwrap();
+    harness
+        .session_until(|s| last_assistant_status(s) == Some(TurnStatus::Finalized))
+        .await;
+
+    let lines = log_of(&harness).await;
+
+    let own = lines
+        .iter()
+        .take_while(|line| line.request_id.is_some())
+        .count();
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    assert!(own > 0);
+    assert!(
+        lines[..own].iter().all(|line| line.request_id == Some(id)),
+        "the leading lines carry the request's id: {lines:?}"
+    );
+    assert!(
+        own < lines.len(),
+        "the loop wrote its own lines after the request's: {lines:?}"
+    );
+    assert!(lines[own..].iter().all(|line| line.request_id.is_none()));
 }
 
 #[tokio::test]
@@ -312,11 +336,27 @@ async fn a_cancel_retried_after_a_new_turn_started_leaves_that_turn_streaming() 
 }
 
 #[tokio::test]
-async fn a_request_addressed_to_the_root_session_is_answered() {
-    let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+async fn a_cancel_request_addressed_to_the_root_interrupts_its_own_turn() {
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(calls_tx),
+        Arc::new(inert_provider()),
+        Vec::new(),
+    );
+    harness.send(submit("hello"));
+    let stream = next_stream(&mut calls).await;
+    stream.send(ProviderEvent::TextDelta("one".into())).unwrap();
+    harness
+        .session_until(|s| last_assistant_status(s) == Some(TurnStatus::Streaming))
+        .await;
+
     let answered = reply_of(send_request(&harness, uuid::Uuid::new_v4(), Action::Cancel)).await;
 
     assert!(matches!(answered, Reply::Accepted { .. }), "{answered:?}");
+    let session = harness
+        .session_until(|s| last_assistant_status(s) == Some(TurnStatus::Interrupted))
+        .await;
+    assert!(session.live().error().is_none());
 }
 
 mod provider_switch {

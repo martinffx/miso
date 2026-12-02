@@ -243,22 +243,22 @@ mod tests {
     };
 
     #[test]
-    fn dispatch_reaches_the_sink() {
+    fn a_cancel_reaches_the_sink() {
         let (tx, mut rx) = crate::ui::store::test_support::command_channel();
         let mut store = AgentStore::detached().with_sink(tx);
 
-        assert!(store.dispatch(Action::Cancel));
+        assert!(store.cancel(None));
         assert_eq!(agent_error(store.state()), None);
         assert!(matches!(rx.try_recv().unwrap(), Action::Cancel));
     }
 
     #[test]
-    fn dispatch_to_a_closed_sink_returns_state_with_the_error() {
+    fn a_cancel_to_a_closed_sink_returns_state_with_the_error() {
         let (tx, rx) = crate::ui::store::test_support::command_channel();
         drop(rx);
         let mut store = AgentStore::detached().with_sink(tx);
 
-        assert!(!store.dispatch(Action::Cancel));
+        assert!(!store.cancel(None));
         assert_eq!(
             agent_error(store.state()),
             Some(AGENT_COMMAND_CHANNEL_CLOSED_ERROR)
@@ -270,10 +270,10 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_without_a_sink_reports_no_error() {
+    fn a_cancel_without_a_sink_reports_no_error() {
         let mut store = AgentStore::detached();
 
-        assert!(!store.dispatch(Action::Cancel));
+        assert!(!store.cancel(None));
         assert_eq!(agent_error(store.state()), None);
     }
 
