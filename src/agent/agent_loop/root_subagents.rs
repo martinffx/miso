@@ -155,9 +155,13 @@ impl RootSubagents {
         self.signal.clear_wake();
     }
     /// Next child event; re-reads the receiver on every call so it stays correct
-    /// across `refresh` swapping in a new one.
-    pub(super) async fn recv_event(&mut self) -> Option<ChildEvent> {
-        self.events.recv().await
+    /// across `refresh` swapping in a new one. A closed channel (the coordinator task
+    /// exited) never resolves, so it cannot win a `select!` arm forever.
+    pub(super) async fn recv_event(&mut self) -> ChildEvent {
+        match self.events.recv().await {
+            Some(event) => event,
+            None => std::future::pending().await,
+        }
     }
     #[cfg(test)]
     pub(super) fn replace_events(&mut self, events: mpsc::UnboundedReceiver<ChildEvent>) {
