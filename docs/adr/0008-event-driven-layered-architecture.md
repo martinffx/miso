@@ -21,7 +21,7 @@ Miso is three components with different reasons to change: the UI renders and ta
 - Providers take Miso types in and return Miso types out. Wire formats are parsed into `ProviderEvent`s once, inside the provider (ADR-0003, parse, don't validate), and nothing downstream sees them.
 - Providers may use the Agent's domain types (`PromptProjection`, `CallSettings`) but never `crate::ui`.
 
-The protocol may name UI concepts the Agent has to relay, such as `UiPicker`, because the Agent resolves slash text. That is the one place the contract mentions the UI, and it is revisited if a non-TUI client ever consumes it.
+The protocol may name UI concepts the Agent has to relay, such as `UiPicker`, because the Agent resolves slash text. That is the one place the contract mentions the UI, and it is revisited if a non-TUI client ever consumes it. (Amended 2026-12: `UiPicker` and `ProviderEntry` are deleted. The Client resolves pure-UI built-ins itself, and the protocol no longer names UI concepts. See [ADR-0015](0015-agent-daemon-and-client-protocol.md) and `docs/specs/2026-12-01-agent-daemon`.)
 
 Enforced in code review, like ADR-0003.
 
