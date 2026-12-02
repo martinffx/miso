@@ -23,6 +23,10 @@ make test   # cargo test --locked
 make fmt    # fix formatting
 ```
 
+## Required reading
+
+Before any code change, read [testing](references/testing.md) and [anti-patterns](references/anti-patterns.md). Re-check your diff against anti-patterns before you finish.
+
 ## Routing table
 
 | If you are... | Read |
@@ -31,8 +35,6 @@ make fmt    # fix formatting
 | Adding or changing a component, key handler, prompt or any UI state | [ui-components](references/ui-components.md) |
 | Translating a React idea (state, memo, effect, context) into this UI | [react-mapping](references/react-mapping.md) |
 | Reacting to a Session change, adding a frame step, or touching `Same` and the step predicates | [effects-and-session](references/effects-and-session.md) |
-| Writing or fixing any test, at any layer | [testing](references/testing.md) |
-| Reviewing your own diff, or something feels like a shortcut | [anti-patterns](references/anti-patterns.md) |
 | Touching `LiveSession`, the loop, `Command`, cancel or steering, subagents, projection or materialization | [agent](references/agent.md) |
 | Adding or changing a provider, a model, the Responses client or credentials | [providers-and-auth](references/providers-and-auth.md) |
 | Adding or changing a tool, shell permission rules or the workspace boundary | [tools-and-permissions](references/tools-and-permissions.md) |
@@ -41,7 +43,7 @@ make fmt    # fix formatting
 
 ## Workflow
 
-1. Read the routing row for your task, then the ADRs it names.
+1. Read the required references, the routing row for your task, then the ADRs it names.
 2. Use glossary terms from the owning `CONTEXT.md`; never the `_Avoid_` words. Update that `CONTEXT.md` in the same change.
 3. Parse input into a valid type once at the boundary; make impossible states unrepresentable (ADR-0003).
 4. Test behaviour at the edges, then run `make lint` and `make test`.
