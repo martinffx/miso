@@ -1,3 +1,4 @@
+use super::harness::RootOptions;
 use super::*;
 use crate::agent::protocol::Decision;
 use crate::agent::types::TurnStatus;
@@ -32,10 +33,22 @@ impl Provider for SlowContinuationProvider {
     }
 }
 
+/// A small limit, so a response overflows it at once.
+const CALLS_PER_TURN: usize = 4;
+
+fn few_calls() -> RootOptions {
+    RootOptions {
+        limits: ToolLimits {
+            calls_per_turn: std::num::NonZeroUsize::new(CALLS_PER_TURN).unwrap(),
+            ..ToolLimits::default()
+        },
+        ..RootOptions::default()
+    }
+}
+
 /// Drives a response whose tool calls overflow the per-turn limit, after `first` started.
 fn overflow(call: &mpsc::UnboundedSender<ProviderEvent>) {
-    let limit = crate::config::ToolLimits::default().calls_per_turn.get();
-    for n in 0..limit {
+    for n in 0..CALLS_PER_TURN {
         call.send(ProviderEvent::ToolCallStarted {
             item_id: format!("extra-{n}"),
             call_id: format!("extra-call-{n}"),
@@ -68,10 +81,11 @@ async fn assert_still_running(harness: &mut LoopHarness) {
 async fn an_overflowing_response_is_interrupted_once_its_running_tool_settles() {
     let hold = Arc::new(HoldTool::new("hold"));
     let (calls_tx, mut calls) = mpsc::unbounded_channel();
-    let mut harness = LoopHarness::root(
+    let mut harness = LoopHarness::root_with_options(
         ChannelProvider(calls_tx),
         Arc::new(inert_provider()),
         vec![hold.clone() as Arc<dyn crate::tool::Tool>],
+        few_calls(),
     );
     harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
@@ -104,10 +118,11 @@ async fn an_overflowing_response_is_interrupted_once_its_running_tool_settles() 
 async fn an_overflowing_response_is_interrupted_once_its_waiting_call_is_decided() {
     let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));
     let (calls_tx, mut calls) = mpsc::unbounded_channel();
-    let mut harness = LoopHarness::root(
+    let mut harness = LoopHarness::root_with_options(
         ChannelProvider(calls_tx),
         Arc::new(inert_provider()),
         vec![shell.clone() as Arc<dyn crate::tool::Tool>],
+        few_calls(),
     );
     let (call, shell_id) = open_stream_awaiting_shell_approval(&mut harness, &mut calls).await;
     overflow(&call);
@@ -129,7 +144,7 @@ async fn a_command_ending_while_the_next_call_starts_does_not_interrupt_the_turn
     let shell = Arc::new(HoldTool::new("shell"));
     let (calls_tx, mut calls) = mpsc::unbounded_channel();
     let open = Arc::new(Notify::new());
-    let mut harness = LoopHarness::root(
+    let mut harness = LoopHarness::root_with_options(
         SlowContinuationProvider {
             calls: calls_tx,
             started: AtomicBool::new(false),
@@ -140,6 +155,7 @@ async fn a_command_ending_while_the_next_call_starts_does_not_interrupt_the_turn
             hold.clone() as Arc<dyn crate::tool::Tool>,
             shell.clone() as Arc<dyn crate::tool::Tool>,
         ],
+        few_calls(),
     );
     harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
