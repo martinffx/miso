@@ -27,7 +27,12 @@ async fn tool_progress_from_the_scheduler_is_published_to_followers() {
     // ToolProgress Delta must fold onto a Snapshot that already holds the running item.
     let mut view = Follower::attach(runtime.feed_handle());
 
-    let mut work = Work::new(Scheduler::new(), runtime.session());
+    let mut work = Work::new(
+        Scheduler::new(),
+        runtime.session(),
+        ToolLimits::default(),
+        None,
+    );
     work.reduce(
         &mut runtime,
         Some(crate::tool::SchedulerEvent::Progress {

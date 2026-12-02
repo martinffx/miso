@@ -93,7 +93,7 @@ pub(super) async fn prepare_activated_session(
     }
     let Some(turn_id) = live.session().pending_user_turn_id() else {
         return match live.session().materializing_user_turn_id() {
-            Some(turn_id) => work.prepare_user_turn(env, registry, live, turn_id, true),
+            Some(turn_id) => work.prepare_user_turn(registry, live, turn_id, true),
             None => Ok(()),
         };
     };
@@ -103,7 +103,7 @@ pub(super) async fn prepare_activated_session(
             .iter()
             .any(|item| needs_preparation(item, catalog))
     });
-    work.prepare_user_turn(env, registry, live, turn_id, prepare)
+    work.prepare_user_turn(registry, live, turn_id, prepare)
 }
 
 pub(super) fn append_pending_user_turn(
@@ -158,7 +158,7 @@ async fn accept_user_message(
                 .is_some_and(|item| needs_preparation(item, catalog))
         })
         .ok_or_else(|| AgentError::Other("accepted user turn is missing".to_string()))?;
-    work.prepare_user_turn(env, registry, live, turn_id, prepare)
+    work.prepare_user_turn(registry, live, turn_id, prepare)
 }
 
 /// A new User Turn replaces a Checklist whose every Todo is Done with an empty one.
