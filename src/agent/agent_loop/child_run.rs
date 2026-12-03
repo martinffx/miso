@@ -18,6 +18,8 @@ use tokio::sync::mpsc;
 
 /// Starts one fresh delegated assignment and returns only after its terminal outcome is applied
 /// to its Session. The child's record is saved by its Live Session, last when that is dropped.
+/// Test support: production goes through `child_task_with_handoff`.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn child_task<P: Provider + Send + Sync + 'static>(
     command_rx: mpsc::UnboundedReceiver<Command>,
@@ -28,6 +30,35 @@ pub(crate) async fn child_task<P: Provider + Send + Sync + 'static>(
     admission: SharedAdmission,
     shell_rules: ShellPermissions,
     remember: Option<RememberSink>,
+) -> Result<Session, AgentError> {
+    child_task_with_handoff(
+        command_rx,
+        provider,
+        live,
+        settings,
+        limits,
+        admission,
+        shell_rules,
+        remember,
+        None,
+    )
+    .await
+}
+
+/// `child_task` with a handoff to the coordinator that launched it: the flag it clears when the
+/// loop stops serving, and the reply index it shares for the child's whole life, so a retry
+/// through the root is answered before and after exit.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn child_task_with_handoff<P: Provider + Send + Sync + 'static>(
+    command_rx: mpsc::UnboundedReceiver<Command>,
+    provider: P,
+    live: LiveSession,
+    settings: ChildSettings,
+    limits: ToolLimits,
+    admission: SharedAdmission,
+    shell_rules: ShellPermissions,
+    remember: Option<RememberSink>,
+    handoff: Option<crate::agent::subagents::ChildHandoff>,
 ) -> Result<Session, AgentError> {
     if !fresh_child_assignment(live.session()) {
         return Err(AgentError::Config(
@@ -49,6 +80,7 @@ pub(crate) async fn child_task<P: Provider + Send + Sync + 'static>(
         wiring: LoopWiring {
             admission: Some(admission),
             rules: LoopRules::Child(shell_rules, remember),
+            handoff,
             ..LoopWiring::default()
         },
     })

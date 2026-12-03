@@ -20,6 +20,11 @@ pub(super) enum Known {
 /// What each request was answered, shared with the sends that run off the runtime's threads.
 pub(super) type RequestIndex = Arc<Mutex<HashMap<RequestId, Known>>>;
 
+/// The replies a child's Live Session settled, by request id, shared with its coordinator for the
+/// child's whole life: a retry through the root is answered even after the child's loop has moved
+/// on, because the child wrote the reply here as it settled it.
+pub(crate) type SharedReplies = Arc<Mutex<HashMap<RequestId, Reply>>>;
+
 /// Records `reply` as the final one for `id` and returns the retries that were waiting for it.
 fn settle(requests: &RequestIndex, id: RequestId, reply: Reply) -> Vec<ReplySender> {
     match lock(requests).insert(id, Known::Settled(reply)) {
@@ -48,9 +53,16 @@ pub(crate) struct SuspendedRequest(Option<OpenRequest>);
 type Delivery = Box<dyn FnOnce() + Send>;
 
 impl LiveSession {
-    /// The final reply a request id was given, if this Live Session has settled it.
-    #[cfg(test)]
-    pub(crate) fn reply_for(&self, request_id: RequestId) -> Option<Reply> {
+    /// Shares this Live Session's settled request replies with a child's coordinator, so a retry
+    /// through the root is answered for the child's whole life. Set once, before the loop settles
+    /// anything.
+    pub(crate) fn share_replies(&mut self, replies: SharedReplies) {
+        self.shared_replies = Some(replies);
+    }
+
+    /// The final reply a request id was given, if this Live Session has settled it. Read-only:
+    /// used to answer a command drained after the loop stopped serving.
+    pub(crate) fn settled_reply(&self, request_id: RequestId) -> Option<Reply> {
         match lock(&self.requests).get(&request_id) {
             Some(Known::Settled(reply)) => Some(reply.clone()),
             _ => None,
@@ -148,6 +160,38 @@ impl LiveSession {
         }
     }
 
+    /// Settles the open request as `Failed` without writing anything, and indexes the reply so a
+    /// retry gets it. A request already settled, or none, is left alone.
+    pub(crate) fn fail_request(&mut self, message: impl Into<String>) {
+        if let Some(delivery) = self.settle_request_failed(message) {
+            delivery();
+        }
+    }
+
+    /// Takes the open request and answers it `Failed`; the caller runs the delivery.
+    fn settle_request_failed(&mut self, message: impl Into<String>) -> Option<Delivery> {
+        let open = self.open_request.take()?;
+        let reply = Reply::Failed {
+            message: message.into(),
+        };
+        let waiting = settle(&self.requests, open.id, reply.clone());
+        self.record_shared(open.id, &reply);
+        Some(Box::new(move || {
+            for waiting in waiting {
+                waiting.send(reply.clone());
+            }
+            open.reply.send(reply);
+        }))
+    }
+
+    /// Mirrors a settled reply into the index a child shares with its coordinator, so a retry
+    /// through the root is answered for the child's whole life. A root has no shared index.
+    fn record_shared(&self, id: RequestId, reply: &Reply) {
+        if let Some(shared) = &self.shared_replies {
+            lock(shared).insert(id, reply.clone());
+        }
+    }
+
     /// Writes the open request and settles its id in the index. The delivery sends the reply to
     /// the request and to the retries that waited for it; the caller runs it, after anything
     /// that must come first.
@@ -184,6 +228,7 @@ impl LiveSession {
             },
         };
         let waiting = settle(&self.requests, open.id, reply.clone());
+        self.record_shared(open.id, &reply);
         Some(Box::new(move || {
             for waiting in waiting {
                 waiting.send(reply.clone());

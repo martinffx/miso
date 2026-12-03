@@ -43,3 +43,27 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 - **Answer:** Close (and sync) the old log, then publish the fresh Session, then deliver the `/clear` reply. The reply still follows the publish, which removes the race.
 - **Why:** `new_session_during_a_save_keeps_the_old_sessions_last_turn_on_disk` pins that observing the fresh Session means the old log is synced; publishing first broke it.
 - **Source:** Finish review round 1
+
+## Finish review round 2, V1: a background log failure must reach an idle loop
+
+- **Answer (human):** The reply still goes on enqueue. The log publishes the writer's failure on a Session-tagged watch, and the loop selects on it, reporting one live error. Approved as an explicit expansion of the F6 guarantee.
+- **Why:** F6 says a later sync failure surfaces as a live error; waiting for the next append did not surface it on an idle Session.
+- **Source:** Finish review round 2 (decided by the human)
+
+## Finish review round 2, V4: a same-id retry after a child exits must get the original reply
+
+- **Answer (human):** One shared request-reply index per child for its whole life; the coordinator keeps it through teardown and terminal and replays from it. Approved as new coordination state.
+- **Why:** handing the index over at exit left the teardown window answering `Rejected` for a request the child had accepted.
+- **Source:** Finish review round 2 (decided by the human)
+
+## Finish review round 2, V7: new `Rejection` variants are a stored-value change
+
+- **Answer:** No format marker. `design.md` and `plan.json` record that `Rejected` lines now carry values an older same-format build cannot read, and `log_tests` round-trips them.
+- **Why:** `session-store-and-config.md` requires the round-trip for a serialised-type change; `log.rs:61` says to reconsider before the first breaking change to `SessionEvent` or `LogLine`.
+- **Source:** Finish review round 2
+
+## Finish review round 2, R1-R3/T1: reply identity is not yet scoped by (Session, log generation)
+
+- **Answer (human):** Ship the reviewed fix on a draft PR and track the remaining lifecycle gaps as bugs, rather than keep chasing them in this run.
+- **Why:** five review rounds each surfaced a new race in the same teardown/retry area; the indexes need a (Session, generation) redesign, which is a separate change.
+- **Source:** Finish review round 2 (decided by the human)

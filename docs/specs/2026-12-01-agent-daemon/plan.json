@@ -4,7 +4,7 @@
   "goal": "Run Miso as one Agent daemon that the TUI attaches to over a socket, with Miso's own messages as the wire protocol.",
   "preserved_behavior": [
     "Without the daemon feature Miso behaves as today: interrupt hold, turn overrides, restorations, built-ins, prompt precedence, /new",
-    "The Session Log format and spec 2 request-id semantics are unchanged, except that a reply is sent on append rather than after the writer's sync ack (decisions.md F6)",
+    "The Session Log format and spec 2 request-id semantics are unchanged, except that a reply is sent on append rather than after the writer's sync ack (decisions.md F6), and `Rejection` gains variants serialised into existing `Rejected` lines, so a log written here can contain values a base build of the same format cannot read (no format marker; ADR-0006)",
     "The UI never imports providers; stores never call stores; draws write nothing",
     "Retries never act twice; recovery never executes a tool"
   ],
@@ -411,7 +411,7 @@
             "docs/specs/2026-12-01-agent-daemon/design.md Architecture 1, API Design: LiveChange",
             "src/agent/types/live.rs, event.rs SessionDraft"
           ],
-          "description": "Add LiveChange, SessionDraft::emit and Session::live. Convert the mode and config live_mut() writes to emitted Live Changes.",
+          "description": "Add LiveChange, SessionDraft::emit and Session::apply_live. Convert the mode and config live_mut() writes to emitted Live Changes.",
           "files": {
             "reuse": [],
             "create": [],
@@ -436,7 +436,7 @@
           ],
           "validation": {
             "tests": [
-              "Session::live applies each variant and keeps structural sharing",
+              "Session::apply_live applies each variant and keeps structural sharing",
               "mode line and Config prompt behave as today"
             ],
             "acceptance": [
