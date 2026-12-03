@@ -1,14 +1,14 @@
 use super::provider_call::ProviderCall;
 use super::{LoopEnv, SessionRuleChange, apply_session_rule_change, send_error};
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{Action, AgentError, Command, DecisionRejection};
+use crate::agent::protocol::{Action, AgentError, Command};
 use crate::agent::shell_permissions::LoopRules;
 use crate::agent::subagents::{
     ChildCommand, ChildEvent, LaunchContext, StopStatus, SubagentCoordinator,
 };
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
 use crate::agent::types::event::Rejection;
-use crate::agent::types::{CallSettings, ItemId, Session, SessionKind, TurnId};
+use crate::agent::types::{CallSettings, ItemId, Session, SessionKind, Turn, TurnId};
 use crate::config::ModelId;
 use crate::prompt::PromptMode;
 use std::collections::HashMap;
@@ -238,16 +238,34 @@ pub(super) fn cancels_stream(cmd: &Command, live: &LiveSession) -> bool {
         } => {
             !live.knows_request(*request_id)
                 && *session_id == live.session().id()
-                && names_current_turn(live.session(), *turn_id)
+                && names_active_work(live.session(), *turn_id)
         }
         _ => false,
     }
 }
 
-/// Whether a Cancel naming `turn_id` stops `session`'s current turn. A child's loop is told by its
-/// root, which has already checked, so it takes any Cancel.
-fn names_current_turn(session: &Session, turn_id: TurnId) -> bool {
-    matches!(session.kind(), SessionKind::Delegated(_)) || session.current_turn_id() == turn_id
+/// Whether a Cancel naming `turn_id` stops `session`'s active work: the named turn is the latest,
+/// or only work the Client had not seen followed it (User Turns and a running Assistant Turn). A
+/// nil id says the Client saw no turns. A child's loop is told by its root, which has already
+/// checked, so it takes any Cancel.
+fn names_active_work(session: &Session, turn_id: TurnId) -> bool {
+    if matches!(session.kind(), SessionKind::Delegated(_)) {
+        return true;
+    }
+    let turns = session.turns();
+    let after = if turn_id.is_nil() {
+        0
+    } else {
+        match turns.iter().position(|turn| turn.id() == turn_id) {
+            Some(at) => at + 1,
+            None => return false,
+        }
+    };
+    turns.iter().skip(after).all(|turn| match &**turn {
+        Turn::User(_) => true,
+        Turn::Assistant(assistant) => assistant.ended_at().is_none(),
+        Turn::DelegatedResult(_) | Turn::Summary(_) => false,
+    })
 }
 
 /// What the root loop handles after routing.
@@ -282,7 +300,7 @@ pub(super) async fn route_command(
             return None;
         }
         if let Action::Cancel { turn_id } = &action {
-            if !names_current_turn(live.session(), *turn_id) {
+            if !names_active_work(live.session(), *turn_id) {
                 live.record_rejection(Rejection::TurnMoved);
                 return None;
             }
@@ -328,34 +346,33 @@ pub(super) async fn route_command(
         }
         None => Ok(ChildCommand::Unknown),
     };
-    let (unknown, error) = match delivery {
+    let (rejection, error) = match delivery {
         // The child's loop owns the request now and answers it.
         Ok(ChildCommand::Delivered) => return None,
-        Ok(ChildCommand::Unknown) => (true, None),
-        Ok(ChildCommand::NotWaiting) => (false, None),
-        Err(error) => (false, Some(error)),
+        Ok(ChildCommand::Unknown) => (Rejection::UnknownSession, None),
+        Ok(ChildCommand::NotWaiting) => (not_waiting(is_decision), None),
+        Err(error) => (not_waiting(is_decision), Some(error)),
     };
     // The child cannot answer, so the root does, and indexes the reply for a retry.
     if !live.begin_request(request_id, reply) {
         return None;
     }
-    if is_decision {
-        // A refused decision's reply makes the UI offer its call again.
-        live.record_rejection(if unknown {
-            Rejection::UnknownSession
-        } else {
-            Rejection::from(DecisionRejection::NotWaiting)
-        });
-    } else {
+    if !is_decision {
         let error = error.unwrap_or_else(|| AgentError::Other("child is not waiting".into()));
         live.change(|draft| draft.live_mut().fail_child(session_id, error));
-        live.record_rejection(if unknown {
-            Rejection::UnknownSession
-        } else {
-            Rejection::ChildNotWaiting
-        });
     }
+    // A refused decision's reply makes the UI offer its call again.
+    live.record_rejection(rejection);
     None
+}
+
+/// Why a child that is no longer running refused `action`.
+fn not_waiting(is_decision: bool) -> Rejection {
+    if is_decision {
+        Rejection::NotWaiting
+    } else {
+        Rejection::ChildNotWaiting
+    }
 }
 
 /// Asks every running child to stop; a failure is recorded as the Session's error.

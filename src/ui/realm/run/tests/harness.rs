@@ -249,9 +249,9 @@ impl UiHarness {
         &mut self,
         owner: uuid::Uuid,
         item: uuid::Uuid,
-        reason: DecisionRejection,
+        reason: crate::agent::types::event::Rejection,
     ) {
-        self.fail_prompt(owner, item, reason.into());
+        self.fail_prompt(owner, item, reason);
     }
 
     /// Actions sent to the agent loop since the last call, in order.
@@ -287,7 +287,7 @@ impl UiHarness {
         };
         assert_eq!(text, "/config");
         let submission_id = *submission_id;
-        self.model.accept_published(
+        self.model.accept_submission(
             &self.commands_rx,
             submission_id,
             crate::agent::protocol::Outcome::Config(vec![crate::agent::protocol::ProviderStatus {
@@ -556,7 +556,7 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// The Agent accepts submission `id`: answers its request with the outcome and observes.
-    pub(super) fn accept_published(
+    pub(super) fn accept_submission(
         &mut self,
         rx: &crate::ui::store::test_support::ActionReceiver,
         id: uuid::Uuid,
@@ -565,18 +565,29 @@ impl<T: MisoTerminal> Runtime<T> {
         self.reply_to_submission(rx, id, crate::ui::store::test_support::accepted(accepted));
     }
 
-    /// The Agent fails submission `id`: answers its request with the error and observes.
-    pub(super) fn fail_published(
+    /// The Agent rejects submission `id`: answers its request `Rejected` and observes.
+    pub(super) fn reject_submission(
         &mut self,
         rx: &crate::ui::store::test_support::ActionReceiver,
         id: uuid::Uuid,
-        error: crate::agent::protocol::AgentError,
+        reason: crate::agent::types::event::Rejection,
+    ) {
+        self.reply_to_submission(rx, id, crate::agent::protocol::Reply::Rejected { reason });
+    }
+
+    /// The Agent took submission `id` but could not save it: answers its request `Failed` and
+    /// observes.
+    pub(super) fn fail_submission(
+        &mut self,
+        rx: &crate::ui::store::test_support::ActionReceiver,
+        id: uuid::Uuid,
+        message: &str,
     ) {
         self.reply_to_submission(
             rx,
             id,
             crate::agent::protocol::Reply::Failed {
-                message: error.to_string(),
+                message: message.into(),
             },
         );
     }

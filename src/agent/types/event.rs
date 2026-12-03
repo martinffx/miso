@@ -24,6 +24,8 @@ use crate::config::{ModelId, ProviderKind};
 use crate::project::SessionOrigin;
 use crate::tool::context::ToolProgress;
 
+pub use super::rejection::Rejection;
+
 /// A durable change to a Session: an upsert keyed by id, the only way a Session changes inside
 /// the Agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,76 +85,6 @@ pub(crate) enum SessionField {
     /// Session's Launch Directory no longer exists. A Session holds no origin, so folding it
     /// changes nothing in memory; the log's readers report the latest one.
     Origin(SessionOrigin),
-}
-
-/// Why a request changed nothing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
-pub enum Rejection {
-    #[error("the call was already approved, denied or settled")]
-    AlreadyDecided,
-    #[error("no call with that id is waiting for a decision")]
-    NotWaiting,
-    #[error("the call offers no rules to remember, or the session refused them")]
-    RulesRefused,
-    #[error("Message is empty")]
-    Blank,
-    #[error("{}", crate::input_limits::INPUT_LIMIT_ERROR)]
-    TooLarge,
-    #[error("Skill {0} has an invalid startup package")]
-    SkillBlocked(String),
-    #[error("Skill {0} does not allow user invocation")]
-    SkillNotUserInvocable(String),
-    #[error("/{0} takes no arguments")]
-    BuiltinTakesNoArguments(String),
-    #[error("the model switch was cancelled")]
-    SwitchCancelled,
-    #[error("{0}")]
-    SwitchFailed(String),
-    #[error("unsupported mode '{0}'")]
-    UnknownMode(String),
-    #[error("no config is loaded")]
-    ConfigMissing,
-    #[error("{key} is set by {var} and cannot be saved")]
-    ConfigLocked { key: String, var: String },
-    #[error("finish or stop the current turn first")]
-    NotIdle,
-    #[error("provider switching is unavailable")]
-    ProviderUnavailable,
-    #[error("a provider switch is in progress")]
-    SwitchInProgress,
-    #[error("that child is not waiting for this command")]
-    ChildNotWaiting,
-    #[error("the turn has moved on")]
-    TurnMoved,
-    /// A reply to a question that was refused or failed validation.
-    #[error("{0}")]
-    QuestionFailed(String),
-    #[error("no Session with that id is owned here")]
-    UnknownSession,
-}
-
-impl From<crate::agent::protocol::DecisionRejection> for Rejection {
-    fn from(reason: crate::agent::protocol::DecisionRejection) -> Self {
-        use crate::agent::protocol::DecisionRejection;
-        match reason {
-            DecisionRejection::AlreadyDecided => Self::AlreadyDecided,
-            DecisionRejection::NotWaiting => Self::NotWaiting,
-            DecisionRejection::RulesRefused => Self::RulesRefused,
-        }
-    }
-}
-
-impl From<crate::agent::protocol::SubmissionError> for Rejection {
-    fn from(error: crate::agent::protocol::SubmissionError) -> Self {
-        use crate::agent::protocol::SubmissionError;
-        match error {
-            SubmissionError::Blank => Self::Blank,
-            SubmissionError::TooLarge => Self::TooLarge,
-            SubmissionError::SkillBlocked(name) => Self::SkillBlocked(name),
-            SubmissionError::SkillNotUserInvocable(name) => Self::SkillNotUserInvocable(name),
-            SubmissionError::BuiltinTakesNoArguments(name) => Self::BuiltinTakesNoArguments(name),
-        }
-    }
 }
 
 /// A streaming change: applied and published, never logged.
@@ -224,15 +156,6 @@ fn session_from_raw<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Box<Se
     Session::try_from(raw)
         .map(Box::new)
         .map_err(serde::de::Error::custom)
-}
-
-pub(super) fn turn_id(turn: &Turn) -> TurnId {
-    match turn {
-        Turn::User(user) => user.id,
-        Turn::Assistant(assistant) => assistant.id,
-        Turn::DelegatedResult(result) => result.id,
-        Turn::Summary(summary) => summary.id,
-    }
 }
 
 pub(super) fn item_id(item: &Item) -> ItemId {
@@ -318,7 +241,7 @@ fn upsert_item<T: Clone + PartialEq>(
 fn merge_turn(held: &Turn, incoming: &TurnHeader) -> Result<Turn, ApplyError> {
     incoming
         .replacing(held)
-        .ok_or_else(|| ApplyError::TurnKindChanged(turn_id(held)))
+        .ok_or_else(|| ApplyError::TurnKindChanged(held.id()))
 }
 
 impl Session {
@@ -516,6 +439,7 @@ impl Session {
 
     /// Applies one live change to a copy of this Session. Nothing here is logged; a value the
     /// Session already holds keeps its pointer.
+    #[cfg(test)]
     pub(crate) fn apply_live(&self, change: &LiveChange) -> Session {
         let mut next = self.clone();
         next.live.apply(change);
@@ -530,7 +454,7 @@ impl Session {
     }
 
     fn turn_index(&self, id: TurnId) -> Option<usize> {
-        self.turns.iter().position(|turn| turn_id(turn) == id)
+        self.turns.iter().position(|turn| turn.id() == id)
     }
 
     fn holds_tool_item(&self, id: ItemId) -> bool {
@@ -555,7 +479,7 @@ impl Session {
             .take(end)
             .rev()
             .find(|turn| is_logged(turn))
-            .map(|turn| turn_id(turn))
+            .map(|turn| turn.id())
     }
 
     fn with_turn_upserted(
@@ -742,7 +666,7 @@ impl SessionDraft {
 
     /// Applies a live change in memory: published with the commit, never logged.
     pub(crate) fn emit(&mut self, change: LiveChange) {
-        self.session = self.session.apply_live(&change);
+        self.session.live.apply(&change);
     }
 
     pub(crate) fn live_mut(&mut self) -> &mut LiveState {

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::agent::protocol::{Reply, ReplySender};
+use crate::agent::types::event::Rejection;
 use crate::session_store::log::LogError;
 use std::os::unix::fs::PermissionsExt;
 
@@ -15,7 +16,7 @@ fn add_turn_request(live: &mut LiveSession, text: &str) -> tokio::sync::oneshot:
 }
 
 #[tokio::test]
-async fn a_retry_before_the_ack_gets_the_same_reply_as_the_original() {
+async fn the_reply_is_sent_once_the_batch_is_appended_and_a_retry_gets_it_without_acting() {
     let (_dir, mut live, _view) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
     live.flush().await.unwrap();
@@ -26,37 +27,60 @@ async fn a_retry_before_the_ack_gets_the_same_reply_as_the_original() {
     live.change(|draft| add_finished_user_turn(draft, "two"));
     live.finish_request();
 
+    // The writer is still paused: the reply does not wait for it.
+    let original = tokio::time::timeout(std::time::Duration::from_secs(5), replied)
+        .await
+        .expect("the reply is not held for the writer")
+        .unwrap();
+    assert!(matches!(original, Reply::Accepted { .. }), "{original:?}");
     let (retry, retried) = ReplySender::channel();
     assert!(!live.begin_request(request_id, retry), "a retry is not run");
-    assert_eq!(live.reply_for(request_id), None, "no provisional reply");
-    drop(pause);
-
-    let original = replied.await.unwrap();
-    assert!(matches!(original, Reply::Accepted { .. }), "{original:?}");
     assert_eq!(retried.await.unwrap(), original);
     assert_eq!(live.reply_for(request_id), Some(original));
+    drop(pause);
 }
 
 #[tokio::test]
-async fn a_retry_before_a_failing_ack_is_failed_like_the_original() {
+async fn a_write_that_fails_after_the_append_leaves_the_reply_accepted_and_the_next_request_failed()
+{
+    let (_dir, mut live, view) = new_live();
+    live.change(|draft| add_finished_user_turn(draft, "one"));
+    live.flush().await.unwrap();
+    live.log_for_test().fail_write_after_for_test(0);
+    let first = add_turn_request(&mut live, "two");
+    assert!(live.flush().await.is_err(), "the writer failed");
+    let first = first.await.unwrap();
+    assert!(matches!(first, Reply::Accepted { .. }), "{first:?}");
+
+    let next = add_turn_request(&mut live, "three");
+    let next = next.await.unwrap();
+    assert!(matches!(next, Reply::Failed { .. }), "{next:?}");
+    let error = view.observe().live().error().cloned().expect("reported");
+    assert!(
+        error.to_string().contains("no longer being saved"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_on_a_log_that_can_no_longer_be_written_is_still_rejected() {
     let (_dir, mut live, _view) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
     live.flush().await.unwrap();
-    let pause = live.log_for_test().pause_writer_for_test();
     live.log_for_test().fail_write_after_for_test(0);
-    let request_id = Uuid::new_v4();
-    let (reply, replied) = ReplySender::channel();
-    assert!(live.begin_request(request_id, reply));
     live.change(|draft| add_finished_user_turn(draft, "two"));
-    live.finish_request();
-    let (retry, retried) = ReplySender::channel();
-    assert!(!live.begin_request(request_id, retry));
-    drop(pause);
+    assert!(live.flush().await.is_err(), "the writer failed");
 
-    let original = replied.await.unwrap();
-    assert!(matches!(original, Reply::Failed { .. }), "{original:?}");
-    assert_eq!(retried.await.unwrap(), original);
-    assert_eq!(live.reply_for(request_id), Some(original));
+    let (reply, replied) = ReplySender::channel();
+    assert!(live.begin_request(Uuid::new_v4(), reply));
+    live.record_rejection(Rejection::NotIdle);
+    live.finish_request();
+    assert_eq!(
+        replied.await.unwrap(),
+        Reply::Rejected {
+            reason: Rejection::NotIdle
+        }
+    );
 }
 
 #[tokio::test]
@@ -76,24 +100,6 @@ async fn a_request_settled_right_before_new_is_accepted() {
 
     let reply = replied.await.unwrap();
     assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
-}
-
-#[tokio::test]
-async fn an_earlier_synced_request_is_not_failed_by_a_later_failing_batch() {
-    let (_dir, mut live, _view) = new_live();
-    live.change(|draft| add_finished_user_turn(draft, "one"));
-    live.flush().await.unwrap();
-    // Both requests reach the writer in one drain cycle; its second write fails.
-    let pause = live.log_for_test().pause_writer_for_test();
-    live.log_for_test().fail_write_after_for_test(1);
-    let earlier = add_turn_request(&mut live, "two");
-    let later = add_turn_request(&mut live, "three");
-    drop(pause);
-
-    let earlier = earlier.await.unwrap();
-    assert!(matches!(earlier, Reply::Accepted { .. }), "{earlier:?}");
-    let later = later.await.unwrap();
-    assert!(matches!(later, Reply::Failed { .. }), "{later:?}");
 }
 
 #[tokio::test]

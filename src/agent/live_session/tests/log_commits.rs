@@ -488,7 +488,7 @@ async fn a_request_whose_write_failed_replies_failed_and_is_not_applied_twice() 
 
     assert!(live.begin_request(request_id, reply));
     live.change(|draft| add_finished_user_turn(draft, "again"));
-    live.log_for_test().fail_write_after_for_test(0);
+    live.log_for_test().fail_next_serialize_for_test();
     live.finish_request();
 
     let reply = replied.await.unwrap();
@@ -505,7 +505,8 @@ async fn a_request_whose_write_failed_replies_failed_and_is_not_applied_twice() 
 }
 
 #[tokio::test]
-async fn a_request_that_starts_a_new_session_is_answered_accepted_before_its_log_closes() {
+async fn a_request_that_starts_a_new_session_is_answered_accepted_once_the_fresh_session_is_published()
+ {
     let (_dir, mut live, _view) = new_live();
     let request_id = Uuid::new_v4();
     let (reply, receiver) = crate::agent::protocol::ReplySender::channel();

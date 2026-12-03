@@ -617,25 +617,16 @@ impl LiveSession {
     }
 
     /// Syncs and releases the old log (its lock with it), then starts a fresh Session whose log
-    /// is created by its first durable commit.
+    /// is created by its first durable commit. What the open request committed belongs to the
+    /// Session being left; its reply is delivered once the fresh Session is published.
     pub async fn begin_new_session(&mut self, settings: CallSettings) -> Session {
-        // What the request committed so far belongs to the Session being left. Its reply is
-        // delivered before the writer stops.
         let delivery = self.settle_request();
         self.write_failure_reported = false;
         *lock(&self.flusher) = None;
         let log = self.take_log();
         self.log = LogState::Unopened;
-        if delivery.is_some() || log.is_some() {
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Some(delivery) = delivery {
-                    delivery();
-                }
-                if let Some(log) = log {
-                    close_log(log);
-                }
-            })
-            .await;
+        if let Some(log) = log {
+            let _ = tokio::task::spawn_blocking(move || close_log(log)).await;
         }
         // Followers of the log left behind must attach again.
         #[cfg(feature = "daemon")]
@@ -646,6 +637,9 @@ impl LiveSession {
         *fresh.live_mut() = live;
         let before = std::mem::replace(&mut self.session, fresh);
         self.publish_if_changed(&before);
+        if let Some(delivery) = delivery {
+            delivery();
+        }
         self.session.clone()
     }
 

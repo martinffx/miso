@@ -220,10 +220,10 @@ fn input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick() {
     let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("submission");
     };
-    model.fail_published(
+    model.reject_submission(
         &rx,
         submission_id,
-        crate::agent::protocol::SubmissionError::TooLarge.into(),
+        crate::agent::types::event::Rejection::TooLarge,
     );
 
     assert_eq!(

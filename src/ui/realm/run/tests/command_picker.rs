@@ -257,10 +257,10 @@ fn a_failed_picker_builtin_keeps_the_draft_and_unlocks_the_composer() {
         panic!("submission")
     };
 
-    model.fail_published(
+    model.reject_submission(
         &rx,
         submission_id,
-        crate::agent::protocol::AgentError::Other("nope".into()),
+        crate::agent::types::event::Rejection::Blank,
     );
 
     assert_eq!(model.composer_text(), "keep me");

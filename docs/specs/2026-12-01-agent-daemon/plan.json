@@ -4,7 +4,7 @@
   "goal": "Run Miso as one Agent daemon that the TUI attaches to over a socket, with Miso's own messages as the wire protocol.",
   "preserved_behavior": [
     "Without the daemon feature Miso behaves as today: interrupt hold, turn overrides, restorations, built-ins, prompt precedence, /new",
-    "The Session Log format and spec 2 request-id semantics are unchanged",
+    "The Session Log format and spec 2 request-id semantics are unchanged, except that a reply is sent on append rather than after the writer's sync ack (decisions.md F6)",
     "The UI never imports providers; stores never call stores; draws write nothing",
     "Retries never act twice; recovery never executes a tool"
   ],
@@ -227,7 +227,7 @@
             "docs/specs/2026-12-01-agent-daemon/design.md API Design: Command (Cancel{turn_id})",
             "ADR-0015 targeted requests"
           ],
-          "description": "Action::Cancel names the turn it stops (on the root or a child Session). The loop interrupts it if it is still current and otherwise answers Rejected{TurnMoved} and changes nothing. The UI's cancel and interrupt paths pass the turn they mean.",
+          "description": "Action::Cancel names the turn it stops (on the root or a child Session). The loop stops the active work: accepted when the named turn is the latest, or when only User Turns and a running Assistant Turn followed it; otherwise Rejected{TurnMoved} and nothing changes. The UI's cancel and interrupt paths pass the turn they mean.",
           "files": {
             "reuse": [],
             "create": [],
@@ -263,7 +263,7 @@
             "docs/specs/2026-12-01-agent-daemon/design.md API Design: Reply",
             "steps.rs settle and built-in outcomes (:375-438)"
           ],
-          "description": "Reply::Accepted carries an Outcome (UserTurn, NewSession, Exit, Providers, Config). Delete LiveState.submission and its id cursor; the settle and built-in steps read the reply from PendingReplies. Also: when a Cancel's reply is Rejected (e.g. TurnMoved from an Esc that named the previous turn), drop the interrupt hold so the 'interrupted' label does not stay over a turn that keeps running.",
+          "description": "Reply::Accepted carries an Outcome (UserTurn, NewSession, Exit, Providers, Config). Delete LiveState.submission and its id cursor; the settle and built-in steps read the reply from PendingReplies. Also: when a Cancel's reply is Rejected (e.g. TurnMoved from a stale Cancel whose turn was followed by finished work), drop the interrupt hold so the 'interrupted' label does not stay over a turn that keeps running.",
           "files": {
             "reuse": [],
             "create": [],

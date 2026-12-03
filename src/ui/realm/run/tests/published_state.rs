@@ -134,7 +134,7 @@ fn restorations_appear_in_the_publish_that_accepts_the_submission() {
     let id = submit_draft(&mut model, &mut rx, "submitted");
 
     model.update_published_unsynced(|session| reject_restored_user_turn(session, "restored"));
-    model.accept_published(&rx, id, crate::agent::protocol::Outcome::UserTurn);
+    model.accept_submission(&rx, id, crate::agent::protocol::Outcome::UserTurn);
 
     // The accepted draft is cleared first, then the restoration is put in the empty Composer.
     assert_eq!(model.composer_text(), "restored");
@@ -145,19 +145,18 @@ fn restorations_appear_in_the_publish_that_accepts_the_submission() {
 }
 
 #[test]
-fn restorations_appear_in_the_publish_that_fails_the_submission() {
+fn restorations_appear_in_the_publish_that_rejects_the_submission() {
     let (mut model, mut rx) = sink_realm_model();
     let id = submit_draft(&mut model, &mut rx, "new draft");
 
     model.update_published_unsynced(|session| reject_restored_user_turn(session, "restored"));
-    model.fail_published(
-        &rx,
-        id,
-        crate::agent::protocol::AgentError::Other("disk full".into()),
-    );
+    model.reject_submission(&rx, id, crate::agent::types::event::Rejection::NotIdle);
 
     assert_eq!(model.composer_text(), "restored\n\nnew draft");
-    assert_eq!(activity_text(&model), "error: disk full");
+    assert_eq!(
+        activity_text(&model),
+        "error: finish or stop the current turn first"
+    );
 }
 
 #[test]
@@ -168,11 +167,7 @@ fn a_batch_buffered_across_the_wait_lands_behind_the_batch_of_the_settling_publi
     assert_eq!(model.composer_text(), "draft");
 
     model.update_published_unsynced(|session| reject_restored_user_turn(session, "B"));
-    model.fail_published(
-        &rx,
-        id,
-        crate::agent::protocol::AgentError::Other("disk full".into()),
-    );
+    model.reject_submission(&rx, id, crate::agent::types::event::Rejection::NotIdle);
 
     assert_eq!(model.composer_text(), "B\n\nA\n\ndraft");
 }
@@ -523,4 +518,36 @@ fn the_layout_sizes_the_prompt_from_the_rows_the_prompt_wants() {
         "{more} rows for a long call, {wanted} for a short one"
     );
     assert_eq!(harness.model.layout_at(80, 40).prompt_height, more);
+}
+
+#[test]
+fn a_local_built_in_dismisses_the_shown_error_until_a_new_one_arrives() {
+    let (mut model, _rx) = drained_model();
+    model.publish(streaming_root());
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other("boom".into()))
+    });
+    assert_eq!(activity_text(&model), "error: boom");
+
+    type_text(&mut model, "/help");
+    send_key(&mut model, tuirealm::event::Key::Enter);
+    tick_picker(&mut model);
+    assert_ne!(activity_text(&model), "error: boom");
+
+    // The turn moves on while the same error stays on the Session: it is not shown again.
+    model.update_published(|session| {
+        session
+            .turns_mut_for_test()
+            .push(assistant_turn("more", TurnStatus::Streaming))
+    });
+    assert_ne!(activity_text(&model), "error: boom");
+
+    model.update_published(|session| {
+        session
+            .live_mut()
+            .set_error(crate::agent::protocol::AgentError::Other("fresh".into()))
+    });
+    assert_eq!(activity_text(&model), "error: fresh");
 }

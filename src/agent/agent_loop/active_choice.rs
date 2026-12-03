@@ -4,7 +4,7 @@
 
 use super::prompt_decisions::refuse_reply;
 use super::root_subagents::{RootSubagents, Routed, route_command};
-use super::{TurnActivity, refuse_switch, send_error};
+use super::{TurnActivity, refuse, send_error};
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Builtin, Command, Outcome, ProviderStatus};
@@ -247,12 +247,12 @@ impl<P> ActiveChoice<P> {
             return self.apply_model(model, live);
         }
         let Some(mut wait) = wait else {
-            refuse_switch(live, Rejection::NotIdle);
+            refuse(live, Rejection::NotIdle);
             return Change::Unchanged;
         };
         let kind = model.provider();
         let Some(switch) = self.switch.as_ref() else {
-            refuse_switch(live, Rejection::ProviderUnavailable);
+            refuse(live, Rejection::ProviderUnavailable);
             return Change::Unchanged;
         };
         let mut resolving = (switch.resolve)(kind);
@@ -309,7 +309,7 @@ impl<P> ActiveChoice<P> {
                     "could not switch to {}: credentials unavailable",
                     kind.as_str()
                 );
-                refuse_switch(live, Rejection::SwitchFailed(message));
+                refuse(live, Rejection::SwitchFailed(message));
                 Change::Unchanged
             }
         }
@@ -324,12 +324,16 @@ fn answer_while_switching(
     skills: &crate::skills::SkillCatalog,
     live: &mut LiveSession,
 ) {
-    let error = AgentError::Other("a provider switch is in progress".into());
     match command {
         Action::SubmitComposer { text, .. } => match resolve_submission(&text, skills) {
             Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => live.record_outcome(Outcome::Exit),
             _ => live.record_rejection(Rejection::SwitchInProgress),
         },
-        other => refuse_reply(live, other, &error.to_string(), Rejection::SwitchInProgress),
+        other => refuse_reply(
+            live,
+            other,
+            &Rejection::SwitchInProgress.to_string(),
+            Rejection::SwitchInProgress,
+        ),
     }
 }

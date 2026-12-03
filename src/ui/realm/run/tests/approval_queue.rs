@@ -120,7 +120,7 @@ fn a_child_error_offers_the_rejected_decision_again() {
     harness.reject(
         child,
         item,
-        crate::agent::protocol::DecisionRejection::NotWaiting,
+        crate::agent::types::event::Rejection::NotWaiting,
     );
     let offered_again = harness.frame();
     assert!(offered_again.contains("Approve"), "{offered_again}");
@@ -138,7 +138,7 @@ fn a_root_rejection_offers_the_call_again() {
     assert_eq!(harness.commands().len(), 1);
     assert!(harness.frame().contains("Sent; waiting"));
 
-    harness.reject(root, item, DecisionRejection::NotWaiting);
+    harness.reject(root, item, Rejection::NotWaiting);
 
     let frame = harness.frame();
     assert!(frame.contains("root call"), "{frame}");
@@ -153,7 +153,7 @@ fn a_rejected_decision_reopens_the_prompt_exactly_once_across_many_frames() {
     harness.waiting(root, vec![simple_call(item, "root call")]);
     harness.decide(Decision::Approve { note: None });
     harness.commands();
-    harness.reject(root, item, DecisionRejection::NotWaiting);
+    harness.reject(root, item, Rejection::NotWaiting);
     assert!(!harness.frame().contains("Sent; waiting"));
 
     // The user decides again; the old entry is still published, but it is not applied again.
@@ -166,7 +166,7 @@ fn a_rejected_decision_reopens_the_prompt_exactly_once_across_many_frames() {
     }
 
     // A second rejection is a new entry and reopens the prompt once more.
-    harness.reject(root, item, DecisionRejection::NotWaiting);
+    harness.reject(root, item, Rejection::NotWaiting);
     assert!(!harness.frame().contains("Sent; waiting"));
 }
 
@@ -181,7 +181,7 @@ fn a_childs_refused_decision_reopens_its_prompt() {
     assert!(harness.frame().contains("Sent; waiting for the agent"));
 
     // The root could not deliver it: its refusal is published under the child's session id.
-    harness.reject(child, item, DecisionRejection::NotWaiting);
+    harness.reject(child, item, Rejection::NotWaiting);
 
     let frame = harness.frame();
     assert!(frame.contains("child call"), "{frame}");

@@ -154,7 +154,7 @@ fn preparation(previous: Option<&Session>, now: &Session) -> bool {
 /// Error and hold release steps: the turn summary's inputs moved. A child's progress is none of
 /// them. (A settled outcome-bearing reply to the root also releases the hold; `apply` adds that.)
 fn turn_inputs(previous: Option<&Session>, now: &Session) -> bool {
-    !previous.is_some_and(|previous| TurnInputs::of(previous, 0).holds_for(now, 0))
+    !previous.is_some_and(|previous| TurnInputs::of(previous).holds_for(now))
 }
 
 /// One frame's look at the Agent: drains the replies that settled, pins its root and, when that
@@ -184,12 +184,12 @@ pub(super) fn observe(
         return refocus;
     };
     if observed.as_ref().is_some_and(|seen| seen.same(&session)) {
-        apply_prompt_failures(&settled.prompt_failures, agent, ui);
-        release_hold(settled.moved, &session, ui);
         let mut refocus = false;
         if settle_submission(settled.submission, agent, ui, composer, &mut refocus) {
             restore_step(&session, agent, composer);
         }
+        apply_prompt_failures(&settled.prompt_failures, agent, ui);
+        release_hold(settled.moved, &session, ui);
         return refocus;
     }
     let previous = observed.replace(session.clone());
@@ -377,16 +377,23 @@ fn settle_submission(
     if !is_awaiting(agent.borrow().state(), id) {
         return false;
     }
-    let message = match reply {
+    match reply {
         Reply::Accepted { outcome, .. } => {
-            return finish_accepted(id, outcome, agent, ui, composer, refocus);
+            finish_accepted(id, outcome, agent, ui, composer, refocus)
         }
-        Reply::Rejected { reason } => reason.to_string(),
-        Reply::Failed { message } => message,
-    };
-    agent.borrow_mut().abandon_awaiting();
-    show_failure(agent, ui, message);
-    true
+        // The Agent took the submission but could not save it: it settles like an acceptance, and
+        // the message says why.
+        Reply::Failed { message } => {
+            let settled = finish_accepted(id, None, agent, ui, composer, refocus);
+            show_failure(agent, ui, message);
+            settled
+        }
+        Reply::Rejected { reason } => {
+            agent.borrow_mut().abandon_awaiting();
+            show_failure(agent, ui, reason.to_string());
+            true
+        }
+    }
 }
 
 /// Ends the wait for `id`, records an accepted draft in Composer History and clears it unless the

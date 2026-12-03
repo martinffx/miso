@@ -87,14 +87,14 @@ fn upsert(turn: &Turn) -> SessionEvent {
 
 fn item_upsert(turn: &Turn, after: Option<ItemId>, item: Item) -> SessionEvent {
     SessionEvent::ItemUpserted {
-        turn_id: turn_id(turn),
+        turn_id: turn.id(),
         after,
         item: Box::new(item),
     }
 }
 
 fn ids(session: &Session) -> Vec<TurnId> {
-    session.turns().iter().map(|turn| turn_id(turn)).collect()
+    session.turns().iter().map(|turn| turn.id()).collect()
 }
 
 #[test]
@@ -104,9 +104,9 @@ fn upserting_a_turn_inserts_a_new_one_after_after_and_replaces_an_existing_one_b
     let session = session_of(vec![first.clone()]);
 
     let session = session
-        .update(&upsert_after(&second, Some(turn_id(&first))))
+        .update(&upsert_after(&second, Some(first.id())))
         .unwrap();
-    assert_eq!(ids(&session), vec![turn_id(&first), turn_id(&second)]);
+    assert_eq!(ids(&session), vec![first.id(), second.id()]);
 
     let Turn::Summary(old) = &first else {
         unreachable!()
@@ -116,7 +116,7 @@ fn upserting_a_turn_inserts_a_new_one_after_after_and_replaces_an_existing_one_b
         ..old.clone()
     });
     let session = session.update(&upsert(&edited)).unwrap();
-    assert_eq!(ids(&session), vec![turn_id(&first), turn_id(&second)]);
+    assert_eq!(ids(&session), vec![first.id(), second.id()]);
     assert_eq!(*session.turns()[0], edited);
 }
 
@@ -127,13 +127,13 @@ fn a_new_turn_goes_first_when_after_is_none_and_an_existing_turn_ignores_after()
     let session = session_of(vec![first.clone()]);
 
     let session = session.update(&upsert_after(&second, None)).unwrap();
-    assert_eq!(ids(&session), vec![turn_id(&second), turn_id(&first)]);
+    assert_eq!(ids(&session), vec![second.id(), first.id()]);
 
     // `after` is only for a new turn: an existing one keeps its place.
     let session = session
-        .update(&upsert_after(&second, Some(turn_id(&first))))
+        .update(&upsert_after(&second, Some(first.id())))
         .unwrap();
-    assert_eq!(ids(&session), vec![turn_id(&second), turn_id(&first)]);
+    assert_eq!(ids(&session), vec![second.id(), first.id()]);
 }
 
 #[test]
@@ -151,13 +151,10 @@ fn a_new_turn_goes_past_an_assistant_turn_that_is_not_logged_yet() {
     let session = session_of(vec![user.clone(), streaming.clone()]);
 
     let session = session
-        .update(&upsert_after(&later, Some(turn_id(&user))))
+        .update(&upsert_after(&later, Some(user.id())))
         .unwrap();
 
-    assert_eq!(
-        ids(&session),
-        vec![turn_id(&user), turn_id(&streaming), turn_id(&later)]
-    );
+    assert_eq!(ids(&session), vec![user.id(), streaming.id(), later.id()]);
 }
 
 #[test]
@@ -275,13 +272,13 @@ fn removing_then_upserting_a_turn_moves_it_to_the_end() {
 
     let session = session
         .update(&SessionEvent::TurnRemoved {
-            turn_id: turn_id(&first),
+            turn_id: first.id(),
         })
         .unwrap()
-        .update(&upsert_after(&first, Some(turn_id(&second))))
+        .update(&upsert_after(&first, Some(second.id())))
         .unwrap();
 
-    assert_eq!(ids(&session), vec![turn_id(&second), turn_id(&first)]);
+    assert_eq!(ids(&session), vec![second.id(), first.id()]);
 }
 
 #[test]
@@ -292,7 +289,7 @@ fn an_unknown_turn_or_item_id_is_rejected() {
     let stranger = Turn::Summary(SummaryTurn::for_test(Utc::now(), "x"));
 
     let removed = session.update(&SessionEvent::TurnRemoved {
-        turn_id: turn_id(&stranger),
+        turn_id: stranger.id(),
     });
     assert!(matches!(removed, Err(ApplyError::UnknownTurn(_))));
 
@@ -538,7 +535,7 @@ fn streaming_starts_an_assistant_turn_and_refuses_a_second_active_one() {
 
     let turn = session.turns()[0].as_assistant().unwrap();
     assert_eq!(turn.status(), TurnStatus::Streaming);
-    assert_eq!(super::turn_id(&session.turns()[0]), turn_id);
+    assert_eq!(session.turns()[0].id(), turn_id);
 
     assert!(matches!(
         session.stream(&started(Uuid::new_v4())),
@@ -663,9 +660,7 @@ fn every_event_and_delta_survives_a_serde_round_trip() {
         upsert(&turn),
         item_upsert(&turn, Some(Uuid::new_v4()), text),
         item_upsert(&turn, None, tool("call_1")),
-        SessionEvent::TurnRemoved {
-            turn_id: turn_id(&turn),
-        },
+        SessionEvent::TurnRemoved { turn_id: turn.id() },
         SessionEvent::SessionSet(SessionField::Todos(imbl::Vector::from(vec![
             crate::agent::todo::TodoItem {
                 content: "ship".into(),
@@ -730,12 +725,12 @@ fn a_draft_applies_one_decider_result_at_a_time_in_order() {
     draft.apply([upsert(&first)]).unwrap();
     // The second step reads the first one's result.
     assert_eq!(draft.session().turns().len(), 1);
-    let after_first = upsert_after(&second, Some(turn_id(&first)));
+    let after_first = upsert_after(&second, Some(first.id()));
     draft.apply([after_first.clone()]).unwrap();
 
     assert_eq!(draft.events(), [upsert(&first), after_first]);
     let (session, events, _) = draft.into_parts();
-    assert_eq!(ids(&session), vec![turn_id(&first), turn_id(&second)]);
+    assert_eq!(ids(&session), vec![first.id(), second.id()]);
     assert_eq!(events.len(), 2);
 }
 
@@ -767,7 +762,7 @@ fn a_draft_result_applies_whole_or_not_at_all() {
     ]);
 
     assert!(matches!(result, Err(ApplyError::UnknownTurn(_))));
-    assert_eq!(ids(draft.session()), vec![turn_id(&kept)]);
+    assert_eq!(ids(draft.session()), vec![kept.id()]);
     assert!(draft.events().is_empty());
 }
 
@@ -796,12 +791,10 @@ fn in_memory_changes_on_a_draft_emit_no_events() {
 fn removing_the_accumulating_turn_closes_the_accumulation() {
     let turn = user(UserTurnStatus::Pending, vec![]);
     let mut session = session_of(vec![turn.clone()]);
-    session.intake.accumulation = Accumulation::Open(turn_id(&turn));
+    session.intake.accumulation = Accumulation::Open(turn.id());
 
     let next = session
-        .update(&SessionEvent::TurnRemoved {
-            turn_id: turn_id(&turn),
-        })
+        .update(&SessionEvent::TurnRemoved { turn_id: turn.id() })
         .unwrap();
 
     assert_eq!(next.intake.accumulation, Accumulation::Closed);
@@ -912,7 +905,7 @@ fn a_header_upsert_inserts_a_turn_without_items() {
 fn a_header_upsert_keeps_the_items_a_turn_holds_on_replace() {
     let (_, item) = response("x");
     let held = assistant(TurnStatus::Streaming, vec![item.clone()]);
-    let id = turn_id(&held);
+    let id = held.id();
     let session = session_of(vec![held.clone()]);
     let finalized = Turn::Assistant(AssistantTurn {
         id,

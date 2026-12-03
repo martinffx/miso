@@ -41,7 +41,7 @@ fn a_rejection_reopens_its_own_call_and_not_another_sessions() {
     assert!(harness.frame().contains("Sent; waiting"));
 
     // Its own rejection brings back the first call, and only that one.
-    harness.reject(first, first_item, DecisionRejection::NotWaiting);
+    harness.reject(first, first_item, Rejection::NotWaiting);
     let frame = harness.frame();
     assert!(frame.contains("first child call"), "{frame}");
     assert!(!frame.contains("Sent; waiting"), "{frame}");
@@ -105,7 +105,7 @@ fn a_rejected_decision_on_a_decided_call_tells_the_user() {
     harness.decide(Decision::Approve { note: None });
     harness.commands();
 
-    harness.reject(root, item, DecisionRejection::AlreadyDecided);
+    harness.reject(root, item, Rejection::AlreadyDecided);
 
     let frame = harness.frame();
     assert!(frame.contains("already decided"), "{frame}");

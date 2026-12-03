@@ -39,14 +39,10 @@ fn down_walks_back_and_returns_the_draft_the_user_had() {
 }
 
 #[test]
-fn a_failed_submission_is_not_recorded() {
+fn a_rejected_submission_is_not_recorded() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "rejected");
-    model.fail_published(
-        &rx,
-        id,
-        crate::agent::protocol::AgentError::Other("nope".into()),
-    );
+    model.reject_submission(&rx, id, crate::agent::types::event::Rejection::Blank);
     assert_eq!(model.composer_text(), "rejected");
     for _ in 0.."rejected".len() {
         send_key(&mut model, tuirealm::event::Key::Backspace);

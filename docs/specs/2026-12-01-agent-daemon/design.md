@@ -39,7 +39,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 - **US-4 (must) A new version replaces the old daemon.** A Client finding a daemon of another version on its first connect stops it and starts its own; cut-off turns recover by the existing rules (Cancelled/Interrupted, no tool reruns). On a reconnect, a mismatch is shown as "Miso was upgraded; restart" and the Client stops retrying, so two versions never take turns killing each other's daemon.
 - **US-5 (must) Two Clients share one Session.** Each sees the other's prompts, turns and decisions; the first decision on an approval wins, the second gets `Rejected` (target changed). Text restored by a Cancel goes back only into the Composer of the Client that cancelled.
 - **US-5a (must) `/new` detaches only the caller.** Given two Clients on one Session, when one runs `/new`, then it gets a fresh Session and the other stays on the old one, whose turn keeps running. The in-process build keeps today's `/new`.
-- **US-6 (must) Reconnect and retry are safe.** When the socket drops, the TUI reconnects with backoff, attaches again for a snapshot, and retries any unanswered request with the same Request Id; nothing happens twice. A retried `Cancel` names its turn, so it never stops a later turn.
+- **US-6 (must) Reconnect and retry are safe.** When the socket drops, the TUI reconnects with backoff, attaches again for a snapshot, and retries any unanswered request with the same Request Id; nothing happens twice. A retried `Cancel` names its turn, so once finished work follows its turn, a retried `Cancel` changes nothing.
 - **US-7 (must) Every Session-changing request gets one typed reply:** `Accepted`, `Rejected{reason}` or `Failed`. A refusal is never `Accepted` (qk46.39); a child-addressed request is answered once it took effect (qk46.36); a retried suspended request is answered once (qk46.31).
 - **US-8 (must) One daemon serves several Projects.** Sessions from different Workspace Roots run side by side with their own context and Client environment; a `/config` save in one is seen by all (qk46.28).
 - **US-9 (must) The TUI behaves as today on the daemon build:** file references, git status, pickers, Config, Permissions, inspector, interrupts and restorations, served by the daemon.
@@ -144,15 +144,16 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 ### `Command`
 
 - One envelope (qk46.38): `Command` is `Request{request_id, session_id, reply, action: Action}` or the in-process `Shutdown`. `Action` holds every other Agent Command and has no `Request` or `Shutdown`, so nesting is unrepresentable; `SessionCommand` and `Command::unenveloped` are deleted. `session_id: Uuid` is required: root actions name the root's id, which the Agent Store reads from its pinned root (or its view before the first pin). Every request gets one reply, including one that changes nothing. The in-process `ReplySender` is not serialised; on the wire the JSON-RPC id stands in for it.
-- `Cancel{turn_id}` names the turn it stops (on the root or a child Session) and is `Rejected{TurnMoved}` if that turn has moved on (ADR-0015 targeted requests).
+- `Cancel{turn_id}` stops the active work: accepted when its turn is the latest, or when only User Turns and a running Assistant Turn followed it; otherwise `Rejected{TurnMoved}`.
 - `SubmitComposer` is sent only for text the Agent acts on. Pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, a bare `/`) resolve in the Client.
 - `Shutdown` stays in-process only.
 
 ### `Reply`
 
-- `Accepted{seqs, outcome?}`, where `outcome` is `UserTurn`, `NewSession{session_id}`, `Exit`, `Providers([ProviderStatus])` (`/provider`), `Config([ProviderStatus])` (`/config`) or `Restored{turn_ids}` (a Cancel that restored input; only its sender inserts it). Restorations from crash recovery carry no request and go to the first Client that acknowledges them.
+- `Accepted{seqs, outcome?}`, where `outcome` is `UserTurn`, `NewSession` (in-process the fresh Session arrives by publish; the daemon build adds `session_id`, the root `/new` opened for the caller), `Exit`, `Providers([ProviderStatus])` (`/provider`), `Config([ProviderStatus])` (`/config`) or `Restored{turn_ids}` (a Cancel that restored input; only its sender inserts it). Restorations from crash recovery carry no request and go to the first Client that acknowledges them.
 - `Rejected{reason: Rejection}`. `Rejection` gains every qk46.39 case: unknown mode, config locked or missing, not idle, input too large, provider unavailable, switch in progress, child not waiting, turn moved, question refused or failed, unknown session (a request naming a Session the loop does not own changes nothing). Prompt failures are these `Rejected` replies to `ToolApproval` and `QuestionResponse`.
-- `Failed{message}`.
+- `Failed{message}`: the request took effect in memory but its batch could not be appended to the Session Log. A Client treats a `Failed` submission as accepted (the draft clears) and shows the message. A refused request is `Rejected` even when its line could not be logged.
+- A reply is sent once the request's batch is appended to the Session Log writer, not after it syncs; a later write or sync failure is reported as the Session's live error and later requests are `Failed` (amends spec 2's reply-after-ack rule).
 - `UiPicker` and `ProviderEntry` are deleted; `ProviderStatus` is plain data (kind, credential status, current).
 
 ### `LiveChange` (applied by `Session::live`, never logged)
@@ -203,6 +204,7 @@ New terms; `CONTEXT.md` is updated when the code lands, not by this spec.
 ### Known limitations
 
 - `Accepted` for a config save means queued, not written (`config_saves.rs:111`).
+- An `Accepted` request's lines may not reach the disk; after a restart a retry of it acts again.
 - Attach re-reads the log and shares a 1024-slot delta buffer (qk46.37, deferred).
 - Releases never enable `daemon`, so this ships only to people who build with the feature.
 

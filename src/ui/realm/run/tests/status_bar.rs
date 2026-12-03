@@ -201,7 +201,7 @@ fn a_publish_between_frames_is_shown_by_the_next_frame_tick_without_any_event() 
 fn a_new_root_takes_effect_once_and_frames_over_an_unchanged_root_repeat_nothing() {
     let (mut model, mut rx, clock) = sink_model_with_clock();
     let id = submit_pasted(&mut model, &mut rx, "hello");
-    model.accept_published(&rx, id, crate::agent::protocol::Outcome::UserTurn);
+    model.accept_submission(&rx, id, crate::agent::protocol::Outcome::UserTurn);
     assert_eq!(
         model.composer_text(),
         "",

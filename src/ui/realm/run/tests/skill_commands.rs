@@ -82,10 +82,10 @@ fn skill_submissions_are_sent_raw_for_the_agent_to_resolve() {
             panic!("submission")
         };
         assert_eq!(sent, text);
-        model.fail_published(
+        model.reject_submission(
             &rx,
             submission_id,
-            crate::agent::protocol::SubmissionError::SkillNotUserInvocable("hidden".into()).into(),
+            crate::agent::types::event::Rejection::SkillNotUserInvocable("hidden".into()),
         );
     }
 }

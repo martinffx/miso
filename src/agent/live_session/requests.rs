@@ -12,8 +12,7 @@ use std::sync::{Arc, Mutex};
 
 /// What the index knows of a request.
 pub(super) enum Known {
-    /// Suspended, or settled with its batch queued behind a barrier that has not been acked: a
-    /// retry waits here and gets the same final reply as the original.
+    /// Suspended: a retry waits here and gets the same final reply as the original.
     Pending(Vec<ReplySender>),
     Settled(Reply),
 }
@@ -36,7 +35,8 @@ pub(super) struct OpenRequest {
     /// The Session before the first commit that carried events, for a `Created` line.
     pub(super) before: Option<Session>,
     pub(super) events: Vec<SessionEvent>,
-    /// What the request's submission became, carried by an `Accepted` reply.
+    /// What the request's submission became, or what its Cancel restored, carried by an
+    /// `Accepted` reply.
     outcome: Option<Outcome>,
 }
 
@@ -44,8 +44,7 @@ pub(super) struct OpenRequest {
 /// `resume_request`.
 pub(crate) struct SuspendedRequest(Option<OpenRequest>);
 
-/// Sends a settled request's reply once the writer has its batch. Blocks: run it off the
-/// runtime's threads.
+/// Sends a settled request's reply to the request and to the retries that waited for it.
 type Delivery = Box<dyn FnOnce() + Send>;
 
 impl LiveSession {
@@ -58,16 +57,16 @@ impl LiveSession {
         }
     }
 
-    /// Whether this Live Session has seen the request id, settled, suspended or awaiting its ack.
+    /// Whether this Live Session has seen the request id, settled, or suspended.
     pub(crate) fn knows_request(&self, request_id: RequestId) -> bool {
         lock(&self.requests).contains_key(&request_id)
     }
 
-    /// Starts a request. A known id is answered from the index (a retry of a request still
-    /// awaiting its ack, or suspended, waits for the same reply), and `false` says the Session
+    /// Starts a request. A known id is answered from the index (a retry of a suspended
+    /// request waits for the same reply), and `false` says the Session
     /// is not to be touched. A new id opens a scope: every commit until `finish_request` is
     /// held and written as one batch carrying the id, with the one reply sent once the writer
-    /// has it. Opening a request finishes the one before it.
+    /// has it appended. Opening a request finishes the one before it.
     pub(crate) fn begin_request(&mut self, request_id: RequestId, reply: ReplySender) -> bool {
         self.finish_request();
         match lock(&self.requests).get_mut(&request_id) {
@@ -101,7 +100,7 @@ impl LiveSession {
         }
     }
 
-    /// Records what the open request's submission became, for its reply. Without a request there
+    /// Records what the open request's submission became, or what its Cancel restored, for its reply. Without a request there
     /// is nobody to tell.
     pub(crate) fn record_outcome(&mut self, outcome: Outcome) {
         if let Some(open) = &mut self.open_request {
@@ -139,22 +138,19 @@ impl LiveSession {
         self.open_request = suspended.0;
     }
 
-    /// Writes the open request's held events as one batch with its id, queues the barrier behind
-    /// it, and sends the reply once the writer acks (off the runtime's threads), or at once when
-    /// nothing was written. A write error replies `Failed`. Does nothing with no open request.
+    /// Writes the open request's held events as one batch with its id and sends the reply once
+    /// the writer has it, not after it syncs: a later write or sync failure is the Session's live
+    /// error. A write error replies `Failed`, unless the request was refused. Does nothing with
+    /// no open request.
     pub(crate) fn finish_request(&mut self) {
-        let Some(delivery) = self.settle_request() else {
-            return;
-        };
-        match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => drop(runtime.spawn_blocking(delivery)),
-            Err(_) => delivery(),
+        if let Some(delivery) = self.settle_request() {
+            delivery();
         }
     }
 
-    /// Writes the open request and queues its barrier. The index keeps the id `Pending` until
-    /// the delivery, which waits for the ack, writes the final reply; the caller runs the
-    /// delivery before it shuts the writer down.
+    /// Writes the open request and settles its id in the index. The delivery sends the reply to
+    /// the request and to the retries that waited for it; the caller runs it, after anything
+    /// that must come first.
     pub(super) fn settle_request(&mut self) -> Option<Delivery> {
         let mut open = self.open_request.take()?;
         let rejection = open.events.iter().find_map(|event| match event {
@@ -171,14 +167,14 @@ impl LiveSession {
                 lines: Vec::new(),
             }),
         };
-        let wrote = written
-            .as_ref()
-            .is_ok_and(|written| !written.own.is_empty());
         let reply = match (written, rejection) {
-            (Err(error), _) => {
+            (Err(error), rejection) => {
                 self.report_write_failure(&error);
-                Reply::Failed {
-                    message: error.to_string(),
+                match rejection {
+                    Some(reason) => Reply::Rejected { reason },
+                    None => Reply::Failed {
+                        message: error.to_string(),
+                    },
                 }
             }
             (Ok(_), Some(reason)) => Reply::Rejected { reason },
@@ -187,45 +183,9 @@ impl LiveSession {
                 outcome: open.outcome.take(),
             },
         };
-        let barrier = if wrote {
-            lock(&self.flusher)
-                .as_ref()
-                .map(|flusher| flusher.begin_flush())
-        } else {
-            None
-        };
-        let ack = match barrier {
-            Some(Ok(ack)) => ack,
-            // Nothing was written, or the writer is already gone: the reply is final.
-            other => {
-                let reply = match other {
-                    Some(Err(error)) => Reply::Failed {
-                        message: error.to_string(),
-                    },
-                    _ => reply,
-                };
-                let waiting = settle(&self.requests, open.id, reply.clone());
-                return Some(Box::new(move || {
-                    for waiting in waiting {
-                        waiting.send(reply.clone());
-                    }
-                    open.reply.send(reply);
-                }));
-            }
-        };
-        lock(&self.requests)
-            .entry(open.id)
-            .or_insert_with(|| Known::Pending(Vec::new()));
-        let requests = Arc::clone(&self.requests);
+        let waiting = settle(&self.requests, open.id, reply.clone());
         Some(Box::new(move || {
-            let reply = match ack.wait() {
-                Ok(()) => reply,
-                // The index must not say the log has what the writer failed to write.
-                Err(error) => Reply::Failed {
-                    message: error.to_string(),
-                },
-            };
-            for waiting in settle(&requests, open.id, reply.clone()) {
+            for waiting in waiting {
                 waiting.send(reply.clone());
             }
             open.reply.send(reply);

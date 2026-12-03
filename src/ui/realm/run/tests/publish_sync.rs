@@ -37,7 +37,7 @@ fn a_frame_with_an_unchanged_session_runs_no_sync_step() {
     let (mut model, mut rx) = sink_model();
     model.publish(Session::default());
     let id = submit_pasted(&mut model, &mut rx, "hello");
-    model.accept_published(&rx, id, crate::agent::protocol::Outcome::UserTurn);
+    model.accept_submission(&rx, id, crate::agent::protocol::Outcome::UserTurn);
     assert_eq!(model.composer_text(), "");
     // Local state a sync step would overwrite: the typed text, and a turn summary the Session
     // does not know about.
@@ -120,7 +120,7 @@ fn the_prompt_panel_stays_armed_across_frames_when_the_session_is_unchanged() {
 fn an_accepted_submission_clears_the_composer_once_when_the_same_session_is_published_twice() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "hello");
-    model.accept_published(&rx, id, crate::agent::protocol::Outcome::UserTurn);
+    model.accept_submission(&rx, id, crate::agent::protocol::Outcome::UserTurn);
     assert_eq!(model.composer_text(), "");
 
     type_text(&mut model, "next");
@@ -394,17 +394,13 @@ fn an_identical_failure_after_a_resubmit_is_shown_again_even_if_a_version_was_sk
 }
 
 #[test]
-fn a_failed_submission_message_stays_shown_when_the_session_changes() {
+fn a_rejected_submission_message_stays_shown_when_the_session_changes() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "rejected");
-    model.fail_published(
-        &rx,
-        id,
-        crate::agent::protocol::AgentError::Other("nope".into()),
-    );
-    assert_eq!(activity_text(&model), "error: nope");
+    model.reject_submission(&rx, id, crate::agent::types::event::Rejection::Blank);
+    assert_eq!(activity_text(&model), "error: Message is empty");
     republish_unrelated(&mut model, 3);
-    assert_eq!(activity_text(&model), "error: nope");
+    assert_eq!(activity_text(&model), "error: Message is empty");
 }
 
 /// Publishes a change that is unrelated to submissions, so the UI re-observes the Session.
@@ -418,7 +414,7 @@ fn republish_unrelated(model: &mut Runtime<FakeTerminal>, times: usize) {
 fn accepted_user_turn_clears_the_composer_once_across_many_frames() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "hello");
-    model.accept_published(&rx, id, crate::agent::protocol::Outcome::UserTurn);
+    model.accept_submission(&rx, id, crate::agent::protocol::Outcome::UserTurn);
     assert_eq!(model.composer_text(), "");
 
     // The user types again; the same outcome stays in the Session for many more frames.
@@ -429,16 +425,12 @@ fn accepted_user_turn_clears_the_composer_once_across_many_frames() {
 }
 
 #[test]
-fn failed_submission_unlocks_the_composer_and_shows_the_error_once() {
+fn rejected_submission_unlocks_the_composer_and_shows_the_error_once() {
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "rejected");
-    model.fail_published(
-        &rx,
-        id,
-        crate::agent::protocol::AgentError::Other("nope".into()),
-    );
+    model.reject_submission(&rx, id, crate::agent::types::event::Rejection::Blank);
     assert_eq!(model.composer_text(), "rejected");
-    assert_eq!(activity_text(&model), "error: nope");
+    assert_eq!(activity_text(&model), "error: Message is empty");
 
     // The draft is editable again, and the stale outcome does not lock or re-report it.
     model.dispatch_turn(TurnAction::Notice(None));
@@ -478,7 +470,7 @@ fn builtin_providers_config_exit_and_clear_act_exactly_once() {
     // /exit quits once.
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/exit");
-    model.accept_published(&rx, id, Outcome::Exit);
+    model.accept_submission(&rx, id, Outcome::Exit);
     assert!(model.quit());
     model.ui.borrow_mut().dispatch(UiAction::Quit(false));
     republish_unrelated(&mut model, 3);
@@ -487,7 +479,7 @@ fn builtin_providers_config_exit_and_clear_act_exactly_once() {
     // /clear clears the draft once; what the user types afterwards stays.
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/clear");
-    model.accept_published(&rx, id, Outcome::NewSession);
+    model.accept_submission(&rx, id, Outcome::NewSession);
     assert_eq!(model.composer_text(), "");
     type_text(&mut model, "fresh");
     republish_unrelated(&mut model, 3);

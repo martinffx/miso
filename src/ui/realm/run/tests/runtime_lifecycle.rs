@@ -237,17 +237,20 @@ fn disconnect_after_submission_failure_keeps_draft_available() {
     let Action::SubmitComposer { submission_id, .. } = command_rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer");
     };
-    model.fail_published(
+    model.reject_submission(
         &command_rx,
         submission_id,
-        crate::agent::protocol::AgentError::Other("disk full".into()),
+        crate::agent::types::event::Rejection::NotIdle,
     );
     model.disconnect_agent();
     drop(command_rx);
     model.observe_agent();
     assert!(!model.quit());
     assert_eq!(model.composer_text(), "keep me");
-    assert_eq!(activity_text(&model), "error: disk full");
+    assert_eq!(
+        activity_text(&model),
+        "error: finish or stop the current turn first"
+    );
     model
         .app
         .get_component_mut(&Id::Composer)

@@ -35,7 +35,7 @@ fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
     // The Composer is global: delayed delivery still belongs to its original session.
     assert_eq!(model.composer_text(), "submitted");
     assert!(rx.try_recv().is_err());
-    model.accept_published(
+    model.accept_submission(
         &rx,
         submission_id,
         crate::agent::protocol::Outcome::UserTurn,
@@ -55,7 +55,7 @@ fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
 }
 
 #[test]
-fn failed_submission_preserves_draft_before_buffered_restoration() {
+fn rejected_submission_preserves_draft_before_buffered_restoration() {
     let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut model = Runtime::<RealmTerminal>::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
@@ -77,10 +77,10 @@ fn failed_submission_preserves_draft_before_buffered_restoration() {
     .unwrap();
     apply_decider(&mut restored, |s| s.reject_user_turn(turn_id)).unwrap();
     model.publish(restored);
-    model.fail_published(
+    model.reject_submission(
         &rx,
         submission_id,
-        crate::agent::protocol::AgentError::Other("disk full".into()),
+        crate::agent::types::event::Rejection::NotIdle,
     );
     assert_eq!(model.composer_text(), "old\n\nnew draft");
     model
@@ -163,7 +163,7 @@ fn submission_waits_for_matching_acceptance() {
     assert_eq!(model.composer_text(), "hello");
     send_key(&mut model, tuirealm::event::Key::Enter);
     assert!(rx.try_recv().is_err());
-    model.accept_published(
+    model.accept_submission(
         &rx,
         submission_id,
         crate::agent::protocol::Outcome::UserTurn,
@@ -234,7 +234,7 @@ fn accepted_submit_clears_and_refocuses_composer() {
         panic!("expected SubmitComposer")
     };
 
-    model.accept_published(
+    model.accept_submission(
         &rx,
         submission_id,
         crate::agent::protocol::Outcome::UserTurn,
@@ -364,4 +364,21 @@ fn interrupt_idle_non_empty_composer_clears_text() {
 
     assert_eq!(model.composer_text(), "");
     assert!(!model.quit());
+}
+
+#[test]
+fn a_submission_answered_failed_clears_the_draft_can_be_recalled_and_shows_why() {
+    let (mut model, mut rx) = sink_model();
+    let id = submit_pasted(&mut model, &mut rx, "taken");
+
+    model.fail_submission(&rx, id, "disk full");
+
+    assert_eq!(
+        model.composer_text(),
+        "",
+        "the draft was taken like an acceptance"
+    );
+    assert_eq!(activity_text(&model), "error: disk full");
+    send_key(&mut model, tuirealm::event::Key::Up);
+    assert_eq!(model.composer_text(), "taken");
 }

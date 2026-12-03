@@ -142,7 +142,7 @@ fn question_focus_survives_delayed_composer_acknowledgment() {
         panic!("expected SubmitComposer")
     };
     present_question(&mut model);
-    model.accept_published(
+    model.accept_submission(
         &rx,
         submission_id,
         crate::agent::protocol::Outcome::UserTurn,

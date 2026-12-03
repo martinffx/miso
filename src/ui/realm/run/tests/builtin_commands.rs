@@ -120,7 +120,7 @@ fn quit_and_exit_end_the_ui_only_after_exit_is_accepted() {
 }
 
 #[test]
-fn failed_submission_keeps_the_text_unlocks_and_shows_the_error() {
+fn rejected_submission_keeps_the_text_unlocks_and_shows_the_error() {
     let root = tempfile::tempdir().unwrap();
     let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let mut opts = RuntimeOpts::test(crate::ui::theme::default_theme())
@@ -134,10 +134,10 @@ fn failed_submission_keeps_the_text_unlocks_and_shows_the_error() {
 
     // The UI no longer judges Skills: a disabled one is sent and rejected by the Agent.
     let id = submit_pasted(&mut model, &mut rx, "/hidden");
-    model.fail_published(
+    model.reject_submission(
         &rx,
         id,
-        crate::agent::protocol::SubmissionError::SkillNotUserInvocable("hidden".into()).into(),
+        crate::agent::types::event::Rejection::SkillNotUserInvocable("hidden".into()),
     );
 
     assert_eq!(model.composer_text(), "/hidden");
