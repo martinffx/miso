@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::thread::JoinHandle;
 use thiserror::Error;
+use tokio::sync::watch;
 use uuid::Uuid;
 
 /// A position in a log: 1 for the first line, then one more for each line.
@@ -355,6 +356,23 @@ impl Drop for WriterPause {
     }
 }
 
+/// Test support: a clonable handle on a log's writer seam, so a test can arm a failure after the
+/// `SessionLog` has been moved into a running loop.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct WriterFaults(Arc<Seam>);
+
+#[cfg(test)]
+impl WriterFaults {
+    /// The writer fails the write after the next `passing` writes.
+    pub(crate) fn fail_write_after(&self, passing: usize) {
+        self.0
+            .writes_before_failure
+            .store(passing, Ordering::SeqCst);
+        self.0.fail_next_write.store(true, Ordering::SeqCst);
+    }
+}
+
 /// The writer's handle to a locked log. The lock lives as long as this value.
 pub(crate) struct SessionLog {
     path: PathBuf,
@@ -382,6 +400,23 @@ impl SessionLog {
         path: &Path,
         session_id: Uuid,
         handle_origin: &SessionOrigin,
+    ) -> Result<(Self, Option<Session>), LogError> {
+        let (failure, _receiver) = watch::channel(None);
+        Self::open_writer_with_failure(path, session_id, handle_origin, failure, 0)
+    }
+
+    /// `open_writer`, reporting a background write or sync failure on `failure`, tagged with the
+    /// generation and Session that own this log. The Live Session keeps the matching receiver so
+    /// its loop can surface a failure that follows an enqueued batch, which no commit can observe
+    /// synchronously, and can ignore a failure from a log an earlier Session left behind.
+    /// `generation` orders writers that share the channel: a newer writer's failure replaces an
+    /// older unread one, and an older writer never overwrites a newer failure.
+    pub(crate) fn open_writer_with_failure(
+        path: &Path,
+        session_id: Uuid,
+        handle_origin: &SessionOrigin,
+        failure: watch::Sender<Option<(u64, Uuid, String)>>,
+        generation: u64,
     ) -> Result<(Self, Option<Session>), LogError> {
         if let Some(parent) = path.parent() {
             create_private_directory(parent)?;
@@ -442,6 +477,9 @@ impl SessionLog {
             file: file.try_clone()?,
             good_offset: contents.complete_len,
             poisoned: poisoned.clone(),
+            failure,
+            session_id,
+            generation,
             seam: seam.clone(),
             // A log created here has its directory entry synced by the writer before its first
             // batch, off the caller's thread; an import synced it already.
@@ -581,6 +619,13 @@ impl SessionLog {
         WriterPause(self.seam.clone())
     }
 
+    /// Test support: a clonable handle on this log's writer seam, for a test that must inject a
+    /// failure after the log has moved into a running loop.
+    #[cfg(test)]
+    pub(crate) fn writer_faults_for_test(&self) -> WriterFaults {
+        WriterFaults(self.seam.clone())
+    }
+
     /// Test support: the next batch fails to serialise.
     #[cfg(test)]
     pub(crate) fn fail_next_serialize_for_test(&self) {
@@ -712,6 +757,15 @@ struct Writer {
     /// End of the last commit written completely.
     good_offset: u64,
     poisoned: Arc<AtomicBool>,
+    /// Told once when the log is poisoned, so the Live Session can surface a failure that no
+    /// commit observed. Tagged with the log's generation and the Session that owns it, since the
+    /// receiver outlives `/new`.
+    failure: watch::Sender<Option<(u64, Uuid, String)>>,
+    /// The Session this log belongs to, carried into the failure notification.
+    session_id: Uuid,
+    /// Orders this writer against every other writer sharing `failure`: a newer generation
+    /// replaces an older unread failure, never the reverse.
+    generation: u64,
     seam: Arc<Seam>,
     /// The directory to sync before the first batch: the log's file was created by this open.
     sync_dir: Option<PathBuf>,
@@ -821,6 +875,18 @@ impl Writer {
         if let Err(error) = restored {
             tracing::error!(%error, "could not truncate the session log to its last good line");
         }
+        // Publish only when this writer is newer than whatever failure is already in the slot:
+        // a stale writer must not stand in for, or overwrite, a newer Session's failure.
+        let generation = self.generation;
+        let session_id = self.session_id;
+        let message = error.to_string();
+        self.failure.send_if_modified(|slot| {
+            if matches!(slot, Some((stored, _, _)) if *stored >= generation) {
+                return false;
+            }
+            *slot = Some((generation, session_id, message.clone()));
+            true
+        });
         self.poisoned.store(true, Ordering::SeqCst);
     }
 }

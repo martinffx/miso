@@ -1,10 +1,10 @@
 use super::provider_call::ProviderCall;
 use super::{LoopEnv, SessionRuleChange, apply_session_rule_change, send_error};
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{Action, AgentError, Command};
+use crate::agent::protocol::{Action, AgentError, Command, Reply};
 use crate::agent::shell_permissions::LoopRules;
 use crate::agent::subagents::{
-    ChildCommand, ChildEvent, LaunchContext, StopStatus, SubagentCoordinator,
+    ChildCommand, ChildEvent, ChildHandoff, LaunchContext, SubagentCoordinator,
 };
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
 use crate::agent::types::event::Rejection;
@@ -246,10 +246,13 @@ pub(super) fn cancels_stream(cmd: &Command, live: &LiveSession) -> bool {
 
 /// Whether a Cancel naming `turn_id` stops `session`'s active work: the named turn is the latest,
 /// or only work the Client had not seen followed it (User Turns and a running Assistant Turn). A
-/// nil id says the Client saw no turns. A child's loop is told by its root, which has already
-/// checked, so it takes any Cancel.
+/// nil id says the Client saw no turns. A coordinator-driven Cancel for a child names no turn, so
+/// it stops the child regardless; a client-addressed one is checked against the child's own
+/// Session.
 fn names_active_work(session: &Session, turn_id: TurnId) -> bool {
-    if matches!(session.kind(), SessionKind::Delegated(_)) {
+    // A coordinator-driven cancel (a drain or cancel-all) names no turn: it stops a child even
+    // when its Session has settled turns. A client-addressed Cancel names a turn and is checked.
+    if turn_id.is_nil() && matches!(session.kind(), SessionKind::Delegated(_)) {
         return true;
     }
     let turns = session.turns();
@@ -308,35 +311,11 @@ pub(super) async fn route_command(
         }
         return Some(Routed::Action(action));
     }
-    if let Action::Cancel { turn_id } = &action {
-        if !live.begin_request(request_id, reply) {
-            return None;
-        }
-        let moved = live.session().live().children().iter().any(|(id, child)| {
-            *id == session_id
-                && (child.current_turn_id() != *turn_id
-                    || child.delegation().is_some_and(|run| run.is_settled()))
-        });
-        if moved {
-            live.record_rejection(Rejection::TurnMoved);
-            return None;
-        }
-        let stopped = match subagents.as_deref() {
-            Some(children) => children.owner.handle().stop(session_id).await,
-            None => Err(AgentError::Other("unknown child Session".into())),
-        };
-        match stopped {
-            Ok(StopStatus::Cancelling) => {}
-            // The child already finished: no turn of it is left to stop.
-            Ok(StopStatus::Terminal(_)) => live.record_rejection(Rejection::TurnMoved),
-            Err(error) => {
-                live.change(|draft| draft.live_mut().fail_child(session_id, error));
-                live.record_rejection(Rejection::UnknownSession);
-            }
-        }
-        return None;
-    }
+    // A Cancel addressed to a child is routed like any other action: the child's own Session
+    // checks the turn id and replies on its effect. The coordinator keeps `stop` for its own
+    // drain/cancel-all only.
     let is_decision = matches!(action, Action::ToolApproval { .. });
+    let is_cancel = matches!(action, Action::Cancel { .. });
     let delivery = match subagents.as_deref() {
         Some(children) => {
             children
@@ -350,15 +329,17 @@ pub(super) async fn route_command(
         // The child's loop owns the request now and answers it.
         Ok(ChildCommand::Delivered) => return None,
         Ok(ChildCommand::Unknown) => (Rejection::UnknownSession, None),
-        Ok(ChildCommand::NotWaiting) => (not_waiting(is_decision), None),
-        Err(error) => (not_waiting(is_decision), Some(error)),
+        Ok(ChildCommand::NotWaiting) => (not_waiting(is_decision, is_cancel), None),
+        Err(error) => (not_waiting(is_decision, is_cancel), Some(error)),
     };
     // The child cannot answer, so the root does, and indexes the reply for a retry.
     if !live.begin_request(request_id, reply) {
         return None;
     }
-    if !is_decision {
-        let error = error.unwrap_or_else(|| AgentError::Other("child is not waiting".into()));
+    // Only a real failure to reach the child is the child's LiveState error. A Cancel or other
+    // request refused because the child finished is a typed `Rejected` reply, not an error: the
+    // child's turn has simply moved on.
+    if let Some(error) = error {
         live.change(|draft| draft.live_mut().fail_child(session_id, error));
     }
     // A refused decision's reply makes the UI offer its call again.
@@ -366,13 +347,65 @@ pub(super) async fn route_command(
     None
 }
 
-/// Why a child that is no longer running refused `action`.
-fn not_waiting(is_decision: bool) -> Rejection {
+/// Why a child that is no longer running refused `action`. A Cancel naming a turn of a child that
+/// has finished (or stopped servicing) has no turn left to stop: the turn has moved on.
+fn not_waiting(is_decision: bool, is_cancel: bool) -> Rejection {
     if is_decision {
         Rejection::NotWaiting
+    } else if is_cancel {
+        Rejection::TurnMoved
     } else {
         Rejection::ChildNotWaiting
     }
+}
+
+/// Answers a command the loop received after it stopped polling its channel, so it is not dropped
+/// without a reply. A request the child already settled (or the root's own index holds) is replayed;
+/// an unsettled one gets the same refusal `route_command` gives a stopped child, and that refusal is
+/// written to the shared index so a same-id retry replays it.
+pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Option<&ChildHandoff>) {
+    let Command::Request {
+        request_id,
+        session_id,
+        reply,
+        action,
+    } = command
+    else {
+        return;
+    };
+    let settled = handoff
+        .and_then(|handoff| {
+            handoff
+                .replies
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&request_id)
+                .cloned()
+        })
+        .or_else(|| {
+            (session_id == live.session().id())
+                .then(|| live.settled_reply(request_id))
+                .flatten()
+        });
+    if let Some(settled) = settled {
+        reply.send(settled);
+        return;
+    }
+    // A same-id retry not yet indexed gets the refusal the stopped loop gives.
+    let refusal = Reply::Rejected {
+        reason: not_waiting(
+            matches!(action, Action::ToolApproval { .. }),
+            matches!(action, Action::Cancel { .. }),
+        ),
+    };
+    if let Some(handoff) = handoff {
+        handoff
+            .replies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(request_id, refusal.clone());
+    }
+    reply.send(refusal);
 }
 
 /// Asks every running child to stop; a failure is recorded as the Session's error.
@@ -451,7 +484,148 @@ pub(super) fn forward_child_event(
 
 #[cfg(test)]
 mod tests {
-    use super::ChildSignal;
+    use super::*;
+    use crate::agent::live_session::{LiveSession, SharedReplies, StartupSessionMode};
+    use crate::agent::protocol::{Action, Command, Reply, ReplySender};
+    use crate::agent::subagents::ChildHandoff;
+    use crate::agent::types::event::Rejection;
+    use crate::project::Project;
+    use crate::session_store::SessionStore;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use tokio::sync::oneshot;
+
+    fn live() -> (tempfile::TempDir, LiveSession) {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (live, _view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+        (dir, live)
+    }
+
+    fn handoff(replies: SharedReplies) -> ChildHandoff {
+        ChildHandoff {
+            servicing: Arc::new(AtomicBool::new(false)),
+            replies,
+        }
+    }
+
+    fn request(
+        session_id: uuid::Uuid,
+        request_id: uuid::Uuid,
+        action: Action,
+    ) -> (Command, oneshot::Receiver<Reply>) {
+        let (reply, receiver) = ReplySender::channel();
+        (
+            Command::Request {
+                request_id,
+                session_id,
+                reply,
+                action,
+            },
+            receiver,
+        )
+    }
+
+    #[test]
+    fn a_drained_settled_reply_is_replayed_from_the_shared_index() {
+        let (_dir, live) = live();
+        let id = uuid::Uuid::new_v4();
+        let original = Reply::Rejected {
+            reason: Rejection::TurnMoved,
+        };
+        let replies: SharedReplies = Arc::default();
+        replies.lock().unwrap().insert(id, original.clone());
+        let handoff = handoff(replies);
+
+        let (command, mut receiver) =
+            request(uuid::Uuid::new_v4(), id, Action::SetMode("plan".into()));
+        answer_drained(command, &live, Some(&handoff));
+
+        assert_eq!(receiver.try_recv().unwrap(), original);
+    }
+
+    #[test]
+    fn a_drained_request_replays_the_roots_own_settled_reply() {
+        let (_dir, mut live) = live();
+        let id = uuid::Uuid::new_v4();
+        let (reply, _receiver) = ReplySender::channel();
+        assert!(live.begin_request(id, reply));
+        live.finish_request();
+        let original = live.settled_reply(id).expect("the request is settled");
+
+        let (command, mut receiver) =
+            request(live.session().id(), id, Action::SetMode("plan".into()));
+        answer_drained(command, &live, None);
+
+        assert_eq!(receiver.try_recv().unwrap(), original);
+    }
+
+    #[test]
+    fn a_drained_approval_is_refused_as_not_waiting() {
+        let (_dir, live) = live();
+        let (command, mut receiver) =
+            request(uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), approval());
+        answer_drained(command, &live, Some(&handoff(Arc::default())));
+
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            Reply::Rejected {
+                reason: Rejection::NotWaiting
+            }
+        );
+    }
+
+    #[test]
+    fn a_drained_cancel_is_refused_as_moved_and_recorded_for_a_retry() {
+        let (_dir, live) = live();
+        let id = uuid::Uuid::new_v4();
+        let replies: SharedReplies = Arc::default();
+        let handoff = handoff(replies.clone());
+        let session_id = uuid::Uuid::new_v4();
+        let cancel = || Action::Cancel {
+            turn_id: uuid::Uuid::new_v4(),
+        };
+
+        let (command, mut receiver) = request(session_id, id, cancel());
+        answer_drained(command, &live, Some(&handoff));
+
+        let refusal = Reply::Rejected {
+            reason: Rejection::TurnMoved,
+        };
+        assert_eq!(receiver.try_recv().unwrap(), refusal);
+        // The refusal is indexed, so a same-id retry replays it rather than recomputing.
+        assert_eq!(replies.lock().unwrap().get(&id), Some(&refusal));
+
+        let (retry, mut retried) = request(session_id, id, cancel());
+        answer_drained(retry, &live, Some(&handoff));
+        assert_eq!(retried.try_recv().unwrap(), refusal);
+    }
+
+    #[test]
+    fn a_drained_other_action_is_refused_as_child_not_waiting() {
+        let (_dir, live) = live();
+        let (command, mut receiver) = request(
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            Action::SetMode("plan".into()),
+        );
+        answer_drained(command, &live, Some(&handoff(Arc::default())));
+
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            Reply::Rejected {
+                reason: Rejection::ChildNotWaiting
+            }
+        );
+    }
+
+    fn approval() -> Action {
+        Action::ToolApproval {
+            tool_item_id: uuid::Uuid::new_v4(),
+            decision: crate::agent::protocol::Decision::Approve { note: None },
+        }
+    }
 
     #[test]
     fn cancel_absorbs_a_later_wake() {

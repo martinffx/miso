@@ -7,6 +7,7 @@ use crate::project::SessionOrigin;
 use crate::session_store::{StoredSession, test_origin};
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 fn created(session: &Session) -> SessionEvent {
     SessionEvent::Created {
@@ -804,5 +805,163 @@ fn a_request_with_two_rejections_keeps_the_first_after_a_reopen() {
         Some(&Reply::Rejected {
             reason: Rejection::NotWaiting
         })
+    );
+}
+
+#[test]
+fn stored_rejection_variants_round_trip_through_a_reopen() {
+    let f = fixture();
+    let (mut log, _) = open(&f.path);
+    let config_locked = Uuid::new_v4();
+    let unknown_mode = Uuid::new_v4();
+    log.append(None, vec![created(&seed())]).unwrap();
+    log.append(
+        Some(config_locked),
+        vec![SessionEvent::Rejected {
+            reason: Rejection::ConfigLocked {
+                key: "theme".into(),
+                var: "MISO_THEME".into(),
+            },
+        }],
+    )
+    .unwrap();
+    log.append(
+        Some(unknown_mode),
+        vec![SessionEvent::Rejected {
+            reason: Rejection::UnknownMode("plan-x".into()),
+        }],
+    )
+    .unwrap();
+    log.flush().unwrap();
+    drop(log);
+
+    let (mut log, _) = open(&f.path);
+    let replies = log.take_requests();
+
+    assert_eq!(
+        replies.get(&config_locked),
+        Some(&Reply::Rejected {
+            reason: Rejection::ConfigLocked {
+                key: "theme".into(),
+                var: "MISO_THEME".into(),
+            },
+        })
+    );
+    assert_eq!(
+        replies.get(&unknown_mode),
+        Some(&Reply::Rejected {
+            reason: Rejection::UnknownMode("plan-x".into()),
+        })
+    );
+}
+
+/// Two writers sharing one failure channel: an older writer's failure must not stand in for a
+/// newer Session's, and a newer failure must replace an older unread one.
+#[test]
+fn a_stale_writer_failure_does_not_suppress_a_newer_sessions_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let old_id = Uuid::new_v4();
+    let new_id = Uuid::new_v4();
+    let (failure, receiver) = watch::channel(None);
+    let (mut old, _) = SessionLog::open_writer_with_failure(
+        &dir.path().join("old.jsonl"),
+        old_id,
+        &test_origin(),
+        failure.clone(),
+        1,
+    )
+    .unwrap();
+    let (mut new, _) = SessionLog::open_writer_with_failure(
+        &dir.path().join("new.jsonl"),
+        new_id,
+        &test_origin(),
+        failure.clone(),
+        2,
+    )
+    .unwrap();
+    old.append(None, vec![created(&seed())]).unwrap();
+    new.append(None, vec![created(&seed())]).unwrap();
+    old.flush().unwrap();
+    new.flush().unwrap();
+
+    // The old Session's writer fails first; its unread failure sits in the slot.
+    old.fail_write_after_for_test(0);
+    old.append(None, vec![upsert(assistant(TurnStatus::Finalized))])
+        .unwrap();
+    assert!(old.flush().is_err());
+    assert_eq!(
+        receiver
+            .borrow()
+            .clone()
+            .map(|(generation, id, _)| (generation, id)),
+        Some((1, old_id))
+    );
+
+    // The new Session's failure must replace it, not be suppressed by it.
+    new.fail_write_after_for_test(0);
+    new.append(None, vec![upsert(assistant(TurnStatus::Finalized))])
+        .unwrap();
+    assert!(new.flush().is_err());
+    assert_eq!(
+        receiver
+            .borrow()
+            .clone()
+            .map(|(generation, id, _)| (generation, id)),
+        Some((2, new_id))
+    );
+}
+
+/// The reverse order: an older writer that fails after a newer failure is already published never
+/// overwrites it.
+#[test]
+fn an_older_writer_failure_never_overwrites_a_newer_unread_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let old_id = Uuid::new_v4();
+    let new_id = Uuid::new_v4();
+    let (failure, receiver) = watch::channel(None);
+    let (mut old, _) = SessionLog::open_writer_with_failure(
+        &dir.path().join("old.jsonl"),
+        old_id,
+        &test_origin(),
+        failure.clone(),
+        1,
+    )
+    .unwrap();
+    let (mut new, _) = SessionLog::open_writer_with_failure(
+        &dir.path().join("new.jsonl"),
+        new_id,
+        &test_origin(),
+        failure.clone(),
+        2,
+    )
+    .unwrap();
+    old.append(None, vec![created(&seed())]).unwrap();
+    new.append(None, vec![created(&seed())]).unwrap();
+    old.flush().unwrap();
+    new.flush().unwrap();
+
+    new.fail_write_after_for_test(0);
+    new.append(None, vec![upsert(assistant(TurnStatus::Finalized))])
+        .unwrap();
+    assert!(new.flush().is_err());
+    assert_eq!(
+        receiver
+            .borrow()
+            .clone()
+            .map(|(generation, id, _)| (generation, id)),
+        Some((2, new_id))
+    );
+
+    old.fail_write_after_for_test(0);
+    old.append(None, vec![upsert(assistant(TurnStatus::Finalized))])
+        .unwrap();
+    assert!(old.flush().is_err());
+    assert_eq!(
+        receiver
+            .borrow()
+            .clone()
+            .map(|(generation, id, _)| (generation, id)),
+        Some((2, new_id)),
+        "the older writer must not overwrite the newer failure"
     );
 }

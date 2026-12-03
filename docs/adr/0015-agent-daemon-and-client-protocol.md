@@ -55,6 +55,6 @@ The transport (JSON-RPC 2.0 on a Unix socket, as NDJSON or WebSocket), the timeo
 - A rule-allowed Shell Call cut off by a restart may run again if the model decides to repeat it. Calls that match no Permission Rule need approval again.
 - The Session Record gains the Workspace Root and Launch Directory, which means a format bump (v5). v4 records are still read and rewritten as v5.
 - Process-wide startup state (the Workspace Root, the Skill Catalog, Instruction Files) becomes per Session.
-- The UI keeps a replica of the Session built from protocol messages, and it no longer imports Agent types.
-- `UiPicker`, `Builtin`, Themes and `ProviderEntry` leave the protocol.
+- The UI keeps a replica of the Session built from protocol messages. (Amended 2026-12: it keeps importing the shared Session model — `Session`, `SessionEvent`, `LiveDelta`, `LiveChange` and `update`/`stream`/`apply_live`. Only `UiPicker` and `ProviderEntry` leave the protocol; `Builtin` stays, reshaped to agent-side variants plus `ClientOnly`. See `docs/specs/2026-12-01-agent-daemon`.)
+- `UiPicker` (including its Themes picker variant) and `ProviderEntry` leave the protocol; `Setting::Theme` stays in `Action::SetSetting` and `ConfigState`.
 - The Agent's `LoopHarness` and the UI's `TestPublisher` are replaced by tests that drive the protocol.

@@ -1,12 +1,13 @@
 //! Requests in a `Command::Request` envelope: one commit carrying the id, one reply, and the
 //! same reply for a retry, also after the Session is reopened.
+use super::super::harness::seed;
 use super::*;
 use crate::agent::protocol::Decision;
 use crate::agent::protocol::{Outcome, Reply, ReplySender, RequestId};
 use crate::agent::types::TurnStatus;
 use crate::agent::types::event::{Rejection, SessionEvent};
 use crate::provider::types::StopReason;
-use crate::session_store::log::{LogLine, read_log};
+use crate::session_store::log::{LogLine, SessionLog, read_log};
 use tokio::sync::oneshot;
 
 /// Sends `action` to the loop's Session as request `request_id` and returns the receiver of its
@@ -201,7 +202,7 @@ async fn a_rejection_on_disk_is_answered_again_after_reopening() {
     let (reopened, _view) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(session_id)).unwrap();
 
-    assert_eq!(reopened.reply_for(id), Some(rejected));
+    assert_eq!(reopened.settled_reply(id), Some(rejected));
 }
 
 #[tokio::test]
@@ -529,6 +530,99 @@ async fn a_clear_request_is_answered_after_the_fresh_session_is_published() {
         "{reply:?}"
     );
     assert_ne!(harness.view().observe().id(), old);
+}
+
+#[tokio::test]
+async fn a_request_queued_behind_shutdown_is_answered_by_the_drain() {
+    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let id = uuid::Uuid::new_v4();
+    let (reply, receiver) = ReplySender::channel();
+    // Both are queued before the loop runs: it sees the Shutdown first, stops serving, then the
+    // teardown drain answers this request instead of dropping it when the channel closes.
+    harness.send_command(Command::Shutdown);
+    harness.send_command(Command::Request {
+        request_id: id,
+        session_id: harness.id,
+        reply,
+        action: Action::SetMode("plan".into()),
+    });
+
+    // The drained request is refused the way the stopped loop refuses a command.
+    assert_eq!(
+        reply_of(receiver).await,
+        Reply::Rejected {
+            reason: Rejection::ChildNotWaiting
+        }
+    );
+    harness.run_ended().await.unwrap();
+}
+
+/// A restoration acknowledged from the Session the live one replaced, while that earlier log is
+/// held by another writer: the acknowledgment cannot be written, so the request must reply
+/// `Failed`, not `Accepted`.
+#[tokio::test]
+async fn an_acknowledgment_that_cannot_write_the_earlier_log_replies_failed() {
+    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let old = Session::default();
+    let old_id = old.id();
+    seed(&harness.store, &old);
+    let (_held, _) = SessionLog::open_writer(
+        &harness.store.log_path(old_id),
+        old_id,
+        harness.store.origin(),
+    )
+    .unwrap();
+
+    let reply = reply_of(send_request(
+        &harness,
+        uuid::Uuid::new_v4(),
+        Action::AcknowledgeRestoration {
+            session_id: old_id,
+            turn_ids: Vec::new(),
+        },
+    ))
+    .await;
+
+    assert!(matches!(reply, Reply::Failed { .. }), "{reply:?}");
+    harness.send_command(Command::Shutdown);
+    harness.run_ended().await.unwrap();
+}
+
+/// A background write failure after a batch was acknowledged on enqueue wakes the loop and
+/// publishes the Session's live error, without needing another append to surface it.
+#[tokio::test]
+async fn a_background_write_failure_wakes_the_idle_loop_and_publishes_the_error() {
+    let (mut harness, faults) = LoopHarness::root_with_writer_faults(
+        inert_provider(),
+        Arc::new(inert_provider()),
+        Vec::new(),
+    );
+    // Let the loop's startup write land, so the armed failure hits the request below.
+    let warmup = reply_of(send_request(&harness, uuid::Uuid::new_v4(), submit("one"))).await;
+    assert!(matches!(warmup, Reply::Accepted { .. }), "{warmup:?}");
+    harness.flush().await;
+    faults.fail_write_after(0);
+
+    // The reply is sent when the batch is enqueued; the writer has not failed it yet.
+    let reply = reply_of(send_request(&harness, uuid::Uuid::new_v4(), submit("two"))).await;
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    let turns = harness.view().observe().turns().len();
+
+    let session = harness
+        .session_until(|session| session.live().error().is_some())
+        .await;
+    let error = session.live().error().cloned().expect("reported");
+    assert!(
+        error.to_string().contains("no longer being saved"),
+        "{error}"
+    );
+    assert_eq!(
+        session.turns().len(),
+        turns,
+        "the failure surfaces as a live change, not a further append"
+    );
+    harness.send_command(Command::Shutdown);
+    harness.run_ended().await.unwrap();
 }
 
 mod provider_switch {

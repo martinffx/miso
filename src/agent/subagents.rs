@@ -1,5 +1,5 @@
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::live_session::LiveSession;
+use crate::agent::live_session::{LiveSession, SharedReplies};
 use crate::agent::protocol::{Action, AgentError, Command, ReplySender, RequestId};
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{
@@ -16,7 +16,8 @@ use crate::session_store::SessionStore;
 use crate::tool::{SharedAdmission, ToolRegistry};
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 use uuid::Uuid;
@@ -61,6 +62,93 @@ fn cancel_child(id: Uuid) -> Command {
             turn_id: Uuid::nil(),
         },
     )
+}
+
+/// A running child: where its loop reads commands, whether it still polls them, and the replies
+/// it settled. The flag is cleared when `run_agent_loop` stops serving, before its cleanup and
+/// final flush, so a command sent meanwhile is refused rather than queued for a task that will
+/// never read it. The replies are shared with the child's Live Session for its whole life.
+pub(crate) struct ActiveChild {
+    commands: mpsc::UnboundedSender<Command>,
+    servicing: Arc<AtomicBool>,
+    replies: SharedReplies,
+}
+
+/// What a child's loop needs from its coordinator: the servicing flag it clears when it stops, and
+/// the index it writes each settled reply into, shared with the coordinator.
+pub(crate) struct ChildHandoff {
+    pub(crate) servicing: Arc<AtomicBool>,
+    pub(crate) replies: SharedReplies,
+}
+
+/// A finished child's terminal outcome, with the same shared reply index so a same-id retry
+/// through the root still gets the child's original answer.
+struct TerminalChild {
+    outcome: RunOutcome,
+    replies: SharedReplies,
+}
+
+/// Locks a mutex, tolerating a poisoned one: a child's reply index is only ever inserted into or
+/// read, never left half-updated, so a panic elsewhere must not take the coordinator down with it.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Answers a command addressed to child `id`: replays a settled reply, hands the command to a
+/// serving child, or refuses it. A request settled while this function is looking (before the
+/// servicing flag is cleared, or before the queue send fails) is re-read from the shared index and
+/// replayed, so a same-id retry never flips an `Accepted` into a `NotWaiting`.
+fn deliver_child_command(
+    active: &HashMap<Uuid, ActiveChild>,
+    terminal: &HashMap<Uuid, TerminalChild>,
+    id: Uuid,
+    command: Command,
+    client_reply: &ReplySender,
+) -> ChildCommand {
+    let request_id = match &command {
+        Command::Request { request_id, .. } => *request_id,
+        Command::Shutdown => return ChildCommand::Unknown,
+    };
+    // A retry of a request the child already settled is answered with the original reply,
+    // whichever side of exit the child is on. The child wrote it into this index as it settled it.
+    let indexed_reply = |replies: &SharedReplies| lock(replies).get(&request_id).cloned();
+    let indexed = active
+        .get(&id)
+        .map(|child| &child.replies)
+        .or_else(|| terminal.get(&id).map(|child| &child.replies))
+        .and_then(indexed_reply);
+    if let Some(original) = indexed {
+        client_reply.send(original);
+        return ChildCommand::Delivered;
+    }
+    match active.get(&id) {
+        // A child that has stopped serving never reads the queue again. `finish_request` writes a
+        // settled reply before `servicing` is cleared, so re-read once before refusing: a request
+        // settled in that window is replayed, not refused.
+        Some(child) if !child.servicing.load(Ordering::SeqCst) => {
+            match indexed_reply(&child.replies) {
+                Some(original) => {
+                    client_reply.send(original);
+                    ChildCommand::Delivered
+                }
+                None => ChildCommand::NotWaiting,
+            }
+        }
+        Some(child) => match child.commands.send(command) {
+            Ok(()) => ChildCommand::Delivered,
+            // The child's queue closed; a request it settled just before exiting is in the index.
+            // Re-read before refusing.
+            Err(_) => match indexed_reply(&child.replies) {
+                Some(original) => {
+                    client_reply.send(original);
+                    ChildCommand::Delivered
+                }
+                None => ChildCommand::NotWaiting,
+            },
+        },
+        None if terminal.contains_key(&id) => ChildCommand::NotWaiting,
+        None => ChildCommand::Unknown,
+    }
 }
 
 /// What became of a command addressed to a child.
@@ -338,8 +426,8 @@ async fn coordinate<P, F, Fut>(
     F: Fn(String) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
 {
-    let mut active = HashMap::<Uuid, mpsc::UnboundedSender<Command>>::new();
-    let mut terminal = HashMap::new();
+    let mut active = HashMap::<Uuid, ActiveChild>::new();
+    let mut terminal = HashMap::<Uuid, TerminalChild>::new();
     let mut tasks = JoinSet::<(Uuid, Option<Result<Session, AgentError>>)>::new();
     // Stop, for an id neither active nor terminal, reads the store to check whether
     // it's a persisted-but-forgotten child. That's blocking disk I/O; running it here
@@ -363,20 +451,25 @@ async fn coordinate<P, F, Fut>(
             biased;
             Some(completion) = tasks.join_next(), if !tasks.is_empty() => {
                 let (id, result) = completion.expect("child wrapper catches panics");
-                active.remove(&id);
+                let child = active.remove(&id);
                 if let Some(result) = result {
                     let outcome = match &result {
                         Ok(session) => session.delegation().and_then(|metadata| metadata.outcome().cloned()),
                         Err(error) => Some(RunOutcome::Failed { error: error.to_string(), incomplete_response: String::new() }),
                     };
-                    if let Some(outcome) = outcome { terminal.insert(id, outcome); }
+                    if let Some(outcome) = outcome {
+                        // The child's Live Session wrote every settled reply into this same index,
+                        // so a retry after exit finds the original answer.
+                        let replies = child.map(|child| child.replies).unwrap_or_default();
+                        terminal.insert(id, TerminalChild { outcome, replies });
+                    }
                     let _ = events.send(ChildEvent::Finished { delegating_session_id: config.delegating_session_id, child_session_id: id, result });
                 }
             }
             Some(completion) = stop_lookups.join_next(), if !stop_lookups.is_empty() => {
                 let (id, reply, outcome) = completion.expect("stop lookup task panicked");
                 if let Ok(StopStatus::Terminal(ref result)) = outcome {
-                    terminal.insert(id, result.clone());
+                    terminal.insert(id, TerminalChild { outcome: result.clone(), replies: SharedReplies::default() });
                 }
                 let _ = reply.send(outcome);
             }
@@ -415,8 +508,20 @@ async fn coordinate<P, F, Fut>(
                     let receipt = SpawnReceipt { child_session_id: id, definition: definition_name, label };
                     let parent = config.delegating_session_id;
                     let (command_tx, command_rx) = mpsc::unbounded_channel();
+                    let servicing = Arc::new(AtomicBool::new(true));
+                    // The replies the child settles, shared with it for its whole life and kept
+                    // after it finishes so a same-id retry still gets the original answer.
+                    let replies: SharedReplies = Arc::default();
                     // Registration is the reservation: startup and cleanup both count.
-                    active.insert(id, command_tx);
+                    active.insert(id, ActiveChild {
+                        commands: command_tx,
+                        servicing: servicing.clone(),
+                        replies: replies.clone(),
+                    });
+                    let handoff = ChildHandoff {
+                        servicing,
+                        replies,
+                    };
                     let resolve = resolve.clone();
                     let store = config.store.clone();
                     let limits = config.limits.clone();
@@ -429,7 +534,7 @@ async fn coordinate<P, F, Fut>(
                         use futures::FutureExt;
                         let result = std::panic::AssertUnwindSafe(launch(
                             session, receipt, parent, settings, store, resolve, command_rx, reply,
-                            events, limits, admission, shell_rules,
+                            events, limits, admission, shell_rules, handoff,
                             #[cfg(test)] flushers,
                         )).catch_unwind().await;
                         (id, result.unwrap_or_else(|_| Some(Err(AgentError::Other("child task panicked".into())))))
@@ -437,10 +542,10 @@ async fn coordinate<P, F, Fut>(
                 }
                 Some(Request::Stop(id, reply)) => {
                     if let Some(commands) = active.get(&id) {
-                        let _ = commands.send(cancel_child(id));
+                        let _ = commands.commands.send(cancel_child(id));
                         let _ = reply.send(Ok(StopStatus::Cancelling));
-                    } else if let Some(outcome) = terminal.get(&id) {
-                        let _ = reply.send(Ok(StopStatus::Terminal(outcome.clone())));
+                    } else if let Some(terminal) = terminal.get(&id) {
+                        let _ = reply.send(Ok(StopStatus::Terminal(terminal.outcome.clone())));
                     } else {
                         let store = config.store.clone();
                         let delegating_session_id = config.delegating_session_id;
@@ -461,24 +566,23 @@ async fn coordinate<P, F, Fut>(
                     }
                 }
                 Some(Request::Command(id, command, reply)) => {
-                    let outcome = match active.get(&id) {
-                        // A send error means the child's loop ended; the root answers the request
-                        // with the reply it kept.
-                        Some(commands) => match commands.send(*command) {
-                            Ok(()) => ChildCommand::Delivered,
-                            Err(_) => ChildCommand::NotWaiting,
-                        },
-                        None if terminal.contains_key(&id) => ChildCommand::NotWaiting,
-                        None => ChildCommand::Unknown,
+                    let client_reply = match &*command {
+                        Command::Request { reply, .. } => reply.clone(),
+                        Command::Shutdown => {
+                            let _ = reply.send(Ok(ChildCommand::Unknown));
+                            continue;
+                        }
                     };
+                    let outcome =
+                        deliver_child_command(&active, &terminal, id, *command, &client_reply);
                     let _ = reply.send(Ok(outcome));
                 }
                 Some(Request::Drain { close, reply }) => {
                     lifecycle.request_drain(close);
                     if let Some(reply) = reply { waiters.push(reply); }
-                    for (id, commands) in &active { let _ = commands.send(cancel_child(*id)); }
+                    for (id, child) in &active { let _ = child.commands.send(cancel_child(*id)); }
                 }
-                None => { lifecycle.request_drain(true); for (id, commands) in &active { let _ = commands.send(cancel_child(*id)); } }
+                None => { lifecycle.request_drain(true); for (id, child) in &active { let _ = child.commands.send(cancel_child(*id)); } }
             }
         }
     }
@@ -498,6 +602,7 @@ async fn launch<P, F, Fut>(
     limits: ToolLimits,
     admission: SharedAdmission,
     shell_rules: ShellPermissions,
+    handoff: ChildHandoff,
     #[cfg(test)] flushers: ChildFlushers,
 ) -> Option<Result<Session, AgentError>>
 where
@@ -555,7 +660,10 @@ where
         );
     }
     let (remember_tx, mut remember_rx) = mpsc::unbounded_channel();
-    let task = crate::agent::agent_loop::child_task(
+    // The child writes each settled reply into the index its coordinator already holds, so a
+    // retry through the root is answered for the child's whole life.
+    live.share_replies(handoff.replies.clone());
+    let task = crate::agent::agent_loop::child_task_with_handoff(
         commands,
         provider,
         live,
@@ -564,6 +672,7 @@ where
         admission,
         shell_rules,
         Some(remember_tx),
+        Some(handoff),
     );
     tokio::pin!(task);
     // The child's view feeds the root: each newer version it publishes is passed on. A burst of

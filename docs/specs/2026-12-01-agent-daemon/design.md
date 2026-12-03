@@ -16,7 +16,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 - Socket at `$XDG_RUNTIME_DIR/miso/daemon.sock`, else `$XDG_STATE_HOME/miso/`, else `~/.local/state/miso/`, in a 0700 directory.
 - Newline-delimited JSON-RPC 2.0 protocol whose messages are Miso's internal ones, serialised: requests are `Command`, updates are Session Events, Live Deltas and Live Changes, replies are `Reply`. Open/resume/attach a Session; Session-changing requests carry a Request Id.
 - The agent loop emits live-state changes as Live Changes instead of writing `LiveState` fields.
-- The TUI's Agent Store gains a socket transport holding Session copies folded with the shared `update`/`stream`/`live`; reconnect, re-attach for a snapshot, retry with the same Request Id.
+- The TUI's Agent Store gains a socket transport holding Session copies folded with the shared `update`/`stream`/`apply_live`; reconnect, re-attach for a snapshot, retry with the same Request Id.
 - One-off outcomes become typed replies in both builds; the outcome slots and their id, `Arc` and epoch cursors are deleted.
 - The daemon serves everything the TUI reads outside the Session: file search, the git probe, and the startup catalogs (skills, agents, modes, permission overview).
 - Fixes: qk46.31 (suspended-id retry), qk46.36 (child replies on effect), qk46.38 (one envelope shape), qk46.39 (refusals as `Rejected`).
@@ -49,7 +49,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 
 - ADR-0015: crash-only; one writer per Session; targeted requests; first decision wins; retries safe by Request Id; no terminal concepts in the protocol.
 - ADR-0003: parse wire input once at the edge into typed messages.
-- ADR-0008: the UI never imports providers. ADR-0015 is amended: the UI keeps importing the shared Session model (`Session`, `SessionEvent`, `LiveDelta`, `LiveChange`, `update`/`stream`/`live`).
+- ADR-0008: the UI never imports providers. ADR-0015 is amended: the UI keeps importing the shared Session model (`Session`, `SessionEvent`, `LiveDelta`, `LiveChange`, `update`/`stream`/`apply_live`).
 - ADR-0012/0014: copy-on-write Sessions, `Same`-gated steps, leaf stores (no store calls another), pull-based 16 ms frame.
 - ADR-0002: 0700 directories, 0600 files, symlinks refused.
 - ADR-0007: TUI only; local only.
@@ -111,7 +111,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 
 ## Architecture
 
-1. **Shared Session model (`agent::types`, no IO).** `Session`, `SessionEvent`, `LiveDelta`, `update`/`stream` (spec 2). New `LiveChange` (mode, config, error, preparation failures, children), emitted with `SessionDraft::emit` instead of the ~15 `live_mut().set_x(..)` writes, applied by `Session::live(&LiveChange)`, broadcast on the attach feed. One-off outcomes (submission result, prompt failures) leave `LiveState` and become the request's `Reply` in both builds; the Agent Store always sends `Request{id}`; the id/`Arc`/epoch cursors are deleted everywhere. The UI keeps importing these types (amends ADR-0015).
+1. **Shared Session model (`agent::types`, no IO).** `Session`, `SessionEvent`, `LiveDelta`, `update`/`stream` (spec 2). New `LiveChange` (mode, config, error, preparation failures, children), emitted with `SessionDraft::emit` instead of the ~15 `live_mut().set_x(..)` writes, applied by `Session::apply_live(&LiveChange)`, broadcast on the attach feed. One-off outcomes (submission result, prompt failures) leave `LiveState` and become the request's `Reply` in both builds; the Agent Store always sends `Request{id}`; the id/`Arc`/epoch cursors are deleted everywhere. The UI keeps importing these types (amends ADR-0015).
 2. **Protocol (`src/protocol/`, no IO, `daemon` feature).** JSON-RPC 2.0 envelope and NDJSON framing; serde on `Command`, `Reply`, `LiveDelta`, `LiveChange` and payloads; Session-management requests (`hello`, `open`, `attach`, `detach`, `files`, `git`). Parsed once at each edge.
 3. **Daemon (`src/daemon/`, IO).** Host: process-wide state built once (config owner, auth, `ProviderPool`, mode registry), instance lock (lifted `flock_exclusive`), socket, signals, idle timer. Sessions: registry of live roots, each running today's `agent_task_with_subagents` with a `ProjectContext` from the Client's cwd and `ClientEnv`. `open` joins a live root by id or starts one; a root goes Live → Closing → gone under one lock, and an `open` during Closing waits and reopens. The registry holds one `SessionView` per root as its liveness token and drops it when no Client is attached and nothing is executing. `/new` from a Client opens a fresh root for that Client only. Feeds are reachable without a loop command: each `LiveSession` hands out a cloneable feed handle, and the root hands out its children's. Server: one task per connection; routes requests to the root's command channel with their Request Id; streams the root's attach feed and its children's, each child its own Session feed tagged by session id. Services: file search and git probe against the Session's root; ranking stays in the Client.
 4. **Client (`src/client/`, IO).** Connect or spawn `miso daemon` detached; hello + version check, stop and respawn on a mismatch at first connect only (SIGTERM, then SIGKILL after 5 s); a reader thread feeding a channel the Runtime drains per frame (Agent Store stays a leaf); a pending-request table retried with the same id after reconnect; backoff, then attach for a snapshot.
@@ -152,11 +152,11 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 
 - `Accepted{seqs, outcome?}`, where `outcome` is `UserTurn`, `NewSession` (in-process the fresh Session arrives by publish; the daemon build adds `session_id`, the root `/new` opened for the caller), `Exit`, `Providers([ProviderStatus])` (`/provider`), `Config([ProviderStatus])` (`/config`) or `Restored{turn_ids}` (a Cancel that restored input; only its sender inserts it). Restorations from crash recovery carry no request and go to the first Client that acknowledges them.
 - `Rejected{reason: Rejection}`. `Rejection` gains every qk46.39 case: unknown mode, config locked or missing, not idle, input too large, provider unavailable, switch in progress, child not waiting, turn moved, question refused or failed, unknown session (a request naming a Session the loop does not own changes nothing). Prompt failures are these `Rejected` replies to `ToolApproval` and `QuestionResponse`.
-- `Failed{message}`: the request took effect in memory but its batch could not be appended to the Session Log. A Client treats a `Failed` submission as accepted (the draft clears) and shows the message. A refused request is `Rejected` even when its line could not be logged.
+- `Failed{message}`: the request took effect in memory but its batch could not be appended to the Session Log, including a failed write to an earlier Session's log during `AcknowledgeRestoration`. A Client treats a `Failed` submission as accepted (the draft clears) and shows the message. A refused request is `Rejected` even when its line could not be logged.
 - A reply is sent once the request's batch is appended to the Session Log writer, not after it syncs; a later write or sync failure is reported as the Session's live error and later requests are `Failed` (amends spec 2's reply-after-ack rule).
 - `UiPicker` and `ProviderEntry` are deleted; `ProviderStatus` is plain data (kind, credential status, current).
 
-### `LiveChange` (applied by `Session::live`, never logged)
+### `LiveChange` (applied by `Session::apply_live`, never logged)
 
 - `Mode(String)`
 - `Config(ConfigState)`
@@ -173,7 +173,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 
 ## Data Model
 
-- No Session Log or format change.
+- No Session Log schema or structure change, but `Rejection` gains variants serialised into existing `Rejected` lines, so a log written here can contain values a base build of the same format cannot read. Do not add a format marker (ADR-0006); that is the recorded decision.
 - `LiveState` loses `submission`, `prompt_failures` and `preparation_epoch`. The root's `children` copies stay for the in-process build only, until qk46.8.
 - Runtime files: `daemon.sock` and `daemon.lock` in the runtime directory (0700 directory, 0600 lock, symlinks refused). The lock is held for the daemon's life; a Client restarting a daemon waits on it.
 - Versioning: an exact match on `CARGO_PKG_VERSION`; no separate protocol number, since any version change restarts the daemon.
