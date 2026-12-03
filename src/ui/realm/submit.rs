@@ -45,7 +45,7 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
 /// Skill). A pure-UI built-in opens its picker or panel at once and sends nothing: the draft
 /// settles as an accepted one would. A submission already awaiting, or an approval or question
 /// on screen, does neither; a new one supersedes an earlier interruption or error and the
-/// notice; with the Agent gone, `/quit` is the one built-in that needs no Agent. True when it
+/// notice (a pure-UI built-in dismisses an Agent error until a new one arrives); with the Agent gone, `/quit` is the one built-in that needs no Agent. True when it
 /// was sent or opened.
 pub(crate) fn send_submission(
     agent: &Shared<AgentStore>,
@@ -68,6 +68,15 @@ pub(crate) fn send_submission(
         write_turn(agent, ui, TurnSummary::Idle);
     }
     if let Some(local) = local_builtin(&text) {
+        // The error the Agent left on its Session was dismissed with the rest of the display: it
+        // is not shown again while the Session carries it.
+        let error = agent
+            .borrow()
+            .select(|session| session.live().error().cloned());
+        if let Some(error) = error.flatten() {
+            ui.borrow_mut()
+                .dispatch(UiAction::Turn(TurnAction::ErrorDismissed(error)));
+        }
         ui.borrow_mut()
             .dispatch(UiAction::Turn(TurnAction::Notice(None)));
         if let SubmissionSource::Composer { draft } = &source {

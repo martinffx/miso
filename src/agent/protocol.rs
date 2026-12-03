@@ -61,21 +61,22 @@ pub type RequestId = Uuid;
 
 /// The Agent's answer to one request. A retry with the same `RequestId` gets this reply again.
 ///
-/// A request addressed to a child Session is answered by that child's loop on its effect, or by
-/// the root when the child is not running.
+/// A request addressed to a child Session is answered by that child's loop on its effect; the
+/// root answers a Cancel to a child itself, and any request whose child is not running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
     /// The request took effect. `seqs` are the log lines the request committed, excluding the
     /// `Created` line when its commit created the log; empty when it changed nothing durable.
     Accepted {
         seqs: std::ops::RangeInclusive<crate::session_store::log::Seq>,
-        /// What a submission became, for the Client that sent it; none for any other request,
-        /// and none on a reply rebuilt from the log.
+        /// What a submission became, or the turns a Cancel restored, for the Client that sent it;
+        /// none for any other request, and none on a reply rebuilt from the log.
         outcome: Option<Outcome>,
     },
     /// The request changed nothing.
     Rejected { reason: Rejection },
-    /// The request took effect in memory but the Session Log did not take it (a write failed).
+    /// The request took effect in memory but its batch could not be appended to the Session Log.
+    /// A refused request is `Rejected` even then.
     Failed { message: String },
 }
 
@@ -162,8 +163,9 @@ pub enum Action {
         tool_item_id: ItemId,
         decision: Decision,
     },
-    /// Stop the turn `turn_id`. The Session's latest turn is the only one that can be stopped; a
-    /// Cancel naming an earlier one is `Rejected{TurnMoved}` and changes nothing.
+    /// Stops the active work. Accepted when `turn_id` is the latest turn, or when only User Turns
+    /// and a running Assistant Turn followed it (work the Client had not seen); a Cancel whose
+    /// turn was followed by finished work is `Rejected{TurnMoved}` and changes nothing.
     Cancel {
         turn_id: TurnId,
     },
@@ -196,18 +198,6 @@ pub enum Decision {
     Remember {
         note: Option<ApprovalNote>,
     },
-}
-
-/// Why the agent did not apply a user's decision on a waiting call. The call keeps whatever state
-/// it had, so the UI can offer it again or drop it as the next snapshot says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DecisionRejection {
-    /// The call was already approved, denied or settled.
-    AlreadyDecided,
-    /// No call with that id is waiting for a decision, here or in any child.
-    NotWaiting,
-    /// The call offers no rules to remember, or the session refused them (rule limit).
-    RulesRefused,
 }
 
 /// One provider with its credential status: plain data the Client lists in its Providers picker
@@ -262,7 +252,7 @@ pub enum Outcome {
     Providers(Vec<ProviderStatus>),
     /// `/config`: the providers the Client's Config Panel shows.
     Config(Vec<ProviderStatus>),
-    /// A Cancel restored these User Turns' input: only the Client that cancelled inserts them.
+    /// A Cancel restored these User Turns' input, named for the Client that cancelled.
     Restored { turn_ids: Vec<TurnId> },
 }
 
@@ -275,9 +265,6 @@ pub enum AgentError {
     /// An error related to configuration.
     #[error("Config error: {0}")]
     Config(String),
-    /// A Composer submission the Agent rejected.
-    #[error(transparent)]
-    Submission(#[from] SubmissionError),
     /// A catch-all for unexpected errors.
     #[error("{0}")]
     Other(String),

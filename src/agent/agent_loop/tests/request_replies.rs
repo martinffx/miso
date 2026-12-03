@@ -2,7 +2,7 @@
 //! same reply for a retry, also after the Session is reopened.
 use super::*;
 use crate::agent::protocol::Decision;
-use crate::agent::protocol::{Reply, ReplySender, RequestId};
+use crate::agent::protocol::{Outcome, Reply, ReplySender, RequestId};
 use crate::agent::types::TurnStatus;
 use crate::agent::types::event::{Rejection, SessionEvent};
 use crate::provider::types::StopReason;
@@ -381,6 +381,86 @@ async fn a_cancel_request_addressed_to_the_root_interrupts_its_own_turn() {
     assert!(session.live().error().is_none());
 }
 
+/// Streams `text` for the next provider call and waits for its Assistant Turn to be streaming.
+async fn start_streaming(
+    harness: &mut LoopHarness,
+    calls: &mut mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>,
+    text: &str,
+    user_turns_so_far: usize,
+) -> mpsc::UnboundedSender<ProviderEvent> {
+    let stream = next_stream(calls).await;
+    stream.send(ProviderEvent::TextDelta(text.into())).unwrap();
+    harness
+        .session_until(|s| {
+            user_turns(s) == user_turns_so_far
+                && last_assistant_status(s) == Some(TurnStatus::Streaming)
+        })
+        .await;
+    stream
+}
+
+fn finish(stream: &mpsc::UnboundedSender<ProviderEvent>) {
+    stream
+        .send(ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_cancel_naming_a_turn_followed_only_by_new_work_stops_that_work() {
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(calls_tx),
+        Arc::new(inert_provider()),
+        Vec::new(),
+    );
+    harness.send(submit("first"));
+    let first = start_streaming(&mut harness, &mut calls, "one", 1).await;
+    let stale = harness.cancel_action();
+    finish(&first);
+    harness.send(submit("second"));
+    start_streaming(&mut harness, &mut calls, "two", 2).await;
+
+    let answered = reply_of(send_request(&harness, uuid::Uuid::new_v4(), stale)).await;
+
+    assert!(matches!(answered, Reply::Accepted { .. }), "{answered:?}");
+    harness
+        .session_until(|s| last_assistant_status(s) == Some(TurnStatus::Interrupted))
+        .await;
+}
+
+#[tokio::test]
+async fn a_cancel_naming_a_user_turn_whose_assistant_turn_just_started_interrupts_it() {
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(calls_tx),
+        Arc::new(inert_provider()),
+        Vec::new(),
+    );
+    harness.send(submit("first"));
+    start_streaming(&mut harness, &mut calls, "one", 1).await;
+    let seen = harness.view().observe();
+    let user = seen
+        .turns()
+        .iter()
+        .find(|turn| matches!(***turn, Turn::User(_)))
+        .map(|turn| turn.id())
+        .unwrap();
+
+    let answered = reply_of(send_request(
+        &harness,
+        uuid::Uuid::new_v4(),
+        Action::Cancel { turn_id: user },
+    ))
+    .await;
+
+    assert!(matches!(answered, Reply::Accepted { .. }), "{answered:?}");
+    harness
+        .session_until(|s| last_assistant_status(s) == Some(TurnStatus::Interrupted))
+        .await;
+}
+
 #[tokio::test]
 async fn a_cancel_naming_an_earlier_turn_is_rejected_as_moved_and_changes_nothing() {
     let (calls_tx, mut calls) = mpsc::unbounded_channel();
@@ -390,25 +470,20 @@ async fn a_cancel_naming_an_earlier_turn_is_rejected_as_moved_and_changes_nothin
         Vec::new(),
     );
     harness.send(submit("first"));
-    let first = next_stream(&mut calls).await;
-    first.send(ProviderEvent::TextDelta("one".into())).unwrap();
-    harness
-        .session_until(|s| last_assistant_status(s) == Some(TurnStatus::Streaming))
-        .await;
+    let first = start_streaming(&mut harness, &mut calls, "one", 1).await;
     let stale = harness.cancel_action();
-    first
-        .send(ProviderEvent::Done {
-            stop_reason: StopReason::EndTurn,
-        })
-        .unwrap();
+    finish(&first);
     harness.send(submit("second"));
-    let second = next_stream(&mut calls).await;
-    second.send(ProviderEvent::TextDelta("two".into())).unwrap();
-    let before = harness
+    let second = start_streaming(&mut harness, &mut calls, "two", 2).await;
+    finish(&second);
+    harness
         .session_until(|s| {
-            user_turns(s) == 2 && last_assistant_status(s) == Some(TurnStatus::Streaming)
+            user_turns(s) == 2 && last_assistant_status(s) == Some(TurnStatus::Finalized)
         })
         .await;
+    harness.send(submit("third"));
+    let third = start_streaming(&mut harness, &mut calls, "three", 3).await;
+    let before = harness.view().observe();
 
     let answered = reply_of(send_request(&harness, uuid::Uuid::new_v4(), stale)).await;
 
@@ -418,11 +493,42 @@ async fn a_cancel_naming_an_earlier_turn_is_rejected_as_moved_and_changes_nothin
             reason: Rejection::TurnMoved
         }
     );
-    second.send(ProviderEvent::TextDelta("!".into())).unwrap();
+    third.send(ProviderEvent::TextDelta("!".into())).unwrap();
     let after = harness
         .session_until(|s| s.turns().len() == before.turns().len() && s != &before)
         .await;
     assert_eq!(last_assistant_status(&after), Some(TurnStatus::Streaming));
+}
+
+#[tokio::test]
+async fn a_clear_request_is_answered_after_the_fresh_session_is_published() {
+    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    reply_of(send_request(
+        &harness,
+        uuid::Uuid::new_v4(),
+        submit("hello"),
+    ))
+    .await;
+    let old = harness.session_until(|s| user_turns(s) == 1).await.id();
+
+    let reply = reply_of(send_request(
+        &harness,
+        uuid::Uuid::new_v4(),
+        submit("/clear"),
+    ))
+    .await;
+
+    assert!(
+        matches!(
+            reply,
+            Reply::Accepted {
+                outcome: Some(Outcome::NewSession),
+                ..
+            }
+        ),
+        "{reply:?}"
+    );
+    assert_ne!(harness.view().observe().id(), old);
 }
 
 mod provider_switch {

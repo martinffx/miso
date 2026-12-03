@@ -123,6 +123,7 @@ pub(super) struct Work {
     scheduler: Scheduler,
     materialization: Option<MaterializationCoordinator>,
     /// The latest accepted Composer submission, which a preparation failure is reported against.
+    // review-decision: a preparation failure is tagged with the latest accepted submission's id, not a fresh id per batch — design.md's LiveChange contract tags a batch by its submission, which a Client can use to find its own failures. Reconsider if P3 routes failures to their submitter another way, or design.md drops that tag.
     submission: Option<SubmissionId>,
     start_latch: bool,
 }

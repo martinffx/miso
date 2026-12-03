@@ -260,7 +260,7 @@ fn builtin_providers_config_exit_and_clear_act_exactly_once() {
     // /exit quits once.
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/exit");
-    model.accept_published(&rx, id, Outcome::Exit);
+    model.accept_submission(&rx, id, Outcome::Exit);
     assert!(model.quit());
     model.ui.borrow_mut().dispatch(UiAction::Quit(false));
     republish_unrelated(&mut model, 3);
@@ -269,7 +269,7 @@ fn builtin_providers_config_exit_and_clear_act_exactly_once() {
     // /clear clears the draft once; what the user types afterwards stays.
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/clear");
-    model.accept_published(&rx, id, Outcome::NewSession);
+    model.accept_submission(&rx, id, Outcome::NewSession);
     assert_eq!(model.composer_text(), "");
     type_text(&mut model, "fresh");
     republish_unrelated(&mut model, 3);

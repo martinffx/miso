@@ -203,7 +203,7 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// The Agent accepts submission `id`: answers its request with the outcome and observes.
-    pub(super) fn accept_published(
+    pub(super) fn accept_submission(
         &mut self,
         rx: &crate::ui::store::test_support::ActionReceiver,
         id: uuid::Uuid,
@@ -212,20 +212,14 @@ impl<T: MisoTerminal> Runtime<T> {
         self.reply_to_submission(rx, id, crate::ui::store::test_support::accepted(accepted));
     }
 
-    /// The Agent fails submission `id`: answers its request with the error and observes.
-    pub(super) fn fail_published(
+    /// The Agent rejects submission `id`: answers its request `Rejected` and observes.
+    pub(super) fn reject_submission(
         &mut self,
         rx: &crate::ui::store::test_support::ActionReceiver,
         id: uuid::Uuid,
-        error: crate::agent::protocol::AgentError,
+        reason: crate::agent::types::event::Rejection,
     ) {
-        self.reply_to_submission(
-            rx,
-            id,
-            crate::agent::protocol::Reply::Failed {
-                message: error.to_string(),
-            },
-        );
+        self.reply_to_submission(rx, id, crate::agent::protocol::Reply::Rejected { reason });
     }
 
     /// Delivers `reply` to the request that carried submission `id`, then runs a frame.

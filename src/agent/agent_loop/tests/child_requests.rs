@@ -74,6 +74,30 @@ fn log_at(path: std::path::PathBuf) -> Vec<LogLine> {
     read_log(&path).unwrap()
 }
 
+/// The child's log once the writer has `expected` lines of request `id`: a reply is sent when its
+/// batch is appended, before the writer has put it on disk.
+async fn child_log_with(
+    harness: &LoopHarness,
+    child: uuid::Uuid,
+    id: uuid::Uuid,
+    expected: usize,
+) -> Vec<LogLine> {
+    let path = harness.store.child_log_path(harness.root, child);
+    for _ in 0..300 {
+        if let Ok(lines) = read_log(&path)
+            && lines
+                .iter()
+                .filter(|line| line.request_id == Some(id))
+                .count()
+                >= expected
+        {
+            return lines;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    log_at(path)
+}
+
 /// A root whose child is waiting for approval of a `shell` call.
 async fn root_with_waiting_child() -> (LoopHarness, Arc<HoldTool>, uuid::Uuid, ItemId) {
     let shell = gated_shell();
@@ -134,7 +158,7 @@ async fn an_approval_to_a_waiting_child_replies_accepted_with_the_childs_seqs() 
     let Reply::Accepted { seqs, .. } = reply else {
         panic!("expected Accepted, got {reply:?}");
     };
-    let child_log = log_at(harness.store.child_log_path(harness.root, child));
+    let child_log = child_log_with(&harness, child, id, seqs.clone().count()).await;
     let committed: Vec<_> = child_log
         .iter()
         .filter(|line| line.request_id == Some(id))
@@ -164,14 +188,14 @@ async fn a_retried_approval_to_a_child_is_answered_once_and_does_not_act_twice()
     assert!(matches!(first, Reply::Accepted { .. }), "{first:?}");
     assert_eq!(retried, first);
     assert_eq!(shell.executions(), 1);
-    let child_log = log_at(harness.store.child_log_path(harness.root, child));
+    let Reply::Accepted { seqs, .. } = first else {
+        unreachable!()
+    };
+    let child_log = child_log_with(&harness, child, id, seqs.clone().count()).await;
     let batch = child_log
         .iter()
         .filter(|line| line.request_id == Some(id))
         .count();
-    let Reply::Accepted { seqs, .. } = first else {
-        unreachable!()
-    };
     assert_eq!(batch, seqs.count(), "the retry committed nothing");
     shell.release.notify_one();
     harness.send_command(Command::Shutdown);

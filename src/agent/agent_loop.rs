@@ -599,7 +599,7 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
 
 /// Replaces the Session for `/clear` arriving in `stage`: cancels and drains work, recovers the
 /// old Session (its final state is saved as the switch happens), then starts the new one and
-/// acknowledges `requester` under the new root.
+/// replies to `requester` once the new Session is published.
 async fn begin_fresh_session(
     role: &mut LoopRole,
     live: &mut LiveSession,
@@ -900,8 +900,9 @@ fn revert_submitting_user_turns(draft: &mut SessionDraft) -> Result<(), AgentErr
         .map_err(AgentError::from)
 }
 
-/// Reports a refused model switch as an error and records it as the open request's rejection.
-fn refuse_switch(live: &mut LiveSession, rejection: Rejection) {
+/// Reports a refusal as the Session's error, worded as its Rejection, and records it as the open
+/// request's rejection.
+fn refuse(live: &mut LiveSession, rejection: Rejection) {
     send_error(live, AgentError::Other(rejection.to_string()));
     live.record_rejection(rejection);
 }
