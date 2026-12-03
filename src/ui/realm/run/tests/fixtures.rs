@@ -232,7 +232,7 @@ pub(super) fn accept(
     submission_id: uuid::Uuid,
     accepted: crate::agent::protocol::Outcome,
 ) {
-    model.accept_published(rx, submission_id, accepted);
+    model.accept_submission(rx, submission_id, accepted);
     // A picker the built-in asks for opens on the next event.
     tick_picker(model);
 }

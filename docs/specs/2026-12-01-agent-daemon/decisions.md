@@ -25,3 +25,21 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 - **Answer:** Left as an in-process write to the children copy. T12's listing of `root_subagents.rs` is covered by `cancel_children → send_error`, which now emits `LiveChange::Error`. T17's `ChildEnded{outcome}` must carry the failure from `:427` (a child loop ending with `Err`).
 - **Why:** design Data Model keeps the root's children copies for the in-process build only until qk46.8; `LiveChange` has no child-error variant, and adding one would change the contract.
 - **Source:** Loop batch 1
+
+## Finish review round 1, F4 (`root_subagents.rs` `names_current_turn`): a Cancel naming the turn the Client last saw is refused if a new turn started in the same frame
+
+- **Answer (human):** A Cancel stops the active work. The root also accepts a Cancel whose named turn was superseded only by work that started after it: a just-submitted User Turn or a freshly started Assistant Turn. A stale retried Cancel is still `Rejected{TurnMoved}`.
+- **Why:** plan.json preserved_behavior keeps today's interrupt behaviour in the in-process build; before this branch Esc always stopped the work.
+- **Source:** Finish review round 1 (decided by the human)
+
+## Finish review round 1, F6 (`live_session/requests.rs`): a submission settles only on its reply, which waited for the Session Log fsync
+
+- **Answer (human):** A request's reply is sent once its batch is appended to the Session Log writer, not after the fsync. A later sync failure surfaces as a live error, as before this branch. `Failed` still means the append itself failed.
+- **Why:** fsync failures are rare, but a slow or hung fsync kept the Composer locked and Ctrl-C could not exit. The base settled from memory with no wait.
+- **Source:** Finish review round 1 (decided by the human)
+
+## Finish review round 1, F2 (`live_session.rs` `begin_new_session`): the fix plan published the fresh Session before closing the old log
+
+- **Answer:** Close (and sync) the old log, then publish the fresh Session, then deliver the `/clear` reply. The reply still follows the publish, which removes the race.
+- **Why:** `new_session_during_a_save_keeps_the_old_sessions_last_turn_on_disk` pins that observing the fresh Session means the old log is synced; publishing first broke it.
+- **Source:** Finish review round 1

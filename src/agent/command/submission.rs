@@ -77,7 +77,6 @@ fn builtin_for(id: SlashCommandId) -> Builtin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::protocol::AgentError;
     use crate::agent::types::SkillRequest;
 
     fn catalog() -> (tempfile::TempDir, SkillCatalog) {
@@ -223,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn errors_keep_user_facing_messages_and_convert_to_agent_errors() {
+    fn errors_keep_user_facing_messages() {
         assert_eq!(
             SubmissionError::TooLarge.to_string(),
             crate::input_limits::INPUT_LIMIT_ERROR
@@ -236,9 +235,5 @@ mod tests {
             SubmissionError::SkillNotUserInvocable("hidden".into()).to_string(),
             "Skill hidden does not allow user invocation"
         );
-        assert!(matches!(
-            AgentError::from(SubmissionError::Blank),
-            AgentError::Submission(SubmissionError::Blank)
-        ));
     }
 }

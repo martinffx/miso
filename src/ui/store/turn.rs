@@ -73,46 +73,46 @@ pub(crate) struct TurnInputs {
     turns: imbl::Vector<Arc<Turn>>,
     error: Option<Arc<AgentError>>,
     preparation: Option<SubmissionId>,
-    /// How many outcome-bearing replies had settled in the Agent Store.
-    replies_settled: u64,
 }
 
 impl TurnInputs {
-    pub(crate) fn of(session: &Session, replies_settled: u64) -> Self {
+    pub(crate) fn of(session: &Session) -> Self {
         let live = session.live();
         Self {
             id: session.id(),
             turns: session.turns().clone(),
             error: live.error().cloned(),
             preparation: live.preparation_submission(),
-            replies_settled,
         }
     }
 
-    /// Whether `session` and the settled-reply count `replies_settled` are the inputs captured.
-    pub(crate) fn holds_for(&self, session: &Session, replies_settled: u64) -> bool {
+    /// Whether `session` is the inputs captured.
+    pub(crate) fn holds_for(&self, session: &Session) -> bool {
         let live = session.live();
         self.id == session.id()
             && same_vec_by(&self.turns, session.turns(), Arc::ptr_eq)
             && self.error.same(&live.error().cloned())
             && self.preparation == live.preparation_submission()
-            && self.replies_settled == replies_settled
     }
 }
 
 /// A summary the UI wrote (Interrupted on Ctrl-C, Idle on a submit, a failure notice, a closed
-/// channel) and the turn inputs it was written over. It applies while those inputs are unchanged,
-/// so the last writer wins until the inputs change. No Session yet is `None`.
+/// channel), the turn inputs it was written over and how many outcome-bearing replies had settled
+/// in the Agent Store. It applies while those are unchanged, so the last writer wins until they
+/// change. No Session yet is `None`.
 #[derive(Debug, Clone)]
 pub(crate) struct TurnOverride {
     pub summary: TurnSummary,
     pub inputs: Option<TurnInputs>,
+    pub replies_settled: u64,
 }
 
 impl TurnOverride {
     fn applies_to(&self, session: Option<&Session>, replies_settled: u64) -> bool {
         match (&self.inputs, session) {
-            (Some(inputs), Some(session)) => inputs.holds_for(session, replies_settled),
+            (Some(inputs), Some(session)) => {
+                inputs.holds_for(session) && self.replies_settled == replies_settled
+            }
             (None, None) => true,
             _ => false,
         }
@@ -122,14 +122,13 @@ impl TurnOverride {
 /// The UI writes a summary. It applies until the turn inputs change, so the last writer wins
 /// until the Session moves on. A free function over the two handles, so no store calls another.
 pub(crate) fn write_turn(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, summary: TurnSummary) {
-    let settled = replies_settled(agent.borrow().state());
-    let inputs = agent
-        .borrow()
-        .select(|session| TurnInputs::of(session, settled));
+    let replies_settled = replies_settled(agent.borrow().state());
+    let inputs = agent.borrow().select(TurnInputs::of);
     ui.borrow_mut()
         .dispatch(UiAction::Turn(TurnAction::Override(TurnOverride {
             summary,
             inputs,
+            replies_settled,
         })));
 }
 
@@ -146,6 +145,9 @@ pub(crate) struct TurnState {
     /// The Agent error already acted on, so a later frame that still carries it does not clear a
     /// newer `pending_model` again.
     pub handled_error: Option<Arc<AgentError>>,
+    /// The Agent error the user dismissed by running a built-in that opens UI: not shown again
+    /// while the Session still carries it, though a new error is.
+    pub dismissed_error: Option<Arc<AgentError>>,
     /// The summary shown when the git probe last looked.
     pub last_shown: TurnSummary,
     /// What the Session said on its own when the git probe last looked, so work that ends under
@@ -169,6 +171,8 @@ pub(crate) enum TurnAction {
     Hold(Option<usize>),
     /// This Agent error was acted on.
     ErrorHandled(Arc<AgentError>),
+    /// The user dismissed this Agent error.
+    ErrorDismissed(Arc<AgentError>),
     /// The git probe saw this shown summary and this Session summary.
     Seen {
         shown: TurnSummary,
@@ -226,6 +230,7 @@ impl TurnState {
             TurnAction::Notice(notice) => self.notice = notice,
             TurnAction::Hold(hold) => self.hold = hold,
             TurnAction::ErrorHandled(error) => self.handled_error = Some(error),
+            TurnAction::ErrorDismissed(error) => self.dismissed_error = Some(error),
             TurnAction::Seen { shown, own } => {
                 self.last_shown = shown;
                 self.last_own = own;
@@ -347,7 +352,15 @@ fn shown_summary(
     {
         return turn_override.summary.clone();
     }
-    if let Some(error) = session.and_then(|session| session.live().error()) {
+    if let Some(error) = session
+        .and_then(|session| session.live().error())
+        .filter(|error| {
+            !state
+                .dismissed_error
+                .as_ref()
+                .is_some_and(|d| Arc::ptr_eq(d, error))
+        })
+    {
         return TurnSummary::Error(error.to_string());
     }
     if let Some(notice) = &state.notice {
@@ -402,7 +415,8 @@ mod tests {
     fn written(summary: TurnSummary, over: &Session) -> TurnState {
         TurnState::default().reduce(TurnAction::Override(TurnOverride {
             summary,
-            inputs: Some(TurnInputs::of(over, 0)),
+            inputs: Some(TurnInputs::of(over)),
+            replies_settled: 0,
         }))
     }
 
@@ -465,6 +479,7 @@ mod tests {
         let state = TurnState::default().reduce(TurnAction::Override(TurnOverride {
             summary: TurnSummary::Interrupted,
             inputs: None,
+            replies_settled: 0,
         }));
         let mut memo = SessionTurnMemo::default();
 
@@ -514,11 +529,12 @@ mod tests {
         let (tx, mut rx) = command_channel();
         let mut store = AgentStore::new(fixture.view.clone(), tx);
         store.pin_root();
-        let settled = replies_settled(store.state());
-        let inputs = store.select(|session| TurnInputs::of(session, settled));
+        let replies_settled = replies_settled(store.state());
+        let inputs = store.select(TurnInputs::of);
         let state = TurnState::default().reduce(TurnAction::Override(TurnOverride {
             summary: TurnSummary::Interrupted,
             inputs,
+            replies_settled,
         }));
         let mut memo = SessionTurnMemo::default();
         assert!(store.cancel(None));
@@ -554,8 +570,8 @@ mod tests {
         use crate::agent::protocol::PreparationFailure;
         use crate::agent::types::UserMessage;
         let base = Session::default();
-        let inputs = TurnInputs::of(&base, 0);
-        assert!(inputs.holds_for(&base.clone(), 0));
+        let inputs = TurnInputs::of(&base);
+        assert!(inputs.holds_for(&base.clone()));
 
         let changes: Vec<(&str, Session)> = vec![
             ("id", Session::default()),
@@ -587,19 +603,25 @@ mod tests {
         ];
         for (slice, changed) in &changes {
             assert!(
-                !inputs.holds_for(changed, 0),
+                !inputs.holds_for(changed),
                 "{slice} should lapse the override"
             );
         }
 
         // A settled outcome-bearing reply (a rejected decision or answer among them) lapses it.
+        let written = TurnOverride {
+            summary: TurnSummary::Interrupted,
+            inputs: Some(inputs.clone()),
+            replies_settled: 0,
+        };
+        assert!(written.applies_to(Some(&base), 0));
         assert!(
-            !inputs.holds_for(&base, 1),
+            !written.applies_to(Some(&base), 1),
             "a settled reply should lapse the override"
         );
 
         let unrelated = moved(&base, |s| apply_model(s, "openai/other".parse().unwrap()));
-        assert!(inputs.holds_for(&unrelated, 0));
+        assert!(inputs.holds_for(&unrelated));
     }
 
     fn session_with_last_turn(status: crate::agent::types::TurnStatus) -> Session {

@@ -16,6 +16,7 @@ pub(crate) mod event;
 mod live;
 mod note;
 mod recovery_deciders;
+mod rejection;
 mod session_deciders;
 mod settings;
 mod text;

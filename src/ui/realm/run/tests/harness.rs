@@ -273,7 +273,7 @@ impl UiHarness {
         };
         assert_eq!(text, "/config");
         let submission_id = *submission_id;
-        self.model.accept_published(
+        self.model.accept_submission(
             &self.commands_rx,
             submission_id,
             crate::agent::protocol::Outcome::Config(vec![crate::agent::protocol::ProviderStatus {

@@ -7,7 +7,7 @@ use super::provider_call::ProviderCall;
 use super::send_error;
 use super::work::Work;
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{Action, AgentError, Decision, DecisionRejection, QuestionResponse};
+use crate::agent::protocol::{Action, AgentError, Decision, QuestionResponse};
 use crate::agent::shell_permissions::{LoopRules, Verdict};
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{ApprovalNote, Approver, ItemId, SessionKind, ToolItemStatus};
@@ -64,14 +64,9 @@ impl From<Decision> for Ruling {
     }
 }
 
-/// Answers the decision request: it was not applied, so the UI offers the call again.
-fn reject_decision(live: &mut LiveSession, reason: DecisionRejection) {
-    live.record_rejection(reason);
-}
-
 /// Answers the question reply request: it was not applied, so the UI offers the question again
 /// with `message`.
-fn send_question_failed(live: &mut LiveSession, message: impl Into<String>) {
+fn reject_answer(live: &mut LiveSession, message: impl Into<String>) {
     live.record_rejection(Rejection::QuestionFailed(message.into()));
 }
 
@@ -87,9 +82,9 @@ pub(super) fn refuse_reply(
 ) {
     match command {
         Action::ToolApproval { .. } => {
-            reject_decision(live, DecisionRejection::NotWaiting);
+            live.record_rejection(Rejection::NotWaiting);
         }
-        Action::QuestionResponse(_) => send_question_failed(live, reason),
+        Action::QuestionResponse(_) => reject_answer(live, reason),
         _ => {
             send_error(live, AgentError::Other(reason.to_string()));
             live.record_rejection(other);
@@ -149,8 +144,8 @@ fn decide_with(
         match live.session().tool_item_status(id) {
             Some(ToolItemStatus::AwaitingApproval) => waiting.push(id),
             _ if !ruling.is_manual() => {}
-            None => reject_decision(live, DecisionRejection::NotWaiting),
-            Some(_) => reject_decision(live, DecisionRejection::AlreadyDecided),
+            None => live.record_rejection(Rejection::NotWaiting),
+            Some(_) => live.record_rejection(Rejection::AlreadyDecided),
         }
     }
     if waiting.is_empty() {
@@ -193,7 +188,7 @@ fn decide_with(
                     rules.remember_sink().is_some()
                 };
                 if offer.is_empty() || !stored {
-                    reject_decision(live, DecisionRejection::RulesRefused);
+                    live.record_rejection(Rejection::RulesRefused);
                     return None;
                 }
                 remembered.extend(offer);
@@ -204,7 +199,7 @@ fn decide_with(
         };
         if let Err(err) = result {
             if ruling.is_manual() {
-                reject_decision(live, DecisionRejection::NotWaiting);
+                live.record_rejection(Rejection::NotWaiting);
             } else {
                 send_error(live, AgentError::from(err));
             }
@@ -239,13 +234,13 @@ pub(super) fn answer(live: &mut LiveSession, response: QuestionResponse) -> Opti
         .then(|| live.session().asked_questions())
         .and_then(|asked| asked.into_iter().find(|(item, _)| *item == id.tool_item_id));
     let Some((_, request)) = waiting else {
-        send_question_failed(live, "that question is not waiting");
+        reject_answer(live, "that question is not waiting");
         return None;
     };
     let result = match request.normalize(reply) {
         Ok(result) => result,
         Err(error) => {
-            send_question_failed(live, error.to_string());
+            reject_answer(live, error.to_string());
             return None;
         }
     };
@@ -254,7 +249,7 @@ pub(super) fn answer(live: &mut LiveSession, response: QuestionResponse) -> Opti
         .apply_decider(|s| s.settle_provider_tool(id.tool_item_id, result.into_tool_result()))
         .is_err()
     {
-        send_question_failed(live, "that question is not waiting");
+        reject_answer(live, "that question is not waiting");
         return None;
     }
     live.commit_or_report(draft);

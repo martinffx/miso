@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::decider::Decided;
 use super::delegation::AlreadySettled;
-use super::event::{ApplyError, SessionDraft, SessionEvent, SessionField, is_logged, turn_id};
+use super::event::{ApplyError, SessionDraft, SessionEvent, SessionField, is_logged};
 use super::{
     CallSettings, DelegatedResultTurn, Effort, ResultAttribution, ResultDeliveryState, RunOutcome,
     Session, SessionKind, SessionValidationError, SettleError, Turn, TurnHeader, TurnId,
@@ -137,8 +137,8 @@ impl Session {
             .turns
             .iter()
             .rev()
-            .find(|turn| is_logged(turn) && !selected.iter().any(|r| r.id == turn_id(turn)))
-            .map(|turn| turn_id(turn));
+            .find(|turn| is_logged(turn) && !selected.iter().any(|r| r.id == turn.id()))
+            .map(|turn| turn.id());
         let moved = selected.iter().cloned().map(|mut result| {
             result.attribution.delivery = ResultDeliveryState::Submitting;
             let after = previous.replace(result.id);

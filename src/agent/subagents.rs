@@ -462,8 +462,8 @@ async fn coordinate<P, F, Fut>(
                 }
                 Some(Request::Command(id, command, reply)) => {
                     let outcome = match active.get(&id) {
-                        // A send error means the child's loop ended; the reply sender in the
-                        // dropped command settles as failed in the UI.
+                        // A send error means the child's loop ended; the root answers the request
+                        // with the reply it kept.
                         Some(commands) => match commands.send(*command) {
                             Ok(()) => ChildCommand::Delivered,
                             Err(_) => ChildCommand::NotWaiting,

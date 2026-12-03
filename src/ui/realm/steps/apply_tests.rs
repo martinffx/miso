@@ -698,8 +698,8 @@ fn a_rejected_submission_is_not_recorded_in_history() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
     rig.submit("rejected");
-    rig.answer(Reply::Failed {
-        message: "no".into(),
+    rig.answer(Reply::Rejected {
+        reason: Rejection::Blank,
     });
 
     rig.observe();
@@ -707,6 +707,24 @@ fn a_rejected_submission_is_not_recorded_in_history() {
     assert_eq!(rig.draft(), "rejected");
     rig.composer.borrow_mut().edit("", 0);
     assert!(!rig.composer.borrow_mut().older(), "nothing was recorded");
+}
+
+#[test]
+fn a_submission_answered_failed_clears_the_draft_can_be_recalled_and_shows_why() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    rig.submit("taken");
+    rig.answer(Reply::Failed {
+        message: "disk full".into(),
+    });
+
+    rig.observe();
+
+    assert_eq!(rig.draft(), "", "the draft was taken like an acceptance");
+    assert_eq!(rig.notice().as_deref(), Some("disk full"));
+    assert!(awaiting(rig.agent.borrow().state()).is_none());
+    assert!(rig.composer.borrow_mut().older());
+    assert_eq!(rig.draft(), "taken");
 }
 
 #[test]
@@ -758,15 +776,15 @@ fn a_built_in_run_from_the_picker_leaves_the_draft_and_the_history_alone() {
 }
 
 #[test]
-fn a_restoration_held_while_a_submission_awaits_lands_ahead_of_the_draft_when_it_fails() {
+fn a_restoration_held_while_a_submission_awaits_lands_ahead_of_the_draft_when_it_is_rejected() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
     rig.submit("new draft");
     rig.publish(|session| rejected_turn(session, "old"));
     assert_eq!(rig.draft(), "new draft", "held while awaiting");
 
-    rig.answer(Reply::Failed {
-        message: "disk full".into(),
+    rig.answer(Reply::Rejected {
+        reason: Rejection::NotIdle,
     });
     rig.observe();
 
@@ -810,13 +828,15 @@ fn the_agent_going_away_keeps_an_error_already_shown() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
     rig.submit("keep me");
-    rig.answer(Reply::Failed {
-        message: "disk full".into(),
+    rig.answer(Reply::Rejected {
+        reason: Rejection::NotIdle,
     });
     rig.observe();
     let turn = Shared::default();
     let before = selected_turn(&rig.agent, &rig.ui, &turn).summary;
-    assert!(matches!(&before, TurnSummary::Error(text) if text.contains("disk full")));
+    assert!(
+        matches!(&before, TurnSummary::Error(text) if text.contains("finish or stop the current turn first"))
+    );
     drop(rig.fixture.live);
 
     agent_closed(&rig.agent, &rig.ui, &rig.composer, &turn);

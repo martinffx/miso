@@ -202,7 +202,7 @@ A streaming change to a Live Session (an Assistant Turn started, response or rea
 _Avoid_: Session Event, Event.
 
 **Live Change**:
-A change to a Session's live state (mode, config, error, preparation failures, started children), emitted and applied like a Live Delta and never logged.
+A change to a Session's live state (mode, config, error, preparation failures), emitted and applied like a Live Delta and never logged.
 _Avoid_: Session Event, Live Delta.
 
 **Decider**:
@@ -220,6 +220,18 @@ _Avoid_: Session command, nested command.
 **Request Id**:
 A Client-generated id on every request, kept with its effect in the Session Log, so a retry gets the original reply instead of acting twice.
 _Avoid_: Idempotency key, command id.
+
+**Reply**:
+The Agent's one answer to a request: Accepted (it took effect, and may carry an Outcome), Rejected with a Rejection (it changed nothing), or Failed (it took effect but could not be saved). A retry with the same Request Id gets the same Reply.
+_Avoid_: response, ack.
+
+**Outcome**:
+What an accepted request became, for the Client that sent it: a submission's User Turn, a New Session, exit, the provider list or Config Panel, or the User Turns a Cancel restored.
+_Avoid_: result.
+
+**Rejection**:
+Why a request changed nothing, such as not idle, turn moved, not waiting or unknown session. It is kept with the request in the Session Log.
+_Avoid_: refusal error.
 
 **Composer Submission**:
 One exact raw Composer text value with a correlation ID. The Agent resolves it once into ordinary user input, an explicit Skill request, or a built-in it acts on (`/provider`, `/config`, `/clear`, `/quit`). Only the first two create a User Turn. The pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, a bare `/`) resolve in the Client and are not submitted.
@@ -239,7 +251,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
   to its originating Session. Provider context carries the authoritative current
   Checklist separately from durable Turn history.
 
-- The Command Picker submits a built-in immediately (the draft the user already had is neither sent nor cleared) and otherwise only edits the Composer draft; a later Composer Enter sends a Composer Submission. The UI retains and locks the submitted text until the Agent answers that submission: acceptance clears it (ordinary input is accepted once it is enqueued in the live Session; a built-in is accepted after it ran, and the UI then opens the requested picker or exits; `/quit` is accepted as soon as it is recognised: the UI then exits and the parent process sends `Shutdown`, which drains children and waits for the root's Session Log to be written; built-ins take no arguments and a trailing argument fails the submission), and a correlated failure preserves the text and unlocks editing. Results for other submission IDs change nothing. The `/clear` reply can arrive just before the new Session is published. Appending a recognized reference to an open Ready turn atomically updates the new text and Materializing status before acknowledgment.
+- The Command Picker submits a built-in immediately (the draft the user already had is neither sent nor cleared) and otherwise only edits the Composer draft; a later Composer Enter sends a Composer Submission. The UI retains and locks the submitted text until the Agent answers that submission: acceptance clears it (ordinary input is accepted once it is enqueued in the live Session; a built-in is accepted after it ran, and the UI then opens the requested picker or exits; `/quit` is accepted as soon as it is recognised: the UI then exits and the parent process sends `Shutdown`, which drains children and waits for the root's Session Log to be written; built-ins take no arguments and a trailing argument fails the submission), and a rejection preserves the text and unlocks editing; a submission taken but not saved (`Failed`) clears it like an acceptance and shows why. Results for other submission IDs change nothing. Appending a recognized reference to an open Ready turn atomically updates the new text and Materializing status before acknowledgment.
 - Only a `Ready User Turn` is actionable Steering. `Pending` and `Materializing` turns do not interrupt Assistant work.
 - Startup prepares recovered `Pending User Turn`s. These never-submitted turns remain open for accumulation while preparation runs; recovered Ready snapshots remain closed to new input.
 - A Provider call may select an ordered batch of `Ready User Turn`s. The selected turns become `Submitting` together, then become `Done` together when the first Provider Event arrives.
@@ -259,8 +271,8 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 - Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and are never prompted.
 - A Session is stored as its Session Log. Opening a `miso-session-v4` or `miso-session-v5` file imports it into a new Session Log and removes the file, so older Miso builds can no longer open it. Files older than v4 are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format, and unreadable child Session Logs, are skipped with a warning; `--continue` also skips an unreadable root Session Log with a warning. Valid tool results remain usable without a registered implementation.
 - A Session's `kind` (Root | Delegated) is required, so a child Session cannot load as a root.
-- Every request gets one reply, even one that changes nothing: accepted, rejected, or failed when its Session Events could not be logged. A retry with a known Request Id gets the original reply and changes nothing (after a restart it gets the original seqs without the outcome); after a restart this holds only when the request's effect reached the Session Log (a request that wrote no line, or ended Failed, is answered only by the live process).
-- The UI sees only the latest published Session, so each outcome is acted on once and skipped versions lose nothing.
+- Every request gets one reply, even one that changes nothing: accepted, rejected, or failed when its Session Events could not be appended to the Session Log. A retry with a known Request Id gets the original reply and changes nothing (after a restart it gets the original seqs without the outcome); after a restart this holds only when the request's effect reached the Session Log (a request that wrote no line, or ended Failed, is answered only by the live process).
+- The UI sees only the latest published Session, so skipped versions lose nothing; a one-off outcome arrives once, as its request's Reply.
 - Logging is best effort: the log writer never delays a provider or tool call, while `/clear`, a child's `Created` line and shutdown wait for it to sync. A root Session with no turns has no Session Log; an existing log is kept to hold Pending Restorations until the UI acknowledges them, then it is deleted. ADR-0011 records the limits.
 
 Skill body deduplication belongs to Prompt Projection: compare the latest successful
