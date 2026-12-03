@@ -16,7 +16,7 @@ use crate::agent::live_session::LiveSession;
 use crate::agent::shell_permissions::{
     LoopRules, PermissionRule, SessionRuleWriter, ShellPermissions,
 };
-use crate::agent::subagents::{ChildEvent, CoordinatorConfig, SubagentCoordinator};
+use crate::agent::subagents::{ChildEvent, ChildHandoff, CoordinatorConfig, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::event::{Rejection, SessionDraft};
 use crate::agent::types::{CallSettings, LiveChange, Session, SessionKind};
@@ -28,13 +28,15 @@ use crate::provider::trait_def::Provider;
 use crate::tool::{Scheduler, ToolRegistry};
 use active_choice::{ActiveChoice, Change, ProviderSwitch, SwitchWait};
 use child_run::ChildRun;
+#[cfg(test)]
 pub(crate) use child_run::child_task;
+pub(crate) use child_run::child_task_with_handoff;
 use config_saves::SaveQueue;
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
 use root_subagents::{
-    ChildSignal, RootSubagents, Routed, cancel_children, cancels_stream, drain_children,
-    forward_child_event, route_command,
+    ChildSignal, RootSubagents, Routed, answer_drained, cancel_children, cancels_stream,
+    drain_children, forward_child_event, route_command,
 };
 use rule_watch::RuleWatch;
 use std::path::PathBuf;
@@ -69,6 +71,9 @@ pub struct LoopWiring<P> {
     /// Read access for every loop, write access for the root only.
     rules: LoopRules,
     provider_switch: Option<ProviderSwitch<P>>,
+    /// A child loop's handoff to its coordinator: the servicing flag it clears and the reply
+    /// index it shares. None for a root loop or a bare loop.
+    handoff: Option<ChildHandoff>,
 }
 
 impl<P> Default for LoopWiring<P> {
@@ -79,6 +84,7 @@ impl<P> Default for LoopWiring<P> {
             subagents: None,
             rules: LoopRules::None,
             provider_switch: None,
+            handoff: None,
         }
     }
 }
@@ -156,6 +162,7 @@ pub(crate) async fn agent_task_with_subagents(
                 writer: rule_writer,
             },
             provider_switch: Some(switch),
+            handoff: None,
         },
         // The root builds its own wiring above; the caller's is replaced.
         ..config
@@ -273,6 +280,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
                 subagents,
                 rules,
                 provider_switch,
+                handoff,
             },
     } = config;
     let catalog = agent_catalog.as_deref();
@@ -319,7 +327,32 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         rules: &rules,
     };
 
+    // A child writes each reply it settles into the index its coordinator already holds, so a
+    // retry through the root is answered for the child's whole life, before and after exit.
+    if let Some(handoff) = &handoff {
+        live.share_replies(handoff.replies.clone());
+    }
+
     let result = drive_loop(&mut role, env, &mut live, &mut state, &mut command_rx).await;
+    // Settle the request the loop was serving when it stopped, so its id is answered rather than
+    // left hanging (a Cancel during teardown included).
+    live.finish_request();
+    // The loop no longer polls its command channel: a command sent from here on must be refused
+    // rather than queued for a task that will never read it. A same-id retry is still answered
+    // from the shared index the child wrote; anything else is `NotWaiting`.
+    if let Some(handoff) = &handoff {
+        handoff
+            .servicing
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    command_rx.close();
+    // Drain with the blocking `recv`, not `try_recv`: after `close()`, a concurrent `send` may
+    // have reserved a permit but not pushed its value yet, and `try_recv` would report the queue
+    // empty and drop a request the sender was told was queued. `recv` returns every value already
+    // committed to the channel before it reports the end.
+    while let Some(command) = command_rx.recv().await {
+        answer_drained(command, &live, handoff.as_ref());
+    }
 
     // Both cleanup steps must run even if one fails, and neither may replace `result`:
     // the loop's own outcome is what the caller (and delegated-settlement below) needs.
@@ -355,6 +388,9 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
 
     let mut had_awaiting = false;
     let mut rule_watch = RuleWatch::new(env.rules.reader());
+    // The writer's background failure, once. A batch is acknowledged on enqueue, so a failure
+    // after that has no commit to observe it: the watcher wakes the loop to report it.
+    let mut write_failures = live.failure_watcher();
     loop {
         live.finish_request();
         // While the provider opens its stream the loop only serves events: the signals, the
@@ -406,6 +442,15 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         let next = tokio::select! {
             biased;
             () = live.closed() => Next::Shutdown,
+            changed = write_failures.changed() => {
+                if changed.is_ok() {
+                    let failure = write_failures.borrow_and_update().clone();
+                    if let Some((generation, session_id, message)) = failure {
+                        live.report_background_write_failure(generation, session_id, &message);
+                    }
+                }
+                Next::Continue
+            }
             cmd = command_rx.recv() => {
                 if stage == CallStage::Streaming
                     && cmd.as_ref().is_some_and(|cmd| cancels_stream(cmd, live))
@@ -816,10 +861,10 @@ async fn acknowledge_restorations(
     let acknowledged = live.acknowledge_restorations(session_id, turn_ids).await;
     if let Err(err) = acknowledged {
         // The stored copy keeps the restoration for redelivery if the acknowledgment cannot be written.
-        send_error(
-            live,
-            AgentError::Other(format!("restoration acknowledgment failed: {err}")),
-        );
+        let message = format!("restoration acknowledgment failed: {err}");
+        send_error(live, AgentError::Other(message.clone()));
+        // The request committed no event, so it would otherwise settle as `Accepted`.
+        live.fail_request(message);
     }
 }
 

@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::projection::PromptProjection;
-use crate::agent::protocol::Decision;
+use crate::agent::protocol::{Decision, Reply};
 use crate::agent::types::RunOutcome;
 use crate::project::Project;
 use crate::provider::types::ProviderEvent;
@@ -699,4 +699,89 @@ async fn the_forwarder_sends_the_first_session_at_once_and_never_repeats_an_unch
         }
     }
     owner.shutdown().await.unwrap();
+}
+
+fn active_child(
+    commands: mpsc::UnboundedSender<Command>,
+    servicing: bool,
+    replies: SharedReplies,
+) -> ActiveChild {
+    ActiveChild {
+        commands,
+        servicing: Arc::new(AtomicBool::new(servicing)),
+        replies,
+    }
+}
+
+/// A retry sent while a child has stopped servicing but has settled the request is replayed from
+/// the shared index, never flipped into a refusal.
+#[test]
+fn a_stopped_child_replays_a_settled_reply_instead_of_refusing() {
+    let id = Uuid::new_v4();
+    let (commands, _commands_rx) = mpsc::unbounded_channel();
+    let request_id = Uuid::new_v4();
+    let replies: SharedReplies = Arc::default();
+    let original = Reply::Rejected {
+        reason: crate::agent::types::event::Rejection::TurnMoved,
+    };
+    replies.lock().unwrap().insert(request_id, original.clone());
+    let active = HashMap::from([(id, active_child(commands, false, replies))]);
+    let terminal = HashMap::new();
+    let (reply, mut receiver) = ReplySender::channel();
+    let command = Command::Request {
+        request_id,
+        session_id: id,
+        reply: reply.clone(),
+        action: Action::SetMode("plan".into()),
+    };
+
+    let outcome = deliver_child_command(&active, &terminal, id, command, &reply);
+
+    assert_eq!(outcome, ChildCommand::Delivered);
+    assert_eq!(receiver.try_recv().unwrap(), original);
+}
+
+/// The same loop, with nothing settled: the retry is refused rather than delivered to a task that
+/// will never read its queue.
+#[test]
+fn a_stopped_child_without_a_settled_reply_is_refused() {
+    let id = Uuid::new_v4();
+    let (commands, _commands_rx) = mpsc::unbounded_channel();
+    let active = HashMap::from([(id, active_child(commands, false, SharedReplies::default()))]);
+    let terminal = HashMap::new();
+    let (reply, _receiver) = ReplySender::channel();
+    let command = Command::Request {
+        request_id: Uuid::new_v4(),
+        session_id: id,
+        reply: reply.clone(),
+        action: Action::SetMode("plan".into()),
+    };
+
+    assert_eq!(
+        deliver_child_command(&active, &terminal, id, command, &reply),
+        ChildCommand::NotWaiting
+    );
+}
+
+/// A child whose queue has closed (its loop gone) but whose entry is still active: nothing settled,
+/// so the command is refused.
+#[test]
+fn a_command_to_a_closed_child_queue_is_refused_when_nothing_settled() {
+    let id = Uuid::new_v4();
+    let (commands, commands_rx) = mpsc::unbounded_channel();
+    drop(commands_rx);
+    let active = HashMap::from([(id, active_child(commands, true, SharedReplies::default()))]);
+    let terminal = HashMap::new();
+    let (reply, _receiver) = ReplySender::channel();
+    let command = Command::Request {
+        request_id: Uuid::new_v4(),
+        session_id: id,
+        reply: reply.clone(),
+        action: Action::SetMode("plan".into()),
+    };
+
+    assert_eq!(
+        deliver_child_command(&active, &terminal, id, command, &reply),
+        ChildCommand::NotWaiting
+    );
 }

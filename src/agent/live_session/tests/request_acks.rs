@@ -36,7 +36,7 @@ async fn the_reply_is_sent_once_the_batch_is_appended_and_a_retry_gets_it_withou
     let (retry, retried) = ReplySender::channel();
     assert!(!live.begin_request(request_id, retry), "a retry is not run");
     assert_eq!(retried.await.unwrap(), original);
-    assert_eq!(live.reply_for(request_id), Some(original));
+    assert_eq!(live.settled_reply(request_id), Some(original));
     drop(pause);
 }
 
@@ -60,6 +60,71 @@ async fn a_write_that_fails_after_the_append_leaves_the_reply_accepted_and_the_n
         error.to_string().contains("no longer being saved"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn a_background_write_failure_is_reported_without_a_further_append() {
+    let (_dir, mut live, view) = new_live();
+    let id = live.session().id();
+    let store = live.store().clone();
+    live.change(|draft| add_finished_user_turn(draft, "one"));
+    live.flush().await.unwrap();
+    let lines = log_lines(&store, id).len();
+    live.log_for_test().fail_write_after_for_test(0);
+    // Taken before the failure: a clone starts having seen the current value.
+    let mut watcher = live.failure_watcher();
+
+    // The reply is sent when the batch is enqueued; nothing has observed the write yet.
+    let replied = add_turn_request(&mut live, "two");
+    let reply = replied.await.unwrap();
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    assert!(view.observe().live().error().is_none());
+
+    // The background write fails.
+    assert!(live.flush().await.is_err(), "the writer failed");
+    watcher.changed().await.unwrap();
+    let (generation, failed_session, message) = watcher
+        .borrow_and_update()
+        .clone()
+        .expect("the writer reported its failure");
+    assert_eq!(failed_session, id);
+    live.report_background_write_failure(generation, failed_session, &message);
+
+    let error = view.observe().live().error().cloned().expect("reported");
+    assert!(
+        error.to_string().contains("no longer being saved"),
+        "{error}"
+    );
+    assert_eq!(
+        log_lines(&store, id).len(),
+        lines,
+        "the failure is reported without a further append"
+    );
+}
+
+/// A failure already in the watch when the loop subscribes must not be missed: the receiver is
+/// marked changed, so `drive_loop`'s first select reports it.
+#[tokio::test]
+async fn a_failure_published_before_a_watcher_subscribes_is_reported() {
+    let (_dir, mut live, _view) = new_live();
+    let id = live.session().id();
+    live.change(|draft| add_finished_user_turn(draft, "one"));
+    live.flush().await.unwrap();
+    live.log_for_test().fail_write_after_for_test(0);
+    live.change(|draft| add_finished_user_turn(draft, "two"));
+    assert!(live.flush().await.is_err(), "the writer failed");
+
+    // Taken after the failure landed, as `drive_loop` subscribes after the startup commits.
+    let mut watcher = live.failure_watcher();
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(5), watcher.changed())
+        .await
+        .expect("the pre-existing failure wakes a fresh watcher");
+    changed.unwrap();
+    let (_generation, failed_session, _) = watcher
+        .borrow_and_update()
+        .clone()
+        .expect("the writer reported its failure");
+    assert_eq!(failed_session, id);
 }
 
 #[tokio::test]

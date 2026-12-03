@@ -1,8 +1,7 @@
-use crate::agent::protocol::AgentError;
 use crate::agent::types::event::{
     ApplyError, DraftDelta, LiveDelta, SessionDraft, SessionEvent, SessionField,
 };
-use crate::agent::types::{CallSettings, LiveChange, RunOutcome, Session, SessionKind, TurnId};
+use crate::agent::types::{CallSettings, RunOutcome, Session, SessionKind, TurnId};
 use crate::config::{Config, ModelId};
 use crate::identity::Same;
 use crate::project::SessionOrigin;
@@ -21,6 +20,8 @@ use uuid::Uuid;
 #[allow(dead_code, reason = "attach is consumed by the daemon, not yet wired")]
 mod attach;
 mod requests;
+mod write_failure;
+pub(crate) use requests::SharedReplies;
 use requests::{Known, OpenRequest, RequestIndex};
 
 /// The log lines one commit took.
@@ -67,8 +68,19 @@ pub struct LiveSession {
     log: LogState,
     /// A barrier on whichever log is open now, shared with every `FlushHandle`.
     flusher: Arc<Mutex<Option<LogFlusher>>>,
+    /// The writer's background failure, once, tagged with the generation and Session that own the
+    /// failing log, so the loop can report a failure that followed an enqueued batch and ignore one
+    /// an earlier Session's log left behind. Handed to each log this Live Session opens; reset on
+    /// `/new`.
+    write_failure: watch::Sender<Option<(u64, Uuid, String)>>,
+    /// Orders the logs this Live Session opens, so a detached older writer's failure never stands
+    /// in for a newer log's. Incremented on every open and on `/new`.
+    log_generation: u64,
     /// Whether a failed log write has been published as an error: it is told once.
     write_failure_reported: bool,
+    /// A child's settled request replies, shared with the coordinator that launched it. None for
+    /// a root or bare Live Session.
+    shared_replies: Option<SharedReplies>,
     /// The reply each request was given, so a retry gets it again. Built from the log on open,
     /// kept in memory after. It lives as long as the Live Session, across `/new`; after a restart
     /// only the reopened Session's ids are loaded, so an older id's `Accepted` seqs point into the
@@ -264,7 +276,14 @@ impl LiveSession {
             .into());
         };
         let path = store.child_log_path(metadata.delegating_session_id, session.id());
-        let (mut log, existing) = SessionLog::open_writer(&path, session.id(), store.origin())?;
+        let (write_failure, _receiver) = watch::channel(None);
+        let (mut log, existing) = SessionLog::open_writer_with_failure(
+            &path,
+            session.id(),
+            store.origin(),
+            write_failure.clone(),
+            1,
+        )?;
         if existing.is_some() {
             // A child's log is made here once; a second `Created` would corrupt it.
             return Err(LogError::Exists(path).into());
@@ -278,7 +297,12 @@ impl LiveSession {
             }
             return Err(error.into());
         }
-        Ok(Self::with_log(store, Some(log), session))
+        Ok(Self::with_log_and_failure(
+            store,
+            Some(log),
+            session,
+            write_failure,
+        ))
     }
 
     fn with_log(
@@ -286,8 +310,21 @@ impl LiveSession {
         log: Option<SessionLog>,
         session: Session,
     ) -> (Self, SessionView) {
+        let (write_failure, _receiver) = watch::channel(None);
+        Self::with_log_and_failure(store, log, session, write_failure)
+    }
+
+    fn with_log_and_failure(
+        store: SessionStore,
+        log: Option<SessionLog>,
+        session: Session,
+        write_failure: watch::Sender<Option<(u64, Uuid, String)>>,
+    ) -> (Self, SessionView) {
         let (published, receiver) = watch::channel(session.clone());
         let flusher = Arc::new(Mutex::new(log.as_ref().and_then(|log| log.flusher().ok())));
+        // A log passed in here was opened at generation 1 (see `start_child` and `start_stored`);
+        // a Live Session with no log starts at 0 and increments on its first open.
+        let log_generation = u64::from(log.is_some());
         (
             Self {
                 store,
@@ -295,7 +332,10 @@ impl LiveSession {
                 published,
                 log: log.map_or(LogState::Unopened, LogState::Open),
                 flusher,
+                write_failure,
+                log_generation,
                 write_failure_reported: false,
+                shared_replies: None,
                 requests: Arc::default(),
                 open_request: None,
                 #[cfg(feature = "daemon")]
@@ -365,19 +405,6 @@ impl LiveSession {
     pub(crate) fn commit_or_report(&mut self, draft: SessionDraft) {
         if let Err(error) = self.commit(draft) {
             self.report_write_failure(&error);
-        }
-    }
-
-    pub(crate) fn report_write_failure(&mut self, error: &LogError) {
-        tracing::warn!(%error, session = %self.session.id(), "failed to write the session log");
-        if !std::mem::replace(&mut self.write_failure_reported, true) {
-            // No events, so this commit writes nothing and cannot fail again.
-            let mut draft = self.draft();
-            draft.emit(LiveChange::Error(Some(AgentError::Other(
-                "The session log could not be written; this Session is no longer being saved."
-                    .into(),
-            ))));
-            let _ = self.commit(draft);
         }
     }
 
@@ -553,8 +580,15 @@ impl LiveSession {
         }
         if matches!(self.log, LogState::Unopened) {
             let path = self.log_path();
-            let (log, existing) =
-                SessionLog::open_writer(&path, self.session.id(), self.store.origin())?;
+            self.log_generation += 1;
+            let generation = self.log_generation;
+            let (log, existing) = SessionLog::open_writer_with_failure(
+                &path,
+                self.session.id(),
+                self.store.origin(),
+                self.write_failure.clone(),
+                generation,
+            )?;
             if existing.is_some() {
                 // This log is made here once; appending to a survivor would skip its `Created`.
                 // The file is not ours to reopen, so later commits must not try again.
@@ -621,13 +655,17 @@ impl LiveSession {
     /// Session being left; its reply is delivered once the fresh Session is published.
     pub async fn begin_new_session(&mut self, settings: CallSettings) -> Session {
         let delivery = self.settle_request();
-        self.write_failure_reported = false;
         *lock(&self.flusher) = None;
         let log = self.take_log();
         self.log = LogState::Unopened;
         if let Some(log) = log {
             let _ = tokio::task::spawn_blocking(move || close_log(log)).await;
         }
+        // Only once the old log's writer has finished closing: a failure it reports while closing
+        // belongs to the Session being left, so clearing first would let it land on the fresh one.
+        self.write_failure_reported = false;
+        self.log_generation += 1;
+        self.write_failure.send_replace(None);
         // Followers of the log left behind must attach again.
         #[cfg(feature = "daemon")]
         self.restart_followers();
@@ -794,7 +832,14 @@ fn start_stored(
     session_id: Uuid,
 ) -> Result<(LiveSession, SessionView), LiveSessionError> {
     let path = store.log_path(session_id);
-    let (mut log, session) = SessionLog::open_writer(&path, session_id, store.origin())?;
+    let (write_failure, _receiver) = watch::channel(None);
+    let (mut log, session) = SessionLog::open_writer_with_failure(
+        &path,
+        session_id,
+        store.origin(),
+        write_failure.clone(),
+        1,
+    )?;
     let Some(session) = session else {
         close_log(log);
         return Err(store.not_found(session_id).into());
@@ -816,7 +861,8 @@ fn start_stored(
     let settled = recover_children_in(&store, &mut draft)?;
     write_child_settlements(&store, session_id, settled)?;
     let requests = log.take_requests();
-    let (mut live, view) = LiveSession::with_log(store, Some(log), session);
+    let (mut live, view) =
+        LiveSession::with_log_and_failure(store, Some(log), session, write_failure);
     *lock(&live.requests) = requests
         .into_iter()
         .map(|(id, reply)| (id, Known::Settled(reply)))

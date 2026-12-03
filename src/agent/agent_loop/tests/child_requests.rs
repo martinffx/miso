@@ -38,6 +38,41 @@ impl Provider for ShellCallChild {
     }
 }
 
+/// A child provider whose first response makes one call to the approval-gated `shell` tool and
+/// whose second response completes, so the child finishes once the approval is answered.
+struct FinishingShellChild(std::sync::atomic::AtomicUsize);
+impl Provider for FinishingShellChild {
+    async fn stream(
+        &self,
+        _: uuid::Uuid,
+        _: &crate::agent::projection::PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            return Box::pin(futures::stream::iter(vec![
+                ProviderEvent::ToolCallStarted {
+                    item_id: "shell-item".into(),
+                    call_id: "shell-call".into(),
+                    name: "shell".into(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "shell-item".into(),
+                    arguments: "{}".into(),
+                },
+                ProviderEvent::Done {
+                    stop_reason: crate::provider::types::StopReason::EndTurn,
+                },
+            ]));
+        }
+        Box::pin(futures::stream::iter(vec![
+            ProviderEvent::TextDelta("child done".into()),
+            ProviderEvent::Done {
+                stop_reason: crate::provider::types::StopReason::EndTurn,
+            },
+        ]))
+    }
+}
+
 fn gated_shell() -> Arc<HoldTool> {
     Arc::new(HoldTool::new("shell").approval(shell_approval()))
 }
@@ -316,6 +351,89 @@ async fn a_cancel_to_a_child_that_already_finished_is_rejected_as_moved() {
     let again = reply_of(request_to(&harness, child, uuid::Uuid::new_v4(), current)).await;
 
     assert_eq!(again, rejected(Rejection::TurnMoved));
+    harness.send_command(Command::Shutdown);
+    harness.run_ended().await.unwrap();
+}
+
+/// A Cancel addressed to a child is answered on the child's own effect: its id lands in the
+/// child's log, not only in the root's.
+#[tokio::test]
+async fn a_cancel_to_a_child_is_answered_by_the_child_on_its_own_log() {
+    let (mut harness, child) = root_with_streaming_child().await;
+    harness
+        .session_until(|s| {
+            s.live()
+                .children()
+                .iter()
+                .any(|(id, c)| *id == child && !c.turns().is_empty())
+        })
+        .await;
+    let current = cancel_of_child(&harness, child);
+    let id = uuid::Uuid::new_v4();
+
+    let reply = reply_of(request_to(&harness, child, id, current)).await;
+
+    let Reply::Accepted { ref seqs, .. } = reply else {
+        panic!("expected Accepted, got {reply:?}");
+    };
+    let child_log = child_log_with(&harness, child, id, seqs.clone().count()).await;
+    let committed = child_log
+        .iter()
+        .filter(|line| line.request_id == Some(id))
+        .count();
+    assert!(
+        committed > 0,
+        "the child answers the request on its own log"
+    );
+    harness.send_command(Command::Shutdown);
+    harness.run_ended().await.unwrap();
+}
+
+/// A child that has finished still answers a same-id retry with the reply it gave, so a retry
+/// through the root does not flip an `Accepted` into a fresh rejection.
+#[tokio::test]
+async fn a_retry_after_the_child_finished_gets_the_original_acceptance() {
+    let shell = gated_shell();
+    let mut harness = LoopHarness::root(
+        RootProvider(std::sync::atomic::AtomicUsize::new(0), false),
+        Arc::new(FinishingShellChild(std::sync::atomic::AtomicUsize::new(0))),
+        vec![shell.clone() as Arc<dyn crate::tool::Tool>],
+    );
+    harness.send(submit_action("delegate"));
+    let session = harness
+        .session_until(|session| {
+            session
+                .live()
+                .children()
+                .iter()
+                .any(|(_, child)| !child.awaiting_approvals().is_empty())
+        })
+        .await;
+    let (child, item) = session
+        .live()
+        .children()
+        .iter()
+        .find_map(|(id, child)| Some((*id, child.awaiting_approvals().first()?.id())))
+        .unwrap();
+    let id = uuid::Uuid::new_v4();
+    let first = reply_of(request_to(&harness, child, id, approve(item))).await;
+    assert!(matches!(first, Reply::Accepted { .. }), "{first:?}");
+    shell.entered.notified().await;
+    shell.release.notify_one();
+    // Wait for the coordinator to have imported the finished child, not only the child's own
+    // settled publication: the terminal entry that answers the retry is written alongside it.
+    harness
+        .session_until(|s| {
+            s.turns()
+                .iter()
+                .any(|turn| matches!(&**turn, Turn::DelegatedResult(_)))
+        })
+        .await;
+
+    let retried = reply_of(request_to(&harness, child, id, approve(item))).await;
+
+    assert_eq!(retried, first);
+    assert_eq!(shell.executions(), 1, "the retry did not act again");
     harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();
 }

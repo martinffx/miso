@@ -312,6 +312,42 @@ impl LoopHarness {
         )
     }
 
+    /// A root loop with a seeded turn (so its log is open) and a handle on that log's writer, so a
+    /// test can arm a background write failure after the loop is running.
+    pub(super) fn root_with_writer_faults<P, C>(
+        provider: P,
+        child_provider: Arc<C>,
+        tools: Vec<Arc<dyn Tool>>,
+    ) -> (Self, crate::session_store::log::WriterFaults)
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (mut runtime, session_view) =
+            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        // The first durable commit opens the log, which the fault handle needs.
+        runtime.change(|draft| crate::agent::live_session::add_turn(draft, "seed"));
+        runtime.flush_blocking_for_test().unwrap();
+        let faults = runtime.writer_faults_for_test();
+        let harness = Self::spawn_root(
+            dir,
+            store,
+            runtime,
+            session_view,
+            provider,
+            child_provider,
+            tools,
+            Arc::default(),
+            LoopRules::None,
+            CallSettings::default(),
+            None,
+        );
+        (harness, faults)
+    }
+
     /// A root loop resumed from a pre-seeded, already-persisted session: `store`
     /// (rooted at `dir`, kept alive for the harness's lifetime) must already hold
     /// a record for `session_id`, written via the public `Session`/`LiveSession`

@@ -496,7 +496,7 @@ async fn a_request_whose_write_failed_replies_failed_and_is_not_applied_twice() 
         matches!(reply, crate::agent::protocol::Reply::Failed { .. }),
         "{reply:?}"
     );
-    assert_eq!(live.reply_for(request_id), Some(reply));
+    assert_eq!(live.settled_reply(request_id), Some(reply));
     let (retry, _unused) = crate::agent::protocol::ReplySender::channel();
     assert!(
         !live.begin_request(request_id, retry),
@@ -520,7 +520,7 @@ async fn a_request_that_starts_a_new_session_is_answered_accepted_once_the_fresh
         matches!(answered, crate::agent::protocol::Reply::Accepted { ref seqs, .. } if !seqs.is_empty()),
         "{answered:?}"
     );
-    assert_eq!(live.reply_for(request_id), Some(answered));
+    assert_eq!(live.settled_reply(request_id), Some(answered));
 }
 
 #[tokio::test]
